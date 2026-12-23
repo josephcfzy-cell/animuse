@@ -531,3 +531,125 @@ extension NativeArtMaster {
         try apply(baked,expectedID:old.id,replacing:true)
     }
 }
+
+extension NativeArtMaster {
+    /// Per-character artwork direction, not an image filter. Only explicitly named
+    /// clothing parts may change. Basic and metallic/soft responses are continuous
+    /// authored controls, not a catalogue of fixed textile or national style presets.
+    struct Wardrobe:Codable {
+        enum Lamp:String,Codable {case left,right,above,below}
+        struct Fabric:Codable {
+            let name:String,parts:[String],value:Int,contrast:Int,glaze:Int,sheen:Int,soft:Int,ink:Int
+        }
+        let identity:String,faceX:Int,faceY:Int,lamp:Lamp,groups:[Fabric]
+        var emblems:[String]?=nil // optional extra identity locks (badge, hair ornament, hand design)
+        func check(ids:[String],lead:String)throws {
+            let all=groups.flatMap(\.parts),extra=emblems ?? []
+            guard extra.count<=3,Set(extra).count==extra.count,extra.allSatisfy({ids.contains($0) && !all.contains($0)}),ids.contains(identity),(0...100).contains(faceX),(0...100).contains(faceY),
+                  (2...3).contains(groups.count),Set(all).count==all.count,all.count<=7,
+                  all.allSatisfy({ids.contains($0) && $0 != identity && $0 != lead}),
+                  groups.allSatisfy({ f in !f.name.isEmpty && f.name.count<=32 && f.name.utf8.count<=128 &&
+                      f.name.rangeOfCharacter(from:.controlCharacters)==nil && (1...4).contains(f.parts.count) &&
+                      (-12...12).contains(f.value) && (-20...24).contains(f.contrast) && (0...30).contains(f.glaze) &&
+                      (0...24).contains(f.sheen) && (0...24).contains(f.soft) && (74...118).contains(f.ink) })
+            else {throw Issue.scope}
+        }
+        static let contract="""
+        Add wardrobe inside aim.ensemble: {"identity":"part owning the observed face / identity","faceX":50,"faceY":23,"lamp":"left|right|above|below","groups":[{"name":"short material name","parts":["existing garment part"],"value":-3,"contrast":-8,"glaze":12,"sheen":0,"soft":12,"ink":84}, ...]}. Design a genuinely full-body character with two or three different, visible material families across the silhouette, grouped by material (multiple part IDs may share a fabric). Keep face, skin, hair, identity cues, the main acting focus and empty space OUT of clothing groups. Face coordinates whole canvas %. Optional emblems: up to three additional visible protected identity part IDs (e.g. a worn badge or scar), never garment groups. Light enters from the named side; one screen-space colour field across garments, using plan.palette[ensemble.key/shade]. Existing pigment: value offset -12…12, contrast -20…24%, glaze 0…30% toward the mother colours, highlight response 0…24; soft 0…24 for directional editable tonal ramps on solid cloth, 0 for flat inks. Interior path-ink width 74…118%. Matte wool might group values while silk catches a narrower existing bright plane. Choose for THIS character, including monochrome. Assign at most seven total garment parts, each to one family. Face and aim.lead cannot be fabric. Preserve the narrative silhouette and expressive face. Do not draw highlight charts or swatches into the picture. The artist, not the model, chooses the optional full-figure alternative locally.
+        """
+    }
+    /// New slots are never allocated. Changes can be ablated by material against the
+    /// same source; proof/owner selection are separate. No original mark is persisted twice.
+    func dressed(_ sheet:Wardrobe,palette:[String],key:Int,shade:Int,lead:String,
+                 prefix:[String:Int]=[:])throws->Self {
+        try sheet.check(ids:partIDs,lead:lead)
+        guard palette.indices.contains(key),palette.indices.contains(shade),key != shade else {throw Issue.paint}
+        func rgb(_ s:String)throws->[Double] {
+            guard s.hasPrefix("#"),s.count==7 || s.count==9,let n=UInt32(s.dropFirst().prefix(6),radix:16) else {throw Issue.paint}
+            return [Double((n>>16)&255),Double((n>>8)&255),Double(n&255)]
+        }
+        let keyRGB=try rgb(palette[key]),shadeRGB=try rgb(palette[shade]),source=try project()
+        func lateral(_ x:Double,_ y:Double)->Double {
+            let t:Double
+            switch sheet.lamp {case .left:t=1-x/Double(width);case .right:t=x/Double(width);case .above:t=1-y/Double(height);case .below:t=y/Double(height)}
+            return min(1,max(0,t))
+        }
+        var result=self
+        for f in sheet.groups {
+            for id in f.parts {
+                try Task.checkCancellation()
+                guard let slot=slots.firstIndex(where:{$0.block.id==id}),let layer=source.layer(slots[slot].layer) else {throw Issue.scope}
+                let block=slots[slot].block,limit=prefix[id] ?? block.marks.count,bounds=layer.bounds
+                guard (0...block.marks.count).contains(limit) else {throw Issue.scope}
+                var marks=block.marks
+                for j in 0..<limit {
+                    if j%12==0 {try Task.checkCancellation()}
+                    let m=marks[j],box=VectorArt(shapes:try paint(m)).bounds
+                    let center=lateral(box.center.x,box.center.y)
+                    func pigment(_ hex:String,_ t:Double)throws->String {
+                        let c=try rgb(hex),y=(0.2126*c[0]+0.7152*c[1]+0.0722*c[2])/255
+                        let u=min(1,max(0,0.72*y+0.28*t)),k=u*u*(3-2*u)
+                        let contrast=Double(f.contrast)*(y-0.5)
+                        let lift=Double(f.value)+contrast+Double(f.soft)*(t-0.5)+Double(f.sheen)*pow(y,3)*t*t
+                        let out=(0..<3).map {i -> String in
+                            let shared=shadeRGB[i]+(keyRGB[i]-shadeRGB[i])*k
+                            let v=c[i]+(shared-c[i])*Double(f.glaze)/100+lift
+                            return String(format:"%02X",max(0,min(255,Int(v.rounded()))))
+                        }.joined()
+                        return "#"+out+(hex.count==9 ? String(hex.suffix(2)):"")
+                    }
+                    var grad: Ramp?
+                    let fill=try m.fill.map{try pigment($0,center)},stroke=try m.stroke.map{try pigment($0,center)}
+                    if let old=m.gradient {
+                        let stops=try old.stops.map { s -> Stop in
+                            var t=center
+                            if old.kind=="linear" {
+                                let u=old.from[0]+(old.to[0]-old.from[0])*s.at,v=old.from[1]+(old.to[1]-old.from[1])*s.at
+                                t=lateral(box.minX+u*box.width,box.minY+v*box.height)
+                            }
+                            return .init(at:s.at,color:try pigment(s.color,t))
+                        }
+                        grad=Ramp(kind:old.kind,from:old.from,to:old.to,radius:old.radius,stops:stops)
+                    } else if let flat=m.fill,f.soft>0,box.width>12,box.height>12 {
+                        let horizontal=sheet.lamp == .left || sheet.lamp == .right
+                        let start=horizontal ? [0.0,0.5]:[0.5,0.0],end=horizontal ? [1.0,0.5]:[0.5,1.0]
+                        let lo=lateral(box.minX+start[0]*box.width,box.minY+start[1]*box.height)
+                        let hi=lateral(box.minX+end[0]*box.width,box.minY+end[1]*box.height)
+                        let c0=try pigment(flat,lo),c1=try pigment(flat,hi)
+                        if c0 != c1 {grad=Ramp(kind:"linear",from:start,to:end,radius:nil,stops:[.init(at:0,color:c0),.init(at:1,color:c1)])}
+                    }
+                    var width=m.width
+                    if let w=m.width,m.path != nil,m.fill==nil,m.gradient==nil,m.stroke != nil {
+                        let pad=max(4,w),v=w*Double(f.ink)/100
+                        if box.minX>bounds.minX+pad,box.maxX<bounds.maxX-pad,box.minY>bounds.minY+pad,box.maxY<bounds.maxY-pad,(0.05...256).contains(v) {width=v}
+                    }
+                    marks[j]=Mark(path:m.path,fill:fill,stroke:stroke,width:width,opacity:m.opacity,gradient:grad,
+                                  brush:m.brush,points:m.points,pressure:m.pressure,pathPressure:m.pathPressure,spacing:m.spacing,angle:m.angle,seed:m.seed)
+                }
+                result.slots[slot].block=Block(id:block.id,name:block.name,marks:marks,clip:block.clip,pivot:block.pivot,anchors:block.anchors)
+            }
+        }
+        let final=try result.project()
+        guard source.layers.map(\.id)==final.layers.map(\.id),zip(source.layers,final.layers).allSatisfy({a,b in
+            a.bounds==b.bounds && a.pivot==b.pivot && a.maskLayerID==b.maskLayerID && a.art?.shapes.count==b.art?.shapes.count
+        }) else {throw Issue.scope}
+        _=try result.archive();return result
+    }
+}
+
+extension NativeArtMaster {
+    /// A true leave-one-material-out frame uses the stored source blocks, not a
+    /// second run of a colour algorithm. Other groups retain their final paint.
+    func restoringFabric(from source:Self,parts:[String])throws->Self {
+        guard !parts.isEmpty,Set(parts).count==parts.count,partIDs==source.partIDs,width==source.width,height==source.height,
+              slots.map(\.layer)==source.slots.map(\.layer),slots.map(\.mask)==source.slots.map(\.mask) else {throw Issue.scope}
+        var copy=self
+        for id in parts {
+            guard let i=partIDs.firstIndex(of:id) else {throw Issue.scope}
+            let a=slots[i].block,b=source.slots[i].block
+            guard a.name==b.name,a.pivot==b.pivot,a.clip==b.clip,a.anchors==b.anchors,a.marks.count==b.marks.count else {throw Issue.scope}
+            copy.slots[i].block=b
+        }
+        return copy
+    }
+}

@@ -174,6 +174,53 @@ actor ArtStudioRender {
         }
         return ([try grid([poses],width:w,height:h),try grid([[a.0,a.1],[b.0,b.1]],width:384,height:384)],metrics)
     }
+    func wardrobeBoards(_ src:ArtStudio.Draft)throws->(ArtStudio.Draft,Data,Data,Data,[ArtStudio.WardrobeSwatch]) {
+        guard let auto=src.automaticPortrait,let sheet=auto.aim.ensemble?.wardrobe else {throw ArtStudio.Problem("缺少全身材质母版。")}
+        let next=try ArtStudio.WardrobeStudy.candidate(src)
+        guard try measurement(next).0.isEmpty else {throw ArtStudio.Problem("服装候选改变了已锁定的实画结构关系；保留原稿。")}
+        let a=try src.master.project(),b=try next.master.project(),w=src.kind.width,h=src.kind.height
+        guard let fi=a.layers.firstIndex(where:{$0.visible && $0.tags.contains("art-part:"+sheet.identity)}) else {throw ArtStudio.Problem("找不到面部身份部件。")}
+        var noFace=a;noFace.layers[fi].visible=false
+        let extra=Set((sheet.emblems ?? [])+[auto.aim.lead]).subtracting([sheet.identity])
+        var traitPixels:[UInt8]?=nil
+        if !extra.isEmpty {
+            var control=a
+            for id in extra {
+                guard let i=control.layers.firstIndex(where:{$0.tags.contains("art-part:"+id)}) else {throw ArtStudio.Problem("身份标志部件缺失。")}
+                control.layers[i].visible=false
+            }
+            traitPixels=try frame(control,w:w,h:h)
+        }
+        let old=try frame(a,w:w,h:h),new=try frame(b,w:w,h:h)
+        func box(_ x:Int,_ y:Int)->ArtStudio.StudyWindow {
+            .init(focus:.init(id:"window",name:"area",direction:"local",x:x,y:y),width:w,height:h)
+        }
+        try ArtStudio.WardrobeStudy.protect(old,new,frame(noFace,w:w,h:h),w:w,h:h,face:box(sheet.faceX,sheet.faceY),quiet:box(auto.aim.protectX,auto.aim.protectY),noTraits:traitPixels)
+        let half=try frame(b,w:w/2,h:h/2)
+        var evidence=[ArtStudio.WardrobeStudy.Footprint](),swatches=[ArtStudio.WardrobeSwatch]()
+        func png(_ pixels:[UInt8],_ width:Int,_ height:Int)throws->Data {
+            guard let pic=Exporter.pngData(from:pixels,width:width,height:height) else {throw ArtStudio.Problem("本机比稿预览无法编码。")};return pic
+        }
+        func crop(_ source:[UInt8],_ r:ArtStudio.StudyWindow)throws->Data {
+            var out=[UInt8]();out.reserveCapacity(r.w*r.h*4)
+            for y in r.y..<(r.y+r.h) {let i=4*(y*w+r.x);out.append(contentsOf:source[i..<(i+r.w*4)])}
+            return try png(out,r.w,r.h)
+        }
+        for i in sheet.groups.indices {
+            try Task.checkCancellation()
+            let control=try next.master.restoringFabric(from:src.master,parts:sheet.groups[i].parts)
+            let off=try frame(control.project(),w:w/2,h:h/2)
+            let e=try ArtStudio.WardrobeStudy.footprint(half,off,w:w/2,h:h/2)
+            evidence.append(e);let r=box(e.cx,e.cy)
+            swatches.append(.init(name:sheet.groups[i].name,before:try crop(old,r),after:try crop(new,r)))
+        }
+        try ArtStudio.WardrobeStudy.coversFigure(evidence)
+        let miniA=try frame(a,w:90,h:120),miniB=try frame(b,w:90,h:120)
+        guard (try? ArtStudio.WardrobeStudy.footprint(miniB,miniA,w:90,h:120)) != nil else {throw ArtStudio.Problem("缩到全身小稿时看不出成片的区别，不将微小色差冒充整体设计。")}
+        var pair=[UInt8]();pair.reserveCapacity(180*120*4)
+        for y in 0..<120 {let row=(y*90*4)..<((y+1)*90*4);pair.append(contentsOf:miniA[row]);pair.append(contentsOf:miniB[row])}
+        return (next,try png(frame(a,w:480,h:640),480,640),try png(frame(b,w:480,h:640),480,640),try png(pair,180,120),swatches)
+    }
     func colorScript(_ source:ArtStudio.Draft,hour:ArtStudio.Lake.Hour)throws->Project {
         guard source.kind == .environment,source.plan.lake != nil,source.publishedHandle != nil,(source.study?.reviews ?? 0)>0 else {throw ArtStudio.Problem("只能取已复检并发布的原创湖山母版。")}
         let old=try source.master.project(),updated=try hour.variant(source.master)
@@ -227,9 +274,11 @@ actor ArtStudioRender {
 }
 
 extension ArtStudio {
+    struct WardrobeSwatch {let name:String,before:Data,after:Data}
     struct PortraitComparison:Identifiable {
         let id:UUID,document:String,epoch:UUID,task:UUID,config:UUID,revision:Int,file:ArtDraftFile
         let before:Data,after:Data,overview:Data,focus:Part,final:Draft
+        var fabrics:[WardrobeSwatch]?=nil
     }
 }
 
@@ -244,13 +293,35 @@ extension AppModel {
                   exportTask==nil,!renderQueue.isRunning else {throw ArtStudio.Problem("原工程、任务或编辑状态已变更，未另存精描。")}
             try ticket.file.unchanged()
             var final=ticket.final
-            let result=try final.master.project()
+            var result=try final.master.project()
+            if ticket.fabrics != nil {result.name=String(result.name.prefix(48))+" · 全身材质版"}
             guard createDocument(result,carryingChat:true) else {throw ArtStudio.Problem("精描副本未能保存；原稿仍在。")}
             final.publishedDocument=docID
             if let doc=docID {do {var side=try ArtDraftFile(document:doc,task:activeChatSessionID);try side.write(final)}
                 catch {assistantNote("已另存精描工程和可编辑笔迹，但没有附上续修母版；原画不变。");return}}
+            if ticket.fabrics != nil {assistantNote("已另存可编辑全身材质版。原母版和原有表演仍在；本机选版未发送画面。");return}
             assistantNote("已另存人物精描。原色面、压感线和细节可在新稿逐笔编辑；原母版不变。")
         } catch {assistantNote((error as? ArtStudio.Problem)?.message ?? "来源原画已改变或不能保存，未应用。")}
+    }
+    /// The original document is already independently saved. Dismissal, a failed pixel
+    /// test or loss of this UI ticket can never lose it. Reopen locally without another call.
+    @MainActor func showWardrobeStudy(afterPublish:Bool=false) async {
+        func idle()->Bool {!filmAgent.isRunning && !isRecording && !baking && !inputActive && !isPlaying && exportTask==nil && !renderQueue.isRunning}
+        guard let doc=docID,idle(),portraitComparison==nil,afterPublish || (!chatBusy && artStudioStatus==nil) else {if !afterPublish {showToast("请等当前人物操作结束。",error:true)};return}
+        let epoch=documentEpoch,task=activeChatSessionID,version=revision,config=filmConfigurationID
+        if !afterPublish {artStudioStatus="本机全身材质与轮廓对照"}
+        defer {if !afterPublish {artStudioStatus=nil}}
+        do {
+            let file=try ArtDraftFile(document:doc,task:task),src=try file.load()
+            guard src.publishedHandle==doc,let identity=src.automaticPortrait?.aim.ensemble?.wardrobe?.identity,
+                  let part=src.plan.parts.first(where:{$0.id==identity}) else {throw ArtStudio.Problem("请在从「一键全身人物」生成的原母版和原任务中重看。")}
+            let (final,before,after,thumbnail,swatches)=try await ArtStudioRender().wardrobeBoards(src)
+            try Task.checkCancellation();try file.unchanged()
+            guard idle(),docID==doc,activeChatSessionID==task,documentEpoch==epoch,revision==version,
+                  filmConfigurationID==config,portraitComparison==nil else {throw ArtStudio.Problem("来源、任务或比较状态已变，未保存候选。")}
+            portraitComparison = .init(id:UUID(),document:doc,epoch:epoch,task:task,config:config,revision:version,file:file,
+                                       before:before,after:after,overview:thumbnail,focus:part,final:final,fabrics:swatches)
+        } catch {if docID==doc,documentEpoch==epoch,activeChatSessionID==task {assistantNote((error as? ArtStudio.Problem)?.message ?? "本机全身比稿未能安全完成；已发布原版不变。")}}
     }
     /// An owner-visible escape hatch. No last-edited editor document is substituted and no
     /// endpoint is contacted. The saved pre-edit block includes its original implicit pivot.
@@ -298,7 +369,8 @@ extension AppModel {
     /// Called from the actual user chat route, before DirectorRequest.routes. A copied marker
     /// in a story, an attachment caption or a model reply cannot initiate this route.
     @MainActor
-    func runArtStudio(_ command:ArtStudio.Command,visual:Bool,prompt:String,studyStyle:String?=nil,autoPortrait:Bool=false,pairedPortrait:Bool=false) async {
+    func runArtStudio(_ command:ArtStudio.Command,visual:Bool,prompt:String,studyStyle:String?=nil,autoPortrait:Bool=false,pairedPortrait:Bool=false,wardrobePortrait:Bool=false) async {
+        guard !wardrobePortrait || (pairedPortrait && autoPortrait) else {assistantNote("全身比稿需从人物专用入口开稿。");return}
         guard !pairedPortrait || autoPortrait else {assistantNote("缺少双焦合画授权。");return}
         guard !autoPortrait || (visual && studyStyle != nil && ArtStudio.canAutoPortrait(command)) else {assistantNote("此操作缺少本次人物精描授权。");return}
         guard !DirectorRequest.requestsLocalOnly(prompt),!FilmAgentStory.requiresOffline(prompt),
@@ -555,9 +627,10 @@ extension AppModel {
                 let plan:ArtStudio.Plan
                 if autoPortrait {
                     let system=ArtStudio.Plan.instructions(staged:true)+"\n"+ArtStudio.atelier(.actor)+guide+"\nWrap the standard plan as {\"plan\":{...},\"aim\":{\"lead\":\"existing part ID whose focus deserves a close look\",\"protectX\":75,\"protectY\":80,\"keep\":\"a concrete identity cue, negative space or quiet interval that must stay exactly as painted\"}}. Coordinates are whole canvas integer percentages. Choose the protected 384-pixel square away from likely focal changes. Do not prescribe a national face or mandatory glints."
-                    let pairedDirection=pairedPortrait ? "\n"+ArtStudio.EnsembleDirection.contract:"\nOmit ensemble."
+                    let pairedDirection=pairedPortrait ? "\n"+ArtStudio.EnsembleDirection.contract+(wardrobePortrait ? "\n"+NativeArtMaster.Wardrobe.contract:"\nOmit wardrobe."):"\nOmit ensemble."
                     let bundle=try await ask(ArtStudio.FocalPlan.self,system+pairedDirection,"Original actor 1200×1600. "+brief+pinned){v in
                         try v.plan.validate(staged:true,canvas:(1200,1600));try v.aim.check(v.plan)
+                        guard (v.aim.ensemble?.wardrobe != nil)==wardrobePortrait else {throw ArtStudio.Problem("全身材质约定与本次入口不符。")}
                         guard (v.aim.ensemble != nil)==pairedPortrait else {throw ArtStudio.Problem("双焦画风与本次授权不符。")}
                         guard v.plan.street==nil,v.plan.lake==nil,let proof=v.plan.proof else {throw ArtStudio.Problem("自动人物构图缺少结构或焦点约定。")}
                         try proof.validate(.actor,v.plan.parts)
@@ -606,6 +679,7 @@ extension AppModel {
                 draft.study=nil // manual derivative of approved original, never inherits study permission or certification
             }
             guard (draft.automaticPortrait != nil)==autoPortrait else {throw ArtStudio.Problem("这份人物稿须从开稿时的入口续作；普通审片不能授权修前/修后对照。")}
+            guard (draft.automaticPortrait?.aim.ensemble?.wardrobe != nil)==wardrobePortrait else {throw ArtStudio.Problem("请从开稿时的全身／双焦入口续作，未新增预算。")}
             guard (draft.automaticPortrait?.aim.ensemble != nil)==pairedPortrait else {throw ArtStudio.Problem("单焦与双焦授权不可互换；请从开稿时的菜单续作。")}
             guard draft.study?.style==studyStyle else {throw ArtStudio.Problem("续画观察稿须从专用入口重新确认开稿时的相同画风；普通草稿请使用原入口。")}
             guard !ChatTaskPrivacy.sensitive(draft.brief,keys:[key,miMoAPIKey]),!FilmAgentStory.requiresOffline(draft.brief)
@@ -839,6 +913,7 @@ extension AppModel {
                 let state=auto.phase == .applied ? "采用了通过局部和整图对照的："+chosen+"；可从人物菜单仅本机另存原三遍底稿。" : "保留三遍底稿，未叠加候选。"
                 assistantNote("人物首稿自动精描："+state+(attached ? "":"新工程已保存，但续修母版未附上；请保留来源任务。"))
             }
+            if wardrobePortrait,attached {await showWardrobeStudy(afterPublish:true)}
             let portraitHint=attached && final.kind == .actor ? "\n特写局部：人物精描：部件ID：50,35：要求（可只改眉线或色罩，先对照再另存）。":""
             assistantNote("已另存可编辑原画「"+final.plan.name+"」，原画布未覆盖；"+(final.study != nil ? (final.plan.lake != nil ? (final.plan.lake?.wind != nil ? "已抽查倒影风带、岩纹方向和树冠柔光色阶，并完成整图复检。":"已抽查三层地貌空气色与两层静水倒影，并完成整图复检。"):"已通过锁定结构及整图/局部观察复检。") : (visual ? "已完成全图和局部抽查。" : "未向模型发送图片。"))+(attached ? "\n保留原笔迹：原画补笔：部件ID：要求；整件重绘：原画返修：部件ID：要求。逐笔修型：原画修型：部件ID：具体意见（选笔＋改笔，通常两次请求）。均从原创母版另存，不读取手工改稿。\n部件："+final.master.partIDs.joined(separator:"、") : "\n返修草稿未能附到新工程，原画图层已保存。")+portraitHint+(released ? "" : "\n来源任务的状态已变化，未覆盖其草稿。"))
         } catch {

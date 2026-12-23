@@ -205,6 +205,10 @@ enum ArtStudio {
                        "Paint exactly ONE native vector block with id "+part.id+"; use the whole shared coordinate system.",
                        "Target part: "+part.name+". "+part.direction]
             if let aim=automaticPortrait?.aim,let script=aim.ensemble {
+                if let fabric=script.wardrobe,let row=fabric.groups.first(where:{$0.parts.contains(part.id)}) {
+                    let family=String(decoding:try JSONEncoder().encode(row),as:UTF8.self)
+                    lines.append("Full-figure material family (data): "+family+"; original key from "+fabric.lamp.rawValue+". Paint actual folds and material edges in the base; keep this family coordinated across all named parts. The later optional local value study is NOT a substitute for drawing.")
+                }
                 lines.append("Fixed directing sheet: primary "+aim.lead+"; quieter echo "+script.echo+"; protect "+aim.keep+". "+script.lighting+" / "+script.material+". Use the planned hue family. Grade instructions apply only to subsequent accents, not the whole layer.")
             }
             if let lake=plan.lake {lines.append(lake.sheet(part.id))}
@@ -793,7 +797,9 @@ extension ArtStudio {
     struct EnsembleDirection:Codable {
         let echo:String,key:Int,shade:Int,mix:Int,echoWeight:Int,echoOpacity:Int
         let lighting:String,material:String
+        var wardrobe:NativeArtMaster.Wardrobe?=nil
         func check(_ p:Plan,lead:String)throws {
+            try wardrobe?.check(ids:p.parts.map(\.id),lead:lead)
             guard echo != lead,p.parts.contains(where:{$0.id==echo}),p.palette.indices.contains(key),
                   p.palette.indices.contains(shade),key != shade,(0...28).contains(mix),
                   (55...100).contains(echoWeight),(50...95).contains(echoOpacity),

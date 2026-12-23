@@ -181,3 +181,50 @@ extension Suite {
         do {try bad.check()}catch{n+=1;return n};throw A.Problem("competing echo cannot pass")
     }
 }
+
+extension Suite {
+    @MainActor static func fullFigureCases()async throws->Int {
+        typealias A=ArtStudio;typealias W=NativeArtMaster.Wardrobe
+        var n=0;func ok(_ pass:Bool,_ why:String)throws {guard pass else {throw A.Problem(why)};n+=1}
+        let parts=["face","wool","silk","badge"].map{A.Part(id:$0,name:$0,direction:"test",x:50,y:$0=="face" ? 28:70)}
+        let guide=A.StudyGuide(track:"face",nodes:[(350,290),(500,320),(650,290)].map{.init(part:"face",ink:"#C59888",x:$0.0,y:$0.1)})
+        let plan=A.Plan(name:"Wardrobe",look:"window light",palette:["#E8C6A4","#433950"],parts:parts,proof:guide)
+        let wool=W.Fabric(name:"Wool",parts:["wool"],value:-4,contrast:-10,glaze:12,sheen:0,soft:19,ink:80)
+        let satin=W.Fabric(name:"Silk",parts:["silk"],value:4,contrast:14,glaze:16,sheen:22,soft:20,ink:105)
+        let sheet=W(identity:"face",faceX:50,faceY:28,lamp:.left,groups:[wool,satin],emblems:["badge"])
+        let direction=A.EnsembleDirection(echo:"wool",key:0,shade:1,mix:0,echoWeight:85,echoOpacity:80,lighting:"lateral light",material:"window",wardrobe:sheet)
+        var d=try A.Draft(kind:.actor,brief:"two fabrics",plan:plan,scope:UUID(),model:"fixture",review:true,staged:true)
+        d.study = .init(style:"quiet light");d.automaticPortrait = .init(aim:.init(lead:"face",protectX:95,protectY:8,keep:"quiet corner",ensemble:direction))
+        func block(_ part:A.Part,_ marks:[[String:Any]])throws->NativeArtMaster.Block {
+            try NativeArtMaster.decodeBlock(JSONSerialization.data(withJSONObject:["id":part.id,"name":part.name,"marks":marks]))
+        }
+        let paths=["face":"M 330 250 L 820 250 L 820 780 L 330 780 Z","wool":"M 180 820 L 595 820 L 595 1450 L 180 1450 Z","silk":"M 620 850 L 1000 850 L 1000 1450 L 620 1450 Z","badge":"M 190 980 L 225 980 L 225 1008 L 190 1008 Z"]
+        let selected=try await A.run(d,visual:true,studyHooks:.init(observe:{_,_ in},review:{_,_,_ in
+            (.init(verdict:.init(approved:true),priorFixed:nil,focus:.init(options:[])),[])
+        },protect:{_,_,_ in}),checked:{},paint:{_,part,_ in
+            let fill=part.id=="face" ? "#C59888":"#888090"
+            var marks:[[String:Any]]=[["path":paths[part.id]!,"fill":fill]]
+            if part.id=="wool" {marks.append(["path":"M 270 960 Q 322 940 350 952","stroke":"#302735","width":5,"pathPressure":[[0.1],[0.8,1,0.1]]])}
+            return try block(part,marks)
+        },patch:{base,part,pass,_ in
+            let cx=["face":430,"wool":350,"silk":740,"badge":202][part.id]!+(pass == .material ? 4:0)
+            let y=["face":410,"wool":1040,"silk":960,"badge":990][part.id]!
+            let m=try block(part,[["path":"M \(cx) \(y) L \(cx+4) \(y) L \(cx) \(y+4) Z","fill":"#615567"]]).marks[0]
+            return .init(id:part.id,pass:pass,baseCount:base.master.block(for:part.id)!.marks.count,marks:[m])
+        },preview:{_,_ in},inspect:{_,_ in throw A.Problem("unexpected")},checkpoint:{_ in},status:{_ in})
+        var source=try await A.ensembleFinish(selected,authorized:true,checked:{},checkpoint:{_ in},visible:{_,_ in throw A.Problem("no focus needed")},design:{_,_,_ in throw A.Problem("no call")},compare:{_,_,_ in throw A.Problem("no call")})
+        source.publishedDocument="source"
+        let reopened=try JSONDecoder().decode(A.Draft.self,from:JSONEncoder().encode(source))
+        let candidate=try A.WardrobeStudy.candidate(reopened),single=try candidate.master.restoringFabric(from:source.master,parts:["silk"])
+        try ok(candidate.study==nil && candidate.automaticPortrait==nil && candidate.publishedHandle==nil,"no inherited approval on local variant")
+        try ok(reopened.master==source.master && candidate.master != source.master,"separate source survives reopen")
+        try ok(candidate.master.block(for:"face")==source.master.block(for:"face") && candidate.master.block(for:"badge")==source.master.block(for:"badge"),"identity content unchanged")
+        try ok(single.block(for:"wool")==candidate.master.block(for:"wool") && single.block(for:"silk")==source.master.block(for:"silk"),"one-family ablation not global filter")
+        let old=source.master.block(for:"wool")!,new=candidate.master.block(for:"wool")!
+        try ok(new.marks[0].gradient?.kind=="linear" && new.marks[0].gradient?.stops.first?.color != new.marks[0].gradient?.stops.last?.color,"directional native paint")
+        try ok(new.marks[1].width==4 && new.marks[1].pathPressure==old.marks[1].pathPressure && new.marks[1].path==old.marks[1].path,"interior native ink without replacing path")
+        let saved=try NativeArtMaster.reopen(candidate.master.archive())
+        try ok(saved==candidate.master,"editable candidate roundtrip")
+        var bad=sheet;bad.emblems=["silk"];do {try bad.check(ids:parts.map(\.id),lead:"face")}catch{n+=1;return n};throw A.Problem("identity cannot be dressed")
+    }
+}

@@ -62,6 +62,32 @@ final class ArtStudioPreviewTests:XCTestCase {
         do {_=try await ArtStudioRender().portraitProof(hidden,behind);XCTFail("occluding foreground must hide the improvement")}
         catch is ArtStudio.Problem {}
     }
+    func testLocalWardrobeBoardsHaveVisibleDistinctMaterialsAndKeepSource() async throws {
+        typealias A=ArtStudio;typealias W=NativeArtMaster.Wardrobe
+        let parts=["face","coat","lining"].map{A.Part(id:$0,name:$0,direction:"test",x:50,y:50)}
+        let proof=A.StudyGuide(track:"reach",nodes:[(292,250),(292,480),(750,500)].map{.init(part:"face",ink:"#C59888",x:$0.0,y:$0.1)})
+        let plan=A.Plan(name:"Full figure",look:"flat light",palette:["#E2C9AC","#393548"],parts:parts,proof:proof)
+        let wool=W.Fabric(name:"wool",parts:["coat"],value:-6,contrast:-12,glaze:14,sheen:0,soft:12,ink:80)
+        let silk=W.Fabric(name:"lining",parts:["lining"],value:7,contrast:18,glaze:20,sheen:24,soft:18,ink:108)
+        let sheet=W(identity:"face",faceX:50,faceY:35,lamp:.left,groups:[wool,silk])
+        var d=try A.Draft(kind:.actor,brief:"test",plan:plan,scope:UUID(),model:"offline",review:true,staged:true)
+        for (i,p) in parts.enumerated() {
+            let path=["M 350 300 L 900 300 L 900 1000 L 350 1000 Z","M 170 1030 L 590 1030 L 590 1470 L 170 1470 Z","M 680 1030 L 1030 1030 L 1030 1510 L 680 1510 Z"][i]
+            let data=try JSONSerialization.data(withJSONObject:["id":p.id,"name":p.name,"marks":[["path":path,"fill":i==0 ? "#C59888":"#85788B"]]])
+            try d.accept(NativeArtMaster.decodeBlock(data),part:p,replacing:false)
+        }
+        d.refinementCursor=6;d.needsVisualPass=false;d.study = .init(style:"ink");d.study!.reviews=1
+        d.automaticPortrait = .init(aim:.init(lead:"face",protectX:95,protectY:10,keep:"Keep upper corner.",ensemble:.init(echo:"coat",key:0,shade:1,mix:0,echoWeight:80,echoOpacity:75,lighting:"left",material:"fabric",wardrobe:sheet)),phase:.kept,choice:.init(options:[]),reason:"Keep the eyes.")
+        d.publishedDocument="fixture"
+        let original=d.master
+        let (candidate,a,b,thumb,details)=try await ArtStudioRender().wardrobeBoards(d)
+        XCTAssertNotEqual(a,b);XCTAssertEqual(details.count,2);XCTAssertEqual(original,d.master)
+        XCTAssertEqual(candidate.master.block(for:"face"),original.block(for:"face"))
+        for (data,w,h) in [(a,480,640),(b,480,640),(thumb,180,120)]+details.flatMap({[($0.before,384,384),($0.after,384,384)]}) {
+            let input=try XCTUnwrap(CGImageSourceCreateWithData(data as CFData,nil)),img=try XCTUnwrap(CGImageSourceCreateImageAtIndex(input,0,nil))
+            XCTAssertEqual(img.width,w);XCTAssertEqual(img.height,h)
+        }
+    }
     func testFullNativeCanvasAndDistinctUnscaledDetailWindows() async throws {
         let parts=["left","right","ink"].enumerated().map { i,id in
             ArtStudio.Part(id:id,name:id,direction:"Test placement",x:[25,75,50][i],y:50)

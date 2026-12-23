@@ -318,3 +318,67 @@ extension ArtStudio {
         }
     }
 }
+
+extension ArtStudio {
+    enum WardrobeStudy {
+        /// Derive exclusively from an approved, published private master. Default path,
+        /// old single/dual grants and manual editor data cannot create the wardrobe sheet.
+        static func candidate(_ src:Draft)throws->Draft {
+            guard src.kind == .actor,src.publishedHandle != nil,let auto=src.automaticPortrait,
+                  auto.phase == .kept || auto.phase == .applied,let direction=auto.aim.ensemble,
+                  let sheet=direction.wardrobe else {throw Problem("请回到从全身材质入口发布的人物母版。")}
+            try src.validate(scope:src.scope,model:src.model)
+            var prefix=[String:Int]()
+            for old in [auto.original,auto.partnerOriginal].compactMap({$0}) {prefix[old.id]=old.marks.count}
+            var d=src
+            d.master=try src.master.dressed(sheet,palette:src.plan.palette,key:direction.key,shade:direction.shade,
+                                            lead:auto.aim.lead,prefix:prefix)
+            // A local variation does not inherit any cloud grant, approval receipt or remote review.
+            d.automaticPortrait=nil;d.study=nil;d.publishedDocument=nil
+            return d
+        }
+        static func protect(_ src:[UInt8],_ next:[UInt8],_ noFace:[UInt8],w:Int,h:Int,
+                            face:StudyWindow,quiet:StudyWindow,noTraits:[UInt8]?=nil)throws {
+            guard (1...2048).contains(w),(1...2048).contains(h),[src,next,noFace].allSatisfy({$0.count==w*h*4}),noTraits.map({$0.count==src.count}) != false else {throw Problem("全身本机对照不完整。")}
+            func inside(_ r:StudyWindow,_ x:Int,_ y:Int)->Bool {x>=r.x && y>=r.y && x<r.x+r.w && y<r.y+r.h}
+            var seen=0
+            for y in 0..<h {
+                if y%64==0 {try Task.checkCancellation()}
+                for x in 0..<w {
+                    let i=4*(y*w+x)
+                    guard src[i+3]==next[i+3] else {throw Problem("轮廓覆盖或透明边发生了变化；保留原稿。")}
+                    let owns=src[i+3]>12 && (0..<4).contains(where:{abs(Int(src[i+$0])-Int(noFace[i+$0]))>2})
+                    let inFace=inside(face,x,y)
+                    if owns && inFace {seen+=1}
+                    let trait=noTraits.map {off in src[i+3]>12 && (0..<4).contains(where:{abs(Int(src[i+$0])-Int(off[i+$0]))>2})} ?? false
+                    if owns || trait || inFace || inside(quiet,x,y) {
+                        guard (0..<4).allSatisfy({src[i+$0]==next[i+$0]}) else {throw Problem("实画面部或保护区被服装透色影响；保留原稿。")}
+                    }
+                }
+            }
+            guard seen>=16 else {throw Problem("原尺寸保护窗里不能核对可见的身份部件，保留原稿。")}
+        }
+        /// Locate material where switching ONLY this group changes the actual final image.
+        /// This is a scope test (not aesthetic scoring). Avoid choosing swatches from fully
+        /// hidden parts or isolated jewellery dots when claiming a whole-figure change.
+        struct Footprint {let tiles:Set<Int>,cx:Int,cy:Int,pixels:Int}
+        static func footprint(_ actual:[UInt8],_ without:[UInt8],w:Int,h:Int)throws->Footprint {
+            guard (10...1024).contains(w),(12...1024).contains(h),actual.count==w*h*4,without.count==actual.count else {throw Problem("无法分离材质的实画贡献。")}
+            var bins=[Int](repeating:0,count:120),sx=bins,sy=bins
+            for y in 0..<h {if y%64==0 {try Task.checkCancellation()};for x in 0..<w {
+                let i=4*(y*w+x)
+                guard min(actual[i+3],without[i+3])>=224,(0..<3).contains(where:{abs(Int(actual[i+$0])-Int(without[i+$0]))>3}) else {continue}
+                let k=(y*12/h)*10+x*10/w;bins[k]+=1;sx[k]+=x;sy[k]+=y
+            }}
+            let tiles=Set(bins.indices.filter{bins[$0]>=12}),n=bins.reduce(0,+)
+            guard tiles.count>=2,n>=64,let best=tiles.sorted().max(by:{bins[$0]<bins[$1]}) else {throw Problem("某个材质家族未在成稿中形成可见的衣料面积；不拿小装饰充当全身变化。")}
+            return .init(tiles:tiles,cx:Int((100*Double(sx[best])/Double(bins[best]*w)).rounded()),cy:Int((100*Double(sy[best])/Double(bins[best]*h)).rounded()),pixels:n)
+        }
+        static func coversFigure(_ footprints:[Footprint])throws {
+            let tiles=footprints.reduce(into:Set<Int>()){$0.formUnion($1.tiles)}
+            let xs=tiles.map{$0%10},ys=tiles.map{$0/10}
+            guard (2...3).contains(footprints.count),tiles.count>=5,let x=xs.min(),let x2=xs.max(),let y=ys.min(),let y2=ys.max(),
+                  x2-x>=3 || y2-y>=3 else {throw Problem("变化只集中在狭窄一处，不作为全身材质版。")}
+        }
+    }
+}

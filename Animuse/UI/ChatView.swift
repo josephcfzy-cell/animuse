@@ -64,6 +64,7 @@ struct ChatView: View {
         let document:UUID
         let configuration:UUID
         var studyStyle:String?=nil // nil = original review permission only
+        var wardrobePortrait=false // optional final material proof is local only
         var pairedPortrait=false // new, task-bound consent for BOTH detail rows and a three-way composition board
         var autoPortrait=false // only set by the separate, user-confirmed action below
     }
@@ -401,7 +402,7 @@ struct ChatView: View {
             }
     }
 
-    private func preparePortraitTicket(paired:Bool) {
+    private func preparePortraitTicket(paired:Bool,wardrobe:Bool=false) {
         prepareMenuAction()
         guard let doc=vm.docID else {return}
         let raw=vm.chatDraft.trimmingCharacters(in:.whitespacesAndNewlines)
@@ -416,11 +417,12 @@ struct ChatView: View {
         if case .resume?=ArtStudio.Command.parse(text),let f=try? ArtDraftFile(document:doc,task:vm.activeChatSessionID),
            let d=try? f.load(),d.automaticPortrait != nil,let previous=d.study?.style {style=previous}
         vm.chatDraft=text
-        visualSubmission=VisualSubmission(draft:text,session:vm.activeChatSessionID,document:vm.documentEpoch,configuration:vm.filmConfigurationID,studyStyle:style,pairedPortrait:paired,autoPortrait:true)
+        visualSubmission=VisualSubmission(draft:text,session:vm.activeChatSessionID,document:vm.documentEpoch,configuration:vm.filmConfigurationID,studyStyle:style,wardrobePortrait:wardrobe,pairedPortrait:paired,autoPortrait:true)
     }
     private func visualWarning(_ ticket:VisualSubmission)->String {
         if ticket.pairedPortrait {
-            return "一键三遍人物：选主焦和不同部件的配焦。模型可看本任务绘制中的整图＋局部；最终可看底稿／只改主焦／主次合画三幅并排，以及两处修前／修后原尺寸局部拼板和局部色调变化摘要。共同设计一次、对照一次，合用原预算，不单独为第二处增加调用。绘制中最多3次发图、审片最多3次，每次至多两张、每张≤768 KiB；结构与美术合计最多2次修正。只用本任务生成的矢量和画面，不发相册、手改画布或其他工程。可能计费。工程画风："+((ticket.studyStyle ?? "").isEmpty ? "未设定":(ticket.studyStyle ?? ""))
+            let wardrobe=ticket.wardrobePortrait ? "另在同一次文字构图中制定全身服装材质与光色。全身配色方案在本机渲染：可切换原版和候选自行选择，候选全图和材质局部不会发送，也没有新增调用。":""
+            return wardrobe+"一键三遍人物：选主焦和不同部件的配焦。模型可看本任务绘制中的整图＋局部；最终可看底稿／只改主焦／主次合画三幅并排，以及两处修前／修后原尺寸局部拼板和局部色调变化摘要。共同设计一次、对照一次，合用原预算，不单独为第二处增加调用。绘制中最多3次发图、审片最多3次，每次至多两张、每张≤768 KiB；结构与美术合计最多2次修正。只用本任务生成的矢量和画面，不发相册、手改画布或其他工程。可能计费。工程画风："+((ticket.studyStyle ?? "").isEmpty ? "未设定":(ticket.studyStyle ?? ""))
         }
         if ticket.autoPortrait {
             return "将本次原创人物做原生三遍绘制。模型可看正在绘制的整图及局部，选出最多两个候选，最多取一处精描。为最终选择，可发送本次底稿与候选的并排整图和一对同位置局部。共享原生上限：绘制中最多3次发图、审片最多3次，每次至多两张；结构和美术合计最多2次修正。只用本任务生成的矢量和画面，不发相册、手工画布或其他工程。可能计费。工程画风："+((ticket.studyStyle ?? "").isEmpty ? "未设定":(ticket.studyStyle ?? ""))
@@ -552,7 +554,7 @@ struct ChatView: View {
         }
         let art=DirectorVisualConsent.split(ticket.draft)
         if (ArtStudio.Command.parse(art.story).map{$0 != .invalid} ?? false) || (FreeSVGStudio.Command.parse(art.story).map{$0 != .invalid} ?? false) {
-            sendFromComposer(art.story+"\n"+DirectorVisualConsent.marker,reviewConfiguration:ticket.configuration,studyStyle:ticket.studyStyle,autoPortrait:ticket.autoPortrait,pairedPortrait:ticket.pairedPortrait)
+            sendFromComposer(art.story+"\n"+DirectorVisualConsent.marker,reviewConfiguration:ticket.configuration,studyStyle:ticket.studyStyle,autoPortrait:ticket.autoPortrait,pairedPortrait:ticket.pairedPortrait,wardrobePortrait:ticket.wardrobePortrait)
             return
         }
         guard let request=ChatStoryAction.reviewedMovie(ticket.draft) else {
@@ -802,6 +804,8 @@ struct ChatView: View {
             }
             Button("一键三遍人物＋自动选焦精描（单独授权）") {preparePortraitTicket(paired:false)}.disabled(vm.effectivePlannerKind != .cloud || vm.chatDraft.trimmingCharacters(in:.whitespacesAndNewlines).isEmpty || !attachments.isEmpty)
             Button("一键三遍人物＋主次双焦合画（单独授权）") {preparePortraitTicket(paired:true)}.disabled(vm.effectivePlannerKind != .cloud || vm.chatDraft.trimmingCharacters(in:.whitespacesAndNewlines).isEmpty || !attachments.isEmpty)
+            Button("一键全身人物＋服装材质与统一光色（本机选版）") {preparePortraitTicket(paired:true,wardrobe:true)}.disabled(vm.effectivePlannerKind != .cloud || vm.chatDraft.trimmingCharacters(in:.whitespacesAndNewlines).isEmpty || !attachments.isEmpty)
+            Button("重看此人物全身材质比稿（仅本机）") {prepareMenuAction();Task {await vm.showWardrobeStudy()}}
             Button("另存此人物自动精描前的三遍底稿（仅本机）") {
                 prepareMenuAction();vm.copyAutomaticPortraitBase()
             }
@@ -1082,7 +1086,7 @@ struct ChatView: View {
         vm.play()
     }
 
-    private func sendFromComposer(_ text: String, continuing: UUID? = nil, resumingDubbing: UUID? = nil, reviewConfiguration: UUID? = nil, studyStyle:String?=nil,autoPortrait:Bool=false,pairedPortrait:Bool=false) {
+    private func sendFromComposer(_ text: String, continuing: UUID? = nil, resumingDubbing: UUID? = nil, reviewConfiguration: UUID? = nil, studyStyle:String?=nil,autoPortrait:Bool=false,pairedPortrait:Bool=false,wardrobePortrait:Bool=false) {
         guard !submitting, !showTasks, canSubmit,
               !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || !attachments.isEmpty else { return }
         closeMoreMenu()
@@ -1154,7 +1158,7 @@ struct ChatView: View {
             // Text-only turns do not enter the attachment importer at all.
             if media.isEmpty {
                 DiagLog.note("提交", "\(ticket) 进入文字指令路由")
-                await vm.sendChat(text,standaloneReviewConfiguration:reviewConfiguration,studyStyle:studyStyle,autoPortrait:autoPortrait,pairedPortrait:pairedPortrait)
+                await vm.sendChat(text,standaloneReviewConfiguration:reviewConfiguration,studyStyle:studyStyle,autoPortrait:autoPortrait,pairedPortrait:pairedPortrait,wardrobePortrait:wardrobePortrait)
                 return
             }
             DiagLog.note("提交", "\(ticket) 进入附件处理")
@@ -2748,25 +2752,46 @@ private struct FilmSeriesWorkbench: View {
     @EnvironmentObject var vm:AppModel
     let ticket:ArtStudio.PortraitComparison
     @State private var newer=true
+    @State private var materialIndex=0
     private var current:Bool {vm.docID==ticket.document && vm.documentEpoch==ticket.epoch && vm.activeChatSessionID==ticket.task && vm.revision==ticket.revision && vm.filmConfigurationID==ticket.config}
     var body:some View {
         NavigationStack {
             ScrollView {
                 if current {
                     VStack(alignment:.leading,spacing:12) {
-                        Text(ticket.focus.name+" · 原尺寸局部").font(.headline)
+                        if let fabrics=ticket.fabrics {
+                            Text("左：原版　右：候选 · 缩略比稿").font(.headline)
+                            if let thumb=UIImage(data:ticket.overview) {
+                                Image(uiImage:thumb).resizable().interpolation(.none).frame(width:180,height:120).accessibilityLabel("原版与候选全身缩略并排")
+                            }
+                            Text("先看整身的主次，再切到材质看原尺寸线色。").font(.caption)
+                            Picker("查看范围",selection:$materialIndex) {
+                                Text("全身").tag(0)
+                                ForEach(fabrics.indices,id:\.self) {i in Text(fabrics[i].name).tag(i+1)}
+                            }.pickerStyle(.segmented)
+                        } else {Text(ticket.focus.name+" · 原尺寸局部").font(.headline)}
                         Picker("同位置对照",selection:$newer) {Text("修前").tag(false);Text("修后").tag(true)}.pickerStyle(.segmented)
+                        if let fabrics=ticket.fabrics {
+                            let swatch=fabrics.indices.contains(materialIndex-1) ? fabrics[materialIndex-1]:nil
+                            let data=newer ? (swatch?.after ?? ticket.after):(swatch?.before ?? ticket.before)
+                            if let img=UIImage(data:data) {
+                                Image(uiImage:img).resizable().scaledToFit().frame(maxHeight:440)
+                                    .accessibilityLabel((swatch?.name ?? "全身")+(newer ? "候选":"原版"))
+                            }
+                            Text("本机核对了面部、轮廓、结构和每组衣料的可见变化。整体主次、光色与材质是否更美，由你判断。两版都来自本任务原创母版，不含后来的手工改稿。").font(.caption)
+                        } else {
                         if let img=UIImage(data:newer ? ticket.after:ticket.before) {
                             Image(uiImage:img).resizable().aspectRatio(1,contentMode:.fit).accessibilityLabel(newer ? "修后同位置局部":"修前同位置局部")
                         }
                         Text("修后全图").font(.headline)
                         if let img=UIImage(data:ticket.overview) {Image(uiImage:img).resizable().scaledToFit().frame(maxHeight:240)}
                         Text("本机只核对笔迹是否看得见、有没有画出指定色面。哪一版神态、线色更合适，由你决定。").font(.caption)
-                        Button("另存修后可编辑人物原画"){vm.finishPortrait(ticket.id,save:true)}.buttonStyle(.borderedProminent)
-                        Button("保留原版，不保存这次精描"){vm.finishPortrait(ticket.id,save:false)}
+                        }
+                        Button(ticket.fabrics == nil ? "另存修后可编辑人物原画":"另存候选全身材质版"){vm.finishPortrait(ticket.id,save:true)}.buttonStyle(.borderedProminent)
+                        Button(ticket.fabrics == nil ? "保留原版，不保存这次精描":"保留原版，不保存材质候选"){vm.finishPortrait(ticket.id,save:false)}
                     }.padding()
                 } else {Text("来源工程或任务已变更，这组对照不再适用。").padding()}
-            }.navigationTitle("人物近景对照")
+            }.navigationTitle(ticket.fabrics == nil ? "人物近景对照":"全身材质与光色比稿")
         }
     }
 }
