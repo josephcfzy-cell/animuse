@@ -80,4 +80,43 @@ import Foundation
         return h
     }
 }
+
+/// Local-only second opinion, off the UI actor. No PNG, intermediate file or model call.
+/// Disable temporal pupil/shutter paths here: 12 full composites is a hard work bound.
+actor StudioMotionGeometryReview {
+    struct Result {let change:StudioMotionAsset.GeometryChange,frames:Int,pixels:Int}
+    static let local=StudioMotionGeometryReview()
+    func review(_ target:StudioMotionAsset,from old:StudioMotionAsset,leaf:UUID,host:Project,time:Double)throws->Result {
+        try Task.checkCancellation()
+        let bounds=host.layers.filter(\.isRenderable).map{$0.bounds.insetBy(-$0.effectSettings.padding,-$0.effectSettings.padding)}
+        guard host.layers.count<=512,host.canvasWidth.isFinite,host.canvasHeight.isFinite,
+              (1...8192).contains(host.canvasWidth),(1...8192).contains(host.canvasHeight),
+              bounds.allSatisfy({$0.width.isFinite && $0.height.isFinite && $0.width<=8192 && $0.height<=8192}),
+              bounds.reduce(0.0,{$0+max(1,$1.width)*max(1,$1.height)})<=64_000_000,
+              host.assets.reduce(0,{$0+$1.pngBase64.utf8.count})<=48*1024*1024,
+              host.camera.exposure==nil,!CompositeMaskGraph.usesSampledPupil(host),
+              let renderer=Renderer.make() else {throw StudioMotionAsset.GeometryFault.footprint}
+        let change=try target.geometryCandidate(from:old,leaf:leaf,in:host),times=change.sampleTimes(at:time)
+        let scale=min(1,640/max(1,max(host.canvasWidth,host.canvasHeight)))
+        let w=max(1,Int((host.canvasWidth*scale).rounded())),h=max(1,Int((host.canvasHeight*scale).rounded()))
+        guard let i=host.layerIndex(leaf) else {throw StudioMotionAsset.GeometryFault.family}
+        var off=host,offNext=change.project
+        off.layers[i].visible=false;offNext.layers[i].visible=false
+        func frame(_ p:Project,_ t:Double)throws->[UInt8] {
+            try Task.checkCancellation()
+            return try autoreleasepool {
+                renderer.prepare(project:p,streamingShotAssets:true)
+                guard let bytes=renderer.renderBGRA(project:p,time:t,width:w,height:h),renderer.setupError==nil else {throw StudioMotionAsset.GeometryFault.footprint}
+                return bytes
+            }
+        }
+        var pixels=0
+        for t in times {
+            let a=try frame(host,t),b=try frame(change.project,t),c=try frame(off,t),d=try frame(offNext,t)
+            pixels += try StudioMotionAsset.protectedPixels(a,b,c,d,width:w,height:h)
+        }
+        guard pixels>=2 else {throw StudioMotionAsset.GeometryFault.footprint}
+        return .init(change:change,frames:times.count,pixels:pixels)
+    }
+}
 #endif

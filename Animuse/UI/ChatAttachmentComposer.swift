@@ -276,6 +276,43 @@ private struct ChatAttachmentThumbnail: View {
     let epoch:UUID?,session:UUID?
     @State private var rows=[StudioMotionAsset.Header]()
     @State private var removing:StudioMotionAsset.Header?
+    private struct Proposal {
+        let review:StudioMotionGeometryReview.Result,revision:Int,base:UUID,target:UUID,source:String,targetDoc:String
+        let host:Project,time:Double
+    }
+    @State private var reviewJob:Task<Void,Never>?
+    @State private var proposal:Proposal?
+    private func current(_ leaf:UUID)->Bool {
+        epoch != nil && epoch==vm.documentEpoch && session==vm.activeChatSessionID && draft.isEmpty &&
+        vm.selectedLayer?.id==leaf && !vm.isPlaying && !vm.chatBusy && !vm.portableMediaBusy &&
+        !vm.filmAgent.isRunning && !vm.inputActive && !vm.baking && vm.drag==nil && vm.strokePoints.isEmpty
+    }
+    private func inspect(_ h:StudioMotionAsset.Header,base:UUID,leaf:UUID) {
+        guard reviewJob==nil,current(leaf) else {return}
+        let host=vm.project,revision=vm.revision,time=vm.currentTime
+        reviewJob=Task { @MainActor in
+            defer {reviewJob=nil}
+            do {
+                let old=try StudioMotionShelf.read(base).0,new=try StudioMotionShelf.read(h.id).0
+                guard vm.docID != old.header.document,vm.docID != h.document else {throw StudioMotionAsset.GeometryFault.family}
+                let result=try await StudioMotionGeometryReview.local.review(new,from:old,leaf:leaf,host:host,time:time)
+                try Task.checkCancellation()
+                guard current(leaf),vm.revision==revision,vm.currentTime==time,vm.project==host else {throw StudioMotionAsset.GeometryFault.local}
+                proposal=Proposal(review:result,revision:revision,base:base,target:h.id,source:old.header.document,targetDoc:h.document,host:host,time:time)
+            } catch is CancellationError {} catch {vm.showToast(error.localizedDescription,error:true)}
+        }
+    }
+    private func apply(_ p:Proposal) {
+        defer {proposal=nil}
+        do {
+            let ids=Set(try StudioMotionShelf.rows().map(\.id))
+            guard current(p.review.change.leaf),vm.docID != p.source,vm.docID != p.targetDoc,
+                  ids.contains(p.base),ids.contains(p.target),vm.revision==p.revision,
+                  vm.currentTime==p.time,vm.project==p.host else {throw StudioMotionAsset.GeometryFault.local}
+            vm.mutate(label:"迁移选中原画轮廓和节点帧",coalesce:0){$0=p.review.change.project}
+            dismiss();vm.showToast("已迁移选中原画的轮廓与原有节点帧；可撤销。")
+        } catch {vm.showToast(error.localizedDescription,error:true)}
+    }
     func load(){do {rows=Array(try StudioMotionShelf.rows().reversed())}catch{vm.showToast("无法读取本机原画资产架。",error:true)}}
     var body:some View {
         NavigationStack {
@@ -293,6 +330,10 @@ private struct ChatAttachmentThumbnail: View {
                         }.disabled(vm.docID==h.document)
                         if let leaf=vm.selectedLayer,let base=StudioMotionAsset.tagID(leaf,StudioMotionAsset.edition),
                            base != h.id,StudioMotionAsset.tagID(leaf,StudioMotionAsset.owner)==h.origin,draft.isEmpty {
+                            if leaf.tags.contains("art-master"),leaf.tags.contains(where:{$0.hasPrefix("art-part:")}) {
+                                Button(reviewJob==nil ? "核对轮廓并迁移节点帧…" : "正在本机核对…") {inspect(h,base:base,leaf:leaf.id)}
+                                    .disabled(reviewJob != nil || !current(leaf.id))
+                            }
                             Button("仅把此版实色更新到选中分层（可撤销）") {
                                 guard epoch==vm.documentEpoch,session==vm.activeChatSessionID,vm.selectedLayer?.id==leaf.id,!vm.chatBusy,!vm.portableMediaBusy,!vm.filmAgent.isRunning,!vm.inputActive,!vm.baking,vm.drag==nil,vm.strokePoints.isEmpty else {return}
                                 do {
@@ -308,7 +349,13 @@ private struct ChatAttachmentThumbnail: View {
                     }
                 }
             }.navigationTitle("本机分层原画").toolbar{ToolbarItem(placement:.cancellationAction){Button("关闭"){dismiss()}}}
-        }.onAppear{load()}
+        }.onAppear{load()}.onDisappear{reviewJob?.cancel();proposal=nil}
+        .alert("应用已核对的局部轮廓？",isPresented:Binding(get:{proposal != nil},set:{if !$0 {proposal=nil}}),presenting:proposal){p in
+            Button("应用到选中实例"){apply(p)}
+            Button("取消",role:.cancel){}
+        } message:{p in
+            Text("迁移 \(p.review.change.points) 个锚点/控制柄，保留 \(p.review.change.keyCount) 个节点关键帧。已在本机抽查 \(p.review.frames) 帧的合成与隐藏部件对照，不代表审看了所有帧。")
+        }
         .confirmationDialog("从本机资产架移除？",isPresented:Binding(get:{removing != nil},set:{if !$0 {removing=nil}}),presenting:removing){h in
             Button("移除这一版",role:.destructive){do{try StudioMotionShelf.remove(h.id);load()}catch{vm.showToast(error.localizedDescription,error:true)}}
             Button("取消",role:.cancel){}

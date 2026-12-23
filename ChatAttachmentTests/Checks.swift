@@ -330,12 +330,83 @@ private actor AttachmentDecodeGate {
         check(!vm.note.contains("secret-file") && draft.isEmpty,"provider messages are sanitized")
         count += try await profile(root)
         count += try await studioAssets()
+        count += try studioGeometry()
         count += try await storyPlates(root)
         print("Attachment entry: \(count) passed, 144 in-app Pose frames, 24 unique decoded frames, audio pack + mixed document + undo")
     }
 }
 
 extension ChatAttachmentChecks {
+    static func studioGeometry()throws->Int {
+        typealias A=StudioMotionAsset
+        var n=0;func ok(_ b:Bool,_ why:String)throws {guard b else{throw DirectionFailure(why)};n+=1}
+        let box=Rect(minX:30,minY:30,maxX:180,maxY:180)
+        var leaf=DirectorStage.vector("Coat",[.init(fillHex:"#884422",commands:Shapes.rect(box))],1)
+        var mask=DirectorStage.vector("Mask",[.init(fillHex:"#FFFFFF",commands:Shapes.rect(box))],0)
+        leaf.tags=["art-master","art-part:coat"];mask.tags=["art-mask"];mask.visible=false;leaf.maskLayerID=mask.id
+        var src=Project();src.canvasWidth=240;src.canvasHeight=240;src.transparentBackground=true;src.layers=[mask,leaf]
+        func asset(_ p:Project)throws->A {
+            try A.build(p,header:.init(id:UUID(),origin:leaf.id,role:.actor,title:"Fixture",document:"frozen",task:UUID()),semantic:[leaf.id:"coat"])
+        }
+        func art(_ l:Layer,_ slot:Int,_ d:Vec2)->VectorArt {
+            let a=l.art!;var pt=PointEditing.points(in:a).map(\.position);pt[slot]=pt[slot]+d;return a.replacingPositions(pt)!
+        }
+        var revised=src;let d=Vec2(-10,7)
+        revised.layers[1].art=art(leaf,1,d);revised.layers[0].art=art(mask,1,Vec2(-5,3))
+        let old=try asset(src),new=try asset(revised)
+        var host=Project();host.canvasWidth=240;host.canvasHeight=240;host.transparentBackground=true
+        let branch=try old.paste(into:&host,name:"first")
+        _=try old.paste(into:&host,name:"second")
+        let target=host.layers.first{$0.parentID==branch && A.tagID($0,A.slot)==leaf.id}!.id,i=host.layerIndex(target)!
+        let clip=host.layers[i].maskLayerID!,pose=art(leaf,1,Vec2(3,12))
+        try host.layers[i].keyVectorArt(pose,at:1)
+        host.layers[i].pointAnimation!.keys[0].curveWindow=Vec2(0.12,0.84)
+        host.layers[i].anim.x.setKey(time:1,value:4)
+        let original=host,result=try new.geometryCandidate(from:old,leaf:target,in:host),next=result.project.layers[i]
+        try ok(host==original && result.mask==clip && result.points==2 && result.keyCount==2,"geometry did not mutate originals")
+        try ok(result.project.layers.filter{$0.id != target && $0.id != clip}==host.layers.filter{$0.id != target && $0.id != clip},"no change to siblings or second instance")
+        try ok(next.pivot==host.layers[i].pivot && next.bounds==host.layers[i].bounds && next.anim==host.layers[i].anim && next.maskLayerID==clip,"kept original bind frame")
+        for (a,b) in zip(host.layers[i].pointAnimation!.keys,next.pointAnimation!.keys) {
+            var check=a;check.positions[1]=check.positions[1]+d
+            try ok(check==b,"all key metadata/other coordinates preserved")
+        }
+        for t in [0.0,0.31,0.7,1.0] {
+            let a=PointEditing.points(in:host.layers[i].vectorArt(at:t)!),b=PointEditing.points(in:next.vectorArt(at:t)!)
+            try ok((b[1].position-a[1].position).distance(to:d)<1e-6,"constant rest offset through eased interpolation")
+        }
+        let opened=try ProjectFile.decode(JSONEncoder().encode(result.project))
+        try ok(opened.layer(target)==next && opened.layer(clip)==result.project.layer(clip),"save/reopen retains live tracks and clip")
+        func reject(_ dst:Project,_ revision:A)throws {
+            do {_=try revision.geometryCandidate(from:old,leaf:target,in:dst);throw DirectionFailure("unsafe correspondence accepted")}
+            catch is A.GeometryFault {try ok(true,"refused without mutation")}
+        }
+        var local=host;local.layers[i].art!.shapes[0].fillHex="#448822";try reject(local,new)
+        var shared=host;let other=shared.layers.first{$0.id != target && A.tagID($0,A.slot)==leaf.id}!.id
+        let otherIndex=shared.layerIndex(other)!;shared.layers[otherIndex].maskLayerID=clip;try reject(shared,new)
+        var changed=src;changed.layers[1].art=art(leaf,1,Vec2(-40,0));try reject(host,try asset(changed))
+        let l=Bone(name:"L",head:Vec2(40,40)),r=Bone(name:"R",head:Vec2(140,40))
+        var painted=host;painted.bones=[l,r];painted.layers[i].bindingMode = .smooth;painted.layers[i].boundBoneIDs=[l.id,r.id]
+        let mesh=painted.layers[i].meshSpec(),w=mesh.columns+1,h=mesh.rows+1
+        var weights=[Int:[UUID:Double]]()
+        for k in 0..<(w*h) {weights[k]=[l.id:0.75,r.id:0.25]}
+        painted.layers[i].weightOverrides=weights
+        let constant=try new.geometryCandidate(from:old,leaf:target,in:painted)
+        try ok(constant.project.layers[i].weightOverrides==weights && constant.project.layers[i].boundBoneIDs==[l.id,r.id],"constant painted field retained")
+        for k in 0..<(w*h) {let t=Double(k%w)/Double(mesh.columns);weights[k]=[l.id:1-t,r.id:t]}
+        painted.layers[i].weightOverrides=weights;try reject(painted,new)
+        var held=host;held.layers[i].pointAnimation!.keys[0].hold=true
+        let kept=try new.geometryCandidate(from:old,leaf:target,in:held).project.layers[i]
+        try ok(kept.pointAnimation!.keys[0].hold && kept.vectorArt(at:0.9)==kept.vectorArt(at:0),"held exposure preserved")
+        var style=revised;style.layers[1].art!.shapes[0].fillHex="#449988";try reject(host,try asset(style))
+        var cloth=host;cloth.layers[i].tags.append(LiveCloth.enabled);try reject(cloth,new)
+        let solid=[UInt8](repeating:0,count:16*16*4);var patch=solid
+        patch[8*4+3]=255;patch[9*4+3]=255
+        let count=try A.protectedPixels(patch,solid,solid,solid,width:16,height:16)
+        try ok(count==2,"affected opaque pixels attributed")
+        do {_=try A.protectedPixels(patch,solid,patch,solid,width:16,height:16);throw DirectionFailure("changed control accepted")}
+        catch A.GeometryFault.footprint {try ok(true,"damaged control refused")}
+        return n
+    }
     @MainActor static func studioAssets()async throws->Int {
         typealias A=StudioMotionAsset
         var n=0;func ok(_ b:Bool,_ m:String)throws {guard b else{throw DirectionFailure(m)};n+=1}

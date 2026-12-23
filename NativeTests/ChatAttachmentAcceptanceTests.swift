@@ -25,6 +25,30 @@ final class ChatAttachmentAcceptanceTests: XCTestCase {
         XCTAssertEqual(try file.load().master,draft.master)
         XCTAssertThrowsError(try StudioMotionShelf.register(document:doc,task:UUID()))
     }
+    @MainActor func testReviewedNativeGeometryChangesOnlyOneInstalledInstance() async throws {
+        typealias A=StudioMotionAsset
+        let box=Rect(minX:30,minY:30,maxX:160,maxY:160)
+        var ink=DirectorStage.vector("coat",[.init(fillHex:"#884433",commands:Shapes.rect(box))],0)
+        ink.tags=["art-master","art-part:coat"]
+        var src=Project();src.canvasWidth=220;src.canvasHeight=220;src.transparentBackground=true;src.layers=[ink]
+        func edition(_ p:Project)throws->A {
+            try A.build(p,header:.init(id:UUID(),origin:ink.id,role:.actor,title:"native",document:"frozen",task:UUID()),semantic:[ink.id:"coat"])
+        }
+        let old=try edition(src);var revised=src
+        var pts=PointEditing.points(in:ink.art!).map(\.position);pts[1]=pts[1]+Vec2(-14,8)
+        revised.layers[0].art=ink.art!.replacingPositions(pts)
+        let newer=try edition(revised)
+        var host=Project();host.canvasWidth=220;host.canvasHeight=220;host.transparentBackground=true
+        _=try old.paste(into:&host,name:"installed")
+        let leaf=try XCTUnwrap(host.layers.first{$0.kind == .vector})
+        let result=try await StudioMotionGeometryReview.local.review(newer,from:old,leaf:leaf.id,host:host,time:0)
+        XCTAssertTrue((1...3).contains(result.frames));XCTAssertGreaterThan(result.pixels,1)
+        XCTAssertEqual(result.change.project.layer(leaf.id)?.art,revised.layers[0].art)
+        XCTAssertEqual(host.layer(leaf.id)?.art,ink.art)
+        var hidden=host;let idx=try XCTUnwrap(hidden.layerIndex(leaf.id));hidden.layers[idx].visible=false
+        do {_=try await StudioMotionGeometryReview.local.review(newer,from:old,leaf:leaf.id,host:hidden,time:0);XCTFail("invisible change")}
+        catch A.GeometryFault.footprint {}
+    }
     func testRegisteredLayeredArtMatchesNativeMaskPixelsAfterTransfer() throws {
         let b=Rect(minX:120,minY:90,maxX:230,maxY:270),canvas=Rect(minX:0,minY:0,maxX:400,maxY:300)
         var mask=DirectorStage.vector("matte",[.init(fillHex:"#FFFFFF",commands:Shapes.rect(b))],0);mask.visible=false
