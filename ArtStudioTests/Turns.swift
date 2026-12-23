@@ -72,6 +72,26 @@ enum TurnSuite {
         try no {try ArtTurn.approve(source:stack,angle:.front,target:.profile,layout:layout,master:build("wow","M 395 205 L 560 210 L 548 275 L 435 280 Z",sideCoat))}
         try no {try ArtTurn.approve(source:stack,angle:.front,target:.profile,layout:layout,master:build("flat",sideHead,frontCoat))}
         try no {try ArtTurn.approve(source:stack,angle:.front,target:.profile,layout:layout,master:build("hidden",sideHead,sideCoat,"#F2B392","#36597C",true))}
+        try check(ArtStudio.Command.parse("角色转面：正面→三分之四")==(.view(.front,.quarter)),"three-quarter is a real target")
+        try no {_=try layout.plan(source,target:.quarter)}
+        var qLayout=layout
+        let eyeInk="#332B38"
+        let q=ArtTurn.Quarter(near:.init(group:"gaze",ink:eyeInk,x0:441,y0:306,x1:473,y1:306),
+                              far:.init(group:"gaze",ink:eyeInk,x0:536,y0:309,x1:551,y1:309),
+                              noseGroup:"gaze",noseInk:eyeInk,noseX:513,noseY:346)
+        qLayout.quarter=q
+        _=try qLayout.plan(source,target:.quarter)
+        var qc=good
+        let ink=try art("gaze",eyeInk,"M 440 302 L 474 302 L 474 310 L 440 310 Z M 535 306 L 552 306 L 552 313 L 535 313 Z M 511 344 L 515 344 L 515 348 L 511 348 Z")
+        try qc.apply(ink,expectedID:"gaze",replacing:true)
+        try ArtTurn.approve(source:stack,angle:.front,target:.quarter,layout:qLayout,master:qc)
+        let rebuilt=try NativeArtMaster.reopen(qc.archive())
+        try ArtTurn.approve(source:stack,angle:.front,target:.quarter,layout:qLayout,master:rebuilt)
+        try no {try ArtTurn.approve(source:stack,angle:.front,target:.quarter,layout:qLayout,master:good)}
+        var covered=qc
+        let cover=try art("cover","#F2B392","M 420 280 L 565 280 L 565 370 L 420 370 Z")
+        try covered.apply(cover,expectedID:"cover",replacing:false)
+        try no {try ArtTurn.approve(source:stack,angle:.front,target:.quarter,layout:qLayout,master:covered)}
         let sideStack=try ArtTurn.Stack(good)
         let mirror=try build("mirrored","M 605 205 L 425 220 L 418 277 L 375 320 L 431 330 L 450 401 L 522 445 L 585 415 L 634 298 Z","M 628 462 L 396 476 L 364 634 L 409 900 L 646 875 L 633 580 Z")
         try no {try ArtTurn.approve(source:sideStack,angle:.profile,target:.back,layout:layout,master:mirror)}

@@ -26,7 +26,7 @@ enum ArtStudio {
             if s.hasPrefix("角色转面：") || s.hasPrefix("角色转面:") {
                 let pair=s.dropFirst(5).split(separator:"→",omittingEmptySubsequences:false)
                 guard pair.count==2,let from=ArtTurn.Angle.read(pair[0]),let to=ArtTurn.Angle.read(pair[1]),
-                      from != to,to != .quarter else {return .invalid}
+                      from != to else {return .invalid}
                 return .view(from,to)
             }
             if s == "继续原画" { return .resume }

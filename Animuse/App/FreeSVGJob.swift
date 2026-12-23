@@ -29,6 +29,15 @@ extension FreeSVGStudio {
             if ready {guard group==nil,note==nil,window==nil else {throw Problem("通过与返修状态冲突。")};return}
             guard let group,let note,window?.local==true,m.groups.contains(where:{$0.id==group}),clean(note,bytes:1000) else {throw Problem("返修必须指定已画分组、可见缺陷与有限改动范围。")}
         }
+        // Local structural failures are vetoes, not merely optional hints to a critic.
+        var structureRole:String?=nil // host diagnostic; untrusted review output is stripped below
+        static func enforcing(_ fault:FigureGuide.Fault?,on model:Self,previous:Self?)->Self {
+            var result=model;result.structureRole=nil
+            guard let fault else {return result}
+            let m=fault.target
+            let solved=previous?.structureRole==m.role ? false:model.resolvedPrevious
+            return .init(ready:false,group:m.group,note:fault.reason,window:m.repairWindow,resolvedPrevious:solved,structureRole:m.role)
+        }
         static let contract="""
         Inspect the actual composite against the locked line/value/space/identity/light contract. Check silhouette, gaze/contact, perspective, focal clarity, cast light and consistency, not the number of marks. ready=true only when acceptable. For a flaw return {"ready":false,"group":"id","note":"observed defect and precise correction","window":{"x":100,"y":100,"w":300,"h":200}}. Coordinates are canvas thousandths; box must contain ALL allowed changed pixels, area <=40%. Ask for ONE highest-impact local fix. For a recheck also return resolvedPrevious:true/false for the specified prior defect; do not claim a change outside your evidence. No other groups or user assets.
         """
@@ -208,6 +217,7 @@ extension FreeSVGStudio {
     /// Therefore cold recovery uses DocumentLibrary's reserved byte receipt, not a second import as a substitute.
     func publish(_ job:Studio.Job,record:inout Studio.Record,library:DocumentLibrary,
                  destination:(String)throws->SVGArtworkFile)throws->DocumentLibrary.PublishedDocument {
+        guard job.master.plan.figure==nil || job.study != nil else {throw Studio.Problem("普通发布不能继承人物结构验收。")}
         if let ledger=job.study {
             guard job.requiresReview,job.reviewed,ledger.valid,ledger.inspections>0 else {throw Studio.Problem("不能发布未经完整复核的观察稿。")}
         }

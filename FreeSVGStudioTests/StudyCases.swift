@@ -65,6 +65,49 @@ extension Checks {
             _=try await S.studyDraw(exhausted,authorized:true,gate:{},paint:{_,_,_,_ in throw Failure.missing},inspect:{_,_ in throw Failure.missing},verifyLocal:{_,_,_ in},preview:{_ in},checkpoint:{_ in},status:{_ in})
             throw Failure.missing
         } catch is S.Problem {n+=1}
+        try test(S.Command.parse("SVG人物结构原画：侧颜") == .figure("侧颜"),"explicit structure route")
+        func mark(_ role:String,_ x:Int,_ y:Int)->S.FigureMark {.init(role:role,group:"face",pigment:"#FF0000",x:x,y:y,r:18)}
+        let anchors=[mark("near-eye",320,320),mark("far-eye",500,325),mark("nose",450,420),mark("chin",410,520),mark("signature",550,700)]
+        let guide=S.FigureGuide(frame:"face",view:"quarter",signature:"broken red collar stitch",marks:anchors)
+        try guide.validate(parts:["face"],format:.portrait)
+        try denied {try guide.validate(parts:["face"],format:.landscape)}
+        try denied {try S.FigureGuide(frame:"full",view:"quarter",signature:"collar",marks:anchors).validate(parts:["face"],format:.portrait)}
+        try denied {try S.FigureGuide(frame:"face",view:"front",signature:"collar",marks:anchors.filter{$0.role != "nose"}).validate(parts:["face"],format:.portrait)}
+        let body=anchors+[mark("shoulder",200,600),mark("elbow",300,630),mark("wrist",400,600),mark("hand-contact",440,605),
+                          mark("hip",400,690),mark("knee",360,810),mark("ankle",415,910),mark("toe",475,930)]
+        let fullGuide=S.FigureGuide(frame:"full",view:"quarter",signature:"collar",marks:body)
+        try fullGuide.validate(parts:["face"],format:.portrait)
+        var fullHits=Dictionary(uniqueKeysWithValues:body.map{($0.role,S.FigureGuide.Hit(x:$0.x*600/1000,y:$0.y*800/1000))})
+        try test(fullGuide.diagnose(fullHits,w:600,h:800)==nil,"authored foreshortened pose is valid")
+        fullHits["elbow"] = .init(x:180,y:464)
+        try test(fullGuide.diagnose(fullHits,w:600,h:800)?.target.role=="elbow","wrong-side projected elbow identified")
+        let profile=S.FigureGuide(frame:"face",view:"profile",signature:"collar",marks:anchors.filter{$0.role != "far-eye"})
+        try profile.validate(parts:["face"],format:.portrait)
+        let noCoat=try output.master.source(omitting:"coat"),original=try output.master.source()
+        try test(!noCoat.contains("id=\"coat\"") && noCoat.contains("id=\"eye\"") && original.contains("id=\"coat\""),"leave-one-group-out control cannot modify original")
+        _=try output.master.project(omitting:"coat")
+        let w=100,h=100,none=[UInt8](repeating:0,count:w*h*4)
+        var paint=none,found=[String:S.FigureGuide.Hit]()
+        for m in anchors {
+            let x=m.x*w/1000,y=m.y*h/1000
+            for yy in y...(y+1) {for xx in x...(x+1) {let i=(yy*w+xx)*4;paint[i+2]=255;paint[i+3]=255}}
+        }
+        for m in anchors {found[m.role]=try S.FigureGuide.locate(m,full:paint,without:none,w:w,h:h)}
+        try test(guide.diagnose(found,w:w,h:h)==nil,"measured anchors match projected relations")
+        try test(try S.FigureGuide.locate(anchors[0],full:paint,without:paint,w:w,h:h)==nil,"identical visible pigment owned by another group cannot pass")
+        var solid=none
+        for i in stride(from:0,to:solid.count,by:4) {solid[i+2]=255;solid[i+3]=255}
+        try test(try S.FigureGuide.locate(anchors[0],full:solid,without:none,w:w,h:h)==nil,"a whole flat colour field does not certify a feature")
+        found["nose"] = .init(x:10,y:90)
+        try test(guide.diagnose(found,w:w,h:h)?.target.role=="nose","distorted eye-nose segment is localized")
+        found["nose"]=nil
+        let fault=guide.diagnose(found,w:w,h:h)
+        let veto=S.Finding.enforcing(fault,on:.init(ready:true),previous:nil)
+        try test(!veto.ready && veto.group=="face" && veto.window?.local==true && veto.structureRole=="nose","native evidence vetoes a false visual pass")
+        let again=S.Finding.enforcing(fault,on:.init(ready:true,resolvedPrevious:true),previous:veto)
+        try test(again.resolvedPrevious==false,"unfixed structural point cannot be approved in round two")
+        let legacy=S.Finding.enforcing(nil,on:.init(ready:true,structureRole:"spoof"),previous:nil)
+        try test(legacy.ready && legacy.structureRole==nil,"model cannot inject measured role")
         return n
     }
     private enum Failure:Error {case missing}

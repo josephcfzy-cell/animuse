@@ -7,13 +7,71 @@ enum ArtTurn {
         static func read(_ s:Substring) -> Self? {allCases.first{$0.label==s}}
     }
     struct Row:Codable { let id:String,x:Int,y:Int,direction:String }
+    struct EyeSpan:Codable {
+        let group:String,ink:String,x0:Int,y0:Int,x1:Int,y1:Int
+        var ends:[Vec2] {[Vec2(Double(x0),Double(y0)),Vec2(Double(x1),Double(y1))]}
+        var mid:Vec2 {(ends[0]+ends[1])*0.5}
+        var length:Double {hypot(Double(x1)-Double(x0),Double(y1)-Double(y0))}
+    }
+    /// Explicit projected, visible eye ink spans and a nose mark, not an inferred head pose.
+    struct Quarter:Codable {
+        let near:EyeSpan,far:EyeSpan,noseGroup:String,noseInk:String,noseX:Int,noseY:Int
+        static let contract="""
+        For quarter target only ALSO return "quarter":{"near":{"group":"target part id","ink":"#RRGGBB","x0":420,"y0":490,"x1":453,"y1":490},"far":{same fields for the distinctly FORESHORTENED eye},"noseGroup":"target part id","noseInk":"#RRGGBB","noseX":500,"noseY":525}. Replace ALL examples with the true target layout. Integer canvas pixels. Each eye span is a narrow horizontal or slanted transect through the existing visible opaque solid pigment of that eye feature (e.g. contiguous iris/sclera); start and end just INSIDE its two edges, matching ink across the middle but not just beyond either end. Near span longer than far; nose lies below eyes and shifted toward the far eye from their midpoint. Use real feature pigments and paint, not guide dots or hidden layers. Both eyes must be visibly supported by the head. All other views omit quarter.
+        """
+        func validate(_ ids:Set<String>)throws {
+            let spans=[near,far]
+            func ink(_ s:String)->Bool {s.range(of:"^#[0-9a-fA-F]{6}$",options:.regularExpression) != nil}
+            guard spans.allSatisfy({e in ids.contains(e.group) && ink(e.ink) && [e.x0,e.x1].allSatisfy{(0..<1200).contains($0)} && [e.y0,e.y1].allSatisfy{(0..<1600).contains($0)}}),
+                  ids.contains(noseGroup),ink(noseInk),(0..<1200).contains(noseX),(0..<1600).contains(noseY),
+                  (3...180).contains(far.length),(1.10...2.8).contains(near.length/max(0.01,far.length)) else {throw ArtStudio.Problem("三分之四正斜面须规划可见的近、远眼透视宽度和鼻部位置。")}
+            let a=near.mid,b=far.mid,n=Vec2(Double(noseX),Double(noseY)),d=b-a
+            let d2=d.x*d.x+d.y*d.y,rx=n.x-(a.x+b.x)/2,ry=n.y-(a.y+b.y)/2
+            guard d2>near.length*near.length,abs(d.x)>abs(d.y),ry>1,(0.035...0.70).contains((rx*d.x+ry*d.y)/d2) else {throw ArtStudio.Problem("双眼基线或鼻尖的近远侧倾向与三分之四构图不符。")}
+        }
+        func guide()throws->String {
+            "Exact target-view eye cross-sections and nose in canvas pixels (keep their actual visible pigment; no guide dots): "+String(decoding:try JSONEncoder().encode(self),as:UTF8.self)
+        }
+        func verify(_ stack:Stack,head:String)throws {
+            var budget=1_200_000
+            func visible(_ p:Vec2,_ id:String,_ ink:String)throws->Bool {
+                for row in stack.sheets.reversed() where row.bounds.contains(p) {
+                    func covers(_ plane:Plane)throws->Bool {
+                        guard plane.bounds.contains(p) else{return false}
+                        budget-=plane.loops.reduce(1){$0+$1.count}
+                        guard budget>=0 else {throw ArtStudio.Problem("眼部颜料遮挡核验超出本机预算。")}
+                        return plane.covers(p)
+                    }
+                    if let clip=row.clip,try !clip.contains(where:covers) {continue}
+                    if let plane=try row.ink.reversed().first(where:covers) {return row.id==id && plane.paint?.near(Paint(ink))==true}
+                }
+                return false
+            }
+            guard let box=stack.sheets.first(where:{$0.id==head})?.bounds else {throw ArtStudio.Problem("无目标头部外框。")}
+            for e in [near,far] {
+                let a=e.ends[0],b=e.ends[1],d=b-a
+                for f in [0.0,0.25,0.5,0.75,1.0] {let point=a+d*f
+                    guard box.contains(point),try visible(point,e.group,e.ink) else {throw Fault(id:e.group,note:"三分之四眼部横截线没有所声明的可见颜料；检查遮挡、透视与端点。")}
+                }
+                let beyond=max(2.0/e.length,0.15)
+                guard try !visible(a-d*beyond,e.group,e.ink),try !visible(b+d*beyond,e.group,e.ink) else {throw Fault(id:e.group,note:"声明的眼宽落在一整块颜料内部，未核实真实近远眼边界。")}
+            }
+            let nose=Vec2(Double(noseX),Double(noseY))
+            guard box.contains(nose),try visible(nose,noseGroup,noseInk) else {throw Fault(id:noseGroup,note:"目标头部的鼻尖偏移缺少可见颜料承托。")}
+            let step=max(3.0,min(10.0,far.length*0.3))
+            let offsets=[Vec2(step,0),Vec2(-step,0),Vec2(0,step),Vec2(0,-step)]
+            let edge=try offsets.contains {offset in try !visible(nose+offset,noseGroup,noseInk)}
+            guard edge else {throw Fault(id:noseGroup,note:"鼻尖检查点落在一片均匀颜料里，不能证明五官转折。")}
+        }
+    }
     struct Layout:Codable {
         let head:String,coat:String,rows:[Row]
         var seams:[NativeArtSeam]?=nil
+        var quarter:Quarter?=nil
         static let contract="""
         Redesign this ORIGINAL CHARACTER at the specified angle, not by copying or flipping its paths. Return JSON only:
         {"head":"source head/hair part id","coat":"source main costume/torso id","rows":[{"id":"existing semantic id","x":50,"y":35,"direction":"target landmarks in pixels, visible shape, local registration and line of sight"}]}.
-        Keep the two DISTINCT named identity anchors visible. Give each visible part once, back to front; omit hidden face features in a rear view. IDs and names identify existing parts; change depth order and redraw clothing seams, nose/ear/hair silhouette and costume folds for the angle. For previously unseen details only, one extra id is allowed: front-features, profile-features or back-details according to target. Preserve body proportions, key colours and costume design against the measurements. Do not repeat a front-facing pair of eyes in profile. For registered contacts between parts that are BOTH still visible, keep their existing seam id and partners, but solve new screen (x,y) and paint order for the target pose. Do not copy original coordinates. Report "seams":[{"id":"strap-grip","behind":"strap","front":"hand","x":545,"y":530,"radius":3}] in integer canvas pixels, radius 2–12, placed inside BOTH painted footprints; behind must come before front in rows. Omit an old seam only if a partner was hidden. Add genuinely new visible contacts if needed. No file references, code, rig duplication or claim that this transforms a 3D person.
+        Keep the two DISTINCT named identity anchors visible. Give each visible part once, back to front; omit hidden face features in a rear view. IDs and names identify existing parts; change depth order and redraw clothing seams, nose/ear/hair silhouette and costume folds for the angle. For previously unseen details only, one extra id is allowed: front-features, quarter-features, profile-features or back-details according to target. Preserve body proportions, key colours and costume design against the measurements. Do not repeat a front-facing pair of eyes in profile. For registered contacts between parts that are BOTH still visible, keep their existing seam id and partners, but solve new screen (x,y) and paint order for the target pose. Do not copy original coordinates. Report "seams":[{"id":"strap-grip","behind":"strap","front":"hand","x":545,"y":530,"radius":3}] in integer canvas pixels, radius 2–12, placed inside BOTH painted footprints; behind must come before front in rows. Omit an old seam only if a partner was hidden. Add genuinely new visible contacts if needed. No file references, code, rig duplication or claim that this transforms a 3D person.
         """
         func plan(_ source:ArtStudio.Draft,target:Angle)throws->ArtStudio.Plan {
             let ids=Set(source.master.partIDs), extra=Self.extra(target)
@@ -32,6 +90,8 @@ enum ArtTurn {
                 return .init(id:row.id,name:old?.name ?? target.label+"细节",direction:row.direction,x:row.x,y:row.y)
             }
             let kept=Set(rows.map(\.id)), proposed=seams ?? []
+            if target == .quarter {guard let quarter else {throw ArtStudio.Problem("三分之四转面缺少近远眼/鼻部实画核验计划。")};try quarter.validate(kept)}
+            else if quarter != nil {throw ArtStudio.Problem("非三分之四目标不能附加该视角的眼鼻核验。")}
             for original in source.plan.seams ?? [] {
                 let match=proposed.first(where:{$0.id==original.id})
                 if kept.contains(original.behind),kept.contains(original.front) {
@@ -158,6 +218,7 @@ enum ArtTurn {
     static func approve(source:Stack,angle:Angle,target:Angle,layout:Layout,master:NativeArtMaster)throws {
         guard target != angle else {throw ArtStudio.Problem("相同视角不是转面。")}
         let other=try Stack(master)
+        if target == .quarter {guard let q=layout.quarter else {throw ArtStudio.Problem("未取得三分之四眼鼻结构。")};try q.validate(Set(master.partIDs));try q.verify(other,head:layout.head)}
         let base=try [source.sample(layout.head),source.sample(layout.coat)]
         let made=try [layout.head,layout.coat].map{id in do{return try other.sample(id)} catch {throw Fault(id:id,note:"转面中的身份部件 "+id+" 没有足够可见原色与轮廓。")}}
         func ratio(_ a:Double,_ b:Double)->Double {a/max(0.001,b)}

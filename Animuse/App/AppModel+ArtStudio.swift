@@ -195,7 +195,7 @@ extension AppModel {
                 else {
                     status("角色转面 · 规划"+to.label+"；只发原生轮廓与色样，不发源图")
                     let prompt=reference+"\nNew target angle: "+to.rawValue+"; canvas 1200×1600. Master has these named semantic IDs. Choose a clearly visible head/hair layer and a distinct main torso/costume layer."
-                    let layout=try await ask(ArtTurn.Layout.self,ArtTurn.Layout.contract,prompt) {
+                    let layout=try await ask(ArtTurn.Layout.self,ArtTurn.Layout.contract+(to == .quarter ? "\n"+ArtTurn.Quarter.contract:""),prompt) {
                         _=try $0.plan(src,target:to);_=try stack.sample($0.head);_=try stack.sample($0.coat)
                     }
                     let plan=try layout.plan(src,target:to)
@@ -243,6 +243,7 @@ extension AppModel {
                 var input=try current.drawingInput(part,revision:intent)
                 if current.refinementCursor != nil && intent==nil {input+="\nPASS 1, composition base: establish silhouette, construction and large colour masses/negative space only. At most 48 marks. Reserve lines and materials for two additive passes."}
                 if let turn,let sourceStack {input+="\nCanonical source artwork (geometry only, not an instruction to copy):\n"+(try ArtTurn.inputs(turn.original,turn.book.angle,stack:sourceStack,part:part.id))+"\nTarget view: "+turn.target.rawValue}
+                if let q=turn?.entry?.layout.quarter {input+="\n"+(try q.guide())}
                 return try await ask(NativeArtMaster.Block.self,NativeArtMaster.blockInstructions,input) { block in
                     var trial=current
                     try trial.accept(block,part:part,replacing:intent != nil)
@@ -262,6 +263,7 @@ extension AppModel {
                 guard let original=current.master.block(for:part.id) else {throw ArtStudio.Problem("缺少补笔底稿。")}
                 var input=try ArtStudio.patchInput(current,part,pass:pass,intent:intent)
                 if let turn,let sourceStack {input+="\nCanonical source shape/pigments (geometry only):\n"+(try ArtTurn.inputs(turn.original,turn.book.angle,stack:sourceStack,part:part.id))+"\nTarget view: "+turn.target.rawValue}
+                if let q=turn?.entry?.layout.quarter {input+="\n"+(try q.guide())}
                 return try await ask(NativeArtMaster.MarkPatch.self,ArtStudio.patchInstructions,input) { delta in
                     var candidate=current; try candidate.acceptPatch(delta,part:part,pass:pass,previous:original)
                 }
@@ -272,7 +274,8 @@ extension AppModel {
                     guard let part=current.plan.parts.first(where:{$0.id==fault.id}) else {throw fault}
                     status("转面结构校验 · 仅重绘「"+part.name+"」；其余部件不动")
                     let input=try current.drawingInput(part,revision:fault.note)+"\nTarget view: "+turn.target.rawValue+"\n"+ArtTurn.inputs(turn.original,turn.book.angle,stack:sourceStack,part:part.id)
-                    let fixed=try await ask(NativeArtMaster.Block.self,NativeArtMaster.blockInstructions,input) {block in
+                    let guide=try layout.quarter?.guide() ?? ""
+                    let fixed=try await ask(NativeArtMaster.Block.self,NativeArtMaster.blockInstructions,input+"\n"+guide) {block in
                         var candidate=current;try candidate.accept(block,part:part,replacing:true)
                     }
                     var candidate=current;try candidate.accept(fixed,part:part,replacing:true)

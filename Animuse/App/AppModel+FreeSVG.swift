@@ -24,6 +24,29 @@ extension ArtStudioRender {
         guard let crop=Exporter.pngData(from:pixels,width:cw,height:ch),crop.count<=768*1024 else {throw FreeSVGStudio.Problem("原尺寸局部观察超过预算。")}
         return ([full,crop],"Image 1 = current composite. Image 2 = unscaled crop at canvas pixels [\(x),\(y),\(cw),\(ch)] (x,y,width,height).")
     }
+    // Read only the complete generated master; render leave-one-group-out controls locally.
+    // No additional image is sent to the model. At most seven 600x800 readbacks per check.
+    func studyFigureFault(_ master:FreeSVGStudio.Master)throws->FreeSVGStudio.FigureGuide.Fault? {
+        guard let guide=master.plan.figure else {return nil}
+        try guide.validate(parts:master.plan.groups.map(\.id),format:master.plan.format)
+        let w=600,h=800
+        guard let engine=renderer ?? Renderer.make(),engine.setupError==nil else {throw FreeSVGStudio.Problem("人物结构核验需要可用的本机渲染器。")}
+        renderer=engine
+        func render(_ p:Project)throws->[UInt8] {
+            try Task.checkCancellation();engine.prepare(project:p)
+            guard let bytes=engine.renderBGRA(project:p,time:0,width:w,height:h),bytes.count==w*h*4 else {throw FreeSVGStudio.Problem("不能核验结构像素，不将草稿标为通过。")}
+            return bytes
+        }
+        let full=try render(master.project())
+        var hits=[String:FreeSVGStudio.FigureGuide.Hit]()
+        for id in Set(guide.marks.map(\.group)).sorted() {
+            let control=master.groups.count==1 ? [UInt8](repeating:0,count:full.count) : try render(master.project(omitting:id))
+            for mark in guide.marks where mark.group==id {
+                if let hit=try FreeSVGStudio.FigureGuide.locate(mark,full:full,without:control,w:w,h:h) {hits[mark.role]=hit}
+            }
+        }
+        return guide.diagnose(hits,w:w,h:h)
+    }
     func studyCompare(_ old:FreeSVGStudio.Master,_ next:FreeSVGStudio.Master,window:FreeSVGStudio.Window)throws {
         let (a,w,h)=try studyPixels(old),(b,n,m)=try studyPixels(next)
         guard w==n,h==m else {throw FreeSVGStudio.Problem("候选画幅变化。")}
@@ -110,7 +133,12 @@ extension AppModel {
                 };throw S.Problem("没有完整回答。")
             }
             try gate()
-            switch command {
+            let structured:Bool,operation:S.Command
+            if case let .figure(brief)=command {
+                guard studyStyle != nil,visual else {throw S.Problem("人物结构原画仅在独立授权的「边画边看并精修」中运行。")}
+                structured=true;operation = .start(.portrait,brief)
+            } else {structured=false;operation=command}
+            switch operation {
             case let .start(fmt,brief):
                 guard r.job==nil,r.approved==nil else {throw S.Problem("当前任务已有 SVG 稿件；用「继续SVG原画」或新开任务，不覆盖。")}
                 status("规划构图、共用定义与原画组")
@@ -120,11 +148,14 @@ extension AppModel {
                         system += "\nReturn an additional direction object {line,values,space,identity,light}: each a concrete succinct string to LOCK for every group/review. Name measurable landmarks, viewpoint, depth/contacts and key shadow logic. Each groups entry must have focus:{x,y,w,h} in integer thousandths of canvas from top left, a valid box around its most important relationship, not uniformly the whole image. Do not supply pinnedStyle."
                         if !style.isEmpty {user+="\nOwner's project visual direction: "+style}
                     }
+                    if structured {system+="\n"+S.FigureGuide.prompt}
                     return try await call(S.Plan.self,system,user) {
                         try $0.check(fmt);try S.probe($0)
                         if studyStyle != nil {try $0.checkStudy()}
+                        if structured && $0.figure==nil {throw S.Problem("人物结构原画必须从可验证的结构计划开始。")}
                     }
                 }
+                if !structured {plan.figure=nil}
                 plan.pinnedStyle=studyStyle.flatMap{$0.isEmpty ? nil:$0}
                 if studyStyle==nil {plan.direction=nil}
                 r.job = S.Job(master:.init(id:UUID(),brief:brief,plan:plan),userEdit:nil,requiresReview:visual)
@@ -137,11 +168,12 @@ extension AppModel {
                 if let job=r.job,job.blocked==nil {guard job.userEdit==edit else {throw S.Problem("当前有未完成任务，请先续作，不覆盖旧进度。")}}
                 else {
                     guard let original=r.job?.master ?? r.approved?.master,original.complete,original.groups.contains(where:{$0.id==id}) else {throw S.Problem("当前已接受母版没有指定的组，未读取画布或其他工程。")}
-                    r.job=S.Job(master:original.fork(),userEdit:edit,pending:edit,requiresReview:visual);try f.save(r)
+                    if original.plan.figure != nil {status("另存普通局部修稿，不继承此前的人物结构验收。")}
+                    r.job=S.Job(master:original.fork(asOrdinaryRevision:true),userEdit:edit,pending:edit,requiresReview:visual);try f.save(r)
                 }
             case .resume:
                 if r.job==nil,let id=r.last?.document ?? r.approved?.document {assistantNote("原画已交付，未重新请求。");if id != document {openDocument(id:id)};return}
-            case .export,.invalid:return
+            case .figure,.export,.invalid:return
             }
             guard var job=r.job else {throw S.Problem("本任务没有待续 SVG 草稿。")}
             guard !ChatTaskPrivacy.sensitive(job.master.brief,keys:[key,miMoAPIKey]),!FilmAgentStory.requiresOffline(job.master.brief) else {throw S.Problem("原任务要求本机处理，未发送。")}
@@ -160,11 +192,17 @@ extension AppModel {
                     }
                     return try await call(S.Group.self,input.system,user,images) {g in var trial=m;try trial.accept(g,as:part.id,replacing:intent != nil)}
                 },inspect:{ m,previous in
+                    let fault=try await worker.studyFigureFault(m);try gate()
                     let observation=try await worker.studyPictures(m,window:previous?.window);try gate()
                     var user=m.brief+"\nLocked visual contract: "+(m.plan.direction?.note ?? "")+"\nProject direction: "+(m.plan.pinnedStyle ?? "")+"\n"+observation.1
                     user+="\nPainter order and intended structure: "+m.plan.groups.map{$0.id+": "+$0.note}.joined(separator:" | ")
                     if let previous {user+="\nRecheck this previous defect AND regressions across the entire composite: "+(previous.note ?? "")}
-                    return try await call(S.Finding.self,S.Finding.contract,user,observation.0) {try $0.validate(m,afterRepair:previous != nil)}
+                    if let figure=m.plan.figure {
+                        user+="\nLocked projected construction sheet: "+figure.description()
+                        user+="\nLocal paint-evidence check: "+(fault?.reason ?? "Measured anchors and projected segments pass. Independently inspect anatomy, pose, perspective, identity and embedded locator-dot cheating; technical checks do not prove drawing quality.")
+                    }
+                    let review=try await call(S.Finding.self,S.Finding.contract,user,observation.0) {try $0.validate(m,afterRepair:previous != nil)}
+                    return S.Finding.enforcing(fault,on:review,previous:previous)
                 },verifyLocal:{ old,next,window in try await worker.studyCompare(old,next,window:window) },
                 preview:{ project in let pixels=try await worker.svgImage(project,upload:false);try gate();self.artStudioPreview=pixels },
                 checkpoint:{ next in r.job=next;try f.save(r)},status:status)

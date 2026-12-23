@@ -630,6 +630,12 @@ struct ChatView: View {
                 }
             }
             Menu("自由 SVG 原画（独立母版）") {
+                Button("准备人物结构原画指令") {
+                    prepareMenuAction()
+                    let current=vm.chatDraft
+                    if case let .start(.portrait?,brief)?=FreeSVGStudio.Command.parse(current) {vm.chatDraft="SVG人物结构原画："+brief}
+                    else if !current.hasPrefix("SVG人物结构原画：") {vm.chatDraft="SVG人物结构原画："+current}
+                }
                 Button("自由人物原画") {prepareMenuAction();if !vm.chatDraft.hasPrefix("SVG人物原画："){vm.chatDraft="SVG人物原画："+vm.chatDraft}}
                 Button("自由环境原画") {prepareMenuAction();if !vm.chatDraft.hasPrefix("SVG环境原画："){vm.chatDraft="SVG环境原画："+vm.chatDraft}}
                 Button("编辑本工程画风约定（仅本机）") {
@@ -659,7 +665,7 @@ struct ChatView: View {
             Menu("角色转面（在已完成人物工程中）") {
                 ForEach(ArtTurn.Angle.allCases,id:\.self) { from in
                     Menu("当前："+from.label) {
-                        ForEach([ArtTurn.Angle.front,.profile,.back].filter{$0 != from},id:\.self) { to in
+                        ForEach(ArtTurn.Angle.allCases.filter{$0 != from},id:\.self) { to in
                             Button("另画"+to.label+"（三遍）") {prepareMenuAction();vm.chatDraft="角色转面："+from.label+"→"+to.label}
                         }
                     }

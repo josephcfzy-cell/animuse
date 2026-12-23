@@ -11,7 +11,7 @@ enum FreeSVGStudio {
         var width:Int {self == .portrait ? 1200 : 1600};var height:Int {self == .portrait ? 1600 : 900}
     }
     enum Command:Equatable {
-        case start(Format?,String),resume,retouch(String,String),export,invalid
+        case start(Format?,String),figure(String),resume,retouch(String,String),export,invalid
         static func parse(_ text:String)->Self? {
             let s=text.trimmingCharacters(in:.whitespacesAndNewlines)
             if s=="继续SVG原画" {return .resume};if s=="导出SVG母版" {return .export}
@@ -20,6 +20,10 @@ enum FreeSVGStudio {
                 guard let i=rest.firstIndex(where:{$0==":" || $0=="："}) else{return .invalid}
                 let id=String(rest[..<i]),note=String(rest[rest.index(after:i)...]).trimmingCharacters(in:.whitespacesAndNewlines)
                 return key(id) && !note.isEmpty && note.utf8.count<=1200 ? .retouch(id,note):.invalid
+            }
+            for prefix in ["SVG人物结构原画：","SVG人物结构原画:"] where s.hasPrefix(prefix) {
+                let brief=String(s.dropFirst(prefix.count)).trimmingCharacters(in:.whitespacesAndNewlines)
+                return !brief.isEmpty && brief.utf8.count<=4800 ? .figure(brief):.invalid
             }
             let prefixes:[(String,Format?)]=[("SVG艺术原画",nil),("自由原画",nil),("SVG人物原画",.portrait),("SVG环境原画",.landscape)]
             for (prefix,fmt) in prefixes where s.hasPrefix(prefix+"：") || s.hasPrefix(prefix+":") {
@@ -30,7 +34,7 @@ enum FreeSVGStudio {
         }
     }
     static func canStudy(_ text:String)->Bool {
-        switch Command.parse(text) {case .start?,.resume?:return true;default:return false}
+        switch Command.parse(text) {case .start?,.figure?,.resume?:return true;default:return false}
     }
     static func key(_ s:String)->Bool {
         (1...40).contains(s.utf8.count) && s.utf8.first.map{(97...122).contains($0)}==true && s.utf8.allSatisfy{(97...122).contains($0)||(48...57).contains($0)||$0==45}
@@ -61,6 +65,7 @@ enum FreeSVGStudio {
     struct Part:Codable,Equatable {let id:String,note:String;var focus:Window?=nil}
     struct Plan:Codable,Equatable {
         let title:String,format:Format,look:String,defs:String,groups:[Part]
+        var figure:FigureGuide?=nil // only explicit structure-study jobs keep this plan
         var direction:Direction?=nil
         var pinnedStyle:String?=nil // host sets this from the project owner, never from the provider
         func checkStudy()throws {
@@ -70,6 +75,7 @@ enum FreeSVGStudio {
             guard requested==nil || requested==format,clean(title,bytes:120),title.count<=64,clean(look,bytes:3200),
                   (1...12).contains(groups.count),Set(groups.map(\.id)).count==groups.count,
                   groups.allSatisfy({key($0.id) && clean($0.note,bytes:1000)}),defs.utf8.count<=18432 else {throw Problem("构图或语义分组不合法。")}
+            try figure?.validate(parts:groups.map(\.id),format:format)
             if !defs.isEmpty {try Fragment.check(defs,root:"defs",id:nil)}
         }
     }
@@ -180,7 +186,11 @@ enum FreeSVGStudio {
         // A missing field reopens old native publications as static masks. A retake is a NEW
         // project, where accepted bindings can become live without overwriting the earlier one.
         private(set) var liveSurfaceVersion:Int?=1
-        func fork()->Self {.init(id:UUID(),brief:brief,plan:plan,groups:groups,surfaceStackVersion:surfaceStackVersion)}
+        func fork(asOrdinaryRevision:Bool=false)->Self {
+            var next=plan
+            if asOrdinaryRevision {next.figure=nil}
+            return .init(id:UUID(),brief:brief,plan:next,groups:groups,surfaceStackVersion:surfaceStackVersion)
+        }
         var complete:Bool {groups.count==plan.groups.count}
         private func validateStructure()throws {
             try plan.check(nil)
@@ -213,13 +223,13 @@ enum FreeSVGStudio {
             guard recipeIDs.isDisjoint(with:literalIDs) else {throw Problem("配方 ID 与已有 SVG 元素、共用定义或语义组的 ID 冲突。")}
         }
         /// The SAME end product drives strict import, rendering, disk pin and user export; no fallback on error.
-        func source(only:String?=nil)throws->String {
+        func source(only:String?=nil,omitting:String?=nil)throws->String {
             try validateStructure()
             guard only==nil || groups.contains(where:{$0.id==only}) else {throw Problem("指定原画组不存在。")}
             let f=plan.format
             var src="<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"\(f.width)\" height=\"\(f.height)\" viewBox=\"0 0 \(f.width) \(f.height)\">\n"+plan.defs
             var nodes="",definitions=""
-            for g in groups where only==nil || g.id==only {
+            for g in groups where (only==nil || g.id==only) && g.id != omitting {
                 let part=try g.composed(in:f)
                 nodes+="\n"+part.svg;definitions+=part.definitions
                 // Account for root close and, when present, the generated root-level <defs> wrapper.
@@ -229,12 +239,12 @@ enum FreeSVGStudio {
             return src+nodes+"\n</svg>"
         }
         func checked()throws {_=try source()}
-        func project(only:String?=nil)throws->Project {
+        func project(only:String?=nil,omitting:String?=nil)throws->Project {
             guard !groups.isEmpty else {throw Problem("没有可导入的原画组。")}
-            let raw=try source(only:only) // validates the actual ground-truth geometry and target IDs first
+            let raw=try source(only:only,omitting:omitting) // validates the actual ground-truth geometry and target IDs first
             var links=[String:String]()
             if liveSurfaceVersion==1 {
-                for g in groups where only==nil || g.id==only {
+                for g in groups where (only==nil || g.id==only) && g.id != omitting {
                     for b in try g.bindings() {links[NativeSurfaceBinding.clipID(for:b.target)]=b.target}
                 }
             }
@@ -284,6 +294,7 @@ enum FreeSVGStudio {
             var result=["Original brief: "+brief,"Canvas \(fmt.width) × \(fmt.height). Keep one coordinate system.","Art direction: "+plan.look,
                         "Immutable shared definitions:\n"+plan.defs,"Painter order:\n"+plan.groups.map{$0.id+": "+$0.note}.joined(separator:"\n"),
                         "Draw ONLY <g id=\""+target.id+"\">…</g>: "+target.note]
+            if let figure=plan.figure {result.append("Locked projected character landmarks in 0..1000 canvas coordinates, external visible paint of owning group required. "+figure.description(for:target.id))}
             if let direction=plan.direction {
                 result.append("Locked visual contract for this master: "+direction.note)
                 if let focus=target.focus {result.append("Target study window: "+focus.label)}
@@ -405,4 +416,118 @@ enum FreeSVGStudio {
     \(NativeSurfaceLight.instructions)
     \(NativeFacialDetails.instructions)
     """
+}
+
+
+// An authored 2D construction sheet, not a pose estimator. Compare visible rendered
+// evidence to the approved drawing plan without imposing a realistic adult body ratio.
+extension FreeSVGStudio {
+    struct FigureMark:Codable,Equatable {
+        let role:String,group:String,pigment:String,x:Int,y:Int,r:Int
+        var at:String {"\(role)/\(group) @(\(x),\(y)) r=\(r) \(pigment)"}
+        var rgb:(Int,Int,Int)? {
+            guard pigment.utf8.count==7,pigment.first=="#",pigment.dropFirst().allSatisfy({$0.isHexDigit}),let v=Int(pigment.dropFirst(),radix:16) else{return nil}
+            return (v>>16,(v>>8)&255,v&255)
+        }
+        var repairWindow:Window {
+            let d=max(r*2,32),l=max(0,x-d),t=max(0,y-d)
+            return .init(x:l,y:t,w:min(1000,x+d)-l,h:min(1000,y+d)-t)
+        }
+    }
+    struct FigureGuide:Codable,Equatable {
+        let frame:String,view:String,signature:String,marks:[FigureMark]
+        static let prompt="""
+        For this requested SINGLE HUMAN CHARACTER reserve an additional "figure":{"frame":"face|full","view":"front|quarter|profile","signature":"visible identity motif and what must remain invariant","marks":[{"role":"nose","group":"face","x":500,"y":360,"r":16,"pigment":"#815846"}]}. x,y and search radius r=6..30 are integer canvas thousandths. All views need near-eye,nose,chin,signature; front and quarter also need far-eye (profile omits far-eye). Full figure additionally requires shoulder,elbow,wrist,hand-contact on ONE visible arm and hip,knee,ankle,toe on ONE visible leg. Use exactly these roles. Choose the view/framing honestly from the brief; if incompatible (rear, fully obscured, etc.) do not invent anatomy. For signature specify ONE characteristic, visible design mark (not a generic background patch). Each anchor needs a real locally contrasting pigment, owned by its named original group, at a distinctive existing contour/fold/feature. Do NOT add locator dots, grids, stickers or mark labels. Place the nose between the eye line and chin in projected space. Vary foreshortened limb lengths deliberately, keep distinct projected segments. At most 6 owning groups. Make the facial and body topology of ONE visible side legible; don't claim a second body, hidden fingers or cropped feet are measured.
+        """
+        func description(for group:String?=nil)->String {
+            let own=marks.filter{group==nil || $0.group==group}
+            return "\(frame) \(view); identity: \(signature); "+own.map(\.at).joined(separator:"; ")
+        }
+        func validate(parts:[String],format:Format)throws {
+            let full=frame=="full",profile=view=="profile"
+            var require:Set<String> = ["near-eye","nose","chin","signature"]
+            if !profile {require.insert("far-eye")}
+            if full {require.formUnion(["shoulder","elbow","wrist","hand-contact","hip","knee","ankle","toe"])}
+            guard format == .portrait,["face","full"].contains(frame),["front","quarter","profile"].contains(view),clean(signature,bytes:320),
+                  marks.count==require.count,Set(marks.map(\.role))==require,Set(marks.map(\.group)).count<=6,
+                  marks.allSatisfy({parts.contains($0.group) && $0.rgb != nil && (0...999).contains($0.x) && (0...999).contains($0.y) && (6...30).contains($0.r)}) else {throw Problem("人物结构表缺标志、分组、实画颜色或超出探测范围。")}
+            let m=Dictionary(uniqueKeysWithValues:marks.map{($0.role,$0)})
+            func pos(_ key:String)->(Double,Double) {let v=m[key]!;return (Double(v.x)*0.75,Double(v.y))}
+            let near=pos("near-eye"),far=profile ? near:pos("far-eye"),c=pos("chin"),nose=pos("nose")
+            let ex=(near.0+far.0)*0.5,ey=(near.1+far.1)*0.5,dx=c.0-ex,dy=c.1-ey,axis=dx*dx+dy*dy
+            guard axis>=144 else {throw Problem("头部投影过小或眼线与下颌重合，请改变取景。")}
+            let t=((nose.0-ex)*dx+(nose.1-ey)*dy)/axis
+            guard (0.03...0.96).contains(t),profile || hypot(near.0-far.0,near.1-far.1)>=8 else {throw Problem("眼鼻颌的投影层次或双眼间距不可辨认。")}
+            for (a,b) in chains {let p=pos(a),q=pos(b);guard hypot(p.0-q.0,p.1-q.1)>=6 else {throw Problem("已申明可见的投影关节重合："+a+"/"+b)}}
+        }
+        var chains:[(String,String)] {
+            var result=[("near-eye","nose"),("nose","chin")]
+            if view != "profile" {result.append(("near-eye","far-eye"))}
+            if frame=="full" {result += [("shoulder","elbow"),("elbow","wrist"),("wrist","hand-contact"),("shoulder","hip"),("hip","knee"),("knee","ankle"),("ankle","toe")]}
+            return result
+        }
+        struct Hit:Equatable {let x:Int,y:Int}
+        struct Fault {let target:FigureMark;let reason:String}
+        // Require observable group contribution AND a matching pigment on a contrasting
+        // local edge; a matching flat background or completely occluded feature cannot pass.
+        static func locate(_ mark:FigureMark,full:[UInt8],without:[UInt8],w:Int,h:Int)throws->Hit? {
+            guard (8...1024).contains(w),(8...1024).contains(h),full.count==w*h*4,without.count==full.count,
+                  (0...999).contains(mark.x),(0...999).contains(mark.y),(6...30).contains(mark.r),let rgb=mark.rgb else {throw Problem("无效的结构探测画面或坐标。")}
+            let cx=mark.x*w/1000,cy=mark.y*h/1000,rx=max(3,mark.r*w/1000),ry=max(3,mark.r*h/1000)
+            var hit:Hit?,best=Double.greatestFiniteMagnitude,matches=0
+            for y in max(0,cy-ry)...min(h-1,cy+ry) {for x in max(0,cx-rx)...min(w-1,cx+rx) {
+                let d=pow(Double(x-cx)/Double(rx),2)+pow(Double(y-cy)/Double(ry),2)
+                guard d<=1 else {continue}
+                let i=(y*w+x)*4
+                guard full[i+3]>=224,(0..<4).contains(where:{abs(Int(full[i+$0])-Int(without[i+$0]))>=14}) else {continue}
+                let dr=Int(full[i+2])-rgb.0,dg=Int(full[i+1])-rgb.1,db=Int(full[i])-rgb.2
+                guard dr*dr+dg*dg+db*db<=44*44 else {continue}
+                let edge=[(max(0,x-2),y),(min(w-1,x+2),y),(x,max(0,y-2)),(x,min(h-1,y+2))].contains { q in
+                    let j=(q.1*w+q.0)*4
+                    return (0..<4).contains{abs(Int(full[i+$0])-Int(full[j+$0]))>=20}
+                }
+                guard edge else {continue}
+                matches+=1
+                if d<best {best=d;hit=Hit(x:x,y:y)}
+            }}
+            return matches>=2 ? hit:nil
+        }
+        func diagnose(_ hits:[String:Hit],w:Int,h:Int)->Fault? {
+            let table=Dictionary(uniqueKeysWithValues:marks.map{($0.role,$0)})
+            for m in marks where hits[m.role]==nil {return .init(target:m,reason:"未在指定范围找到由该组实际贡献、可见且与指定轮廓颜料相符的 "+m.at+"。检查遮挡、偏位、色样和接触；不要添加定位点。")}
+            for (a,b) in chains {
+                guard let am=table[a],let bm=table[b],let p=hits[a],let q=hits[b] else {continue}
+                let dx=Double(bm.x-am.x)*Double(w)/1000,dy=Double(bm.y-am.y)*Double(h)/1000
+                let u=Double(q.x-p.x),v=Double(q.y-p.y),length=hypot(dx,dy),observed=hypot(u,v)
+                if observed<0.62*length || observed>1.48*length || u*dx+v*dy<0.55*observed*length {
+                    let errorA=hypot(Double(p.x)-Double(am.x*w)/1000,Double(p.y)-Double(am.y*h)/1000)
+                    let errorB=hypot(Double(q.x)-Double(bm.x*w)/1000,Double(q.y)-Double(bm.y*h)/1000)
+                    return .init(target:errorA>errorB ? am:bm,reason:"实画 "+a+"→"+b+" 的投影长度或方向偏离开稿结构（计划 "+String(Int(length))+"，观察 "+String(Int(observed))+" 个抽样像素）。保留已锁定的另一端。")
+                }
+            }
+            // Pair lengths alone can accept a bent knee/elbow on the wrong side of
+            // the projected chain. Compare signed turns only where the original design
+            // has a substantial bend and all rays are resolved at the sampling scale.
+            let triples=frame=="full" ? [("shoulder","elbow","wrist"),("hip","knee","ankle"),("elbow","wrist","hand-contact")] : []
+            for (a,b,c) in triples {
+                guard let ma=table[a],let mb=table[b],let mc=table[c],let pa=hits[a],let pb=hits[b],let pc=hits[c] else {continue}
+                func sine(_ x:Double,_ y:Double,_ u:Double,_ v:Double)->Double? {
+                    let len=hypot(x,y),next=hypot(u,v)
+                    return len>=3 && next>=3 ? (x*v-y*u)/(len*next):nil
+                }
+                let sx=Double(w)/1000,sy=Double(h)/1000
+                if let wanted=sine(Double(mb.x-ma.x)*sx,Double(mb.y-ma.y)*sy,Double(mc.x-mb.x)*sx,Double(mc.y-mb.y)*sy),
+                   let got=sine(Double(pb.x-pa.x),Double(pb.y-pa.y),Double(pc.x-pb.x),Double(pc.y-pb.y)),
+                   abs(wanted)>=0.28,got*wanted < 0.12*abs(wanted) {
+                    let entries=[(ma,pa),(mb,pb),(mc,pc)]
+                    let furthest=entries.max { lhs,rhs in
+                        hypot(Double(lhs.1.x)-Double(lhs.0.x)*sx,Double(lhs.1.y)-Double(lhs.0.y)*sy) <
+                        hypot(Double(rhs.1.x)-Double(rhs.0.x)*sx,Double(rhs.1.y)-Double(rhs.0.y)*sy)
+                    }
+                    return .init(target:furthest?.0 ?? mb,reason:"实际 "+a+"/"+b+"/"+c+" 的弯折方向与姿势设定相反或被拉直。请局部重建关节，不要改变已验收的另一端。")
+                }
+            }
+            return nil
+        }
+    }
 }
