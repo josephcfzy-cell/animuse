@@ -1504,7 +1504,7 @@ extension AppModel {
                     }
                     var repeatPlan = lastPlan
                     repeatPlan.clearFirst = false
-                    let repeatEdit = PreparedPlan(repeatPlan, project: project, at: lastPlanEnd)
+                    let repeatEdit = PreparedPlan.baked(repeatPlan, project: project, at: lastPlanEnd)
                     guard let result = repeatEdit.editedProject else {
                         notes.append(repeatEdit.failure ?? "没有可重复的动作。")
                         continue
@@ -1530,7 +1530,7 @@ extension AppModel {
                     a.from = from; a.to = to
                     var one = PlanSpec()
                     one.actions = [a]
-                    let edit = PreparedPlan(one, project: project, at: 0)
+                    let edit = PreparedPlan.baked(one, project: project, at: 0)
                     guard let result = edit.editedProject else { notes.append(edit.failure ?? "变速范围或倍数无效。"); continue }
                     guard installChatDraft(result,from:project,label:"变速") else {
                         notes.append("实时角色引用发生冲突，未应用变速。"); continue
@@ -1643,6 +1643,13 @@ extension AppModel {
             guard let http = response as? HTTPURLResponse else {
                 failures.append("\(candidate.rawValue)：非 HTTP 响应")
                 DiagLog.error("云端·探测", "\(id) +\(elapsed())ms · \(detail)")
+                continue
+            }
+            if let status = CloudWire.embeddedStatus(data) {
+                // A rejected key can arrive as HTTP 200 with an error object (CloudWire.embeddedStatus).
+                let hint = CloudWire.statusHint(status)
+                failures.append("\(candidate.rawValue)：服务拒绝了这次请求 · \(hint)")
+                DiagLog.error("云端·探测", "\(id) +\(elapsed())ms · \(detail) · \(hint)")
                 continue
             }
             guard (200..<300).contains(http.statusCode) else {

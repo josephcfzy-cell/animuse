@@ -1899,11 +1899,7 @@ private struct SplitChatTranscript<Controls: View>: View {
                     ForEach(vm.chatMessages) { message in
                         messageRow(message)
                     }
-                    Color.clear.frame(height: 1)
-                        .id("chat.transcript.bottom")
-                        .onAppear { atBottom = true }
-                        .onDisappear { atBottom = false }
-                        .accessibilityHidden(true)
+                    bottomAnchor
                 }
                 .frame(maxWidth: 760)
                 .padding(.horizontal, 16).padding(.vertical, 12)
@@ -1911,6 +1907,7 @@ private struct SplitChatTranscript<Controls: View>: View {
             }
             .accessibilityIdentifier("chat.transcript")
             .scrollDismissesKeyboard(.interactively)
+            .tracksScrollBottom($atBottom)
             .simultaneousGesture(DragGesture(minimumDistance: 8).onChanged { _ in
                 followsLatest = false
             }.onEnded { _ in
@@ -1947,6 +1944,25 @@ private struct SplitChatTranscript<Controls: View>: View {
         }
     }
 
+    /// The target of every "scroll to latest". Whether it is on screen is read from the
+    /// scroll geometry; a lazy list re-runs the callbacks of an item near its edge each time
+    /// this view re-renders, so writing state from them can loop (it froze the main thread
+    /// when the keyboard closed on sending).
+    @ViewBuilder private var bottomAnchor: some View {
+        let anchor = Color.clear.frame(height: 1).id("chat.transcript.bottom").accessibilityHidden(true)
+        if #available(iOS 18.0, *) {
+            anchor
+        } else {
+            anchor.onAppear { settle(true) }.onDisappear { settle(false) }
+        }
+    }
+
+    /// iOS 17: apply the lazy list's verdict on the next turn of the run loop, once the
+    /// layout that produced it has settled.
+    private func settle(_ visible: Bool) {
+        DispatchQueue.main.async { if atBottom != visible { atBottom = visible } }
+    }
+
     private func scrollToLatest(_ proxy: ScrollViewProxy) {
         withAnimation(reduceMotion ? nil : .easeOut(duration: 0.2)) {
             proxy.scrollTo("chat.transcript.bottom", anchor: .bottom)
@@ -1980,6 +1996,22 @@ private struct SplitChatTranscript<Controls: View>: View {
             if !user { Spacer(minLength: 0) }
         }
         .id(message.id)
+    }
+}
+
+private extension View {
+    /// Records whether the content bottom of a scroll view is on screen. The verdict is a
+    /// fact of layout, so acting on it cannot feed back into the layout.
+    @ViewBuilder func tracksScrollBottom(_ atBottom: Binding<Bool>) -> some View {
+        if #available(iOS 18.0, *) {
+            onScrollGeometryChange(for: Bool.self) { geometry in
+                geometry.visibleRect.maxY >= geometry.contentSize.height - 24
+            } action: { _, visible in
+                if atBottom.wrappedValue != visible { atBottom.wrappedValue = visible }
+            }
+        } else {
+            self
+        }
     }
 }
 

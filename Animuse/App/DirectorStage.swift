@@ -1330,6 +1330,26 @@ enum DirectorStage {
         }
     }
 
+    /// A staged portrait that the story asks to walk a cut has to be the
+    /// verified continuous profile the stage installs. Refuse it before any
+    /// model turn rather than after the storyboard and scenery are drawn.
+    static func checkAttachedWalk(_ brief:String, source:Project?, ids:[UUID]) throws {
+        guard let id = ids.first, let source, FilmWalkMatch.hasRequest(brief),
+              let body = FilmAgentStory.storyBody(brief) else { return }
+        let beats = FilmWalkMatch.continuityBeats(FilmAgentStory.storyBeats(body))
+        // The staged attachment is named “附图人物” on both sides of its cut.
+        guard beats.indices.contains(where: { i in
+            i > 0 && FilmWalkMatch.flagged(beats[i]) && beats[i-1].contains("附图人物") && beats[i].contains("附图人物")
+        }) else { return }
+        var scratch = Project()
+        scratch.canvasWidth = 1920
+        scratch.canvasHeight = 1080
+        let rig = try install(.branch(id),name:"附图人物",index:0,original:source,into:&scratch)
+        guard let reference = rig.reference, reference.continuousLayer(group:scratch.layers[rig.base],in:scratch) != nil else {
+            throw DirectionFailure("附件尚未确认单人侧身、可见双脚和干净的本机绑定，不能用于行走接切。")
+        }
+    }
+
     /// One 24 fps shot clock for acceleration, alternating ground contacts,
     /// braking and an optional running jump. Times are seconds from the cut.
     /// Anchor each foot in world space, including across shutter samples.
@@ -4689,9 +4709,11 @@ enum DirectorStage {
                             sprint:SprintClock.Sample? = nil,sprintFacing:Double? = nil) {
         let side = actor == 0 ? 1.0 : -1.0
         let facing = sprintFacing ?? screenFacing ?? rig.authoredFacing ?? side
-        // Paired artwork stays in canonical cast orientation. Reflect the
-        // root, never the stored rig or its individual bone channels.
-        let reflection = facing*(rig.authoredFacing ?? (pairedProfile || sprintFacing != nil ? side : facing))
+        // Original artwork keeps its canonical cast orientation (the first
+        // actor is drawn facing right, the rest facing left), as paired and
+        // sprinting artwork already did. Reflect the root, never the stored
+        // rig or its individual bone channels.
+        let reflection = facing*(rig.authoredFacing ?? side)
         let pulse = sin(Double.pi*u)
         // Phase is derived from the eased distance travelled, not just wall
         // time. A short shuffle and a long crossing should not take two identical
@@ -6354,9 +6376,10 @@ enum DirectorStage {
             }
             if let recalled = move.recalled { directions = exitDirections[recalled] }
             p.markers?.append(Marker(time:Double(cut.lowerBound)/24,name:"\(k+1) · \(shot.beat)",colorHex:"#FAB956"))
-            for i in directions.indices where directions[i] != nil && end[i] != from[i] {
-                // Keep the established facing on holds and evasions; a stock
-                // profile should turn only before purposeful travel.
+            for i in directions.indices where end[i] != from[i] {
+                // Keep the established facing on holds and evasions; a profile
+                // should turn only before purposeful travel. Original artwork
+                // turns the same way: a leftward walk must not run backwards.
                 let action = shot.moves[i]
                 guard DirectorBoard.isWalk(action) || action == "扑跃" || shot.airborneCatch || rigs[i].reference != nil else { continue }
                 if handoffRetreatMark(board,shot:k,actor:i,beats:retreatBeats,clips:cuts,

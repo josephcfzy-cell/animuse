@@ -653,21 +653,80 @@ final class Exporter {
         let trimmed = CMTimeRange(start: range.start, duration: CMTime(seconds: d, preferredTimescale: 240_000))
         try ca.insertTimeRange(trimmed, of: aTrack, at: .zero)
         try Task.checkCancellation()
-        guard let exporter = AVAssetExportSession(asset: composition, presetName: AVAssetExportPresetHighestQuality) else {
-            throw ExportError.setupFailed("export session")
+        // AVAssetExportSession's presets resample the sound to 44.1 kHz on iOS,
+        // and a delivered film is audited against its 48 kHz mix. Copy the
+        // finished picture untouched and encode the sound as 48 kHz AAC.
+        let reader = try AVAssetReader(asset: composition)
+        let pictureFormats = try await cv.load(.formatDescriptions)
+        guard let pictureHint = pictureFormats.first else { throw ExportError.setupFailed("mux inputs") }
+        let picture = AVAssetReaderTrackOutput(track: cv, outputSettings: nil)
+        let sound = AVAssetReaderTrackOutput(track: ca, outputSettings: [
+            AVFormatIDKey: kAudioFormatLinearPCM, AVSampleRateKey: 48_000, AVNumberOfChannelsKey: 2,
+            AVLinearPCMBitDepthKey: 16, AVLinearPCMIsFloatKey: false, AVLinearPCMIsBigEndianKey: false,
+            AVLinearPCMIsNonInterleaved: false])
+        guard reader.canAdd(picture), reader.canAdd(sound) else { throw ExportError.setupFailed("mux inputs") }
+        reader.add(picture)
+        reader.add(sound)
+        let writer = try AVAssetWriter(outputURL: output, fileType: .mp4)
+        // One grid for the picture rate and for 48 kHz sound.
+        writer.movieTimeScale = 48_000
+        writer.shouldOptimizeForNetworkUse = true
+        let pictureInput = AVAssetWriterInput(mediaType: .video, outputSettings: nil, sourceFormatHint: pictureHint)
+        let soundInput = AVAssetWriterInput(mediaType: .audio, outputSettings: [
+            AVFormatIDKey: kAudioFormatMPEG4AAC, AVSampleRateKey: 48_000, AVNumberOfChannelsKey: 2,
+            AVEncoderBitRateKey: 192_000])
+        guard writer.canAdd(pictureInput), writer.canAdd(soundInput) else { throw ExportError.setupFailed("mux outputs") }
+        writer.add(pictureInput)
+        writer.add(soundInput)
+        guard reader.startReading(), writer.startWriting() else {
+            throw ExportError.setupFailed(reader.error?.localizedDescription ?? writer.error?.localizedDescription ?? "mux start")
         }
-        exporter.outputURL = output
-        exporter.outputFileType = .mp4
-        exporter.shouldOptimizeForNetworkUse = true
+        writer.startSession(atSourceTime: .zero)
+        func copy(_ source: AVAssetReaderTrackOutput, _ input: AVAssetWriterInput) async throws {
+            while true {
+                try Task.checkCancellation()
+                let waitStart = ProcessInfo.processInfo.systemUptime
+                while !input.isReadyForMoreMediaData {
+                    guard writer.status == .writing else {
+                        throw ExportError.setupFailed(writer.error?.localizedDescription ?? "合成写入已停止")
+                    }
+                    guard ProcessInfo.processInfo.systemUptime - waitStart < 60 else {
+                        throw ExportError.setupFailed("等待合成器超时，请重试")
+                    }
+                    try await Task.sleep(nanoseconds: 4_000_000)
+                }
+                guard let sample = source.copyNextSampleBuffer() else { break }
+                guard input.append(sample) else {
+                    throw ExportError.setupFailed(writer.error?.localizedDescription ?? "mux append")
+                }
+            }
+            input.markAsFinished()
+        }
+        var failure: Error?
         await withTaskCancellationHandler {
-            await withCheckedContinuation { (cont: CheckedContinuation<Void, Never>) in
-                exporter.exportAsynchronously { cont.resume() }
+            await withTaskGroup(of: Error?.self) { copies in
+                copies.addTask {
+                    do { try await copy(sound, soundInput); return nil }
+                    catch { reader.cancelReading(); writer.cancelWriting(); return error }
+                }
+                copies.addTask {
+                    do { try await copy(picture, pictureInput); return nil }
+                    catch { reader.cancelReading(); writer.cancelWriting(); return error }
+                }
+                for await problem in copies where failure == nil { failure = problem }
+            }
+            if writer.status == .writing {
+                await withCheckedContinuation { (done: CheckedContinuation<Void, Never>) in writer.finishWriting { done.resume() } }
             }
         } onCancel: {
-            exporter.cancelExport()
+            reader.cancelReading()
+            writer.cancelWriting()
         }
+        if let failure, !(failure is CancellationError) { throw failure }
         try Task.checkCancellation()
-        guard exporter.status == .completed else { throw ExportError.setupFailed(exporter.error?.localizedDescription ?? "mux") }
+        guard reader.status == .completed, writer.status == .completed else {
+            throw ExportError.setupFailed(reader.error?.localizedDescription ?? writer.error?.localizedDescription ?? "mux")
+        }
     }
 
     static func saveVideoToPhotos(_ url: URL) async throws {

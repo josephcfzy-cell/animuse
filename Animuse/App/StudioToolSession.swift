@@ -726,7 +726,7 @@ extension StudioToolSession {
                     step.actions.append(a)
                 }
             }
-            let result = PreparedPlan(step,project:draft,at:at)
+            let result = PreparedPlan.baked(step,project:draft,at:at)
             guard result.failure == nil, result.effects.isEmpty, result.report.items.count == 4,
                   result.report.items.map(\.action) == step.actions,
                   var next = result.editedProject, next.layers.count == draft.layers.count
@@ -859,7 +859,7 @@ extension StudioToolSession {
                 a.duration = duration; a.opacity = slot == 1 ? 0 : 1; a.ease = curve.rawValue
                 step.actions.append(a)
             }
-            let result = PreparedPlan(step,project:seed,at:at)
+            let result = PreparedPlan.baked(step,project:seed,at:at)
             guard result.failure == nil, result.effects.isEmpty, result.report.items.count == 2,
                   var next = result.editedProject, next.layers.count == draft.layers.count
             else { throw Problem.inconsistent }
@@ -993,7 +993,7 @@ extension StudioToolSession {
                     step.actions.append(a)
                 }
             }
-            let result = PreparedPlan(step,project:draft,at:at)
+            let result = PreparedPlan.baked(step,project:draft,at:at)
             guard result.failure == nil, result.effects.isEmpty, result.report.items.count == 4,
                   let next = result.editedProject, draft.layers.count == next.layers.count
             else { throw Problem.inconsistent }
@@ -1355,7 +1355,7 @@ extension StudioToolSession {
                 a.color = color == "transparent" ? "" : color
             }
             var step = PlanSpec(); step.actions = [a]
-            let result = PreparedPlan(step,project:draft,at:at)
+            let result = PreparedPlan.baked(step,project:draft,at:at)
             guard result.failure == nil,result.effects.isEmpty,result.report.items.count == 1,
                   let next = result.editedProject, var item = result.report.items.first
             else { throw Problem.inconsistent }
@@ -1774,13 +1774,19 @@ enum AnimationAgent {
         guard let peak = metrics[acceleration ? "max_acceleration_end_frame" : "max_speed_end_frame"] as? Int else { return nil }
         result["peak_end_frame"] = peak
         result["peak_kind"] = acceleration ? "acceleration" : "speed"
-        // Expand only through contiguous valid samples around the offending derivative.
+        // Expand only through contiguous valid samples around the offending derivative,
+        // taking turns on both sides: a peak near either end of the sampled range keeps
+        // its context instead of sitting on the edge of the window that smooths it.
         let offset = peak-firstFrame
         var left = offset-(acceleration ? 2 : 1), right = offset
+        var leftward = true
         while right-left+1 < 8 {
-            if left > 0, points[left-1] != nil { left -= 1 }
-            else if right+1 < points.count, points[right+1] != nil { right += 1 }
+            let canGrowLeft = left > 0 && points[left-1] != nil
+            let canGrowRight = right+1 < points.count && points[right+1] != nil
+            if canGrowLeft, leftward || !canGrowRight { left -= 1 }
+            else if canGrowRight { right += 1 }
             else { break }
+            leftward.toggle()
         }
         if right-left+1 >= 3 {
             result["suggested_first_frame"] = firstFrame+left
@@ -8670,7 +8676,7 @@ extension AppModel {
                 if let plan = stage.prepare(call) {
                     let prepared = await PreparedPlan.prepareForEditor(plan,project:stage.draft,at:at)
                     try current()
-                    output = stage.receive(prepared,requested:plan)
+                    output = AnimationAgent.Stage.receiving(&stage,prepared:prepared,requested:plan)
                     DiagLog.note("制作","Agent · \(plan.actions[0].preset) · " + ((output["ok"] as? Bool) == true ? "通过" : "拒绝"))
                 } else {
                     output = ["ok":false,"error":"Inspect the project, describe the allowed tool, and supply a valid single action. Resolve the last rejected tool first."]
@@ -8718,5 +8724,31 @@ extension AppModel {
         // changes above still require the local, revision-bound review.
         finishStudioReview(review,apply:true)
         return nil // native controller already reported the actual result
+    }
+}
+
+extension AnimationAgent.Stage {
+    private final class Receipt {
+        var output: AnimationAgent.Object?
+    }
+
+    /// `receive` validates the edited project and samples its poses. In an unoptimised
+    /// build those frames overflow a 512 KB cooperative thread and the 1 MB iOS main
+    /// thread alike, so run it on a bake stack; the caller only waits, as it did while
+    /// this was synchronous.
+    static func receiving(_ stage: inout Self, prepared: PreparedPlan, requested: PlanSpec) -> AnimationAgent.Object {
+        var working = stage
+        let receipt = Receipt(), done = DispatchSemaphore(value: 0)
+        let thread = Thread {
+            receipt.output = working.receive(prepared, requested: requested)
+            done.signal()
+        }
+        thread.stackSize = 16 << 20
+        thread.qualityOfService = .userInitiated
+        thread.name = "Animuse.PlanBake"
+        thread.start()
+        done.wait()
+        stage = working
+        return receipt.output!
     }
 }

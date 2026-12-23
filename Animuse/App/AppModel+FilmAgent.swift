@@ -1802,6 +1802,7 @@ extension AppModel {
             if foley.stepping {
                 try FilmFootstepFoley.checkRequest(brief,attachedActors:assets.actorIDs.count)
             }
+            try DirectorStage.checkAttachedWalk(brief,source:assets.source,ids:assets.actorIDs)
             guard !brief.isEmpty else { throw DirectionFailure("请写一句故事，再附台词。") }
             let spoken = voicePlan.line
             let explicitOffline = request.localOnly || DirectorRequest.requestsLocalOnly(brief)
@@ -5672,7 +5673,9 @@ enum FilmShotPictureAudit {
 
 #if !ANIMUSE_FILM_HOST
 /// Only Apple rendering / file export boundaries are substituted in the host suite.
-private final class FilmAgentMedia {
+/// Internal so the native tests can replay the delivered-soundtrack audit
+/// on a muxed movie without rendering a whole film.
+final class FilmAgentMedia {
     private var renderer: Renderer?
     private var project: Project?
 

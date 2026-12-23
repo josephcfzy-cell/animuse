@@ -156,6 +156,9 @@ enum MohoSwitch {
         #if canImport(Darwin)
         let scoped = url.startAccessingSecurityScopedResource()
         defer { if scoped { url.stopAccessingSecurityScopedResource() } }
+        // Same cached-metadata hazard as MohoExchange.readSource.
+        var url = url
+        url.removeAllCachedResourceValues()
         #endif
         let info = try url.resourceValues(forKeys: [.isRegularFileKey, .isSymbolicLinkKey, .fileSizeKey])
         guard info.isRegularFile == true, info.isSymbolicLink != true, let size = info.fileSize,

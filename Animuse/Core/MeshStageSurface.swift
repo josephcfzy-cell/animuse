@@ -7,6 +7,24 @@ import zlib
 #endif
 
 extension MeshStage.Surface {
+    /// ImageIO rasterizes truncated or CRC-damaged PNGs into partial images and reports
+    /// `.statusComplete` for them. Walk the container first, so the Apple host refuses what
+    /// the portable one refuses: every chunk intact and IEND closing the file.
+    private static func intactContainer(_ data: Data) -> Bool {
+        func word(_ i: Int) -> Int { data[i..<(i+4)].reduce(0) { $0*256 + Int($1) } }
+        var cursor = 8, hasImage = false
+        while cursor + 12 <= data.count {
+            let stop = cursor + 8 + word(cursor)
+            guard stop + 4 <= data.count,
+                  Int(ZipCRC32.checksum(Data(data[(cursor+4)..<stop]))) == word(stop) else { return false }
+            let kind = String(decoding: data[(cursor+4)..<(cursor+8)], as: UTF8.self)
+            if kind == "IDAT" { hasImage = true }
+            cursor = stop + 4
+            if kind == "IEND" { return word(cursor - 12) == 0 && cursor == data.count && hasImage }
+        }
+        return false
+    }
+
     /// Snapshot a bounded embedded PNG only. Never look up linked media or
     /// resolve an OBJ material path. Saving the working raster keeps rebakes
     /// deterministic even if the image layer is removed from the document.
@@ -23,6 +41,7 @@ extension MeshStage.Surface {
             throw MeshStage.Failure.surface
         }
         #if canImport(CoreGraphics) && canImport(ImageIO)
+        guard intactContainer(data) else { throw MeshStage.Failure.surface }
         let settings: [CFString: Any] = [kCGImageSourceCreateThumbnailFromImageAlways: true,
                                          kCGImageSourceShouldCacheImmediately: true,
                                          kCGImageSourceThumbnailMaxPixelSize: min(512,max(width,height))]

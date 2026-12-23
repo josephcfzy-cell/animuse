@@ -496,13 +496,39 @@ extension PreparedPlan {
     /// Tracking, projection bake, bucket and rig edits can be CPU-heavy. Run off the
     /// editor actor and let the caller recheck the revision before presentation.
     static func prepareForEditor(_ plan: PlanSpec, project: Project, at start: Double) async -> PreparedPlan {
-        let dedicatedBake = plan.actions.count == 1 && plan.actions.first?.preset == "ik_chain" && plan.actions.first?.shape == "bake"
-        guard dedicatedBake || plan.actions.contains(where: { $0.preset == "track_motion" || StudioSuite.edits.contains($0.preset) }) else {
-            return PreparedPlan(plan, project: project, at: start)
+        await withCheckedContinuation { continuation in
+            onBakeStack { continuation.resume(returning: PreparedPlan(plan, project: project, at: start)) }
         }
-        let worker = Task.detached(priority: .userInitiated) {
-            PreparedPlan(plan, project: project, at: start)
-        }
-        return await withTaskCancellationHandler(operation: { await worker.value }, onCancel: { worker.cancel() })
     }
+
+    /// Synchronous bake for callers that may themselves sit on a small stack: Swift's
+    /// cooperative threads get 512 KB and the iOS main thread 1 MB, and an unoptimised
+    /// build of an IK or rig plan overflows both. Baking is pure computation, so the
+    /// caller only waits for the result.
+    static func baked(_ plan: PlanSpec, project: Project, at start: Double) -> PreparedPlan {
+        let done = DispatchSemaphore(value: 0)
+        let slot = BakeSlot()
+        onBakeStack {
+            slot.plan = PreparedPlan(plan, project: project, at: start)
+            done.signal()
+        }
+        done.wait()
+        return slot.plan!
+    }
+
+    /// Planning nests ActionApplier → StudioWork → StudioProduction → StudioProfessional,
+    /// and the cooperative pool gives its threads a small stack: an unoptimised build
+    /// overflows it there and the editor dies with SIGBUS on a chat. Bake on a thread
+    /// with room for that chain, then hand the result back to the caller's executor.
+    private static func onBakeStack(_ body: @escaping () -> Void) {
+        let thread = Thread(block: body)
+        thread.stackSize = 16 << 20
+        thread.qualityOfService = .userInitiated
+        thread.name = "Animuse.PlanBake"
+        thread.start()
+    }
+}
+
+private final class BakeSlot: @unchecked Sendable {
+    var plan: PreparedPlan?
 }

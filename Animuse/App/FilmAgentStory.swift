@@ -1704,7 +1704,9 @@ enum FilmAgentStory {
         let output = #"(?:一(?:部|段|支|个)\s*)?(?:(?:影视级|电影级|专业级)\s*(?:的\s*)?)?(?:2[Dd]\s*)?(?:动画短片|动画电影|动画视频|动画|短片|电影|视频|成片)"#
         let polite = #"^(?:(?:请(?:你)?|帮我|麻烦你)\s*)?"#
         let reference = #"(?:(?:以下|下面|这段|这份|这则|上述|一段|一份|一则)\s*(?:的\s*)?)?"#
-        let separator = #"[ \t]*(?:[:：]|\r?\n)"#
+        // "\r\n" is one grapheme cluster, so an optional "\r?" before "\n"
+        // never matches a Windows line ending through String.range(of:).
+        let separator = #"[ \t]*(?:[:：]|\r\n|\r|\n)"#
         let patterns = [
             polite + #"(?:根据|按照|基于|用|把|将)\s*"# + reference + source + #"\s*[,，]?\s*(?:直接\s*|自动\s*|一键\s*)?(?:直出|生成|制作成?|创作成?|输出为?|导出|做成|拍成)\s*"# + output + separator,
             polite + #"(?:直接\s*|自动\s*|一键\s*)?(?:生成|制作|创作|输出|拍摄|做)\s*"# + output + #"\s*[，,。；;：:\r\n]\s*(?:以下|下面)?\s*(?:的\s*)?"# + source + #"\s*(?:如下|内容如下|内容为|是)"# + separator
@@ -3115,11 +3117,18 @@ enum FilmAgentStory {
         guard count > 0 else { return [] }
         guard count <= locations.count else { throw tooManyPlates }
         let distinct = Set(locations).count
-        guard distinct > 1 else { return [] }
+        let beats = shotBeatAlignment(storyBeats(storyBody(brief) ?? ""))
+        guard distinct > 1 else {
+            // A sentence without a label inherits its set, so a story that
+            // names one set can end up with more plates than names. An even
+            // split would then show a foreign plate on a labelled return.
+            // A story that names no set keeps the even split.
+            if count > 1, beats.contains(where: { $0?.contains("【") == true }) { throw missingPlateLabel }
+            return []
+        }
         guard distinct == count else {
             throw DirectionFailure("剧情有 \(distinct) 个不同场景，已附 \(count) 份背景。请按场景首次出现的顺序各附一份背景，或移除全部背景由 AI 绘制原创布景。")
         }
-        let beats = shotBeatAlignment(storyBeats(storyBody(brief) ?? ""))
         guard beats.count == locations.count else { throw DirectionFailure("背景分配与剧情镜头数不一致。") }
         var order = [String:Int](), result = [Int]()
         for (i,name) in locations.enumerated() {
@@ -3140,7 +3149,9 @@ enum FilmAgentStory {
     static func ambienceKind(_ place:String) -> AudioArrangement.Score.Kind? {
         let name = place.lowercased()
         if ["海","湾","潮","港","岸","滩","船","波","beach","sea","harbor","harbour","bay","coast","tide","ocean","shore","surf"].contains(where:name.contains) { return .surf }
-        if ["雨","雷","风暴","霓虹","rain","storm","drizzle","thunder","cyber"].contains(where:name.contains) { return .rain }
+        // The former stock sets 雨夜街道 and 赛博朋克 shared one rain family;
+        // the Chinese name of the latter must resolve the same way as "cyber".
+        if ["雨","雷","风暴","霓虹","赛博","rain","storm","drizzle","thunder","cyber"].contains(where:name.contains) { return .rain }
         return nil
     }
 

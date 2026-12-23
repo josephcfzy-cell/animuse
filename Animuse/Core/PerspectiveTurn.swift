@@ -94,7 +94,11 @@ private struct TurnView {
         // artwork: these are still applied live on the resulting branch.
         sample.camera.multiplane = nil
         sample.camera.subjectCues = nil
-        try sample.switchRig(id: group.id, rootID: id, at: time)
+        // Switch keys sit on whole frames. A sample taken between frames,
+        // ahead of the entrance key, must still see the root it asked for.
+        let frames = time * sample.frameRate
+        let key = frames.rounded() > frames + 1e-9 ? max(0, time - 1 / sample.frameRate) : time
+        try sample.switchRig(id: group.id, rootID: id, at: key)
         let pose = try motion?.pose(sample, at: time) ?? Pose(project: sample, time: time)
         guard pose.boneWorld[id] != nil else { throw RigDirectionError.gated }
         let masks = Set(project.layers.flatMap { $0.maskStencils.map(\.source) })

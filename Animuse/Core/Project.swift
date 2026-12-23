@@ -4258,6 +4258,8 @@ public struct Project: Codable, Hashable {
         pruneRigSets(removing: Set(all))
         bones.removeAll { all.contains($0.id) }
         let removed = Set(all)
+        // A smart bone without its driving bone can never fire.
+        smartBones?.removeAll { removed.contains($0.boneID) }
         for i in bones.indices {
             // A hand-off to deleted artwork becomes a world release, NOT
             // removal of the cut: that could revive an older cyclic parent.

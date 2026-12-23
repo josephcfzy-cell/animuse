@@ -408,6 +408,16 @@ public enum CloudWire {
         }
     }
 
+    /// The status a "successful" answer stands for. Zhipu's model routes answer a rejected
+    /// key with HTTP 200 and `{"code":1000,"msg":"身份验证失败。","success":false}`, which
+    /// must not be read as a listing that merely lacks the output limit.
+    static func embeddedStatus(_ data: Data) -> Int? {
+        guard let item = try? JSONSerialization.jsonObject(with: data) as? [String:Any],
+              item["success"] as? Bool == false else { return nil }
+        let code = item["code"] as? Int ?? 0
+        return code == 1000 ? 401 : code
+    }
+
     static func resolveGeneration(_ generation: Generation, provider: CloudProvider, baseURL: String,
                                   key: String, model: String, session: URLSession = .shared) async throws -> Generation {
         guard CloudProvider.resolved(provider,baseURL:baseURL) == .anthropic,
@@ -422,6 +432,7 @@ public enum CloudWire {
         if [401,403,429].contains(http.statusCode) { throw PlannerError.badStatus(String(http.statusCode)) }
         guard (200..<300).contains(http.statusCode), data.count <= responseByteLimit,
               let item = try? JSONSerialization.jsonObject(with:data) as? [String:Any] else { throw GenerationError.missingOutputLimit }
+        if let status = embeddedStatus(data) { throw PlannerError.badStatus(String(status)) }
         var resolved = generation
         resolved.modelInfo = modelInfo(item)
         guard resolved.maxTokens != nil else { throw GenerationError.missingOutputLimit }

@@ -85,6 +85,7 @@ enum StudioDirectory {
         "link_rig_point_delete":"角色引用节点删键 《分身》 原层《围巾》 形状0 入柄1 第12帧",
         "link_rig_point_follow":"角色引用节点恢复跟随 《分身》 原层《围巾》 形状0 入柄1",
         "point_bend":"第1秒横向弯曲 星 0:全部 45度","point_noise":"基准节点扰动 星 0:1,2 半径 6 种子 17",
+        "point_color_fill":"点色填充 《灯面》 形状0 节点0,2 #FF9060 强度75%","point_color_clear":"清除点色 《灯面》 形状0 节点2",
         "swatch_new":"新建色板 夜景 #102030 #FBA842 #FAECCC","swatch_replace":"替换色板 夜景 #102030 #EC8034",
         "swatch_select":"选用色板 夜景","swatch_delete":"删除色板 夜景","swatch_collect":"提取色板 暮色 来自 星",
         "swatch_apply":"色板上色 星 0 填充 夜景 1","track_motion":"多点跟踪 序列 0.2,0.3+0.5,0.7+0.8,0.3 到 星"

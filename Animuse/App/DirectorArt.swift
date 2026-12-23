@@ -198,7 +198,10 @@ struct DirectorPart: Codable {
         for group in requested {
             guard let range = group.range(in:art),occupied.isDisjoint(with:range),
                   let (eye,brow) = group.boxes(in:art),!eye.isEmpty,!brow.isEmpty,
-                  eye.width >= 3,eye.height >= 3,brow.maxY < eye.minY,
+                  eye.width >= 3,eye.height >= 3,
+                  // Both boxes carry the same ink padding, so a brow drawn right
+                  // above the eye touches it here. Overlapping ink refuses.
+                  brow.maxY <= eye.minY,
                   abs(brow.center.x-eye.center.x) <= max(brow.width,eye.width)*0.55 else { return copy }
             occupied.formUnion(range)
             boxes.append(eye)
@@ -2273,7 +2276,11 @@ struct DirectorDrawing:Decodable {
                 }
             }
         }
-        let shaded=(0..<3).map { i in rgb[i]+max(-28,min(10,(tint[i]-rgb[i])*14/100)) }
+        // Clamp written as a ternary: the nested max/min form defeats the Swift 6.3 type checker.
+        let shaded=(0..<3).map { i in
+            let adjust: Int=(tint[i]-rgb[i])*14/100
+            return rgb[i]+(adjust>10 ? 10 : (adjust < -28 ? -28 : adjust))
+        }
         let delta=zip(rgb,shaded).map { $0.0-$0.1 }
         guard 21*delta[0]+72*delta[1]+7*delta[2]>=900 else { return unchanged }
 

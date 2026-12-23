@@ -64,6 +64,7 @@ struct StudioDeviceBrief {
         ("区间审片 review_range","review_range"),
         ("色板 swatch","swatch_new swatch_select swatch_collect swatch_apply swatch_replace swatch_delete"),
         ("横向弯曲 纵向弯曲 点群弯曲 节点扰动","point_bend point_noise"),
+        ("点色填充 清除点色", "point_color_fill point_color_clear"),
         ("同步布景灯光", "set_continuity"),
         ("关联布景灯光 还原布景灯光 解除布景灯光", "link_continuity restore_continuity detach_continuity"),
         ("照明键", "light_key"),

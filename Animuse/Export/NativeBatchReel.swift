@@ -46,10 +46,23 @@ enum NativeBatchReel {
     }
 
     /// Count actual compressed video samples, not nominalFrameRate * seconds.
-    /// Decode order may differ from display order for H.264 B pictures. Reject
-    /// missing or repeated display positions and timing errors > 0.1 frame.
+    /// Decode order may differ from display order for H.264 B pictures, an encoder
+    /// may pack several pictures into one sample buffer, and compressed timestamps
+    /// follow the media timeline, which the track's edit list shifts against the
+    /// picture a player shows. Reject missing or repeated display positions and
+    /// timing errors > 0.1 frame.
     static func verify(_ movie: BatchMovie) async throws {
         let source = try await open(movie)
+        // A B-picture encoder stores every picture one frame late; the edit list moves
+        // the first stored picture to the start of the track. Judge stored times the
+        // way the player shows them.
+        let edits = try await source.video.load(.segments).map(\.timeMapping).filter {
+            $0.source.duration.isNumeric && CMTimeCompare($0.source.duration, .zero) > 0
+        }
+        func shown(at stored: CMTime) -> CMTime {
+            guard let edit = edits.first(where: { CMTimeRangeContainsTime($0.source, time: stored) }) else { return stored }
+            return CMTimeAdd(stored, CMTimeSubtract(edit.target.start, edit.source.start))
+        }
         let reader = try AVAssetReader(asset: source.asset)
         let output = AVAssetReaderTrackOutput(track: source.video, outputSettings: nil)
         output.alwaysCopiesSampleData = false
@@ -61,21 +74,34 @@ enum NativeBatchReel {
         var count = 0
         while true {
             try Task.checkCancellation()
-            let stamp: CMTime? = autoreleasepool {
+            // Presentation times of every picture in the next buffer; nil once the track
+            // is exhausted, empty for a buffer without pictures (parameter sets, sample
+            // groups), invalid when the buffer does not say when its pictures are shown.
+            let stamps: [CMTime]? = autoreleasepool {
                 guard let sample = output.copyNextSampleBuffer() else { return nil }
-                return CMSampleBufferGetNumSamples(sample) == 1 ? CMSampleBufferGetPresentationTimeStamp(sample) : .invalid
+                let pictures = CMSampleBufferGetNumSamples(sample)
+                guard pictures > 0 else { return [] }
+                var timing = [CMSampleTimingInfo](repeating: .invalid, count: pictures)
+                var described: CMItemCount = 0
+                guard CMSampleBufferGetSampleTimingInfoArray(sample, entryCount: pictures, arrayToFill: &timing,
+                                                             entriesNeededOut: &described) == noErr, described == pictures else {
+                    return [.invalid]
+                }
+                return timing.map { shown(at: $0.presentationTimeStamp) }
             }
-            guard let stamp else { break }
-            let frame = CMTimeSubtract(stamp, source.videoRange.start).seconds * movie.spec.rate
-            guard frame.isFinite, abs(frame - frame.rounded()) <= 0.1,
-                  let index = Int(exactly: frame.rounded()),
-                  visited.indices.contains(index), !visited[index] else { throw BatchRenderProblem.badMedia }
-            if movie.spec.denominator != 1,
-               CMTimeCompare(CMTimeSubtract(stamp,source.videoRange.start),time(index,spec:movie.spec)) != 0 {
-                throw BatchRenderProblem.badMedia
+            guard let stamps else { break }
+            for stamp in stamps {
+                let frame = CMTimeSubtract(stamp, source.videoRange.start).seconds * movie.spec.rate
+                guard frame.isFinite, abs(frame - frame.rounded()) <= 0.1,
+                      let index = Int(exactly: frame.rounded()),
+                      visited.indices.contains(index), !visited[index] else { throw BatchRenderProblem.badMedia }
+                if movie.spec.denominator != 1,
+                   CMTimeCompare(CMTimeSubtract(stamp,source.videoRange.start),time(index,spec:movie.spec)) != 0 {
+                    throw BatchRenderProblem.badMedia
+                }
+                visited[index] = true
+                count += 1
             }
-            visited[index] = true
-            count += 1
         }
         guard reader.status == .completed, count == movie.spec.frames else { throw BatchRenderProblem.badMedia }
     }

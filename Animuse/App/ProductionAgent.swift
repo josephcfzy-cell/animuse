@@ -2859,7 +2859,7 @@ struct DirectorBoard: Codable, Equatable {
         }
         return continuousWalkArtInstruction
     }
-    static let continuousWalkArtInstruction = "\nFor continuous walk cuts, create a standing original biped with a strict side profile, both near/far legs visibly articulated, six limb integers per leg (knee, ankle, toe), toes at the neutral floor y=0 and adequate knee flexion. Both arms separately drawn above the ground; no quadrupedal foreleg support. Use the requested screen travel direction as the artwork facing."
+    static let continuousWalkArtInstruction = "\nFor continuous walk cuts, create a standing original biped with a strict side profile, both near/far legs visibly articulated, six limb integers per leg (knee, ankle, toe), toes at the neutral floor y=0 and adequate knee flexion. Both arms separately drawn above the ground; no quadrupedal foreleg support. Keep the artwork facing as specified for this actor; the stage mirrors it for the travel direction."
     func needsTimedArm(_ actor:Int) -> Bool {
         shots.contains { shot in
             shot.moves.indices.contains(actor) && shot.moves[actor] == "挥手" &&
