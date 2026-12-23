@@ -88,13 +88,47 @@ extension Suite {
                zip(regraded.marks,original.marks).allSatisfy{$0.0.path==$0.1.path},"tonal repair changes pigment envelope, not geometry")
         var geometryRejected=false;do {try A.preserveFaceActing(reopened,shift.apply(reopened,focus:parts[0]),after:verdict)}catch{geometryRejected=true}
         try ok(geometryRejected,"even a valid facial move is not authorized by a light verdict")
-        var free=c;free.unlit="flat";try H.decision(free,nil,plan)
+        var free=c;free.unlit="flat";free.acting="asDrawn";try H.decision(free,nil,plan)
         let originalFlat=try recipe(open,open).block(free,plan:plan);try ok(originalFlat==face,"explicit flat style byte-identical, including asymmetry")
         var bad=false;do {_=try lightSheet.block(free,plan:plan)}catch{bad=true};try ok(bad,"flat plan cannot silently receive lighting paint")
         var dark=lit;dark.relief = .init(finish:.cel,key:[0,0,-90],light:1,shade:0,strength:48,sites:lit.relief!.sites)
         let rear=try lightSheet.block(dark,plan:litPlan)
         try ok(rear.marks[0].gradient?.kind=="radial" && rear.marks[0].gradient != original.marks[0].gradient,"backlight is not a left-facing preset")
         var prof=profile;prof.relief=lit.relief;bad=false;do{try prof.check(litPlan)}catch{bad=true};try ok(bad,"cannot require far cheek at profile")
+        let lockPart=A.Part(id:"fringe",name:"one foreground lock",direction:"forehead",x:44,y:26)
+        let actPlan=A.Plan(name:"Held breath",look:"asymmetric",palette:litPlan.palette,parts:[parts[0],lockPart])
+        var performed=lit
+        performed.beat = .init(left:.init(brow:54,lid:46,pull:58),right:.init(brow:-12,lid:8,pull:-24),intent:"Holds back a reply.")
+        performed.fringe = .init(part:lockPart.id,reach:5,density:25);performed.rimCount=1
+        try H.decision(performed,nil,actPlan)
+        var actingSheet=lightSheet
+        actingSheet.edges=[.init(start:24,end:44,color:"#523C44",width:4,forces:[0.05,0.68,1,0.08])]
+        actingSheet.lock=pen([[16,1],[24,0,40,2,44,5],[43,14,36,30,29,32],[32,16,22,10,16,1]],"#42303D")
+        let painted=try actingSheet.block(performed,plan:actPlan),witness=try actingSheet.source(performed,plan:actPlan)!
+        let rest=witness.neutral!,foreground=witness.fringe!
+        try ok(painted.clip==rest.clip && painted.marks[0]==rest.marks[0] && foreground.clip==foreground.marks.first?.path,"same actor and same solid foreground/shadow source")
+        let pband=performed.bands.first{$0.role=="mouth"}!.range
+        try ok(pband.allSatisfy{painted.marks[$0].path != rest.marks[$0].path},"lip fill and open seam bend together without a second mouth")
+        let rim=painted.marks[performed.rimStart]
+        try ok(rim.path?.contains(" C ")==true && rim.pathPressure?.first==[0.05] && rim==rest.marks[performed.rimStart],"original contour Béziers carry native pressure")
+        let cast=performed.castStart
+        try ok(painted.marks[cast].fill==actPlan.palette[0] && painted.marks[cast].path != foreground.clip && painted.marks[cast] != painted.marks[cast+1],"independent skin-side offsets from the same lock and palette")
+        var act=try A.Draft(kind:.actor,brief:"one held beat",plan:actPlan,scope:UUID(),model:"offline",review:false,staged:true)
+        act.standaloneHead=performed;var remoteBase=0,localBase=0
+        let combined=try await A.run(act,visual:false,checked:{},paint:{src,part,_ in
+            if let lock=src.faceSource?.fringe,lock.id==part.id {localBase+=1;return lock}
+            remoteBase+=1;return painted
+        },patch:{src,part,pass,_ in
+            let m=NativeArtMaster.Mark(path:"M 534 382 L 537 386",fill:nil,stroke:"#64505A",width:1.2,opacity:1,gradient:nil,brush:nil,points:nil,pressure:nil,spacing:nil,angle:nil,seed:nil)
+            return .init(id:part.id,pass:pass,baseCount:src.master.block(for:part.id)!.marks.count,marks:[m])
+        },faceSource:{_,_,_ in witness},preview:{_,_ in},inspect:{_,_ in throw A.Problem("unexpected image")},checkpoint:{try $0.validateFaceSource()},status:{_ in})
+        let loaded=try JSONDecoder().decode(A.Draft.self,from:JSONEncoder().encode(combined));try loaded.validate(scope:act.scope,model:"offline")
+        try ok(loaded.complete && remoteBase==1 && localBase==1 && loaded.faceSource?.neutral==rest && loaded.master.block(for:lockPart.id)?.marks.first==foreground.marks.first,"one original face response also paints the real foreground and reopens with the same counterform")
+        let replayed=try shift.apply(loaded,focus:parts[0])
+        try ok(replayed.faceSource?.neutral?.marks[bi].path != rest.marks[bi].path && replayed.faceSource?.fringe==foreground,"later safe correction carries the reference; no stale neutral falsely proves acting")
+        var lost=loaded;lost.faceSource=nil;bad=false;do{try lost.validateFaceSource()}catch{bad=true};try ok(bad,"missing original cannot silently lead to a fresh reference request")
+        var flatAct=c;flatAct.unlit="flat";flatAct.acting="asDrawn"
+        try ok(try recipe(open,open).block(flatAct,plan:plan)==face,"explicit as-drawn eye and curves are unchanged")
         return count
     }
 }

@@ -13,11 +13,11 @@ extension ArtStudio {
         }
         struct Side:Decodable {let brow:Pen,open:Eye?,closed:Pen?}
         let skin:Pen,planes:[Pen],left:Side?,right:Side?,nose:Pen,lip:Pen,seam:Pen
-        var surfaces:[FacePatch]?=nil
+        var surfaces:[FacePatch]?=nil,edges:[Edge]?=nil,lock:Pen?=nil
         static let contract="""
         Return ONE editable head, not a block or an SVG. {"skin":Pen,"planes":[0–3 Pen as locked in chart],"left":{"brow":Pen,"open":Eye},"right":...,"nose":Pen,"lip":Pen,"seam":Pen}. Left/right are screen sides. Omit a hidden side entirely. For a closed eye use {"brow":Pen,"closed":Pen}, no open eye. Pen={"curve":[[x,y],[qx,qy,x,y],[c1x,c1y,c2x,c2y,x,y],...],"color":"#RRGGBB","width":OPTIONAL native px,"pressure":OPTIONAL rows}. First pair = move; next 2/4/6 numbers = line/quadratic/cubic segment. Without width draw closed coloured plane; with width draw open ink (0.35–12px) and optionally native pressure rows. Every role has its OWN 0–100 square, mapped by the host to this character's actual pose. No canvas coordinates. Start with one individual closed head/jaw contour in the entire head square, then the exact requested number of deliberate cheek/temple/skin planes in that same square, not additional eyes. Brows use their own expressive tracks; nose spans bridge-to-tip; lip and open seam share one mouth square. Make the contour, facial planes, brows, mouth tension, expression and palette specific to the actual person. Do not draw a generic symmetrical mask. Skin and lip must be closed fills, seam open ink. Never insert anatomy belonging to a different role.
         Eye={"corners":[leftY,rightY],"top":[x1,y1,x2,y2],"bottom":[x1,y1,x2,y2],"colors":["sclera","iris","pupil","lash"],"radius":0.20,"pupil":0.45,"weight":1.8}. Four actual hex colours; upper/lower cubic controls run LEFT→RIGHT with 3<x1<=x2<97, endpoints x=3/97 and y 18…82. Keep upper controls above and lower below the corner chord at their x; open height at centre must be visible. Author the near and far lid shapes independently (heavy, restrained, smiling, tired etc). Radius 0.08…0.34 of projected eye width, pupil 0.20…0.76 of iris. Shared gaze, projected far-eye compression and iris clipping are host operations. No mandatory shine. Hair, glasses, neck and ears outside this silhouette belong in their allocated parts, not here.
-        """ + "\n" + FacePatch.contract
+        """ + "\n" + FacePatch.contract + "\n" + actingContract
         static func number(_ v:Double)->String {String(format:"%.3f",locale:Locale(identifier:"en_US_POSIX"),v)}
         static func path(_ p:Vec2)->String {number(p.x)+" "+number(p.y)}
         static func rgb(_ s:String)->Bool {s.range(of:"^#[a-fA-F0-9]{6}$",options:.regularExpression) != nil}
@@ -35,7 +35,7 @@ extension ArtStudio {
                 for (i,row) in p.curve.enumerated() {
                     guard [2,4,6].contains(row.count),row.allSatisfy({$0.isFinite && (0...100).contains($0)}) else {throw err}
                     let op=i==0 ? "M":(row.count==2 ? "L":(row.count==4 ? "Q":"C"))
-                    cmd.append(op+" "+stride(from:0,to:row.count,by:2).map{Self.path(h.point(role,row[$0],row[$0+1]))}.joined(separator:" "))
+                    cmd.append(op+" "+stride(from:0,to:row.count,by:2).map{j in let v=h.actingPoint(role,row[j],row[j+1]);return Self.path(h.point(role,v.x,v.y))}.joined(separator:" "))
                 }
                 if p.width==nil {cmd.append("Z")}
                 marks.append(Self.mark(cmd.joined(separator:" "),p.color,p.width,p.pressure))
@@ -77,28 +77,33 @@ extension ArtStudio {
                 marks[0]=try light.underpaint(marks[0],h,plan,outline:outline)
                 for patch in surfaces {marks.append(try light.surface(patch,h,base:skin.color,plan:plan))}
             } else if !(surfaces ?? []).isEmpty {throw Problem("平涂／自由画法不擅自叠加照明。")}
+            guard (edges ?? []).count==(h.rimCount ?? 0) else {throw Problem("原轮廓的线权区间与计划不一致。")}
+            marks.append(contentsOf:try contourInk(edges ?? [],h))
+            if let cast=try fringePair(h,plan:plan) {marks.append(contentsOf:cast.1)}
             for (name,mode,s) in [("left",h.left,left),("right",h.right,right)] {
                 if mode == .hidden {guard s==nil else {throw err};continue}
                 guard let s else {throw err};try pen(s.brow,name+"Brow")
                 let role=name+"Eye"
                 if mode == .closed {guard let line=s.closed,line.width != nil,s.open==nil else {throw err};try pen(line,role);continue}
-                guard let e=s.open,s.closed==nil,e.corners.count==2,e.top.count==4,e.bottom.count==4,e.colors.count==4,e.colors.allSatisfy(Self.rgb),
-                      (0.08...0.34).contains(e.radius),(0.2...0.76).contains(e.pupil),(0.35...10).contains(e.weight),
-                      e.corners.allSatisfy({(18...82).contains($0)}),[e.top,e.bottom].allSatisfy({v in v.allSatisfy({$0.isFinite && (0...100).contains($0)}) && v[0]>3 && v[2]<97 && v[0]<=v[2]}) else {throw err}
+                guard let rest=s.open,s.closed==nil,rest.corners.count==2,rest.top.count==4,rest.bottom.count==4,rest.colors.count==4,rest.colors.allSatisfy(Self.rgb),
+                      (0.08...0.34).contains(rest.radius),(0.2...0.76).contains(rest.pupil),(0.35...10).contains(rest.weight),
+                      rest.corners.allSatisfy({(18...82).contains($0)}),[rest.top,rest.bottom].allSatisfy({v in v.allSatisfy({$0.isFinite && (0...100).contains($0)}) && v[0]>3 && v[2]<97 && v[0]<=v[2]}) else {throw err}
+                let e=h.actedEye(rest,left:name=="left")
                 let y0=e.corners[0],y1=e.corners[1]
                 func chord(_ x:Double)->Double {y0+(y1-y0)*(x-3)/94}
                 for j in [0,2] {guard e.top[j+1]<chord(e.top[j]),e.bottom[j+1]>chord(e.bottom[j]) else {throw err}}
                 func xy(_ x:Double,_ y:Double)->String {Self.path(h.point(role,x,y))}
                 let d="M "+xy(3,y0)+" C "+xy(e.top[0],e.top[1])+" "+xy(e.top[2],e.top[3])+" "+xy(97,y1)
                 marks.append(Self.mark(d+" C "+xy(e.bottom[2],e.bottom[3])+" "+xy(e.bottom[0],e.bottom[1])+" "+xy(3,y0)+" Z",e.colors[0]))
-                func value(_ x:Double,_ ctrl:[Double])->Double {
+                func value(_ x:Double,_ ctrl:[Double],_ ends:[Double]?=nil)->Double {
                     var lo=0.0,hi=1.0
                     func cubic(_ t:Double,_ a:Double,_ b:Double,_ c:Double,_ d:Double)->Double {let s=1-t;return s*s*s*a+3*s*s*t*b+3*s*t*t*c+t*t*t*d}
                     for _ in 0..<16 {let t=(lo+hi)*0.5;if cubic(t,3,ctrl[0],ctrl[2],97)<x {lo=t}else{hi=t}}
-                    return cubic((lo+hi)*0.5,y0,ctrl[1],ctrl[3],y1)
+                    return cubic((lo+hi)*0.5,ends?[0] ?? y0,ctrl[1],ctrl[3],ends?[1] ?? y1)
                 }
                 let gx=50+Double(h.gazeX)*0.39,up=value(gx,e.top),low=value(gx,e.bottom)
-                let gy=up+(low-up)*(0.5+Double(h.gazeY)*0.0045),(_,w,hh)=h.axis(role)
+                let restUp=value(gx,rest.top,rest.corners),restLow=value(gx,rest.bottom,rest.corners)
+                let gy=restUp+(restLow-restUp)*(0.5+Double(h.gazeY)*0.0045),(_,w,hh)=h.axis(role)
                 guard (low-up)*hh/100>=2.5 else {throw err}
                 func disk(_ rad:Double,_ color:String)throws {
                     let r=rad*100,ry=r*w/hh,lo=max(3,gx-r),hi=min(97,gx+r)
@@ -113,7 +118,8 @@ extension ArtStudio {
                     marks.append(Self.mark("M "+(upper+lower.reversed()).joined(separator:" L ")+" Z",color))
                 }
                 try disk(e.radius,e.colors[1]);try disk(e.radius*e.pupil,e.colors[2])
-                marks.append(Self.mark(d,e.colors[3],min(e.weight,w*0.12),[[0.12],[0.58,1,0.88,0.1]]))
+                let strain=h.beat.map{Double((name=="left" ? $0.left:$0.right).lid)/100} ?? 0
+                marks.append(Self.mark(d,e.colors[3],min(e.weight*(1+0.14*strain),w*0.12),[[0.12],[0.58,1,0.88,0.1]]))
             }
             try pen(nose,"nose");try pen(lip,"mouth");try pen(seam,"mouth")
             guard marks.count==h.count,let part=plan.parts.first(where:{$0.id==h.part}) else {throw err}
@@ -136,6 +142,15 @@ extension ArtStudio {
         Return {"observation":"specific relation to fix","moves":[{"role":"leftEye|rightEye|leftBrow|rightBrow|nose|mouth","dx":-2,"dy":1,"sx":96,"sy":103}]}. Coordinate ONE to SIX linked original groups, no redraw, no extra eyes. dx/dy are integer percentages of head width/height on its rolled axes, each ±8. Scale 82…118 percent about that feature's original projected centre. Choose only groups fitting the supplied 384px window. Preserve intended face tilt, expression, skin/head contour, pigment, pressure, gaze, occlusion, profile and identifying asymmetry. If evidence does not support a safe adjustment return an empty moves array; original will be retained, not approved. No absolute canvas coords. If a socket, bridge or under-lip lighting surface is linked to a group you select, use equal sx and sy; its original editable paint travels with the feature. Do not move anatomy as a substitute for lighting. To adjust an existing visible lighting surface, instead return "moves":[] and "tones":[{"site":"bridge","gain":114,"edge":-4}]. One or two actually visible and entirely local surfaces only; gain=65…145 percent of original opacity, edge=-10…10 percentage points on interior gradient stops (+ expands core, - softens it). No geometry, palette, temperature flip, replacement light or new paint. Never mix both forms of repair.
         """
         func apply(_ old:Draft,focus:Part)throws->Draft {
+            var next=try applyToBlock(old,focus:focus)
+            if let ref=old.faceSource?.neutral {
+                var control=old
+                try control.master.apply(ref,expectedID:ref.id,replacing:true)
+                let moved=try applyToBlock(control,focus:focus)
+                next.faceSource = .init(neutral:moved.master.block(for:ref.id),fringe:old.faceSource?.fringe)
+            };return next
+        }
+        private func applyToBlock(_ old:Draft,focus:Part)throws->Draft {
             guard let h=old.headChart,h.part==focus.id else {throw Problem("没有属于本人物的构形记录。")};try h.check(old.plan)
             guard let block=old.master.block(for:h.part),block.marks.count==h.count,
                   AutomaticPortrait.note(observation),moves.count<=6,Set(moves.map(\.role)).count==moves.count,

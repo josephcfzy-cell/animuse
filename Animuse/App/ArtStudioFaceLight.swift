@@ -41,7 +41,7 @@ extension ArtStudio.HeadChart {
         case .chin:
             c=anchor(0,my+(1-my)*0.53,0.51);w=Double(width)*0.48*max(0.45,cos(hTurn));d=Double(height)*min(0.24,(1-ny)*0.52)
         }
-        let q=rotate((x-50)*w/100,(y-50)*d/100)
+        let v=surfaceActing(s,x,y),q=rotate((v.x-50)*w/100,(v.y-50)*d/100)
         return Vec2(c.x+q.x-Double(cx),c.y+q.y-Double(cy))
     }
 }

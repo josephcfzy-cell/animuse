@@ -31,6 +31,7 @@ extension ArtStudio {
                     sculptor:((Draft,Part,String) async throws -> Draft)?=nil,
                     patch:((Draft,Part,NativeArtMaster.Pass,String?) async throws -> NativeArtMaster.MarkPatch)?=nil,
                     beforeReview:((Draft) async throws -> Draft)?=nil,
+                    faceSource:((Draft,Part,NativeArtMaster.Block)throws->FaceSource?)?=nil,
                     preview:(Draft,Part) async throws -> Void,
                     inspect:(Draft,[Part]) async throws -> Verdict,
                     checkpoint:(Draft) throws -> Void,
@@ -60,6 +61,11 @@ extension ArtStudio {
             try gate()
             var next=draft
             try next.accept(block,part:part,replacing:intent != nil)
+            if let head=next.headChart,head.hasSource,part.id==head.part {
+                guard intent==nil,let receipt=try faceSource?(next,part,block) else {throw Problem("不能脱离原笔迹或前发来源重画这个表演头部。")}
+                next.faceSource=receipt
+            }
+            try next.validateFaceSource()
             try await preview(next,part)
             try gate()
             if persist { try checkpoint(next) }
@@ -92,7 +98,11 @@ extension ArtStudio {
         } else {
             for (i,part) in draft.plan.parts.enumerated().dropFirst(draft.master.partIDs.count) {
                 status((draft.refinementCursor == nil ? "绘制 " : "构图底稿 ")+"\(i+1)/\(draft.plan.parts.count) · "+part.name)
-                try await observe(part);try await draw(part,nil,true)
+                // A base already supplied by the original head response is local.
+                // Do not queue pictures for a call that cannot consume them or let
+                // a pending crop leak to the following unrelated paint request.
+                if draft.faceSource?.fringe?.id != part.id {try await observe(part)}
+                try await draw(part,nil,true)
             }
             while let (part,pass)=draft.nextPass {
                 let progress=(draft.refinementCursor ?? 0) % draft.plan.parts.count+1

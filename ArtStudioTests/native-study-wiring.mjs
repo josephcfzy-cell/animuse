@@ -10,7 +10,7 @@ function checkSources(read) {
  ok(app.includes("guard draft.study?.style==studyStyle")&&app.includes("guard draft.publishedHandle != nil")&&app.includes("draft.study=nil"),"continued style and no privilege inheritance");
  ok(app.includes("type==NativeArtMaster.Block.self || type==NativeArtMaster.MarkPatch.self || type==ArtStudio.StudyReview.self")&&app.includes("images.count <= (duringStudy ? 2:3)"),"typed transport + envelope");
  ok(app.includes("if attempt==1 || !images.isEmpty || singleStudyEdit")&&app.includes("images.allSatisfy({$0.count<=768*1024})"),"no retry/reupload");
- ok(run.includes("receipt.observed |= bit;draft.study=receipt;try gate();try checkpoint(draft)")&&run.includes("try await observe(part);try await draw")&&run.includes("try await observe(part);try await add"),"reserve before real paint/patch");
+ ok(run.includes("receipt.observed |= bit;draft.study=receipt;try gate();try checkpoint(draft)")&&run.includes("if draft.faceSource?.fringe?.id != part.id {try await observe(part)}\n                try await draw(part,nil,true)")&&run.includes("try await observe(part);try await add"),"reserve before real paint/patch");
  ok(app.includes("let images=try await worker.pictures(current,details:[next])")&&app.includes("input+note,images")&&app.includes("active.part==part.id"),"attach current composition to the intended model drawing");
  ok(app.includes("var without=project")&&app.includes('tags.contains("art-part:"+id)')&&app.includes("without.layers[i].visible=false")&&app.includes("full:full,without:control"),"native paint removal, measured pixels");
  ok(core.includes("near>mid,mid>far")&&core.includes("planned*actual<=0")&&core.includes("u.x*d.x+u.y*d.y"),"paint order, signed turn, projected geometry");

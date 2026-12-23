@@ -26,6 +26,21 @@ final class ArtStudioPreviewTests:XCTestCase {
         let worker=ArtStudioRender(),first=try await worker.inspectHead(d,ch)
         XCTAssertTrue(first.faults.isEmpty);XCTAssertTrue(first.editable.contains("rightEye"))
         XCTAssertGreaterThanOrEqual(first.tonal.count,2)
+        var acting=ch;acting.beat = .init(left:.init(brow:55,lid:42,pull:64),right:.init(brow:-16,lid:12,pull:-26),intent:"Tries not to answer.")
+        acting.rimCount=1;acting.fringe = .init(part:cover.id,reach:5,density:30)
+        var actingPaint=packet
+        actingPaint.edges=[.init(start:24,end:44,color:"#59404B",width:3.5,forces:[0.06,0.78,1,0.07])]
+        actingPaint.lock=p([[16,1],[24,0,40,2,44,5],[43,14,36,30,29,32],[32,16,22,10,16,1]],"#42303D",nil)
+        var actor=try A.Draft(kind:.actor,brief:"face and fringe",plan:plan,scope:UUID(),model:"offline",review:false,staged:true)
+        actor.standaloneHead=acting
+        try actor.accept(actingPaint.block(acting,plan:plan),part:head,replacing:false)
+        actor.faceSource=try actingPaint.source(acting,plan:plan);let source=try XCTUnwrap(actor.faceSource)
+        try actor.accept(XCTUnwrap(source.fringe),part:cover,replacing:false)
+        let seen=try await worker.inspectHead(actor,acting)
+        XCTAssertFalse(seen.faults.contains(126));XCTAssertFalse(seen.faults.contains(127));XCTAssertFalse(seen.faults.contains(128))
+        var unchanged=actor;try unchanged.master.apply(XCTUnwrap(source.neutral),expectedID:head.id,replacing:true)
+        let neutral=try await worker.inspectHead(unchanged,acting)
+        XCTAssertTrue(neutral.faults.contains(126),"foreground and true skin lighting alone do not count as a facial performance")
         var veiled=d
         let veil=try JSONSerialization.data(withJSONObject:["id":"lock","name":"Hair","marks":[["path":"M 390 265 L 815 265 L 815 755 L 390 755 Z","fill":"#C59680"]]])
         try veiled.accept(NativeArtMaster.decodeBlock(veil),part:cover,replacing:false)

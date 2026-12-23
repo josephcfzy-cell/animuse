@@ -142,6 +142,7 @@ enum ArtStudio {
         var publishedDocument:String? = nil
         var design:Choice?=nil
         var headRepairSpent:Bool?=nil // only standalone optional final repair, never consent
+        var faceSource:FaceSource?=nil // local vector controls, never additional image permission
         var standaloneHead:HeadChart?=nil
         var headChart:HeadChart? {automaticPortrait?.aim.head ?? standaloneHead}
         var automaticPortrait:AutomaticPortrait?=nil // optional local receipt; never image permission
@@ -169,6 +170,7 @@ enum ArtStudio {
             if headRepairSpent==true {guard standaloneHead != nil,study==nil else {throw Problem("独立脸部修型计数不属于这份稿。")}}
             if let standaloneHead {guard kind == .actor,refinementCursor != nil,automaticPortrait==nil else {throw Problem("整脸首稿必须隶属同一三遍人物。")};try standaloneHead.check(plan)}
             if let automaticPortrait {try automaticPortrait.check(self)}
+            try validateFaceSource()
             if let design { _=try design.rough.master(kind,id:design.option.blockID) }
             guard version==1,self.scope==scope,self.model==model,brief.utf8.count <= 4800,!brief.isEmpty,
                   master.width==kind.width,master.height==kind.height,master.name==plan.name,(master.seams ?? [])==(plan.seams ?? []),
@@ -176,6 +178,20 @@ enum ArtStudio {
                   refinementCursor.map({(0...plan.parts.count*2).contains($0) && ($0==0 || baseComplete)}) != false,
                   Array(plan.parts.prefix(master.partIDs.count).map(\.id))==master.partIDs else {
                 throw Problem("原画草稿、所属模型服务或部件顺序已变化。不会发送旧数据。")
+            }
+        }
+        func validateFaceSource()throws {
+            guard let h=headChart,h.hasSource,let block=master.block(for:h.part) else {
+                guard faceSource==nil else {throw Problem("局部表演凭据不属于该原画。")};return
+            }
+            guard let source=faceSource,(source.neutral != nil)==(h.beat != nil),(source.fringe != nil)==(h.fringe != nil) else {throw Problem("缺少同一角色原线或前发来源，不能猜补。")}
+            if let ref=source.neutral {
+                guard ref.id==h.part,ref.clip==block.clip,ref.pivot==block.pivot,ref.anchors==block.anchors,
+                      ref.marks.count==h.count,block.marks.count>=h.count,ref.marks.first==block.marks.first else {throw Problem("原表演对照与头部不匹配。")}
+            }
+            if let lock=source.fringe {
+                guard lock.id==h.fringe?.part,lock.marks.count==1,let m=lock.marks.first,let path=m.path,m.fill != nil,m.stroke==nil,m.gradient==nil,lock.clip==path else {throw Problem("发束与其投影不是同一个闭合图形。")}
+                if let drawn=master.block(for:lock.id) {guard drawn.clip==lock.clip,drawn.marks.first==m else {throw Problem("前发原轮廓已变，不能沿用旧投影。")}}
             }
         }
         /// No new generation/payment when continuing a published task.
@@ -210,6 +226,7 @@ enum ArtStudio {
                        "Paint exactly ONE native vector block with id "+part.id+"; use the whole shared coordinate system.",
                        "Target part: "+part.name+". "+part.direction]
             if let h=headChart {
+                if let f=h.fringe {lines.append("The foreground lock "+f.part+" is already drawn as editable native paint in the head packet. Only add interior detail inside its existing clip on later passes; all other parts must not duplicate the fringe or its shadow.")}
                 lines.append("Constructed head owner="+h.part+". Only that part paints skin, jaw, brows, eyes, nose and mouth. Never add duplicate facial anatomy in hair/neck/accessories. Actual pose chart: "+String(decoding:try JSONEncoder().encode(h),as:UTF8.self))
             }
             if let aim=automaticPortrait?.aim,let script=aim.ensemble {
@@ -863,13 +880,44 @@ extension ArtStudio {
         }
     }
 
+    /// Continuous, authored forces, in local feature units. No mood categories.
+    struct FaceBeat:Codable {
+        struct Side:Codable {
+            let brow:Int,lid:Int,pull:Int
+            var valid:Bool {[brow,lid,pull].allSatisfy{(-100...100).contains($0)}}
+        }
+        let left:Side,right:Side,intent:String
+        func check()throws {
+            guard left.valid,right.valid,AutomaticPortrait.note(intent),
+                  [left.brow,left.lid,left.pull,right.brow,right.lid,right.pull].contains(where:{abs($0)>=12}) else {throw Problem("微表情需有自己的表演意图和有效动作，安静的脸可选择原笔迹。")}
+        }
+    }
+    struct Fringe:Codable {let part:String,reach:Int,density:Int}
+    struct FaceSource:Codable {
+        let neutral:NativeArtMaster.Block?,fringe:NativeArtMaster.Block?
+    }
     struct HeadChart:Codable {
         enum Lid:String,Codable {case open,closed,hidden}
         let part:String,cx:Int,cy:Int,width:Int,height:Int,yaw:Int,pitch:Int,roll:Int
         let eyeY:Int,noseY:Int,mouthY:Int,gap:Int,eyeWidth:Int,mouthWidth:Int,gazeX:Int,gazeY:Int
         let left:Lid,right:Lid,planes:Int
         var relief:FaceLight?=nil,unlit:String?=nil // nil/nil is a valid legacy draft
+        var beat:FaceBeat?=nil,acting:String?=nil,rimCount:Int?=nil,fringe:Fringe?=nil
         var reliefStart:Int {1+planes}
+        var rimStart:Int {reliefStart+(relief?.sites.count ?? 0)}
+        var castStart:Int {rimStart+(rimCount ?? 0)}
+        var hasSource:Bool {beat != nil || fringe != nil}
+        var upperBeat:Bool {
+            guard let b=beat else {return false}
+            return [(left,b.left),(right,b.right)].contains{lid,s in lid != .hidden && (abs(s.brow)>=12 || abs(s.lid)>=12 || abs(s.pull)>=30)}
+        }
+        var lowerBeat:Bool {guard let b=beat else {return false};return max(abs(b.left.pull),abs(b.right.pull))>=12}
+        func castOffset()->Vec2 {
+            guard let lamp=relief,let f=fringe,lamp.key.count==3 else {return .zero}
+            let x=Double(lamp.key[0]),y=Double(lamp.key[1]),z=Double(lamp.key[2])
+            let len=max(1,sqrt(x*x+y*y+z*z)),reach=Double(f.reach)*Double(width)/100
+            return Vec2(-reach*x/len,-reach*y/len)
+        }
         func linkedRelief(_ role:String)->[Int] {
             (relief?.sites ?? []).enumerated().compactMap{$0.element.owner==role ? reliefStart+$0.offset:nil}
         }
@@ -877,7 +925,7 @@ extension ArtStudio {
         var bands:[Band] {
             var a=[Band](),n=0
             func add(_ r:String,_ k:Int){a.append(.init(role:r,range:n..<(n+k)));n+=k}
-            add("head",reliefStart+(relief?.sites.count ?? 0))
+            add("head",castStart+(fringe==nil ? 0:2))
             for (s,lid) in [("left",left),("right",right)] where lid != .hidden {
                 add(s+"Brow",1);add(s+"Eye",lid == .open ? 4:1)
             }
@@ -927,7 +975,12 @@ extension ArtStudio {
                   (-80...80).contains(gazeX),(-75...75).contains(gazeY),(0...3).contains(planes),
                   left != .hidden || right != .hidden,(yaw<62 || right == .hidden),(yaw > -62 || left == .hidden)
             else {throw Problem("头部投影、眼鼻嘴顺序或侧面可见性不适用。")}
-            try relief?.check(self,p)
+            try relief?.check(self,p);try beat?.check()
+            guard beat==nil || upperBeat || lowerBeat,(0...2).contains(rimCount ?? 0),acting.map({$0=="asDrawn"}) != false,beat==nil || acting==nil else {throw Problem("原笔迹表情与联动微表情不能重叠。")}
+            if let f=fringe {
+                guard let light=relief,light.key[2]>0,let a=p.parts.firstIndex(where:{$0.id==part}),let b=p.parts.firstIndex(where:{$0.id==f.part}),b>a,
+                      (2...8).contains(f.reach),(8...34).contains(f.density),castOffset().distance(to:.zero)>=2.5 else {throw Problem("前发投影需要头部后方次序之外的独立前景发束、侧前来光和可见偏移。")}
+            }
             guard unlit.map({["flat","free"].contains($0)}) != false,relief==nil || unlit==nil else {throw Problem("不能同时指定面部体积光和平涂。")}
             for (u,v) in [(-1.0,0.0),(1,0),(-1,1),(1,1)] {
                 let q=skull(u,v);guard q.x>=1,q.x<=1199,q.y>=1,q.y<=1599 else {throw Problem("构形头超出画幅。")}
@@ -939,6 +992,13 @@ extension ArtStudio {
         }
         /// Facial defect namespace is disjoint from the original 0…2 structure track.
         func finding(_ i:Int)->Verdict? {
+            if i==128,(rimCount ?? 0)>0 {
+                let (x,y)=target("head");return .init(approved:false,target:part,issue:.line,x:x,y:y,observation:"The selected original contour intervals have no visible ink on the actual composite.")
+            }
+            if (i==126 && beat != nil) || (i==127 && fringe != nil) {
+                let (x,y)=target("head")
+                return .init(approved:false,target:part,issue:i==126 ? .anatomy:.light,x:x,y:y,observation:i==126 ? "The current native composite does not show the planned acting against this person's own unposed curves. Do not invent another expression." : "The projected skin shadow is not supported by a visible contribution from its actual foreground lock.")
+            }
             if i==125,relief != nil {
                 let (x,y)=target("head")
                 return .init(approved:false,target:part,issue:.light,x:x,y:y,observation:"The native face-light ablation cannot attribute broad modelling and two authored surface zones to the actual visible face. Do not move facial features to fake lighting evidence.")
@@ -948,12 +1008,13 @@ extension ArtStudio {
             return .init(approved:false,target:part,issue:.anatomy,x:x,y:y,observation:"Native composite does not support the declared "+role+" at its projected place, pigment or aperture. Inspect occlusion and linked facial relationships.")
         }
         static func decision(_ h:HeadChart?,_ omitted:String?,_ p:Plan)throws {
-            if let h {guard omitted==nil,h.relief != nil || h.unlit != nil else {throw Problem("新构形脸请选择体积光或明确保留平涂／自由画法。")};try h.check(p)}
+            if let h {guard omitted==nil,h.relief != nil || h.unlit != nil,h.beat != nil || h.acting=="asDrawn" else {throw Problem("新构形脸请选择体积光或明确保留平涂／自由画法。")};try h.check(p)}
             else {guard let omitted,["tiny","hidden","nonhuman","outside","intentional"].contains(omitted) else {throw Problem("人物构图须选用头部构形或说明不适用原因。")}}
         }
         static let contract="""
         For a human-like uncovered face with a visible eye, include aim.head, not disconnected canvas coordinates. {"part":"single planned head+features owner","cx":600,"cy":430,"width":260,"height":310,"yaw":24,"pitch":-4,"roll":5,"eyeY":43,"noseY":62,"mouthY":76,"gap":43,"eyeWidth":21,"mouthWidth":36,"gazeX":-16,"gazeY":5,"left":"open","right":"open","planes":2}. Author unique proportions and expression; do not copy example. cx/cy/width/height are canvas pixels (96–700 x 110–820). yaw in degrees ±78 (+ looking screen-right), pitch ±32, roll ±38. Eyes/nose/mouth rows crown-to-chin percentages; gap=eye centre separation as % of head width, widths in %. Gaze shared in eye units (-80…80,-75…75). Each screen eye open/closed/hidden independently; at yaw>=62 hide screen-right far eye, <=-62 hide screen-left. 0…3 internal skin planes. Keep hair/props separately layered. Choose construction only where appropriate: for fully masked, tiny, deliberately impossible/faceless, non-human or out-of-frame heads omit head rather than fabricating anatomy. When omitted also set headOmission to EXACTLY tiny, hidden, nonhuman, outside, or intentional; omit headOmission when head is present. Other groups do NOT contain eye/nose/mouth ink.
         On each new constructed head make an art choice: include head.relief={"finish":"soft","key":[-55,-40,70],"light":1,"shade":0,"strength":42,"sites":["leftSocket","bridge","rightCheek"]} OR head.unlit="flat" (intentional graphic flat colour) or "free" (identity/style needs artist-authored planes only). Do not copy these example values. Key points TOWARD light in canvas space: +x right, +y down, +z toward camera, each -100…100, length >=25. Tie it to the shot lighting including any wardrobe lamp; do not arbitrarily light every face from above. Light/shade are zero-based indices of DIFFERENT colours in the actual plan palette, not new skin tones. Strength 12…68. Choose soft (feathered) or cel (crisp with shorter transitions), 2–4 DISTINCT visible zones from at least two families: leftSocket/rightSocket, bridge, leftCheek/rightCheek, underLip/chin. Do not request a hidden socket or a far cheek at full profile. The first paint pass supplies original plane contours and normals; do not set relief when little or no modelling should be seen.
+        For a new constructed head choose head.acting="asDrawn" for quiet, already strongly posed or intentionally impossible acting, OR head.beat={"intent":"this individual hesitates before responding","left":{"brow":15,"lid":40,"pull":22},"right":{"brow":-9,"lid":14,"pull":-8}}. Each signed integer -100…100; brow raises inner brow relative to outer, lid tightens or opens the aperture, pull lifts/spreads or drops/releases that mouth corner with the connected cheek and lower lid. Left/right are screen sides. Do not copy examples or add a smile by default. Keep planned gaze direction independent from the moving lid. Optional rimCount 0–2 requests hand-weighted contour intervals on the artist's own skull. Optional fringe={"part":"existing later foreground lock ID","reach":4,"density":20} ONLY when one specific opaque front lock should cast a visible short shadow on this face; requires relief key with positive z and enough lateral component, reach 2–8 percent head width and density 8–34%. It is a separate registered lock painted in the SAME head answer, not the entire hairstyle. Keep the visible eyes and acting legible. Omit fringe if unsupported.
         """
     }
 }
