@@ -685,10 +685,25 @@ struct ChatView: View {
                 }
             }
             Menu("三遍精制（每部件 3 次模型绘制）") {
+                Menu("湖山母版另存时段光色（仅本机）") {
+                    ForEach(ArtStudio.Lake.Hour.allCases,id:\.self) { hour in
+                        Button("另存"+hour.title+"版（不调用模型）") {
+                            prepareMenuAction();Task {await vm.copyLakeColorScript(hour)}
+                        }
+                    }
+                }
+                Button("准备风纹湖山（波纹倒影、岩纹和树冠柔光）") {
+                    prepareMenuAction();let raw=vm.chatDraft.trimmingCharacters(in:.whitespacesAndNewlines)
+                    switch ArtStudio.Command.parse(raw) {
+                    case let .lake(brief)?,let .staged(.environment,brief)?,let .start(.environment,brief)?:vm.chatDraft="风纹湖山原画："+brief
+                    case .windLake?:break
+                    default:vm.chatDraft="风纹湖山原画："+raw
+                    }
+                }
                 Button("准备湖山原画（三层地貌与静水倒影）") {
                     prepareMenuAction();let raw=vm.chatDraft.trimmingCharacters(in:.whitespacesAndNewlines)
                     switch ArtStudio.Command.parse(raw) {
-                    case let .staged(.environment,brief)?,let .start(.environment,brief)?:vm.chatDraft="湖山原画："+brief
+                    case let .windLake(brief)?,let .staged(.environment,brief)?,let .start(.environment,brief)?:vm.chatDraft="湖山原画："+brief
                     case .lake?:break
                     default:vm.chatDraft="湖山原画："+raw
                     }

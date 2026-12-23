@@ -8,10 +8,14 @@ enum ArtStudio {
         var height: Int { self == .actor ? 1600 : 900 }
     }
     enum Command: Equatable {
-        case lake(String),street(String),litStreet(String),shift(Bool),oblique(StreetAngle) // true = move camera right
+        case lake(String),windLake(String),street(String),litStreet(String),shift(Bool),oblique(StreetAngle) // true = move camera right
         case ideas(Kind,String),showIdeas,choose(Option,UUID),view(ArtTurn.Angle,ArtTurn.Angle), start(Kind,String), staged(Kind,String), resume, repair(String,String), append(String,String), reshape(String,String), invalid
         static func parse(_ input: String) -> Self? {
             let s=input.trimmingCharacters(in:.whitespacesAndNewlines)
+            for prefix in ["风纹湖山原画：","风纹湖山原画:"] where s.hasPrefix(prefix) {
+                let brief=String(s.dropFirst(prefix.count)).trimmingCharacters(in:.whitespacesAndNewlines)
+                return brief.isEmpty || brief.utf8.count>4800 ? .invalid:.windLake(brief)
+            }
             for prefix in ["湖山原画：","湖山原画:"] where s.hasPrefix(prefix) {
                 let brief=String(s.dropFirst(prefix.count)).trimmingCharacters(in:.whitespacesAndNewlines)
                 return brief.isEmpty || brief.utf8.count>4800 ? .invalid:.lake(brief)
@@ -310,7 +314,7 @@ enum ArtStudio {
 
 extension ArtStudio {
     static func canStudy(_ command:Command?) -> Bool {
-        if case .lake?=command {return true};if case .street?=command {return true};if case .litStreet?=command {return true};if command?.cameraMove != nil {return true}
+        if case .windLake?=command {return true};if case .lake?=command {return true};if case .street?=command {return true};if case .litStreet?=command {return true};if command?.cameraMove != nil {return true}
         switch command {case .staged?,.resume?:return true;default:return false}
     }
     struct StudyLedger:Codable {

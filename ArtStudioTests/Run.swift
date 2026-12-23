@@ -218,7 +218,9 @@ import Foundation
         try await rejects {try spot.verify(empty,center,width:400,height:400)}
         checks += try streetCases()
         checks += try lakeCases()
+        checks += try windCases()
         checks += try await lakeRepair()
+        checks += try await lakeRepair(windy:true)
         checks += try TurnSuite.run()
         checks += try await RevisionSuite.run()
         checks += try await RevisionSuite.designs()
@@ -326,9 +328,10 @@ extension Suite {
 extension Suite {
     // Exercise the exact native study transaction with a local reflection fault and a falsely
     // approving scripted reviewer. Native rendered evidence is independently covered in hosted tests.
-    @MainActor static func lakeRepair()async throws->Int {
+    @MainActor static func lakeRepair(windy:Bool=false)async throws->Int {
         typealias A=ArtStudio
-        let lake=try JSONDecoder().decode(A.Lake.self,from:Data(contentsOf:URL(fileURLWithPath:"ArtStudioTests/lake-fixture.json")))
+        var lake=try JSONDecoder().decode(A.Lake.self,from:Data(contentsOf:URL(fileURLWithPath:"ArtStudioTests/lake-fixture.json")))
+        if windy {lake.wind=try JSONDecoder().decode(A.Lake.Wind.self,from:Data(contentsOf:URL(fileURLWithPath:"ArtStudioTests/wind-fixture.json")))}
         let parts=lake.sets.map{A.Part(id:$0.part,name:$0.part,direction:"terrain",x:50,y:50)}
         var plan=A.Plan(name:"Lake",look:"haze",palette:[lake.haze,lake.water.color],parts:parts)
         plan.lake=lake;plan.proof=lake.route
@@ -339,7 +342,7 @@ extension Suite {
         }
         for p in parts {try base.accept(block(p.id,"#408080"),part:p,replacing:false)}
         base.refinementCursor=6;base.study = .init(style:"")
-        let id=lake.probes.firstIndex{$0.key=="1mp1"}!+3
+        let id=lake.probes.firstIndex{$0.key==(windy ? "gust012":"1mp1")}!+3
         var repairs=[String](),saved=[A.Draft](),protected=0
         let hooks=A.StudyHooks(observe:{_,_ in throw A.Problem("unexpected observed paint")},review:{_,_,prior in
             (.init(verdict:.init(approved:true),priorFixed:prior==nil ? nil:true),prior==nil ? [id]:[])
@@ -349,5 +352,50 @@ extension Suite {
         },preview:{_,_ in},inspect:{_,_ in throw A.Problem("unexpected ordinary review")},checkpoint:{saved.append($0)},status:{_ in})
         guard repairs==[lake.bank.part],protected==1,done.study?.reviews==2,!done.needsVisualPass,saved.allSatisfy({$0.master==base.master}) else {throw A.Problem("Lake targeted retake or rollback regression")}
         return 1
+    }
+}
+
+extension Suite {
+    static func windCases()throws->Int {
+        typealias A=ArtStudio;typealias Lake=A.Lake
+        let input=try Data(contentsOf:URL(fileURLWithPath:"ArtStudioTests/lake-fixture.json"))
+        var lake=try JSONDecoder().decode(Lake.self,from:input)
+        let original=lake
+        let w=try JSONDecoder().decode(Lake.Wind.self,from:Data(contentsOf:URL(fileURLWithPath:"ArtStudioTests/wind-fixture.json")))
+        lake.wind=w
+        let parts=lake.sets.map{A.Part(id:$0.part,name:$0.part,direction:"fixture",x:50,y:50)}
+        var plan=A.Plan(name:"Wind",look:"windy",palette:[lake.haze,lake.water.color],parts:parts)
+        plan.lake=lake;plan.proof=lake.route
+        try lake.validate(plan)
+        var n=0;func ok(_ v:Bool,_ why:String)throws {guard v else{throw A.Problem(why)};n+=1}
+        try ok(A.Command.parse("风纹湖山原画：山谷微风") == .windLake("山谷微风") && A.canStudy(.windLake("山谷微风")),"wind entry")
+        try ok(A.Command.parse("风纹湖山原画: ") == .invalid && A.Command.parse("故事中有风纹湖山原画：山谷")==nil,"bounded explicit entry")
+        try ok(A.Command.windLake("test").acceptsLake(lake) && !A.Command.windLake("test").acceptsLake(original) && !A.Command.lake("test").acceptsLake(lake) && A.Command.lake("test").acceptsLake(original) && !A.Command.staged(.environment,"test").acceptsLake(lake),"no implicit wind certification or mode downgrade")
+        try ok(original.probes.count==64 && lake.windProbes.count==48 && original.baseProbes.map(\.p)==lake.baseProbes.map(\.p),"ordinary lake contract unchanged")
+        var colors=[Int:Lake.RGB]();let ps=lake.probes
+        for (i,q) in ps.enumerated() where q.normal==nil {colors[i]=Lake.RGB.parse(q.ink)}
+        try ok(lake.relations(colors,probes:ps).isEmpty,"valid complete palette")
+        func index(_ k:String)->Int {ps.firstIndex{$0.key==k}!}
+        let id=index("gust012"),wrong=index("1mp2")
+        var bad=colors;bad[id]=colors[wrong]
+        try ok(lake.windFaults(bad,probes:ps).contains(id+3) && lake.finding(id+3)?.target==lake.bank.part,"calm seam routed to water owner")
+        var flat=colors;flat[index("crown12")]=flat[index("crown11")]
+        try ok(lake.windFaults(flat,probes:ps).contains(index("crown12")+3),"flat crown halftone")
+        var stripe=colors;stripe[index("rock11")]=stripe[index("rock10")]
+        try ok(lake.windFaults(stripe,probes:ps).contains(index("rock11")+3),"flat rock")
+        var crowded=lake;crowded.wind = .init(reach:w.reach,rock:w.rock,crown:.init(x:w.rock.x,y:w.rock.y,lit:w.crown.lit,shade:w.crown.shade))
+        do {try crowded.validate(plan);throw NSError(domain:"overlapping bank accepted",code:1)}catch is A.Problem{n+=1}
+        var source=try NativeArtMaster(name:"Colour #102040",width:1600,height:900)
+        let block=try NativeArtMaster.decodeBlock(Data(##"{"id":"bank","name":"#102040","clip":"M 10 10 L 800 10 L 800 600 L 10 600 Z","pivot":[80,90],"marks":[{"path":"M 20 20 L 400 20 L 400 300 Z","fill":"#102040","opacity":0.75,"gradient":{"kind":"linear","from":[0,0],"to":[1,1],"stops":[{"at":0,"color":"#20305040"},{"at":1,"color":"#809060FF"}]}},{"path":"M 50 50 L 270 60","width":3,"stroke":"#483028","pathPressure":[[0.2],[1]]}]}"##.utf8))
+        try source.apply(block,expectedID:"bank",replacing:false)
+        let old=source
+        for h in Lake.Hour.allCases {
+            let variant=try h.variant(source),b=variant.block(for:"bank")!,r=b.marks[0],ink=b.marks[1]
+            try ok(variant != old && source==old && b.name==block.name && b.clip==block.clip && b.pivot==block.pivot && b.marks.map(\.path)==block.marks.map(\.path),"local colour copy preserves source and native geometry")
+            try ok(r.opacity==block.marks[0].opacity && r.gradient?.stops.first?.color.hasSuffix("40")==true && ink.pathPressure==block.marks[1].pathPressure,"ramps, alpha and pressure preserved")
+            let a=try source.project(),c=try variant.project()
+            try ok(a.layers.map(\.id)==c.layers.map(\.id) && a.layers.map(\.maskLayerID)==c.layers.map(\.maskLayerID),"layer and mask UUIDs stable")
+        }
+        return n
     }
 }

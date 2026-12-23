@@ -60,6 +60,15 @@ actor ArtStudioRender {
         failed.formUnion(draft.plan.lake?.relations(colors,probes:terrain) ?? [])
         return (failed.sorted(),colors)
     }
+    func colorScript(_ source:ArtStudio.Draft,hour:ArtStudio.Lake.Hour)throws->Project {
+        guard source.kind == .environment,source.plan.lake != nil,source.publishedHandle != nil,(source.study?.reviews ?? 0)>0 else {throw ArtStudio.Problem("只能取已复检并发布的原创湖山母版。")}
+        let old=try source.master.project(),updated=try hour.variant(source.master)
+        var copy=try updated.project()
+        let original=try frame(old,w:800,h:450),graded=try frame(copy,w:800,h:450)
+        try hour.verify(original,graded,w:800,h:450)
+        copy.name=String(source.plan.name.prefix(48))+" · "+hour.title
+        return copy
+    }
     func thumbnail(_ rough:ArtStudio.Rough,kind:ArtStudio.Kind,id:String)throws->Data {
         guard let pic=try pictures(master:rough.master(kind,id:id),kind:kind,details:[]).first else {throw ArtStudio.Problem("小稿渲染失败。")};return pic
     }
@@ -104,6 +113,27 @@ actor ArtStudioRender {
 }
 
 extension AppModel {
+    // This explicit local menu action has no cloud preflight or model route. Never reads the
+    // open editor canvas: certified geometry comes from the current published task sidecar.
+    @MainActor func copyLakeColorScript(_ hour:ArtStudio.Lake.Hour) async {
+        func idle()->Bool {!filmAgent.isRunning && !isRecording && !baking && !inputActive && exportTask==nil && !renderQueue.isRunning}
+        guard let document=docID,idle(),artStudioStatus==nil else {assistantNote("请等当前操作完成后，再从湖山母版另存光色版。");return}
+        let epoch=documentEpoch,task=activeChatSessionID,version=revision
+        artStudioStatus="本机比对母版和"+hour.title+"光色版"
+        defer {artStudioStatus=nil}
+        do {
+            let file=try ArtDraftFile(document:document,task:task),src=try file.load()
+            guard src.publishedHandle==document,src.plan.lake != nil else {throw ArtStudio.Problem("请回到已发布湖山原画的原任务；不读取手工改稿或其他文件。")}
+            try src.validate(scope:chatCloudScope,model:src.model)
+            let next=try await ArtStudioRender().colorScript(src,hour:hour)
+            try Task.checkCancellation();try file.unchanged()
+            guard docID==document,documentEpoch==epoch,activeChatSessionID==task,revision==version,idle() else {throw ArtStudio.Problem("原工程或任务已变更，未另存。")}
+            guard createDocument(next,carryingChat:true) else {throw ArtStudio.Problem("光色副本未保存，原母版未改。")}
+            assistantNote("已另存「"+next.name+"」：保留原有可编辑笔迹、遮罩、地貌和水纹，只改色彩脚本。本机核对过轮廓与色调，未调用模型、未发送图片。换另一时段请回到原母版。")
+        } catch {
+            if documentEpoch==epoch,activeChatSessionID==task {assistantNote((error as? ArtStudio.Problem)?.message ?? "湖山母版读取或本机光色核对失败，未另存。")}
+        }
+    }
     /// Called from the actual user chat route, before DirectorRequest.routes. A copied marker
     /// in a story, an attachment caption or a model reply cannot initiate this route.
     @MainActor
@@ -275,23 +305,25 @@ extension AppModel {
                     try session.start(draft,layout:layout)
                     status("角色转面 · "+to.label+"，三遍共 "+String(plan.parts.count*3)+" 次绘画，另计可选审片与必要返修。")
                 }
-            case let .lake(brief):
+            case let .lake(brief),let .windLake(brief):
+                let wind:Bool;if case .windLake=command {wind=true} else {wind=false}
                 guard let studyStyle,visual else {throw ArtStudio.Problem("湖山原画须从原生边画边看入口单独授权。")}
                 if file.previous != nil {
                     let saved=try file.load()
                     guard saved.complete,!saved.needsVisualPass,saved.publishedHandle != document else {throw ArtStudio.Problem("请在新的空白任务开稿，不覆盖现有母版。")}
                 }
-                let sys=ArtStudio.Plan.instructions(staged:true)+"\n"+ArtStudio.atelier(.environment)+"\n"+ArtStudio.Lake.contract
+                let sys=ArtStudio.Plan.instructions(staged:true)+"\n"+ArtStudio.atelier(.environment)+"\n"+ArtStudio.Lake.contract+(wind ? "\nWind variant overrides only the specified calm junction areas. "+ArtStudio.Lake.Wind.contract:"")
                 var plan=try await ask(ArtStudio.Plan.self,sys,brief+"\nPinned project style: "+studyStyle) {value in
                     try value.validate(staged:true,canvas:(1600,900))
                     guard value.street==nil,value.proof==nil,let lake=value.lake else {throw ArtStudio.Problem("缺少湖山世界位置和水面，或模型自行提供了投影。")}
+                    guard command.acceptsLake(lake) else {throw ArtStudio.Problem("风纹约定必须与本次选择的模式一致。")}
                     try lake.validate(value)
                 }
                 guard let lake=plan.lake else {throw ArtStudio.Problem("没有可测的湖山构图。")}
                 plan.proof=lake.route
                 draft=try .init(kind:.environment,brief:brief,plan:plan,scope:scope,model:model,review:true,staged:true)
                 draft.study = .init(style:studyStyle);try file.write(draft)
-                status("已锁定三层地貌、雾色与水平湖面，开始原生三遍绘制")
+                status(wind ? "已锁定两处倒影风带、近岸斜向岩纹和植被柔光，开始原生三遍绘制":"已锁定三层地貌、雾色与水平湖面，开始原生三遍绘制")
             case let .street(brief),let .litStreet(brief):
                 let lit:Bool;if case .litStreet=command {lit=true} else {lit=false}
                 guard let studyStyle,visual else {throw ArtStudio.Problem("请从三遍精制的「原生边画边看并精修」为本次建筑空间原画单独授权。")}
@@ -415,6 +447,7 @@ extension AppModel {
                     var text=current.brief+styleNote+"\nLocked layout: "+String(decoding:try JSONEncoder().encode(current.plan),as:UTF8.self)
                     text+="\nImage 1 = complete native composite; image 2 = native crop "+rect.label+". Local geometry tests failed node indices: "+failed.map(String.init).joined(separator:",")+". These are not semantic recognition. Reject locator dots, accidental edges, anatomy or perspective errors. Inspect the whole for regressions."
                     if let lake=current.plan.lake {
+                        if lake.wind != nil {text+="\nCheck opposite local displacement of the actual reflected pigment junction within each wind lane, not white decorative lines; inspect directional rock bedding and a rounded lit-to-shade foliage mass. Reject sampler charts and repetitive stripes."}
                         text+="\nInspect actual ridgelines and negative space; validate atmospheric depth, consistent facet lighting and reflected contours in the water. Reject locator dots, flat diagram triangles and a single screen-space flip. Sample findings: "+failed.prefix(4).compactMap{lake.finding($0)}.map{($0.target ?? "")+": "+($0.observation ?? "")}.joined(separator:"; ")
                     }
                     if let scene=current.plan.street {
@@ -519,7 +552,7 @@ extension AppModel {
             if let destination=docID {
                 do { var sidecar=try ArtDraftFile(document:destination,task:activeChatSessionID);try sidecar.write(final);attached=true } catch { }
             }
-            assistantNote("已另存可编辑原画「"+final.plan.name+"」，原画布未覆盖；"+(final.study != nil ? (final.plan.lake != nil ? "已抽查三层地貌空气色与两层静水倒影，并完成整图复检。":"已通过锁定结构及整图/局部观察复检。") : (visual ? "已完成全图和局部抽查。" : "未向模型发送图片。"))+(attached ? "\n保留原笔迹：原画补笔：部件ID：要求；整件重绘：原画返修：部件ID：要求。逐笔修型：原画修型：部件ID：具体意见（选笔＋改笔，通常两次请求）。均从原创母版另存，不读取手工改稿。\n部件："+final.master.partIDs.joined(separator:"、") : "\n返修草稿未能附到新工程，原画图层已保存。")+(released ? "" : "\n来源任务的状态已变化，未覆盖其草稿。"))
+            assistantNote("已另存可编辑原画「"+final.plan.name+"」，原画布未覆盖；"+(final.study != nil ? (final.plan.lake != nil ? (final.plan.lake?.wind != nil ? "已抽查倒影风带、岩纹方向和树冠柔光色阶，并完成整图复检。":"已抽查三层地貌空气色与两层静水倒影，并完成整图复检。"):"已通过锁定结构及整图/局部观察复检。") : (visual ? "已完成全图和局部抽查。" : "未向模型发送图片。"))+(attached ? "\n保留原笔迹：原画补笔：部件ID：要求；整件重绘：原画返修：部件ID：要求。逐笔修型：原画修型：部件ID：具体意见（选笔＋改笔，通常两次请求）。均从原创母版另存，不读取手工改稿。\n部件："+final.master.partIDs.joined(separator:"、") : "\n返修草稿未能附到新工程，原画图层已保存。")+(released ? "" : "\n来源任务的状态已变化，未覆盖其草稿。"))
         } catch {
             if documentEpoch==epoch,activeChatSessionID==task {
                 let problem=(error as? ArtStudio.Problem)?.message ?? (error as? ArtTurn.Fault)?.note ?? (error as? FilmRequestError)?.localizedDescription

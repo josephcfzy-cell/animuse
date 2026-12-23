@@ -112,8 +112,11 @@ final class ArtStudioPreviewTests:XCTestCase {
             XCTAssertTrue(missing.0.contains(56),"an unpainted projected shadow cannot pass")
         }
     }
-    func testLakeTerrainAndReflectionUseActualNativeStack() async throws {
-        let lake=try JSONDecoder().decode(ArtStudio.Lake.self,from:Data(##"{"camera":{"eye":16,"focal":750,"center":800,"horizon":340},"haze":"#C9DCE0","far":{"part":"far","z":500,"xs":[-270,-210,-130,-62,-12],"ys":[0,48,103,55,0],"lit":"#A7C1C4","shade":"#9DB5BA"},"middle":{"part":"middle","z":260,"xs":[12,43,84,128,162],"ys":[0,30,63,33,0],"lit":"#789C8B","shade":"#52776C"},"bank":{"part":"bank","z":130,"xs":[-130,-119,-100,-89,-77],"ys":[0,23,43,22,0],"lit":"#798851","shade":"#354936"},"water":{"left":-290,"right":290,"near":24,"far":620,"color":"#284855","mix":32}}"##.utf8))
+    func testLakeTerrainAndReflectionUseActualNativeStack() async throws {try await lakeRenderCases(windMode:false)}
+    func testWindLakeMaterialSamplesUseNativeComposites() async throws {try await lakeRenderCases(windMode:true)}
+    private func lakeRenderCases(windMode:Bool) async throws {
+        var lake=try JSONDecoder().decode(ArtStudio.Lake.self,from:Data(##"{"camera":{"eye":16,"focal":750,"center":800,"horizon":340},"haze":"#C9DCE0","far":{"part":"far","z":500,"xs":[-270,-210,-130,-62,-12],"ys":[0,48,103,55,0],"lit":"#A7C1C4","shade":"#9DB5BA"},"middle":{"part":"middle","z":260,"xs":[12,43,84,128,162],"ys":[0,30,63,33,0],"lit":"#789C8B","shade":"#52776C"},"bank":{"part":"bank","z":130,"xs":[-130,-119,-100,-89,-77],"ys":[0,23,43,22,0],"lit":"#798851","shade":"#354936"},"water":{"left":-290,"right":290,"near":24,"far":620,"color":"#284855","mix":32}}"##.utf8))
+        if windMode {lake.wind = .init(reach:30,rock:.init(x:-111,y:9,lit:"#AD906C",shade:"#57463D"),crown:.init(x:-96,y:9,lit:"#ABC378",shade:"#344D43"))}
         let parts=lake.sets.map{ArtStudio.Part(id:$0.part,name:$0.part,direction:"terrain",x:50,y:50)}
         var plan=ArtStudio.Plan(name:"Lake",look:"haze",palette:[lake.haze,lake.water.color],parts:parts)
         plan.lake=lake;plan.proof=lake.route;try lake.validate(plan)
@@ -130,7 +133,7 @@ final class ArtStudioPreviewTests:XCTestCase {
                 if inside(b) {out.append(b)};a=b
             };return out
         }
-        func master(_ reflection:Bool)throws->ArtStudio.Draft {
+        func master(_ reflection:Bool,windPaint:Bool=true,hardLeaf:Bool=false)throws->ArtStudio.Draft {
             var d=try ArtStudio.Draft(kind:.environment,brief:"test",plan:plan,scope:UUID(),model:"offline",review:true,staged:true)
             func ridge(_ a:ArtStudio.Lake.Ridge,_ mirror:Bool)->[[String:Any]] {
                 let v=lake.line(a,mirror),o=lake.project(Double(a.xs[2]),0,a.z)
@@ -154,12 +157,47 @@ final class ArtStudioPreviewTests:XCTestCase {
                 if strip.count>=3 {water.append(fill(strip,w.color))}
             }
             if reflection {water+=ridge(lake.far,true)+ridge(lake.middle,true)}
-            try add(2,water+ridge(lake.bank,false));return d
+            var near=water+ridge(lake.bank,false)
+            if let w=lake.wind,windPaint {
+                for (i,p) in lake.windCenters().enumerated() {
+                    let dx=Double(w.reach)*(i==0 ? 1.0 : -1.0)
+                    let band=[p+Vec2(0,-13),p+Vec2(dx,-6),p+Vec2(dx,6),p+Vec2(0,13)]
+                    near.append(fill(band,lake.tone(i==0 ? lake.middle.lit:lake.middle.shade)))
+                }
+                let s=lake.accentCenter(w.rock)
+                func rock(_ y:Double)->[Vec2] {[-30.0,30].map{s+Vec2($0,-0.45*$0+y)}}
+                near.append(fill(rock(-25)+Array(rock(25).reversed()),w.rock.lit))
+                near.append(fill(rock(-6)+Array(rock(6).reversed()),w.rock.shade))
+                let c=lake.accentCenter(w.crown)
+                for (lo,hi) in [(-20.0,-6.0),(-6.0,6.0),(6.0,20.0)] {
+                    let y=(lo+hi)/2,bow=5*(1-y*y/144)-y*0.25
+                    let rect=[c+Vec2(bow-32,lo),c+Vec2(bow+32,lo),c+Vec2(bow+32,hi),c+Vec2(bow-32,hi)]
+                    var wash=fill(rect,w.crown.lit)
+                    let a=hardLeaf ? 0.49:0.1875,b=hardLeaf ? 0.51:0.8125
+                    wash["gradient"]=["kind":"linear","from":[0.0,0.5],"to":[1.0,0.5],"stops":[["at":0.0,"color":w.crown.lit],["at":a,"color":w.crown.lit],["at":b,"color":w.crown.shade],["at":1.0,"color":w.crown.shade]]] as [String:Any]
+                    near.append(wash)
+                }
+            }
+            try add(2,near);return d
         }
         let worker=ArtStudioRender(),good=try await worker.measurement(master(true)),missing=try await worker.measurement(master(false))
         XCTAssertTrue(good.0.isEmpty,"native lake fixture should pass all actual layer comparisons")
         let i=try XCTUnwrap(lake.probes.firstIndex(where:{$0.key=="1mp1"}))
         XCTAssertTrue(missing.0.contains(i+3));XCTAssertEqual(lake.finding(i+3)?.target,lake.bank.part)
+        if windMode {
+            let still=try await worker.measurement(master(true,windPaint:false)),split=try await worker.measurement(master(true,hardLeaf:true))
+            let k=try XCTUnwrap(lake.probes.firstIndex(where:{$0.key=="gust012"}))
+            XCTAssertTrue(still.0.contains(k+3),"straight reflection must not be accepted as wind")
+            XCTAssertTrue(split.0.contains(where:{id in id>=3 && lake.probes[id-3].key.hasPrefix("crown")}))
+            var approved=try master(true)
+            approved.study = .init(style:"");approved.study?.reviews=1;approved.refinementCursor=6
+            approved.needsVisualPass=false;approved.publishedDocument="fixture"
+            for hour in ArtStudio.Lake.Hour.allCases {
+                let result=try await worker.colorScript(approved,hour:hour)
+                XCTAssertTrue(result.name.contains(hour.title))
+                XCTAssertEqual(result.layers.map(\.id),try approved.master.project().layers.map(\.id))
+            }
+        }
     }
     func testNativeMetalFogPreservesTransparentFirstStopAndMarkOpacity() throws {
         let json=##"{"id":"mist","name":"Fog","marks":[{"path":"M 0 0 L 256 0 L 256 256 L 0 256 Z","opacity":0.5,"gradient":{"kind":"linear","from":[0,0],"to":[1,0],"stops":[{"at":0,"color":"#AABBCC00"},{"at":1,"color":"#AABBCCFF"}]}}]}"##

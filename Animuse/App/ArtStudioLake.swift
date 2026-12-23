@@ -9,6 +9,7 @@ extension ArtStudio {
         struct Ridge:Codable,Equatable {let part:String,z:Int,xs:[Int],ys:[Int],lit:String,shade:String}
         struct Water:Codable,Equatable {let left:Int,right:Int,near:Int,far:Int,color:String,mix:Int}
         let camera:Camera,far:Ridge,middle:Ridge,bank:Ridge,water:Water,haze:String
+        var wind:Wind? = nil // Absent in every previous calm-water master.
         enum Beyond {case air,underlay,bank,water}
         enum Domain {case air,openWater,terrain(Int),reflection(Int)}
         struct Probe {
@@ -45,7 +46,8 @@ extension ArtStudio {
             }
             return .init(track:"route",nodes:ns)
         }
-        var probes:[Probe] {
+        var probes:[Probe] {baseProbes+windProbes}
+        var baseProbes:[Probe] {
             var out=[Probe]()
             func patch(_ key:String,_ owner:String,_ ink:String,_ p:Vec2,_ label:String,_ issue:Defect,_ domain:Domain) {
                 out.append(.init(key:key,part:owner,ink:ink,label:label,p:p,normal:nil,beyond:nil,issue:issue,domain:domain))
@@ -104,7 +106,9 @@ extension ArtStudio {
                 if i<2 {for ink in [lit,shade] {let t=blended(ink,w);guard max(abs(t.r-w.r),max(abs(t.g-w.g),abs(t.b-w.b)))>=25 else {throw Problem("计划倒影和水色无法分辨，请重选水色或衰减。")}}}
             }
             guard far.z-middle.z>=30,middle.z-bank.z>=20 else {throw Problem("三层地貌缺少可分辨的真实深度。")}
-            let all=probes
+            let base=baseProbes
+            if let wind {try validateWind(wind,base:base)}
+            let all=base+windProbes
             func visible(_ p:Vec2)->Bool {(16...1584).contains(p.x) && (16...884).contains(p.y)}
             for q in all {
                 let checks=[q.p]+(q.normal.map{[q.p+$0*12,q.p-$0*12]} ?? [])
@@ -137,8 +141,8 @@ extension ArtStudio {
                 s+=" Water boundary polygon before canvas clipping "+shore.map(fmt).joined(separator:" ")+". Clip to the canvas before emitting paths. "
                 for r in [far,middle] {s+=r.part+" water-contact y "+String(Int(project(0,0,r.z).y.rounded()))+"; mirror: "+line(r,true).map(fmt).joined(separator:" ")+"; left/right reflection pigments "+tone(r.lit)+"/"+tone(r.shade)+". "}
             }
-            s+="Selected actual tonal areas for this part (native pixels): "+probes.filter{$0.part==id && $0.normal==nil}.map{$0.label+" "+fmt($0.p)+" "+$0.ink}.joined(separator:"; ")+". Build observed rock strata, uneven edges and surface detail around these witnesses, never draw a test chart."
-            return s
+            s+="Selected actual tonal areas for this part (native pixels): "+baseProbes.filter{$0.part==id && $0.normal==nil}.map{$0.label+" "+fmt($0.p)+" "+$0.ink}.joined(separator:"; ")+". Build observed rock strata, uneven edges and surface detail around these witnesses, never draw a test chart."
+            return s+windSheet(id)
         }
     }
 }
@@ -194,6 +198,7 @@ extension ArtStudio.Lake {
                 if let source=color(keys[j]),let reflected=color(key),!blended(source,waterSample).near(reflected,24) {fail(key)}
             }
         }
+        failed.formUnion(windFaults(colors,probes:ps))
         return failed.sorted()
     }
     func finding(_ id:Int)->ArtStudio.Verdict? {
