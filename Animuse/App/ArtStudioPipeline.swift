@@ -8,6 +8,8 @@ extension ArtStudio {
     static func run(_ start:Draft, manual:(id:String,intent:String)? = nil, visual:Bool,
                     checked:() throws -> Void,
                     paint:(Draft,Part,String?) async throws -> NativeArtMaster.Block,
+                    additive:Bool=false,
+                    patch:((Draft,Part,NativeArtMaster.Pass,String?) async throws -> NativeArtMaster.MarkPatch)?=nil,
                     preview:(Draft,Part) async throws -> Void,
                     inspect:(Draft,[Part]) async throws -> Verdict,
                     checkpoint:(Draft) throws -> Void,
@@ -27,16 +29,32 @@ extension ArtStudio {
             if persist { try checkpoint(next) }
             draft=next
         }
+        func add(_ part:Part,_ pass:NativeArtMaster.Pass,_ intent:String?,_ persist:Bool) async throws {
+            try gate()
+            guard let patch,let previous=draft.master.block(for:part.id) else {throw Problem("当前端未提供分层补笔，原件未改。")}
+            guard previous.marks.count<128 else {throw Problem("该部件已满 128 笔，未发起补笔请求。")}
+            let delta=try await patch(draft,part,pass,intent);try gate()
+            var next=draft;try next.acceptPatch(delta,part:part,pass:pass,previous:previous)
+            try await preview(next,part);try gate()
+            if persist {try checkpoint(next)}
+            draft=next
+        }
         if let manual {
             guard draft.complete,let part=draft.plan.parts.first(where:{$0.id==manual.id}) else {
                 throw Problem("部件不属于当前已完成的原画，请使用画稿中的英文部件 ID。")
             }
-            status("正在局部返修「"+part.name+"」")
-            try await draw(part,manual.intent,false)
+            status((additive ? "正在保留旧线稿补笔「" : "正在整件返修「")+part.name+"」")
+            if additive {try await add(part,.touchUp,manual.intent,false)}
+            else {try await draw(part,manual.intent,false)}
         } else {
             for (i,part) in draft.plan.parts.enumerated().dropFirst(draft.master.partIDs.count) {
-                status("绘制 \(i+1)/\(draft.plan.parts.count) · "+part.name)
+                status((draft.refinementCursor == nil ? "绘制 " : "构图底稿 ")+"\(i+1)/\(draft.plan.parts.count) · "+part.name)
                 try await draw(part,nil,true)
+            }
+            while let (part,pass)=draft.nextPass {
+                let progress=(draft.refinementCursor ?? 0) % draft.plan.parts.count+1
+                status("\(pass.label) \(progress)/\(draft.plan.parts.count) · "+part.name)
+                try await add(part,pass,nil,true)
             }
         }
         try gate()
@@ -59,7 +77,8 @@ extension ArtStudio {
                 if let manual,manual.id != id { throw Problem("视觉审片指出另一部件有问题，未超出指定范围返修或发布。") }
                 status("视觉返修 · "+part.name)
                 let (focus,correction)=try verdict.correction(for:part)
-                try await draw(part,correction,false)
+                if draft.refinementCursor != nil || additive {try await add(part,.touchUp,correction,false)}
+                else {try await draw(part,correction,false)}
                 status("复检 · "+part.name+"原尺寸局部")
                 verdict=try await inspect(draft,[focus]); try gate(); try verdict.check(draft)
                 guard verdict.approved else { throw Problem("返修后的原画仍未通过复检；原工程与先前已保存的草稿未改动。") }

@@ -561,6 +561,17 @@ struct ChatView: View {
                     if !raw.hasPrefix(kind.title+"：") { vm.chatDraft=kind.title+"："+raw }
                 }
             }
+            Menu("三遍精制（每部件 3 次模型绘制）") {
+                ForEach([ArtStudio.Kind.actor,.environment],id:\.self) { kind in
+                    Button("精制"+kind.title) {
+                        prepareMenuAction()
+                        let raw=vm.chatDraft.trimmingCharacters(in:.whitespacesAndNewlines)
+                        if case .start(_,let brief)?=ArtStudio.Command.parse(raw) { vm.chatDraft="精制"+kind.title+"："+brief }
+                        else if case .staged(_,let brief)?=ArtStudio.Command.parse(raw) { vm.chatDraft="精制"+kind.title+"："+brief }
+                        else { vm.chatDraft="精制"+kind.title+"："+raw }
+                    }
+                }
+            }
             Button("继续本任务的原画草稿") { prepareMenuAction(); vm.chatDraft="继续原画" }
             Button("审片并生成独立原画") {
                 prepareMenuAction()

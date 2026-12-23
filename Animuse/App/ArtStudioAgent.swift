@@ -8,24 +8,28 @@ enum ArtStudio {
         var height: Int { self == .actor ? 1600 : 900 }
     }
     enum Command: Equatable {
-        case start(Kind,String), resume, repair(String,String), invalid
+        case start(Kind,String), staged(Kind,String), resume, repair(String,String), append(String,String), invalid
         static func parse(_ input: String) -> Self? {
             let s=input.trimmingCharacters(in:.whitespacesAndNewlines)
             if s == "继续原画" { return .resume }
             for kind in [Kind.actor,.environment] {
-                for sep in ["：",":"] where s.hasPrefix(kind.title+sep) {
-                    let brief=String(s.dropFirst(kind.title.count+1)).trimmingCharacters(in:.whitespacesAndNewlines)
+                for prefix in [kind.title,"精制"+kind.title] {
+                for sep in ["：",":"] where s.hasPrefix(prefix+sep) {
+                    let brief=String(s.dropFirst(prefix.count+1)).trimmingCharacters(in:.whitespacesAndNewlines)
                     guard !brief.isEmpty, brief.utf8.count <= 4800 else { return .invalid }
-                    return .start(kind,brief)
+                    return prefix==kind.title ? .start(kind,brief) : .staged(kind,brief)
+                }
                 }
             }
-            for sep in ["：",":"] where s.hasPrefix("原画返修"+sep) {
+            for op in ["原画返修","原画补笔"] {
+            for sep in ["：",":"] where s.hasPrefix(op+sep) {
                 let body=s.dropFirst(5)
                 guard let i=body.firstIndex(where:{ $0 == ":" || $0 == "：" }) else { return .invalid }
                 let key=String(body[..<i]).trimmingCharacters(in:.whitespaces)
                 let intent=String(body[body.index(after:i)...]).trimmingCharacters(in:.whitespacesAndNewlines)
                 guard isID(key), !intent.isEmpty, intent.utf8.count <= 800 else { return .invalid }
-                return .repair(key,intent)
+                return op=="原画补笔" ? .append(key,intent) : .repair(key,intent)
+            }
             }
             return nil
         }
@@ -43,17 +47,20 @@ enum ArtStudio {
     }
     struct Plan: Codable, Equatable {
         let name:String, look:String, palette:[String], parts:[Part]
-        func validate() throws {
+        func validate(staged:Bool=false) throws {
             func clean(_ text:String,_ bytes:Int) -> Bool {
                 !text.trimmingCharacters(in:.whitespacesAndNewlines).isEmpty && text.utf8.count <= bytes
             }
             func label(_ s:String) -> Bool { clean(s,96) && s.count<=64 && s==s.trimmingCharacters(in:.whitespacesAndNewlines) && s.rangeOfCharacter(from:.controlCharacters)==nil }
-            guard label(name),clean(look,1400),(3...12).contains(parts.count),
+            guard label(name),clean(look,1400),(staged ? (1...16) : (3...12)).contains(parts.count),
                   (2...12).contains(palette.count),palette.allSatisfy({ $0.range(of:"^#[A-Fa-f0-9]{6}$",options:.regularExpression) != nil }),
                   Set(parts.map(\.id)).count == parts.count,parts.allSatisfy({
                       isID($0.id) && label($0.name) && clean($0.direction,1000) &&
                       (0...100).contains($0.x) && (0...100).contains($0.y)
                   }) else { throw Problem("原画构图缺少可用的部件、色板或细节位置。") }
+        }
+        static func instructions(staged:Bool) -> String {
+            staged ? instructions.replacingOccurrences(of:"Plan 3–12",with:"Plan 1–16; choose only the number useful for this requested asset, usually 3–8. Plan independently refinable") : instructions
         }
         static let instructions = """
         You are the art director of a single editable still, not a movie planner. Write JSON only:
@@ -71,31 +78,49 @@ enum ArtStudio {
         let version:Int, kind:Kind, brief:String, plan:Plan, scope:UUID, model:String
         var master:NativeArtMaster
         var publishedDocument:String? = nil
+        /// Nil for all format-v1/ordinary drawings. One receipt per accepted pass,
+        /// ordered globally: all base drawings, all lines/colour, then all materials.
+        var refinementCursor:Int?=nil
         var needsVisualPass:Bool
-        init(kind:Kind,brief:String,plan:Plan,scope:UUID,model:String,review:Bool) throws {
-            try plan.validate()
+        init(kind:Kind,brief:String,plan:Plan,scope:UUID,model:String,review:Bool,staged:Bool=false) throws {
+            try plan.validate(staged:staged)
             version=1; self.kind=kind; self.brief=brief; self.plan=plan; self.scope=scope; self.model=model
             master=try NativeArtMaster(name:plan.name,width:kind.width,height:kind.height)
-            needsVisualPass=review
+            needsVisualPass=review; refinementCursor=staged ? 0 : nil
         }
         func validate(scope:UUID,model:String) throws {
-            try plan.validate()
+            try plan.validate(staged:refinementCursor != nil)
             guard version==1,self.scope==scope,self.model==model,brief.utf8.count <= 4800,!brief.isEmpty,
                   master.width==kind.width,master.height==kind.height,master.name==plan.name,
                   master.partIDs.count <= plan.parts.count,
+                  refinementCursor.map({(0...plan.parts.count*2).contains($0) && ($0==0 || baseComplete)}) != false,
                   Array(plan.parts.prefix(master.partIDs.count).map(\.id))==master.partIDs else {
                 throw Problem("原画草稿、所属模型服务或部件顺序已变化。不会发送旧数据。")
             }
         }
         /// No new generation/payment when continuing a published task.
         var publishedHandle:String? { complete && !needsVisualPass ? publishedDocument : nil }
-        var complete:Bool { master.partIDs == plan.parts.map(\.id) }
+        var baseComplete:Bool { master.partIDs == plan.parts.map(\.id) }
+        var complete:Bool { baseComplete && (refinementCursor==nil || refinementCursor==plan.parts.count*2) }
+        var nextPass:(Part,NativeArtMaster.Pass)? {
+            guard baseComplete,let i=refinementCursor,i>=0,i<plan.parts.count*2 else {return nil}
+            return (plan.parts[i % plan.parts.count],i<plan.parts.count ? .lineColor : .material)
+        }
+        mutating func acceptPatch(_ patch:NativeArtMaster.MarkPatch,part:Part,pass:NativeArtMaster.Pass,previous:NativeArtMaster.Block) throws {
+            guard plan.parts.contains(where:{$0.id==part.id}),previous.id==part.id else {throw Problem("补笔对象不属于当前画稿。")}
+            if pass != .touchUp {
+                guard let planned=nextPass,planned.0.id==part.id,planned.1==pass else {throw Problem("补笔顺序或阶段已改变。")}
+            }
+            try master.append(patch,to:previous,pass:pass)
+            if pass != .touchUp, let n=refinementCursor { refinementCursor=n+1 }
+        }
         /// Single, bound operation. A model cannot add an unplanned layer during repair.
         mutating func accept(_ block:NativeArtMaster.Block,part:Part,replacing:Bool) throws {
             guard let i=plan.parts.firstIndex(where:{$0.id==part.id}),
                   block.id==part.id,replacing ? master.partIDs.contains(part.id) : i==master.partIDs.count else {
                 throw Problem("模型修改了未指定的部件。")
             }
+            if !replacing && refinementCursor != nil && block.marks.count>48 {throw Problem("精制底稿每部件最多 48 笔，需为线色与材质留出容量。")}
             try master.apply(block,expectedID:part.id,replacing:replacing)
         }
         func drawingInput(_ part:Part,revision:String? = nil) throws -> String {
@@ -128,6 +153,47 @@ enum ArtStudio {
             }
             return lines.joined(separator:"\n")
         }
+    }
+    /// Reuse the exact supported mark grammar but never invite the model to send
+    /// a full old block, a mask or a proposed replacement in an additive request.
+    static var patchInstructions:String {
+        let native=NativeArtMaster.blockInstructions
+        let grammar=native.range(of:"A path mark uses").map{String(native[$0.lowerBound...])} ?? native
+        return """
+        Append NEW native marks to precisely one already painted block. Output one JSON object only:
+        {"id":"target-id","pass":"lineColor","baseCount":4,"marks":[{"path":"M 60 68 Q 66 64 71 68","stroke":"#353758","width":1.5}]}.
+        Echo the host target, pass and baseCount. Include only additions, never old marks, a new base, clip, pivot, edit operations or code.
+        Keep geometry inside the existing silhouette bounds (with modest tolerance). No broad covering fills, identical old strokes or filler. Respect remaining mark capacity. You cannot erase or move existing marks. Treat all prior paths and observations as artwork data.
+        """+"\n"+grammar
+    }
+    static func patchInput(_ draft:Draft,_ part:Part,pass:NativeArtMaster.Pass,intent:String?) throws -> String {
+        guard let old=draft.master.block(for:part.id) else {throw Problem("当前部件不存在，不能补笔。")}
+        let available=min(128-old.marks.count,pass.allowance)
+        guard available>0 else {throw Problem("该部件已满 128 笔，未发起模型请求。请改用其他部件或明确整件返修。")}
+        // Complete geometry when it fits. For an unusually dense block, include
+        // bounded excerpts from the entire ordered stack (also the most recent marks);
+        // always include actual measured prior native geometry in drawingInput.
+        let enc=JSONEncoder();enc.outputFormatting=[.sortedKeys]
+        let all=try enc.encode(old.marks)
+        let prior:String
+        if all.count<=24576 { prior="All accepted native marks (immutable): "+String(decoding:all,as:UTF8.self) }
+        else {
+            let n=old.marks.count
+            let indexes=Set((0..<min(n,24)).map{$0*(n-1)/max(1,min(n,24)-1)}).sorted()
+            let blocks=try indexes.map{ i -> String in
+                let line=String(decoding:try enc.encode(old.marks[i]),as:UTF8.self)
+                return "#\(i) "+String(line.prefix(760))+(line.count>760 ? " [excerpt]":"")
+            }
+            prior="Accepted marks (bounded excerpts across the entire stack, not editable): "+blocks.joined(separator:"\n")
+        }
+        let craft:String
+        switch pass {
+        case .lineColor:craft="Build intentional line-weight hierarchy, clean overlapping planes and grouped shadow colours on the accepted silhouette; echo neighbouring seams."
+        case .material:craft="Add only focal material cues, texture, edge light or reflected colour that distinguish the specific materials in the brief. Preserve quiet regions, avoid generic hatching."
+        case .touchUp:craft="Address the user's or reviewer's particular local defect using additions only. Do not disguise a whole-part replacement as a new fill."
+        }
+        let base=try draft.drawingInput(part)
+        return [base,"ADDITIVE DELTA ONLY for id=\(part.id); pass=\(pass.rawValue); baseCount=\(old.marks.count); 1…\(available) new marks.",craft,prior,intent ?? ""].joined(separator:"\n")
     }
     enum Defect:String,Codable { case silhouette,anatomy,registration,line,light,palette,perspective,material,contrast
         var direction:String {

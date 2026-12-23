@@ -85,6 +85,93 @@ import Foundation
         var receipt=finished;receipt.publishedDocument="fixture-1234ABCD"
         let archived=try JSONDecoder().decode(ArtStudio.Draft.self,from:JSONEncoder().encode(receipt))
         try check(archived.publishedHandle=="fixture-1234ABCD" && raw.publishedHandle==nil,"idempotent source task publication receipt")
+        try check(ArtStudio.Command.parse("精制环境原画：霓虹") == .staged(.environment,"霓虹") &&
+                  ArtStudio.Command.parse("原画补笔：face：细线") == .append("face","细线"),"explicit opt-in commercial routes")
+        let multi=try ArtStudio.Draft(kind:.actor,brief:"Original test brief",plan:plan,scope:scope,model:"mock",review:false,staged:true)
+        var events=[String](),saved=[ArtStudio.Draft]()
+        func delta(_ d:ArtStudio.Draft,_ p:ArtStudio.Part,_ pass:NativeArtMaster.Pass,_ intent:String?) throws -> NativeArtMaster.MarkPatch {
+            let current=try XCT(d.master.block(for:p.id));let n=current.marks.count
+            let text=try ArtStudio.patchInput(d,p,pass:pass,intent:intent)
+            try check(text.contains("baseCount=\(n)") && text.contains("All accepted native marks") && text.contains("#256B40"),"patch reads actual immutable native geometry")
+            let x=300+n*10
+            let path="M \(x) 300 Q \(x+20) 307 \(x+50) 300"
+            let payload:[String:Any]=["id":p.id,"pass":pass.rawValue,"baseCount":n,"marks":[["path":path,"stroke":"#242A38","width":2]]]
+            return try JSONDecoder().decode(NativeArtMaster.MarkPatch.self,from:JSONSerialization.data(withJSONObject:payload))
+        }
+        func XCT<T>(_ v:T?)throws->T {guard let v else {throw Stop.dropped};return v}
+        // The interrupted second pass saves only after native preview of each valid patch.
+        try await rejects {
+            _=try await ArtStudio.run(multi,visual:false,checked:{},paint:paint,patch:{ d,p,pass,intent in
+                if pass == .lineColor && p.id=="face" {throw Stop.dropped}
+                return try delta(d,p,pass,intent)
+            },preview:preview,inspect:neverReview,checkpoint:{saved.append($0)},status:{events.append($0)})
+        }
+        let initialPass=try XCT(saved.first(where:{$0.baseComplete && $0.refinementCursor==0}))
+        let checkpoint=try XCT(saved.last)
+        try check(checkpoint.refinementCursor==1 && !checkpoint.complete,"only accepted stage saved")
+        let state=try JSONDecoder().decode(ArtStudio.Draft.self,from:JSONEncoder().encode(checkpoint))
+        try state.validate(scope:scope,model:"mock")
+        var calls=[String]()
+        let three=try await ArtStudio.run(state,visual:false,checked:{},paint:{_,_,_ in throw Stop.dropped},patch:{ d,p,pass,intent in
+            calls.append(pass.rawValue+":"+p.id);return try delta(d,p,pass,intent)
+        },preview:preview,inspect:neverReview,checkpoint:{saved.append($0)},status:{events.append($0)})
+        try check(three.complete && three.refinementCursor==6 && calls==["lineColor:face","lineColor:hair","material:back","material:face","material:hair"],"resume never replays base or accepted delta")
+        let low=try initialPass.master.project(),high=try three.master.project()
+        try check(low.layers.map(\.id)==high.layers.map(\.id) && low.layers.map(\.pivot)==high.layers.map(\.pivot),"stable pivots and IDs")
+        for i in 0..<3 {
+            let before=try XCT(low.layers[i].art),after=try XCT(high.layers[i].art)
+            try check(after.shapes.count==before.shapes.count+2 && Array(after.shapes.prefix(before.shapes.count))==before.shapes,"original native path untouched")
+        }
+        var changed=three.master
+        let old=try XCT(changed.block(for:"face")),p=parts[1]
+        let patch=try delta(three,p,.touchUp,"improve edge")
+        try changed.append(patch,to:old,pass:.touchUp)
+        let patched=changed
+        try await rejects {try changed.append(patch,to:old,pass:.touchUp)}
+        try check(changed==patched,"stale patch cannot reapply")
+        func malformed(_ raw:[String:Any])throws -> NativeArtMaster.MarkPatch {
+            try JSONDecoder().decode(NativeArtMaster.MarkPatch.self,from:JSONSerialization.data(withJSONObject:raw))
+        }
+        let shape:[String:Any]=["path":"M 270 170 L 300 190","stroke":"#223344","width":1]
+        let good:[String:Any]=["id":"face","pass":"touchUp","baseCount":3,"marks":[shape]]
+        for altered in [["clip":"M 0 0"] as [String:Any],["pivot":[0,0]],["name":"new name"],["remove":[0]]] {
+            try await rejects {_=try malformed(good.merging(altered){_,b in b})}
+        }
+        for replacement in [["id":"back"] as [String:Any],["baseCount":1],["pass":"material"],["marks":[shape,shape]],["marks":[["path":"M 0 0 L 10 1","stroke":"#663322","width":2]]],
+                            ["marks":[["path":"M 240 120 L 900 120 L 900 800 L 240 800 Z","fill":"#FFFFFF"]]]] {
+            var safe=three.master
+            try await rejects {try safe.append(malformed(good.merging(replacement){_,b in b}),to:old,pass:.touchUp)}
+            try check(safe==three.master,"invalid delta is transactional")
+        }
+        let manualInk=try await ArtStudio.run(three,manual:("face","under-eye"),visual:false,checked:{},paint:{_,_,_ in throw Stop.dropped},
+            additive:true,patch:{d,p,pass,intent in try delta(d,p,pass,intent)},preview:preview,inspect:neverReview,checkpoint:{_ in throw Stop.dropped},status:{_ in})
+        try check(manualInk.master.block(for:"face")?.marks.count==4 && three.master==saved.last?.master && manualInk.master.block(for:"back")==three.master.block(for:"back"),"manual append leaves old draft plus every other part untouched")
+        let one=ArtStudio.Plan(name:"Single detail",look:"ink",palette:["#000000","#FFFFFF"],parts:[p])
+        try await rejects {try one.validate()};try one.validate(staged:true)
+        let brown=##"{"id":"face","name":"Eye","clip":"M 230 120 L 920 120 L 920 820 L 230 820 Z","marks":[{"path":"M 240 120 L 900 120 L 900 800 L 240 800 Z","fill":"#256B40"}]}"##
+        var masked=try NativeArtMaster(name:"Mask",width:1200,height:1600)
+        let base=try NativeArtMaster.decodeBlock(Data(brown.utf8))
+        try masked.apply(base,expectedID:"face",replacing:false)
+        let origLayers=try masked.project().layers,deltaMask=try malformed(good.merging(["baseCount":1]){_,b in b})
+        try masked.append(deltaMask,to:base,pass:.touchUp)
+        let newLayers=try masked.project().layers
+        try check(origLayers[0]==newLayers[0] && origLayers[1].maskLayerID==newLayers[1].maskLayerID && origLayers[1].pivot==newLayers[1].pivot,"editable mask and implicit pivot stay fixed")
+        let fog=##"{"id":"mist","name":"雾","marks":[{"path":"M 0 0 L 256 0 L 256 256 L 0 256 Z","opacity":0.5,"gradient":{"kind":"linear","from":[0,0],"to":[1,0],"stops":[{"at":0,"color":"#AABBCC00"},{"at":0.5,"color":"#AABBCC80"},{"at":1,"color":"#AABBCCFF"}]}}]}"##
+        var mist=try NativeArtMaster(name:"fog",width:256,height:256)
+        try mist.apply(NativeArtMaster.decodeBlock(Data(fog.utf8)),expectedID:"mist",replacing:false)
+        let art=try XCT(try NativeArtMaster.reopen(mist.archive()).project().layers[0].art)
+        try check(art.shapes[0].gradient?.stops?.map(\.hex)==["#AABBCC00","#AABBCC80","#AABBCCFF"] && art.shapes[0].opacity==0.5 && HexColor.parse(art.shapes[0].fillHex).a==0,"transparent-leading stop, alpha ramp and mark opacity persist")
+        var defs=[String](),n=0
+        let svg=HTMExport.staticArt(art,fill:nil,defs:&defs,counter:&n)
+        try check(defs.joined().contains("stop-opacity=\"0\"") && svg.contains("url(#") && svg.contains("opacity=\"0.5\""),"SVG contains visible ramp even with transparent leading fallback")
+        if let path=ProcessInfo.processInfo.environment["ANIMUSE_ALPHA_TEST_SVG"] {
+            try ("<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"256\" height=\"256\"><defs>"+defs.joined()+"</defs>"+svg+"</svg>").write(toFile:path,atomically:true,encoding:.utf8)
+        }
+        for hex in ["#AACCEE0Z","#ABCDEFFF00","#ACD","#1122334"] {
+            try await rejects {try mist.apply(NativeArtMaster.decodeBlock(Data(fog.replacingOccurrences(of:"#AABBCC00",with:hex).utf8)),expectedID:"mist",replacing:true)}
+        }
+        try await rejects {try masked.apply(NativeArtMaster.decodeBlock(Data(brown.replacingOccurrences(of:"#256B40",with:"#256B4080").utf8)),expectedID:"face",replacing:true)}
+        try check(inspections==0,"text-only workflows never request rendered frames")
         print("Art Studio: \(checks) assertions passed (scripted model, real native project and pipeline; no network/Metal).")
     }
 }

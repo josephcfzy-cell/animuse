@@ -55,6 +55,7 @@ PRODUCTION = tuple(
     )
 ) + (
     "AnimuseNativeTests/ArtStudioPreviewTests/testFullNativeCanvasAndDistinctUnscaledDetailWindows",
+    "AnimuseNativeTests/ArtStudioPreviewTests/testNativeMetalFogPreservesTransparentFirstStopAndMarkOpacity",
     "AnimuseNativeTests/StoryReviewPolicyTests/testSceneCleanupKeepsGradientTargetsAndRequiresVisibleFocusForeground",
     "AnimuseNativeTests/StoryReviewPolicyTests/testReasoningUsesProviderSettingsWithoutAnAppOutputCap",
     "AnimuseNativeTests/StoryReviewPolicyTests/testAnthropicUsesAdvertisedModelOutputAndEffort",

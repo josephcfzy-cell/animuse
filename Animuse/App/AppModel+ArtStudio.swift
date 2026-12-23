@@ -139,7 +139,10 @@ extension AppModel {
                 } catch {
                     if error is CancellationError { throw error }
                     if attempt==1 || !images.isEmpty { throw ArtStudio.Problem("原画返回的 JSON 或部件结构不合规，未发布工程。") }
-                    correction="\nYour last answer did not satisfy the declared native schema or bounds. Return corrected raw JSON for this one stage only; no Markdown."
+                    // Only locally authored schema diagnostics, never provider payloads
+                    // or private project data, are fed back for one bounded retry.
+                    let reason=(error as? NativeArtMaster.Issue)?.rawValue ?? (error as? ArtStudio.Problem)?.message ?? "Invalid JSON type or required fields."
+                    correction="\\nNative validation: "+reason+". Your last answer did not satisfy the declared native schema or bounds. Return corrected raw JSON for this one stage only; no Markdown."
                 }
             }
             throw ArtStudio.Problem("未收到完整原画回答。")
@@ -151,39 +154,53 @@ extension AppModel {
             var file=try ArtDraftFile(document:document,task:task)
             var draft:ArtStudio.Draft
             var manual:(id:String,intent:String)?
+            var additive=false
             switch command {
             case .invalid:
-                throw ArtStudio.Problem("用法：人物原画：描述、环境原画：描述、继续原画，或 原画返修：部件ID：修改说明。")
-            case let .start(kind,brief):
+                throw ArtStudio.Problem("用法：人物原画/环境原画：描述；精制人物原画/精制环境原画：描述（3 遍）；继续原画；原画补笔：部件ID：要求；原画返修：部件ID：重画要求。")
+            case let .start(kind,brief),let .staged(kind,brief):
+                let staged:Bool
+                if case .staged = command {staged=true} else {staged=false}
                 if file.previous != nil {
                     let saved=try file.load()
                     if !saved.complete || saved.needsVisualPass {
-                    throw ArtStudio.Problem("本会话已有未完成原画，请发「继续原画」或新开一个任务会话。")
+                        throw ArtStudio.Problem("本会话已有未完成原画，请发「继续原画」或新开一个任务会话。")
                     }
                 }
                 status("规划"+kind.title+"构图、光源、色板和前后层")
-                let plan=try await ask(ArtStudio.Plan.self,ArtStudio.Plan.instructions,
-                                       "\(kind.title), canvas \(kind.width)×\(kind.height).\n"+brief) { try $0.validate() }
-                draft=try ArtStudio.Draft(kind:kind,brief:brief,plan:plan,scope:scope,model:model,review:visual)
+                if staged {status("精制模式：每部件三遍，普通成功路径共 1 次构图＋每部件 3 次绘画；选择审片、格式重试会增加调用。")}
+                let plan=try await ask(ArtStudio.Plan.self,ArtStudio.Plan.instructions(staged:staged),
+                                       "\(kind.title), canvas \(kind.width)×\(kind.height).\n"+brief) { try $0.validate(staged:staged) }
+                if staged {status("构图完成：\(plan.parts.count) 个部件，后续预计 \(plan.parts.count*3) 次绘画，不含重试与可选审片。")}
+                draft=try ArtStudio.Draft(kind:kind,brief:brief,plan:plan,scope:scope,model:model,review:visual,staged:staged)
                 try file.write(draft)
             case .resume:
                 draft=try file.load()
+            case let .append(id,intent):
+                draft=try file.load();manual=(id,intent);additive=true
             case let .repair(id,intent):
                 draft=try file.load();manual=(id,intent)
             }
             try draft.validate(scope:scope,model:model)
             if command == .resume,let published=draft.publishedHandle {
-                assistantNote("这份原画已另存为「"+draft.plan.name+"」，不再重复生成或发图。需要改动请用「原画返修：部件ID：修改说明」。")
+                assistantNote("这份原画已另存为「"+draft.plan.name+"」，不再重复生成或发图。想保留原有笔迹，请用「原画补笔：部件ID：要求」。")
                 if published != document { openDocument(id:published) }
                 return
             }
             guard !ChatTaskPrivacy.sensitive(draft.brief,keys:[key,miMoAPIKey]),!FilmAgentStory.requiresOffline(draft.brief)
             else { throw ArtStudio.Problem("此草稿不允许发给模型。") }
             var final=try await ArtStudio.run(draft,manual:manual,visual:visual,checked:gate,paint:{ current,part,intent in
-                let input=try current.drawingInput(part,revision:intent)
+                var input=try current.drawingInput(part,revision:intent)
+                if current.refinementCursor != nil && intent==nil {input+="\nPASS 1, composition base: establish silhouette, construction and large colour masses/negative space only. At most 48 marks. Reserve lines and materials for two additive passes."}
                 return try await ask(NativeArtMaster.Block.self,NativeArtMaster.blockInstructions,input) { block in
                     var trial=current
                     try trial.accept(block,part:part,replacing:intent != nil)
+                }
+            },additive:additive,patch:{ current,part,pass,intent in
+                guard let original=current.master.block(for:part.id) else {throw ArtStudio.Problem("缺少补笔底稿。")}
+                let input=try ArtStudio.patchInput(current,part,pass:pass,intent:intent)
+                return try await ask(NativeArtMaster.MarkPatch.self,ArtStudio.patchInstructions,input) { delta in
+                    var candidate=current; try candidate.acceptPatch(delta,part:part,pass:pass,previous:original)
                 }
             },preview:{ current,_ in
                 let pixels=try await worker.pictures(current,details:[])
@@ -213,7 +230,7 @@ extension AppModel {
             if let destination=docID {
                 do { var sidecar=try ArtDraftFile(document:destination,task:activeChatSessionID);try sidecar.write(final);attached=true } catch { }
             }
-            assistantNote("已另存可编辑原画「"+final.plan.name+"」，原画布未覆盖；"+(visual ? "已完成全图和局部抽查。" : "未向模型发送图片。")+(attached ? "\n原画返修：部件ID：修改说明；返修从这次原创母版另存副本，不读取手工改稿。\n部件："+final.master.partIDs.joined(separator:"、") : "\n返修草稿未能附到新工程，原画图层已保存。")+(released ? "" : "\n来源任务的状态已变化，未覆盖其草稿。"))
+            assistantNote("已另存可编辑原画「"+final.plan.name+"」，原画布未覆盖；"+(visual ? "已完成全图和局部抽查。" : "未向模型发送图片。")+(attached ? "\n保留原笔迹：原画补笔：部件ID：要求；整件重绘：原画返修：部件ID：要求。均从原创母版另存，不读取手工改稿。\n部件："+final.master.partIDs.joined(separator:"、") : "\n返修草稿未能附到新工程，原画图层已保存。")+(released ? "" : "\n来源任务的状态已变化，未覆盖其草稿。"))
         } catch {
             if documentEpoch==epoch,activeChatSessionID==task {
                 let problem=(error as? ArtStudio.Problem)?.message ?? (error as? FilmRequestError)?.localizedDescription

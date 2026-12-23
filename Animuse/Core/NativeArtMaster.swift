@@ -65,7 +65,7 @@ struct NativeArtMaster: Codable, Hashable {
     static let blockInstructions = """
     Return ONE native art block as JSON only, in the host-assigned canvas, with this EXACT id. Write no files, scripts, URLs, SVG markup, layer UUIDs or animation. Canvas origin top-left, positive y down. Painter order back-to-front within marks; previously accepted blocks stay untouched. A replace returns the ENTIRE specified block. Stable ids use lower-case ASCII letters, digits and hyphen, start with a letter, max 40 characters. "name" is a short human-readable layer name. Optional "pivot":[x,y] anchors this part; optional "clip" is a closed path used as its own editable local alpha mask.
     Example structure (invent artwork, do not copy): {"id":"collar","name":"衣领","marks":[{"path":"M 40 40 Q 70 46 104 36 L 88 74 L 56 76 Z","fill":"#803F34","gradient":{"kind":"linear","from":[0,0],"to":[1,1],"stops":[{"at":0,"color":"#B66142"},{"at":1,"color":"#551F29"}]}},{"path":"M 46 44 Q 70 53 99 38","stroke":"#37242A","width":2.4},{"brush":"freehand","points":[[52,59],[59,60],[68,55]],"pressure":[0.14,0.8,0.11],"width":3,"stroke":"#362028"}]}
-    A path mark uses decimal absolute M/L/Q/C/Z commands, with all coordinates separated by whitespace or commas. Repeat the command letter for each segment. No exponent, implicit repeats, arcs or relative commands. Closed fills (including disjoint closed rings) use "fill":"#RRGGBB" or a gradient. Open curves require "stroke":"#RRGGBB","width": number in 0.05…256, no fill. Optional opacity (0…1 excluding 0). Gradient kind linear or radial; from/to are normalized bbox points 0…1 (linear start/end or radial center/focus), 2–16 ordered RGB stops at 0…1, radial also needs radius 0.001…4 enclosing focus. First and last offsets must be 0 and 1.
+    A path mark uses decimal absolute M/L/Q/C/Z commands, with all coordinates separated by whitespace or commas. Repeat the command letter for each segment. No exponent, implicit repeats, arcs or relative commands. Closed fills (including disjoint closed rings) use "fill":"#RRGGBB" or a gradient. Open curves require "stroke":"#RRGGBB","width": number in 0.05…256, no fill. Optional opacity (0…1 excluding 0). Gradient kind linear or radial; from/to are normalized bbox points 0…1 (linear start/end or radial center/focus), 2–16 ordered color stops at 0…1. Only each gradient stop accepts #RRGGBB or #RRGGBBAA (00 transparent, FF opaque); use a same-hue fade for fog or reflected light. Solid fill/stroke remain #RRGGBB, radial also needs radius 0.001…4 enclosing focus. First and last offsets must be 0 and 1.
     For brush marks use brush=freehand,bristle,chisel,blob or chalk; stroke RGB, width 1…256, points=2…64 canvas points, optional matching pressure 0…1, seed 0…1000000, angle -360…360, spacing 0.25…4. Use freehand pressure for editable line weight, bristle for dry ink, chalk for grain (short strokes), chisel for angular ink planes. Brush or path, never both. Clip and pivot use canvas coordinates. Aim for carefully placed, varied lines, grouped tonal planes, and clean silhouettes, not decorative filler. At most 128 marks per block; choose meaningful detail over volume. Never assume a national genre means only one drawing style.
     """
 
@@ -95,6 +95,58 @@ struct NativeArtMaster: Codable, Hashable {
         return data
     }
 
+    /// An additive patch is bound to one immutable snapshot. It has no field for
+    /// selecting a sibling, replacing a mark, changing the pivot/mask or removing data.
+    enum Pass:String,Codable { case lineColor, material, touchUp
+        var label:String { switch self { case .lineColor:return "线稿与色面";case .material:return "材质细节";case .touchUp:return "局部补笔" } }
+        var allowance:Int { switch self { case .lineColor:return 40;case .material:return 32;case .touchUp:return 24 } }
+    }
+    struct MarkPatch:Codable {
+        let id:String, pass:Pass, baseCount:Int, marks:[Mark]
+        init(from decoder:Decoder) throws {
+            let c=try decoder.artKeys("id pass baseCount marks")
+            id=try c.required("id");pass=try c.required("pass");baseCount=try c.required("baseCount");marks=try c.required("marks")
+        }
+    }
+    private func existingLayer(_ id:String) throws -> Layer {
+        guard let result=try project().layers.first(where:{$0.tags.contains("art-part:"+id)}) else { throw Issue.scope }
+        return result
+    }
+    mutating func append(_ patch:MarkPatch,to expected:Block,pass:Pass) throws {
+        guard patch.id==expected.id,patch.pass==pass,block(for:expected.id)==expected,
+              patch.baseCount==expected.marks.count else { throw Issue.scope }
+        guard !patch.marks.isEmpty,patch.marks.count<=pass.allowance,
+              expected.marks.count+patch.marks.count<=128 else { throw Issue.budget }
+        let base=try existingLayer(expected.id)
+        let original=base.bounds
+        let pad=min(64,max(8,max(original.width,original.height)*0.12))
+        let scope=original.insetBy(-pad,-pad)
+        // Check the actual native geometry including width and brush footprint.
+        // Detail passes cannot substitute an opaque silhouette-sized wash for the
+        // approved base; these are conservative geometric limits, not an art score.
+        var seen=Set(expected.marks)
+        for m in patch.marks {
+            guard seen.insert(m).inserted else { throw Issue.paint }
+            let native=try paint(m);let b=VectorArt(shapes:native).bounds
+            guard b.minX>=scope.minX,b.maxX<=scope.maxX,b.minY>=scope.minY,b.maxY<=scope.maxY else { throw Issue.scope }
+            let area=max(1,original.width*original.height)
+            let limit=pass == .lineColor ? 0.90 : 0.54
+            // A true alpha ramp is not a flat opaque wash. Use a trapezoidal
+            // stop-weighted alpha, not just the fallback colour at stop zero.
+            var alpha=1.0
+            if let stops=m.gradient?.stops {
+                alpha=zip(stops,stops.dropFirst()).reduce(0.0) { a,p in
+                    a+(p.1.at-p.0.at)*(HexColor.parse(p.0.color).a+HexColor.parse(p.1.color).a)/2
+                }
+            }
+            if (m.fill != nil || m.gradient != nil),(m.opacity ?? 1)*alpha>0.89,b.width*b.height>area*limit { throw Issue.scope }
+        }
+        // Pin the implicit centre BEFORE adding any geometry. Otherwise an extension
+        // of the bounds could silently move the pivot of the previously approved layer.
+        let next=Block(id:expected.id,name:expected.name,marks:expected.marks+patch.marks,
+                       clip:expected.clip,pivot:expected.pivot ?? [base.pivot.x,base.pivot.y])
+        try apply(next,expectedID:expected.id,replacing:true)
+    }
     /// Build and validate the entire candidate before replacing the value. No
     /// partial commit of an earlier mark or mutation of unrelated accepted blocks.
     mutating func apply(_ block:Block, expectedID:String, replacing:Bool) throws {
@@ -231,7 +283,7 @@ struct NativeArtMaster: Codable, Hashable {
                 guard radial || ramp.kind=="linear",radial == (ramp.radius != nil),
                       ramp.from.count==2,ramp.to.count==2,(2...16).contains(ramp.stops.count),
                       ramp.stops.first?.at==0,ramp.stops.last?.at==1,
-                      ramp.stops.allSatisfy({VectorBrush.colorIsValid($0.color)}) else { throw Issue.paint }
+                      ramp.stops.allSatisfy({let c=$0.color; return (c.utf8.count==7 || c.utf8.count==9) && c.first=="#" && c.dropFirst().allSatisfy{$0.isASCII && $0.isHexDigit}}) else { throw Issue.paint }
                 let grad=Gradient(stops:ramp.stops.map { .init(offset:$0.at,hex:$0.color) },
                                   start:Vec2(ramp.from[0],ramp.from[1]),end:Vec2(ramp.to[0],ramp.to[1]),
                                   radial:radial,radius:ramp.radius)
