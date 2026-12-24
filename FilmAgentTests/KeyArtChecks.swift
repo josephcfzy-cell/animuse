@@ -380,6 +380,27 @@ extension FilmAgentTests {
                 check(false,"reject unsafe hair amplitudes")
             } catch is DirectionFailure { check(true,"bad hair measurements refused") }
 
+            if matrix {
+                // Include intermediate winds where a highlight across the
+                // knot once split the reflected band on the ink portrait.
+                let winds=style == .ink ? [-10,4,5,10] : [-10,10]
+                for wind in winds {
+                    var draft=model,coat=figure
+                    draft.style=style
+                    draft.size=wind<0 ? 76 : 88
+                    draft.anatomy = .init(faceWidth:wind,legs:wind,hips:wind)
+                    draft.features[5]=wind
+                    coat.longHair = .init(shape:.loose,length:wind,volume:wind,wave:wind)
+                    draft.figure=coat
+                    for view in [DirectorPortrait.View.right,.front] {
+                        draft.view=view
+                        let parts=try coat.parts(draft,speaking:false)
+                        _=try DirectorDrawing.requireOriginalArtQuality(parts,angle:view == .front ? .front : nil)
+                        check(!parts.isEmpty,"continuous planes across wind and face width")
+                    }
+                }
+            }
+
             for shape in matrix ? shapes : [shapes[i]] {
                 let styleSpec=DirectorFigure.LongHair(shape:shape,length:6,volume:0,wave:4)
                 model.figure?.longHair=styleSpec
@@ -584,6 +605,43 @@ extension FilmAgentTests {
         }
     }
 
+    // Scan the final editable paint. A straight stripe down the nose
+    // can satisfy a palette test even though it cuts through the lips.
+    static func cheekChecks(_ head:DirectorPart) throws {
+        guard let model=head.portrait,model.threeQuarter != nil else { throw DirectorPortrait.invalid }
+        let shapes=head.art.shapes
+        let unit=Double(model.size)/400
+        guard let skin=shapes.indices.first(where:{ i in
+            shapes[i].fillHex.uppercased()=="#"+model.skin.uppercased() &&
+                VectorArt(shapes:[shapes[i]]).bounds.height>unit*225
+        }),skin+1<shapes.count else { throw DirectorPortrait.invalid }
+        let shadow=shapes[skin+1]
+        let scale=AffineTransform.scale(1/unit,1/unit)*AffineTransform.translation(-head.pivot)
+        let outline=VectorArt.transformed(shadow.commands,by:scale)
+        guard let ring=HTMExport.flatten(outline).first else { throw DirectorPortrait.invalid }
+        func edge(_ h:Double) throws -> Double {
+            let y=h-400
+            var hits=[Double]()
+            for (p,q) in zip(ring,ring.dropFirst()) where (p.y<=y) != (q.y<=y) {
+                hits.append(p.x+(q.x-p.x)*(y-p.y)/(q.y-p.y))
+            }
+            guard let x=hits.max(),hits.count==2 else { throw DirectorPortrait.invalid }
+            return x
+        }
+        let socket=try edge(201),cheek=try edge(238),chin=try edge(281)
+        check(socket-cheek>12 && chin>cheek,"shadow bends around the cheek and rejoins the jaw")
+        let mouths=try model.speech(at:head.pivot)
+        let lips=VectorArt(shapes:mouths.flatMap { $0 }).bounds
+        check(head.pivot.x+chin*unit<lips.minX,"cheek light clears all speech cels")
+        if model.style == .comic {
+            check(shadow.gradient==nil,"graphic ink keeps a single solid plane")
+        } else {
+            guard let wash=shadow.gradient,let stops=wash.stops,stops.count==5 else { throw DirectorPortrait.invalid }
+            check(stops.first?.hex==stops.last?.hex && stops[2].hex != stops[0].hex,
+                  "reflected light stays between hairline and jaw")
+        }
+    }
+
     static func quarterChecks() throws {
         for style in DirectorBoard.OriginalLook.Style.allCases {
             var board=TurnaroundFixture.board
@@ -601,6 +659,7 @@ extension FilmAgentTests {
                   let near=eyes[0].boxes(in:face.art),let far=eyes[1].boxes(in:face.art) else { throw DirectorPortrait.invalid }
             check(request.instructions.contains("threeQuarter") && far.eye.width<near.eye.width &&
                   far.eye.minX>near.eye.maxX && eyes.map(\.pupil)==[3,3],"two projected eyes with independent moving pupils")
+            try cheekChecks(face)
             var reversed=model
             reversed.view = .left
             let mirrored=try reversed.head(at:face.pivot,speaking:false)
@@ -617,6 +676,7 @@ extension FilmAgentTests {
                 let head=parts.first { $0.joint=="头" }
                 check(head?.portrait?.threeQuarter==q && (head?.eyeGroups?.count ?? 0)==(angle == .front ? 2 : 0),
                       "the saved head controls front and back views")
+                if angle == .front,let head { try cheekChecks(head) }
                 views.append(parts)
             }
             let sheet=try DirectorStage.turnaround(name:"检票员",primary:primary,front:views[0],

@@ -363,7 +363,6 @@ private final class PortraitPen {
         let r=309+jaw/2+Int(across*14)+fullness/2
         let cheek=(comic ? 274 : ink ? 252 : 257)+jaw/2+fullness/2
         let temple=69+Int(across*46)
-        let cut=centre-(comic ? 4 : ink ? 6 : 14)+(side ? 0 : comic ? 23 : ink ? 8 : 16)
         let width=comic ? 5 : ink ? 2 : 3
         let lift=fullness+lengthening/3
         // Start both the inner contour and the cheek plane at the same
@@ -382,20 +381,50 @@ private final class PortraitPen {
                 return "L \(far) \(cheek) L \(b+13) \(z-23) L \(b) \(z-10) L \(centre+3) \(z-5) L \(a) \(z-10) "
             }
             let slope=ink ? 12 : 19
-            return "Q \(far+7) 244 \(far) \(cheek) C \(far-9) \(cheek+23+lift) \(b+slope) \(z-25+lift) \(b) \(z-10) Q \(centre) \(z+2) \(a) \(z-10) "
+            return "Q \(far+7) 244 \(far) \(cheek) C \(far-9) \(cheek+23+lift) \(b+slope) \(z-25+lift) \(b) \(z-10) C \(b-6) \(z-5) \(centre+5) \(z-4) \(centre) \(z-4) C \(centre-5) \(z-4) \(a+6) \(z-5) \(a) \(z-10) "
         }
         for inset in [0,width] {
             let x=temple+inset
             put(inset==0 ? line : skin,"\(x) 178 C \(x) 36 \(325-inset) 24 \(333-inset) 164 Q \(334-inset) 197 \(r+9-inset) 224 "+jawline(inset)+nearJaw(inset))
         }
         let d=width,a=centre-fillet+d,z=shelf-d
+        // The terminator curves into the eye socket, clears the cheekbone
+        // and rejoins the interior jaw contour. Lay it out in the projected
+        // cheek width, independent of gaze and of the moving mouth.
+        let span=centre-l
+        let socket=centre+(comic ? (side ? -4 : 19) : -25-Int(across*12))
+        let ridge=l+span*(ink ? 35 : 31)/100
+        let high=237+fullness/3
+        let hollow=l+span*(ink ? 46 : 42)/100
+        let low=cheek+lift+18
         let shadow="\(temple+d) 178 Q 128 81 233 99 Q 302 94 322 166 Q 287 153 \(centre) 134 "
-        if ink {
-            put(shade,shadow+"Q \(centre-71) 134 \(cut-21) 160 C \(cut+19) 191 \(cut+2) 212 \(cut-2) 236 C \(cut-10) 263 \(a-12) \(z-47) \(a) \(z-10) "+nearJaw(d))
-        } else if comic {
-            put(shade,shadow+"L \(centre-16) 143 L \(cut-52) 156 L \(cut+3) 179 L \(cut-8) 221 L \(cut-14) 248 L \(cut-5) 245 L \(cut-21) 260 L \(cut-8) 278 L \(a+11) \(z-42) L \(a) \(z-10) "+nearJaw(d))
+        let planeEdge:String
+        if comic {
+            // A fuller cheek can meet the nose shadow head-on. As the
+            // actor turns, open the wedge of light under the eye. Keep
+            // the lower corner outside the animated mouth.
+            let roundness=min(1,max(0,Double(fullness)/5))*(1-1.4*across)
+            let cheekEdge=centre-54-Int(12*across)+Int(63*roundness)
+            let bridgeEdge=socket-(side ? 8 : 12)+Int(8*roundness)
+            planeEdge="L \(centre-16) 143 L \(socket-52) 156 L \(socket+3) 179 L \(socket-8) 221 " +
+                "L \(cheekEdge) 238 L \(bridgeEdge) 245 L \(bridgeEdge+4) 251 L \(bridgeEdge-7) 265 " +
+                "L \(centre-49) 277 L \(centre-27) 309 L \(a) \(z-10) "
+        } else if ink {
+            planeEdge="Q \(centre-71) 134 \(socket-24) 160 Q \(socket+21) 172 \(socket) 204 " +
+                "C \(socket-11) 221 \(ridge+8) 218 \(ridge) \(high) " +
+                "C \(ridge-7) \(high+22) \(hollow) \(low) \(a) \(z-10) "
         } else {
-            put(shade,shadow+"L \(centre-18) 158 L \(centre-15) 136 Q \(cut-12) 175 \(cut-35) 164 Q \(cut+13) 178 \(cut) 208 L \(cut-10) 235 L \(cut-2) 231 L \(cut-8) 258 L \(cut-19) 264 Q \(cut-13) 277 \(cut-6) 281 L \(cut-18) 277 Q \(cut-11) 317 \(a) \(z-10) "+nearJaw(d))
+            planeEdge="L \(centre-18) 158 L \(centre-15) 136 Q \(socket-12) 175 \(socket-35) 164 " +
+                "Q \(socket+13) 178 \(socket) 204 Q \(socket-8) 221 \(ridge) \(high) " +
+                "L \(ridge+14) \(high-1) Q \(ridge+6) \(high+16) \(hollow) \(low) " +
+                "Q \(a-14) \(z-34+lift/2) \(a) \(z-10) "
+        }
+        put(shade,shadow+planeEdge+nearJaw(d))
+        if !comic {
+            // A warm bounce on the cheek keeps the cel boundary sharp at
+            // the hairline and jaw. It stays attached to the head on turns.
+            let dark="#"+shade
+            lights[rows.count-1] = DirectorPortrait.cheekWash(shadow:dark,warm:"#"+wash)
         }
         let x=centre+Int(across*16)
         let nose=254+bridge+lengthening*2/3
@@ -792,13 +821,21 @@ private final class PortraitPen {
         // Keep one continuous ribbon of reflected sky over the roots.
         // Fine brush streaks taper out before crossing the full band.
         put(sheen,"50 157 Q 73 28 216 21 Q 310 21 336 118 Q 302 103 258 108 L 270 117 Q 236 95 209 99 Q 166 105 137 130 L 149 112 Q 99 133 72 184 L 75 157 Q 58 189 55 213")
-        put(hair,"56 199 C 74 109 149 89 204 85 Q 289 57 338 164 Q 293 139 \(split+3) 100 C 183 128 120 139 97 182 L 103 161 Q 75 185 68 242")
+        // On a turn the near temple rolls toward the viewer. Expose
+        // more of the dark roots and shorten the trailing reflection.
+        let arc=side ? "51 205 C 68 101 142 76 204 73 Q 289 51 338 164" :
+            "56 199 C 74 109 149 89 204 85 Q 289 57 338 164"
+        let fringe=side ? 0 : 8
+        put(hair,arc+" Q 293 \(139+fringe/2) \(split+3) \(100+fringe) C 183 \(128+fringe/2) 120 139 97 182 L 103 161 Q 75 185 68 242")
         stroke(shine,58,112,97,48,161,52,4)
         stroke(shine,66,107,84,67,122,63,3)
-        stroke(shine,96,104,137,54,191,45,2)
+        if side { stroke(shine,96,104,137,54,191,45,2) }
+        else { stroke(shine,85,109,106,79,128,74,2) }
         stroke(sheen,118,108,141,74,split-19,34,3)
-        stroke(sheen,t-18,156,t,98,split-14,76,6)
-        stroke(shine,split+9,57,272,60,311,97,3)
+        if side { stroke(sheen,t-18,156,t,111,split-36,84,4) }
+        else { stroke(sheen,t-18,156,t,98,split-14,76,6) }
+        if side { stroke(shine,split+9,57,272,60,311,97,3) }
+        else { stroke(shine,split+30,55,287,64,311,97,3) }
         stroke(edge,311,68,367,111,355,229,2)
         stroke(hair,split-48,16,306,-28,344,120,2)
     }
@@ -880,10 +917,17 @@ private final class PortraitPen {
         stroke(hair,228,49,269,54,301,87,3)
         stroke(shine,263,75,282,79,296,93,5)
         stroke(shine,293,95,301,101,303,107,3)
-        stroke(root,171,109,201,59,225,54,3)
+        let coil=construction != nil && length>370
+        if !coil { stroke(root,171,109,201,59,225,54,3) }
         if !side && !comic {
             // Carry the dark fringe under the broken line of reflected light.
             put(hair,"115 139 Q 148 89 182 83 L 167 99 Q 211 56 249 74 Q 287 84 312 129 L 282 108 L 295 130 Q 261 118 231 96 L 201 118 L 209 102 Q 153 124 115 139")
+        }
+        if coil {
+            // The coil covers the middle of the crown. Carry the sky
+            // reflection below its rim and taper it into the far temple.
+            put(sheen,"97 117 Q 141 52 211 49 Q 265 43 307 92 Q 268 67 218 87 L 228 77 Q 177 83 132 118 L 148 96")
+        } else if !side && !comic {
             stroke(sheen,160,100,204,56,236,71,4)
         }
     }
@@ -1073,6 +1117,12 @@ private final class PortraitPen {
 }
 
 extension DirectorPortrait {
+    // Shared with the final art sampler. Keep the light off the lash line.
+    static let bounce=(start:0.43,peak:0.59,end:0.71)
+    static func cheekWash(shadow:String,warm:String) -> Gradient {
+        .ramp([(0,shadow),(bounce.start,shadow),(bounce.peak,warm),(bounce.end,shadow),(1,shadow)])
+    }
+
     private func placement(_ pivot:Vec2) -> AffineTransform {
         let s=Double(size)/400
         let lateral=s*(1+Double(anatomy?.faceWidth ?? 0)*0.011)

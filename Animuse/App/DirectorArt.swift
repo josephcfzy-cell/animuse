@@ -1903,6 +1903,13 @@ struct DirectorDrawing:Decodable {
     private struct Pigment:Hashable {
         let r:Int,g:Int,b:Int
 
+        private init(_ r:Int,_ g:Int,_ b:Int) { self.r=r;self.g=g;self.b=b }
+
+        func blended(to other:Self,amount:Double) -> Self {
+            func channel(_ x:Int,_ y:Int) -> Int { Int((Double(x)+Double(y-x)*amount).rounded()) }
+            return Self(channel(r,other.r),channel(g,other.g),channel(b,other.b))
+        }
+
         init?(_ hex:String) {
             guard let rgb=DirectorCelPaint.rgb(hex) else { return nil }
             r=rgb[0];g=rgb[1];b=rgb[2]
@@ -1933,6 +1940,7 @@ struct DirectorDrawing:Decodable {
 
     private enum TonalField {
         case solid(Pigment)
+        case wash(shadow:Pigment,warm:Pigment)
         case cheek(base:Pigment,shade:Pigment,center:Vec2,radius:Double)
         case glint(base:Pigment,light:Pigment,center:Vec2,radius:Double)
         case lid(white:Pigment,shadow:Pigment,ink:Pigment,center:Vec2,radius:Double)
@@ -1946,6 +1954,11 @@ struct DirectorDrawing:Decodable {
             guard let g=shape.gradient else { self = .solid(paint);return }
             // Only recognize the bounded native finishes below. An arbitrary
             // artist gradient must not become evidence for an iris colour.
+            if let stops=g.stops,stops.count==5,let warm=Pigment(stops[2].hex),
+               g==DirectorPortrait.cheekWash(shadow:shape.fillHex,warm:stops[2].hex) {
+                self = .wash(shadow:paint,warm:warm)
+                return
+            }
             if g.isRadial,let c=g.start,c==Vec2(0.5,0.94),g.end==c,
                let r=g.radius,r==0.76 || r==0.82,let stops=g.stops,
                stops.map(\.offset)==[0,0.71,0.73,0.88,0.896,1],
@@ -1994,6 +2007,12 @@ struct DirectorDrawing:Decodable {
         func at(_ p:Vec2,in box:Rect) -> Pigment {
             switch self {
             case .solid(let rgb): return rgb
+            case .wash(let shadow,let warm):
+                let t=(p.y-box.minY)/box.height,band=DirectorPortrait.bounce
+                guard t>band.start,t<band.end else { return shadow }
+                let up=(t-band.start)/(band.peak-band.start)
+                let down=(band.end-t)/(band.end-band.peak)
+                return shadow.blended(to:warm,amount:min(up,down))
             case .lid(let white,let shadow,let ink,let center,let radius):
                 let q=Vec2((p.x-box.minX)/box.width,(p.y-box.minY)/box.height)
                 let d=q.distance(to:center)/radius
