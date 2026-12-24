@@ -211,6 +211,7 @@ private final class PortraitPen {
     let jaw,opening,tilt,part,length,curl,smile,brow,spacing,gaze:Int
     let edge,skin,shade,blush,lip,pearl,hair,root,sheen,shine,iris,deep,glow,line,wash:String
     var rows=[String]()
+    var cheekRange:Range<Int>?
     private var jawPath:String?
     var jawBoundary:[Vec2] {
         guard let jawPath,let shape=DirectorPart("头",0,0,jawPath).art.shapes.first else { return [] }
@@ -536,7 +537,7 @@ private final class PortraitPen {
             stroke(lip,x-5,rootY-10,x-8,nose-12,plane-1,nose-1,comic ? 4 : 2)
             put(line,"\(tip) \(nose-4) L \(tip-1) \(nose+1) L \(x+1) \(nose+9) L \(x-1) \(nose+5)")
         }
-        let near=centre-68
+        let near=centre-68,cheekStart=rows.count
         if comic && side {
             if lamp != nil {
                 // A single lower plane links the chops of contour ink.
@@ -559,6 +560,7 @@ private final class PortraitPen {
             stroke(wash,x+20,243,r,238,r+1,243,6)
             for i in 0..<3 { stroke(blush,near-3+i*7,253,near+i*7,250,near+3+i*7,248,2) }
         }
+        cheekRange=cheekStart..<rows.count
         if side { ear(temple+1) }
     }
     func face() {
@@ -1526,6 +1528,211 @@ extension DirectorPortrait {
         head=head.withHair(locks)
         head.portrait=self
         return head
+    }
+
+    /// A puckered vowel has a smooth turn at either corner and a
+    /// smaller tooth plane. Recover the projected mouth axis from each
+    /// four-band drawing, including the actor's expression at that key.
+    static func roundedLips(_ open:VectorArt) -> VectorArt? {
+        guard open.pointTopology==Array(repeating:"MCCCCZ",count:4),
+              open.shapes[2].fillHex.uppercased()=="#FFF1E0",
+              ["#D96670","#CA6261"].contains(open.shapes[3].fillHex.uppercased()) else { return nil }
+        let path=open.shapes[0].commands
+        guard case .move(let left)=path[0],case .cubic(_,_,let top)=path[1],
+              case .cubic(_,_,let right)=path[2],case .cubic(_,_,let bottom)=path[3],
+              top.x==bottom.x,top.y<bottom.y,
+              (left.x-top.x)*(right.x-top.x)<0 else { return nil }
+        let centre=top.lerp(bottom,0.49),height=bottom.y-top.y
+        let width=abs(right.x-left.x)
+        let gain=min(0.72,max(0.45,min(height*1.06,width*0.56)/width))
+        let radius=height*0.46
+        let a=(left.x-top.x)*gain,b=(right.x-top.x)*gain
+        let lift=max(-0.22,min(0.22,((left.y+right.y)*0.5-centre.y)/height*0.45))
+        // Shared inner arcs keep the teeth and tongue inside the aperture
+        // through every blend. Keep some of the near/far asymmetry.
+        func band(_ spread:Double,_ up:Double,_ down:Double) -> [PathCommand] {
+            func p(_ dx:Double,_ dy:Double) -> Vec2 { centre+Vec2(dx*spread,dy*radius) }
+            let u=lift+(up-lift)*0.56,d=lift+(down-lift)*0.56
+            return [.move(p(a,lift)),
+                .cubic(c1:p(a,u),c2:p(a*0.56,up),to:p(0,up)),
+                .cubic(c1:p(b*0.56,up),c2:p(b,u),to:p(b,lift)),
+                .cubic(c1:p(b,d),c2:p(b*0.56,down),to:p(0,down)),
+                .cubic(c1:p(a*0.56,down),c2:p(a,d),to:p(a,lift)),.close]
+        }
+        var result=open
+        result.shapes[0].commands=band(1,-1,1)
+        result.shapes[1].commands=band(0.79,-0.81,0.73)
+        result.shapes[2].commands=band(0.79,-0.81,-0.62)
+        result.shapes[3].commands=band(0.79,0.39,0.73)
+        return result
+    }
+
+    /// Identify the ink before assigning motion. The skin, its contour and
+    /// the light terminator share a displacement field, so their common
+    /// anchors and handles stay together through the in-betweens.
+    func jawRig(_ head:DirectorPart,look:DirectorBoard.OriginalLook?) -> JawRig? {
+        guard let design=threeQuarter,view != nil,view != .back,head.portrait==self,
+              head.eyeGroups?.count==2,(try? check()) != nil else { return nil }
+        for light in look == nil ? [nil] : [look,nil] {
+            let pen=PortraitPen(self,light:light)
+            pen.base()
+            let outline=pen.rows.count
+            pen.turnedFace(design)
+            guard let cheeks=pen.cheekRange,var proof=try? contours(pen,at:head.pivot),
+                  head.art.shapes.count>=proof.shapes.count else { continue }
+            for (slot,gradient) in pen.lights { proof.shapes[slot].gradient=gradient }
+            let neck=(outline-2)..<outline,skin=outline..<(outline+3)
+            let plates=Array(neck)+Array(skin)+Array(cheeks)
+            guard plates.allSatisfy({ proof.shapes[$0]==head.art.shapes[$0] }) else { continue }
+            let map=placement(head.pivot)
+            let shelf=Double(355+(design.chin ?? 0)/3+pen.lengthening)
+            var sites=[JawRig.Site]()
+            for (slot,p) in PointEditing.points(in:head.art).enumerated() {
+                let shape=p.ref.shape
+                guard neck.contains(shape) || skin.contains(shape) || cheeks.contains(shape) else { continue }
+                let y=(p.position.y-head.pivot.y)/map.d+400
+                if neck.contains(shape) {
+                    // Cast shadow softens towards the fixed base of the neck.
+                    let depth=max(0,1-abs(y-365)/49)
+                    if depth>0 { sites.append(.init(slot:slot,drop:map.d*8*depth,slide:0,lift:0)) }
+                    continue
+                }
+                let u=min(1,max(0,(y-248)/(shelf-262)))
+                let hinge=u*u*(3-2*u)
+                let smile=cheeks.contains(shape) ? max(0,1-abs(y-252)/65) : 0
+                if hinge>0 || smile>0 {
+                    sites.append(.init(slot:slot,drop:map.d*16*hinge,
+                                       slide:map.a*pen.across*hinge,lift:map.d*5*smile))
+                }
+            }
+            if !sites.isEmpty { return JawRig(sites:sites) }
+        }
+        return nil
+    }
+
+    struct JawRig {
+        struct Site {
+            let slot:Int
+            let drop,slide,lift:Double
+        }
+        let sites:[Site]
+
+        // x is opening and y is cheek lift. A silent intake of breath
+        // can part the jaw. Speech owns its opening for a spoken phrase.
+        static func acting(_ phrases:[Int:FilmAgentStory.FacePhrase],spoken:Set<Int>) -> [Int:Vec2] {
+            var samples=[Int:Vec2]()
+            for (i,phrase) in phrases {
+                func pose(_ mood:FilmAgentStory.DrawnMood) -> Vec2 {
+                    if mood == .happy { return Vec2(0,1) }
+                    if mood == .surprised && !spoken.contains(i) { return Vec2(0.46,0) }
+                    return .zero
+                }
+                let a=pose(phrase.first),b=pose(phrase.last)
+                guard a != .zero || b != .zero else { continue }
+                for f in phrase.cut {
+                    let (x,y)=phrase.weights(f)
+                    samples[f]=a*x+b*y
+                }
+            }
+            return samples
+        }
+
+        /// Reuse the eye and hair samples. Add only the frames needed to
+        /// describe the new curve. Pin both sides of every silence.
+        private func frames(_ motion:[Int:Vec2],existing:Set<Int>,limit:Int) -> Set<Int>? {
+            let ordered=motion.keys.sorted()
+            var pinned=existing
+            for f in ordered {
+                if motion[f-1]==nil || motion[f+1]==nil ||
+                    (motion[f] == .zero && (motion[f-1] != .zero || motion[f+1] != .zero)) {
+                    pinned.insert(f)
+                }
+            }
+            guard pinned.count<=limit else { return nil }
+            let marks=ordered.filter(pinned.contains)
+            for tolerance in [0.012,0.035,0.075,0.12] {
+                var selected=pinned
+                var work=Array(zip(marks,marks.dropFirst()))
+                while let (a,b)=work.popLast(),selected.count<=limit {
+                    guard b>a+1,motion[a+1] != nil,let start=motion[a],let end=motion[b] else { continue }
+                    var worst=tolerance,split:Int?
+                    for f in (a+1)..<b {
+                        guard let point=motion[f] else { continue }
+                        let error=point.distance(to:start.lerp(end,Double(f-a)/Double(b-a)))
+                        if error>worst { worst=error;split=f }
+                    }
+                    if let f=split {
+                        selected.insert(f)
+                        work.append((a,f))
+                        work.append((f,b))
+                    }
+                }
+                if selected.count<=limit { return selected }
+            }
+            return nil
+        }
+
+        @discardableResult
+        func bake(_ motion:[Int:Vec2],head:inout Layer,clock:FrameClock,tag:String) throws -> Bool {
+            guard motion.values.contains(where:{ $0 != .zero }),!head.tags.contains(tag),
+                  let ink=head.art,!ink.hasPointLabels,!head.hasCurvers,!head.hasPointRig,
+                  head.smartShapes==nil,head.boundBoneIDs.isEmpty || head.bindingMode == .rigid else { return false }
+            let rest=PointEditing.points(in:ink).map(\.position)
+            guard (1...4096).contains(rest.count),sites.allSatisfy({ rest.indices.contains($0.slot) }) else { return false }
+            let old=head.pointAnimation
+            try old?.validate(for:ink)
+            var keys=[Int:VectorPointKey]()
+            for key in old?.keys ?? [] {
+                let f=Int((key.time*clock.rate).rounded())
+                guard key.easing == .linear,key.curveWindow==nil,clock.seconds(f)==key.time else { return false }
+                keys[f]=key
+            }
+            guard let selected=frames(motion,existing:Set(keys.keys),limit:360_000/rest.count) else { return false }
+            var track=old ?? VectorPointAnimation(art:ink)
+            track.keys=[]
+            var moved=false
+            for f in selected.sorted() {
+                try Task.checkCancellation()
+                let t=clock.seconds(f)
+                var key=keys[f] ?? VectorPointKey(time:t,positions:old?.positions(at:t) ?? rest,easing:.linear)
+                if let pose=motion[f],pose != .zero {
+                    // The chin first glides forward, then arcs back. The
+                    // signed projection reverses the arc on a left turn.
+                    let travel=pose.x*(8-11*pose.x)
+                    for s in sites {
+                        key.positions[s.slot] += Vec2(s.slide*travel,s.drop*pose.x-s.lift*pose.y)
+                    }
+                    moved=true
+                }
+                track.keys.append(key)
+            }
+            guard moved else { return false }
+            try track.validate(for:ink)
+            head.pointAnimation=track
+            head.tags.append(tag)
+            return true
+        }
+
+        @discardableResult
+        func install(_ motion:[Int:Vec2],head index:Int,tag:String,in p:inout Project) throws -> Bool {
+            var head=p.layers[index]
+            guard try bake(motion,head:&head,clock:p.frameClock,tag:tag) else { return false }
+            // Local light is installed before the dialogue pass. Its
+            // white silhouette must follow every new chin position.
+            let mattes=head.childIDs.compactMap { p.layerIndex($0) }.filter {
+                let m=p.layers[$0]
+                return m.parentID==head.id && !m.visible && m.tags.contains("director:local-light") &&
+                    m.name.hasSuffix(" · 轮廓光遮片")
+            }
+            for i in mattes {
+                guard let copy=p.layers[i].art,copy.shapes.map(\.commands)==head.art?.shapes.map(\.commands),
+                      p.layers[i].pointAnimation==p.layers[index].pointAnimation else { return false }
+                try head.pointAnimation?.validate(for:copy)
+            }
+            for i in mattes { p.layers[i].pointAnimation=head.pointAnimation }
+            p.layers[index]=head
+            return true
+        }
     }
 
     /// A silent front drawing has no switch. Its four lip fills are

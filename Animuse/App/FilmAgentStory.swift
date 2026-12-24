@@ -730,8 +730,8 @@ enum FilmAgentStory {
     }
 
     /// Build a separate puckered exposure only on our own fresh vector rigs.
-    /// Squeeze the open cel towards its centre, including all authored mood
-    /// keys. Do not replace any of the four drawings or animate the listener.
+    /// Preserve all four original drawings. For a measured portrait draw
+    /// the rounded lip ring at each emotional key, leaving switch times alone.
     static func exposures(_ levels:[Int],target:UUID,generated:Bool,in p:inout Project) throws -> [Int] {
         guard levels.contains(4) else { return levels }
         let small = levels.map { $0 == 4 ? 1 : $0 }
@@ -744,7 +744,8 @@ enum FilmAgentStory {
               let base = open.art, !open.bounds.isEmpty else { return small }
         let centre = open.bounds.center
         let squeeze = AffineTransform(a:0.45,b:0,c:0,d:1,tx:0.55*centre.x,ty:0)
-        let shaped = base.transformed(by:squeeze)
+        let ring=DirectorPortrait.roundedLips(base)
+        let shaped = ring ?? base.transformed(by:squeeze)
         var cel = DirectorStage.vector(p.layers[i].name+" · 圆唇",shaped.shapes,open.order)
         cel.parentID = target
         cel.tags = ["film-rounded-vowel"]
@@ -752,7 +753,12 @@ enum FilmAgentStory {
         if let mood = open.pointAnimation {
             var track = VectorPointAnimation(art:shaped)
             for key in mood.keys {
-                let points = key.positions.map { squeeze.apply($0) }
+                let points:[Vec2]
+                if ring != nil {
+                    guard let original=base.replacingPositions(key.positions),
+                          let vowel=DirectorPortrait.roundedLips(original) else { return small }
+                    points=PointEditing.points(in:vowel).map(\.position)
+                } else { points=key.positions.map { squeeze.apply($0) } }
                 guard key.hold || open.tags.contains("film-face-phrase"),
                       let pose = shaped.replacingPositions(points) else { return small }
                 var rounded=VectorPointKey(time:key.time,positions:points,easing:key.easing,hold:key.hold)
@@ -927,6 +933,60 @@ enum FilmAgentStory {
         let frame: Int
         let levels: [Int]
         var active: Range<Int>? = nil
+    }
+
+    /// Work from the finished picture schedule, once per actor. A rounded
+    /// vowel and a wide vowel can have equally loud audio but different jaws.
+    static func voiceJaw(_ takes:[Phonation],actors:[Int:UUID],sources:[DirectorStage.Source],
+                         board:DirectorBoard,in p:inout Project) throws -> Int {
+        guard let look=board.originalLook,p.frameClock.rate==24,let seconds=Int(exactly:p.duration),
+              (1...60).contains(seconds),(1...seconds*2).contains(board.shots.count),
+              board.shots.allSatisfy({ (1...8).contains($0.weight) }),!takes.isEmpty else { return 0 }
+        let cuts=board.cuts(seconds)
+        var moving=0
+        for (actor,target) in actors.sorted(by:{ $0.key<$1.key }) {
+            try Task.checkCancellation()
+            guard sources.indices.contains(actor),case .drawing(let parts)=sources[actor],
+                  let part=parts.first(where:{ $0.joint=="头" }),let model=part.portrait,
+                  let mouth=p.layer(target),mouth.kind == .switchLayer,!mouth.tags.contains(frontAngleMouth),
+                  let face=p.layer(mouth.parentID),face.childIDs.count==2,face.childIDs.last==target,
+                  let index=p.layerIndex(face.childIDs[0]),p.layers[index].art==part.art,
+                  !p.layers[index].tags.contains("film-voiced-jaw"),
+                  LipActing(part,ids:Array(mouth.childIDs.prefix(4)),in:p) != nil,
+                  let jaw=model.jawRig(part,look:look) else { continue }
+            let lines=takes.filter {
+                $0.target==target && $0.frame>=0 && $0.frame<seconds*24 &&
+                    (1...seconds*24+1).contains($0.levels.count) && $0.levels.allSatisfy { (0...4).contains($0) }
+            }
+            let openings=[0.0,0.21,0.56,1,0.48]
+            var samples=[Int:Double]()
+            for (k,cut) in cuts.enumerated() where !cut.isEmpty {
+                let shot=board.shots[k]
+                guard !shot.hasTurnHandoff,shot.actorView?.actor != actor else { continue }
+                for line in lines {
+                    let take=(line.frame..<(line.frame+line.levels.count)).clamped(to:cut)
+                    guard !take.isEmpty else { continue }
+                    let span=((take.lowerBound-1)..<(take.upperBound+1)).clamped(to:cut)
+                    func weight(_ frame:Int) -> Double {
+                        let n=frame-line.frame
+                        guard take.contains(frame),line.active?.contains(n) != false else { return 0 }
+                        return openings[line.levels[n]]
+                    }
+                    for frame in span {
+                        // Anticipate the accent slightly and ease out a
+                        // little longer. Never borrow across an edit.
+                        let amount=0.28*weight(frame-1)+0.55*weight(frame)+0.17*weight(frame+1)
+                        let outside=line.active?.contains(frame-line.frame)==false
+                        let fence=outside || frame==span.lowerBound || frame==span.upperBound-1
+                        samples[frame]=max(samples[frame] ?? 0,fence ? 0 : amount)
+                    }
+                }
+            }
+            if try jaw.install(samples.mapValues { Vec2($0,0) },head:index,tag:"film-voiced-jaw",in:&p) {
+                moving+=1
+            }
+        }
+        return moving
     }
 
     static let frontAngleMouth = "director:front-angle-mouth"
@@ -2840,7 +2900,8 @@ enum FilmAgentStory {
                                guide:DirectorDrawing.Speaking.Guide?, cuts:[Range<Int>],
                                slots:[VoicePlan.Slot], roles:[Int:Int], shots:[DirectorBoard.Shot] = [],
                                refined:Bool=false,repair:DirectorShotRepair? = nil,
-                               measuredHead:DirectorPart? = nil,in p:inout Project) throws -> Int {
+                               measuredHead:DirectorPart? = nil,look:DirectorBoard.OriginalLook? = nil,
+                               in p:inout Project) throws -> Int {
         var pupilKeys = 0
         let invalid = DirectionFailure("原画面部结构已改变，未覆盖已有角色绑定。")
         guard let owner = p.layerIndex(target), let parent = p.layers[owner].parentID,
@@ -3035,6 +3096,12 @@ enum FilmAgentStory {
             let measured=refined && guide==nil && measuredHead?.art==ink ? measuredHead : nil
             try keyMouth(owner,cuts:cuts,moods:moods,phrases:phrases,space:space,facing:facing,
                          measured:measured,spoken:spoken,in:&p)
+            if let measured,let look,!phrases.isEmpty,
+               LipActing(measured,ids:p.layers[owner].childIDs,in:p) != nil,
+               let jaw=measured.portrait?.jawRig(measured,look:look) {
+                let samples=DirectorPortrait.JawRig.acting(phrases,spoken:spoken)
+                try jaw.install(samples,head:h,tag:"film-portrait-expression",in:&p)
+            }
         }
         if refined,let guide,let eyeEnvelope {
             let bank=p.layers[owner].bounds

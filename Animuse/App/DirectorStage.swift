@@ -1567,6 +1567,12 @@ enum DirectorStage {
         try track.validate(for:art)
         head.pointAnimation = track
         head.tags += [eyeTag,"director:eyes:\(groups.count)"]
+        if lips != nil,let jaw=part.portrait?.jawRig(part,look:board.originalLook) {
+            var beats=[Int:FilmAgentStory.FacePhrase]()
+            for (i,phrase) in phrases.enumerated() { beats[i]=phrase }
+            let samples=DirectorPortrait.JawRig.acting(beats,spoken:[])
+            try jaw.bake(samples,head:&head,clock:clock,tag:"film-portrait-expression")
+        }
     }
 
     private static func applyEyes(_ parts:[DirectorPart],rig:Rig,actor:Int,board:DirectorBoard,

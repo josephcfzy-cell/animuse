@@ -21,6 +21,7 @@
 | [大都会博物馆的中国绘画解读](https://www.metmuseum.org/exhibitions/listings/2008/anatomy-of-a-masterpiece/photo-gallery)和[王翚山水画馆藏说明](https://www.metmuseum.org/art/collection/search/49150) | 山石的轮廓、皴笔和层层淡染共同表现体积。云气可使山脚消融，前后两道山脊仍需错落。 | 查看不同山峰的坡向和笔触长短，检查渐变在相邻区域的接缝。 |
 | [James Gurney 对水面倒影的讲解](https://gurneyjourney.blogspot.com/2022/05/why-are-reflections-of-bright-lights-so.html) | 亮光在水中沿垂直方向延展，横向波纹打散山体倒影。 | 让湖面引用一层远山，保持水线不变。更改被引用的山势后，倒影也应在对应的横向位置变化。 |
 | [Raquel Arellano 的口唇作画课](https://www.clipstudio.net/oekaki/archives/162499)与[表情和面部结构](https://www.clipstudio.net/oekaki/archives/157957) | 嘴角、上下唇和口腔内部共同决定形状。笑时还要看眼角和眼睑的变化。 | 固定同一人设，比较平静、开心、担心、生气和惊讶。缩小到实际景别后看嘴角和眼睛能否传达同一情绪。 |
+| [Animation Mentor 的对白表演课](https://www.animationmentor.com/blog/some-tips-for-animating-dialogue/)与[口型分层示范](https://www.animationmentor.com/blog/tutorial-how-to-animate-believable-lip-sync-for-dialogue-scenes/) | 先抓元音重音和下颌开合，再看嘴角、脸颊与唇的接触。 | 暂时只看下巴剪影，检查说话节奏。再打开嘴唇，检查短促闭唇时下颌有没有突然弹回。 |
 | [Animation Mentor 的对白表演课](https://www.animationmentor.com/blog/tutorial-how-to-animate-believable-lip-sync-for-dialogue-scenes/)与[Toon Boom 的二维口型同步说明](https://helpcentre.toonboom.com/hc/en-ca/articles/57131031106323-About-Lip-Sync-in-2D-Animation) | 先读清开合节奏，再细化口角和唇形。使用可切换口型时也要考虑人物的情绪。 | 将同一段惊讶的表演分别放进无声反应和有对白的镜头。闭唇、元音和圆唇的时刻应由对白轨道保留。 |
 
 ## 怎样检查一张动作原画
@@ -51,7 +52,16 @@
 - `FilmAgentStory` 在能按参数还原整套口型时，为不同情绪分别重画每张口型，写入原有节点轨道。无声的惊讶可以张嘴吸气。带对白的镜头保留闭唇，发音时按原有轨道切换口型。手工修过或无法匹配的口型保留原画和通用表情变形。
 - `DirectorStage` 根据眉眼表演调整眼睑倾斜，给虹膜留出空间。没有独立口型层的正脸，可在核对原有唇线后将表情合入头部轨道。检查眨眼前后的半帧，确认虹膜与反光留在眼白中，切镜时口型复位。
 
-这套画法适用于有双眼结构的参数化人像。单眼侧脸保留原来的画法。这里调整了唇部开合与眼睑，尚未把参数化脸的下颌外轮廓按每个音节重画。可用 `KeyArtChecks.swift` 的 `lipActingChecks` 和 `rainPortraitChecks` 复测。
+### 让下颌参与表演
+
+[CLIP STUDIO 的面部结构课](https://www.clipstudio.net/oekaki/archives/157957)介绍了下颌相对颅骨的活动。[Animation Mentor 的对白课](https://www.animationmentor.com/blog/some-tips-for-animating-dialogue/)建议分层检查下颌、嘴角、脸颊和嘴唇。以一句“我在这里”为例，先静音看下巴的起伏，再看“我”的圆唇。单张嘴形能画对，前后两张的脸也要连得起来。
+
+1. 分镜负责表情。无声惊讶时，吸气口型和下颌同步打开。转为笑意时，嘴角和面颊一起抬起。对白镜头中的惊讶不再额外叠加一次张口。
+2. 对白沿用软件排好的口型。大开口、圆唇和微张分别驱动不同幅度。出现圆唇时，根据当时的嘴宽和朝向画第五张口型。两侧用相切的弧线转折，收小上齿露出的部分，舌面留在口腔下缘。前一帧和后一帧也参与当前下颌的计算，让下巴在嘴唇接触后仍能缓慢收回。每个镜头单独计算，切镜时复位。这里没有新增音素识别器。
+3. `DirectorPortrait` 从原始画稿中核对颈部明暗、脸部外线、肤色、阴影和面颊笔触。正面下颌向下，斜侧面还会沿朝向轻微前伸再回收。轮廓、肤色和明暗分界线上的重合点采用相同位移。眼睛、鼻子、头发和衣领不跟着嘴走。
+4. `DirectorStage` 与 `FilmAgentStory` 将动作合入可编辑的头部节点轨道。眼神和发丝保持原有关键帧。已有轮廓光遮片跟随头部轮廓。遇到已修改的相关路径或关键帧预算不足时，保留已有画稿和口型。
+
+这些变化面向能还原原画的双眼参数化角色。单眼侧脸、转身递交和独立换角度的对白轨道沿用原有处理。可用 `KeyArtChecks.swift` 的 `lipActingChecks`、`jawChecks` 和 `rainPortraitChecks` 复测。
 
 ## 从手势原画到连续动作
 

@@ -1475,10 +1475,12 @@ wired("Animuse/App/DirectorStage.swift","dy*pose.gazeY*scale",
       "FilmAgentStory.FacePhrase(", "gazeY:pose.gaze.y")
 wired("Animuse/App/AppModel+FilmAgent.swift","func stageFaces(",
       "refined:board.originalLook != nil", 'measuredHead:parts.first { $0.joint=="头" }',
-      "let reviewVersion = 8",
+      "look:board.originalLook", "let reviewVersion = 9",
       "saved?.faceReviewVersion == reviewVersion",
       "try stageFaces([:],in:&posed)", "progress?.faceReviewVersion = reviewVersion",
-      "try stageFaces(prepared,in:&film)")
+      "try stageFaces(prepared,in:&film)",
+      "try FilmAgentStory.voiceJaw([.init(target:speaker", "performance.append(.init(target:target",
+      "try FilmAgentStory.voiceJaw(performance,actors:timedSpeakers")
 clock_count=0
 for duration in range(12,1441):
     end=duration-1

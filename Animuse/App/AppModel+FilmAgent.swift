@@ -2814,7 +2814,7 @@ extension AppModel {
                     let pupilKeys = try FilmAgentStory.performDrawing(target,for:index,name:name,
                         guide:eyeGuides[index],cuts:cuts,slots:pictureSlots,roles:roles,shots:board.shots,
                         refined:board.originalLook != nil,repair:script.shotRepair,
-                        measuredHead:parts.first { $0.joint=="头" },in:&project)
+                        measuredHead:parts.first { $0.joint=="头" },look:board.originalLook,in:&project)
                     let prefix="director:face-phrases:"
                     if let owner=project.layer(target),let tag=owner.tags.first(where:{ $0.hasPrefix(prefix) }),
                        let count=Int(tag.dropFirst(prefix.count)) {
@@ -2845,7 +2845,7 @@ extension AppModel {
             }
             // Recheck earlier composites after correcting fill-only paths
             // and adding style-dependent ink and lighting.
-            let reviewVersion = 8
+            let reviewVersion = 9
             let cachedVisualApproved = !rebuiltProductionSet && !finish.changed && reusableSceneDraft &&
                 (reusablePropDraft || (script.originalProps ?? [:]).isEmpty) && saved?.visualPassed == true &&
                 (board.originalLook == nil || saved?.faceReviewVersion == reviewVersion)
@@ -3559,6 +3559,10 @@ extension AppModel {
                         let drawn = drawnMouths[0] != nil
                         let levels = try FilmAgentStory.exposures(voice.motion.levels,target:speaker,generated:drawn,in:&film)
                         try FilmAgentStory.applySpeech(levels,target:speaker,active:voice.motion.active,to:&film)
+                        if drawn,try FilmAgentStory.voiceJaw([.init(target:speaker,frame:0,levels:levels,active:voice.motion.active)],
+                            actors:[0:speaker],sources:script.sources,board:board,in:&film)>0 {
+                            filmAgent.steps.append("下颌轮廓已按主角口型写入头部节点")
+                        }
                         try DirectorStage.attachRearTurnMouths([0:speaker],board:board,cuts:board.cuts(seconds),
                                                               in:&film,coverage:&overlap)
                         filmAgent.steps.append("已按独立人声写入主角口型 · " + voice.motion.source.rawValue)
@@ -3760,6 +3764,9 @@ extension AppModel {
                         } ?? ""
                         filmAgent.steps.append("\(originNote) · \(role) · 音轨起点 F\(startFrame)\(heard) · \(choice)")
                     }
+                    let jaws=try FilmAgentStory.voiceJaw(performance,actors:timedSpeakers,sources:script.sources,
+                                                          board:board,in:&film)
+                    if jaws>0 { filmAgent.steps.append("按对白口型调整了 \(jaws) 位角色的下颌轮廓") }
                     try DirectorStage.attachRearTurnMouths(timedSpeakers,board:board,cuts:board.cuts(seconds),
                                                           in:&film,coverage:&overlap)
                     let protectedCast = board.cast.map(\.name)

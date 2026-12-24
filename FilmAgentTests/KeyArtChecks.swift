@@ -248,7 +248,7 @@ extension FilmAgentTests {
         let target=try FilmAgentStory.prepareSpeaker(name,drawnMouths:speech.poses,in:&film)
         guard let face=parts.first(where:{ $0.joint=="头" }),let model=face.portrait else { throw DirectorPortrait.invalid }
         _=try FilmAgentStory.performDrawing(target,for:0,name:name,guide:speech.guide,cuts:cuts,slots:[],
-                                           roles:[:],shots:board.shots,refined:true,measuredHead:face,in:&film)
+                                           roles:[:],shots:board.shots,refined:true,measuredHead:face,look:board.originalLook,in:&film)
         let saved=try ProjectFile.decode(JSONEncoder().encode(film))
         let camera=saved.camera
         guard let storm=saved.layers.first(where:{ $0.tags.contains("film-weather:rain") }),
@@ -274,6 +274,7 @@ extension FilmAgentTests {
         check(cel.vectorArt(at:saved.frameClock.seconds(phrase.peak))?.shapes==surprise[0] &&
               owner.anim.switchIndex.keys.isEmpty,"silent surprise parts the lips without inventing dialogue")
         guard let head=saved.layers.first(where:{ $0.name=="检票员 · 头" }) else { throw DirectorPortrait.invalid }
+        check(head.tags.contains("film-portrait-expression"),"the GLM rain close-up opens the actual jaw on a silent gasp")
         for i in [1,3] {
             let cut=cuts[i]
             let start=camera.zoom.value(at:Double(cut.lowerBound)/24)
@@ -1797,6 +1798,7 @@ extension FilmAgentTests {
         try anatomyChecks()
         try pairedGazeChecks()
         try lipActingChecks()
+        try jawChecks()
         try quarterChecks()
         try stylePortraitChecks()
         try rainPortraitChecks()
@@ -2220,6 +2222,158 @@ extension FilmAgentTests {
         check(original.pieces.reduce(0){ $0+$1.paths.count }==316,"the busy platform scene keeps its existing contour budget")
     }
 
+    static func jawChecks() throws {
+        for style in DirectorBoard.OriginalLook.Style.allCases {
+            let source=try JSONDecoder().decode(DirectorDrawing.self,from:Data(TurnaroundFixture.quarterReply(style).utf8))
+            guard var model=source.pieces.first?.portrait,let fig=model.figure else { throw DirectorPortrait.invalid }
+            model.style=style
+            var board=TurnaroundFixture.board
+            board.originalLook?.style=style
+            board.shots=Array(repeating:board.shots[0],count:3)
+            board.shots[0].faceBeat = .init(actor:0,mood:"惊讶",settle:"开心",blink:true)
+            let cuts=board.cuts(6)
+            guard let look=board.originalLook,
+                  let phrase=FilmAgentStory.FacePhrase(actor:0,shot:board.shots[0],cut:cuts[0],cue:"") else {
+                throw DirectorPortrait.invalid
+            }
+            for view in [DirectorPortrait.View.right,.left,.front] {
+                model.view=view
+                let part=try model.head(at:Vec2(0,-365),speaking:true)
+                guard let head=try model.relit(part,look:look),let jaw=model.jawRig(head,look:look) else {
+                    throw DirectorPortrait.invalid
+                }
+                var layer=DirectorStage.vector("头",head.art.shapes,1)
+                let ink=PointEditing.points(in:head.art)
+                let unit=Double(model.size)/400
+                let slots=jaw.sites.filter { $0.drop>=unit*15.9 }.map(\.slot)
+                guard let chin=jaw.sites.max(by:{ $0.drop<$1.drop })?.slot else { throw DirectorPortrait.invalid }
+                var edit=head.art
+                edit.shapes[ink[chin].ref.shape].fillHex="#ABCDEF"
+                check(model.jawRig(head.withArt(edit),look:look)==nil,"an artist's corrected contour is not a jaw template")
+                var p=Project()
+                p.fps=24
+                let clock=p.frameClock
+                try jaw.bake([0:.zero,1:Vec2(0.3,0),2:Vec2(1,0),3:Vec2(0,1),4:.zero],
+                             head:&layer,clock:clock,tag:"test")
+                guard let track=layer.pointAnimation,
+                      let small=track.positions(at:clock.seconds(1)),let wide=track.positions(at:clock.seconds(2)),
+                      let smile=track.positions(at:clock.seconds(3)) else { throw DirectorPortrait.invalid }
+                let side:Double = view == .front ? 0 : view == .left ? -1 : 1
+                let a=small[chin]-ink[chin].position,b=wide[chin]-ink[chin].position
+                check(abs(b.y-16*unit)<1e-6 && (side==0 ? (a.x==0 && b.x==0) : (a.x*side>0 && b.x*side<0)),
+                      "jaw glides then arcs under its own projection")
+                check(Set(slots.map { ink[$0].ref.shape }).count>=3 &&
+                      slots.allSatisfy { (wide[$0]-ink[$0].position).distance(to:b)<unit*0.02 },
+                      "outline, skin and shadow drop together")
+                let pairs=Dictionary(grouping:ink.indices,by:{ ink[$0].position }).values.filter {
+                    Set($0.map { ink[$0].ref.shape }).count>1 && $0.contains { wide[$0] != ink[$0].position }
+                }
+                check(!pairs.isEmpty && pairs.allSatisfy { row in
+                    row.allSatisfy { wide[$0]==wide[row[0]] && small[$0]==small[row[0]] }
+                },"shared skin and shadow points never split")
+                check(smile[chin]==ink[chin].position && ink.indices.contains { smile[$0].y<ink[$0].position.y-0.4*unit },
+                      "smile lifts the cheek without moving the chin")
+                let fixed=ink.indices.filter { ink[$0].position.y<=head.pivot.y-170*unit || ink[$0].position.y>=head.pivot.y+15*unit }
+                check(fixed.allSatisfy { wide[$0]==ink[$0].position },"forehead and neck base stay anchored")
+            }
+
+            model.view = .right
+            let parts=try DirectorDrawing.finishFaceVolume(fig.parts(model,speaking:true),look:look,angle:nil).parts
+            guard let head=parts.first(where:{ $0.joint=="头" }),let jaw=model.jawRig(head,look:look),
+                  let chin=jaw.sites.max(by:{ $0.drop<$1.drop }) else { throw DirectorPortrait.invalid }
+            let cels=try model.speech(at:head.pivot)
+            var p=Project(name:"下颌表演")
+            p.duration=6
+            p.fps=24
+            let clock=p.frameClock
+            let rig=try DirectorStage.install(.drawing(parts),name:"检票员",index:0,original:Project(),into:&p)
+            guard let h=rig.joints["头"] else { throw DirectorPortrait.invalid }
+            var light=p
+            try DirectorStage.installCharacterLight(look,rig:rig,actor:0,parts:parts,angles:[:],cuts:cuts,
+                                                     allowOverlays:true,in:&light)
+            guard let mask=light.layers.firstIndex(where:{ $0.parentID==light.layers[h].id && $0.name.hasSuffix(" · 轮廓光遮片") }) else {
+                throw DirectorPortrait.invalid
+            }
+            let blink=[0:Vec2.zero,12:Vec2(1,0),23:Vec2.zero]
+            var corrected=light
+            corrected.layers[mask].art?.shapes[0].commands=[.move(.zero),.close]
+            let skipped=try jaw.install(blink,head:h,tag:"test",in:&corrected)
+            check(!skipped && corrected.layers[h].pointAnimation==nil,"a corrected stencil protects both layers")
+            let lit=try jaw.install(blink,head:h,tag:"test",in:&light)
+            check(lit && light.layers[h].pointAnimation==light.layers[mask].pointAnimation,
+                  "the edge light follows the mouth without a second clock")
+            var long=p.layers[h]
+            var minute=[Int:Vec2]()
+            for f in 0..<1440 {
+                let u=Double(f%48)/47
+                minute[f]=Vec2(4*u*(1-u),0)
+            }
+            try jaw.bake(minute,head:&long,clock:clock,tag:"test")
+            guard let sparse=long.pointAnimation else { throw DirectorPortrait.invalid }
+            check(sparse.keys.count<720 && sparse.keys.count*sparse.keys[0].positions.count<=360_000 &&
+                  sparse.positions(at:clock.seconds(1439))==sparse.positions(at:0),
+                  "a minute of phrases fits the head budget and returns to rest")
+            let root=p.layers[rig.base]
+            try DirectorStage.bakeHair(head,body:root,head:&p.layers[h],cuts:cuts,clock:clock)
+            try DirectorStage.bakeEyes(head,body:root,head:&p.layers[h],actor:0,board:board,cuts:cuts,clock:clock)
+            guard let before=p.layers[h].pointAnimation else { throw DirectorPortrait.invalid }
+            let target=try FilmAgentStory.prepareSpeaker("检票员",drawnMouths:cels,in:&p)
+            _=try FilmAgentStory.performDrawing(target,for:0,name:"检票员",guide:nil,cuts:cuts,
+                slots:[.init(frames:cuts[0],actor:"检票员",text:"我在这里。")],roles:[0:0],
+                shots:board.shots,refined:true,measuredHead:head,look:look,in:&p)
+            let base=PointEditing.points(in:head.art).map(\.position)
+            let peak=clock.seconds(phrase.peak)
+            check(p.layers[h].pointAnimation?.positions(at:peak)?[chin.slot]==base[chin.slot],
+                  "a spoken surprise leaves opening to the voice track")
+            let levels=try FilmAgentStory.exposures([0,1,2,3,3,3,0,0,4,4,4,1,0],target:target,generated:true,in:&p)
+            guard let mouth=p.layer(target),mouth.childIDs.count==5,let open=p.layer(mouth.childIDs[2]),
+                  let round=p.layer(mouth.childIDs[4]),let vowel=round.art,
+                  let keyed=round.pointAnimation,let normal=open.pointAnimation else { throw DirectorPortrait.invalid }
+            check(keyed.keys.map(\.time)==normal.keys.map(\.time) && keyed.keys.map(\.hold)==normal.keys.map(\.hold) &&
+                  vowel.bounds.width<open.bounds.width,"rounded ring follows the same acting keys")
+            for key in keyed.keys {
+                guard let pose=vowel.replacingPositions(key.positions),let contour=pose.shapes.first,
+                      case .move(let left)=contour.commands[0],case .cubic(let a,_,_)=contour.commands[1],
+                      case .cubic(_,let b,_)=contour.commands[4] else { throw DirectorPortrait.invalid }
+                check(left.x==a.x && a.x==b.x && a.y<left.y && b.y>left.y,
+                      "pursed lips turn through a smooth vertical tangent instead of a pointed corner")
+                let outer=DirectorDrawing.Retouch.paintCoverage(VectorArt(shapes:[contour]),tolerance:0.002)
+                let inside=pose.shapes.dropFirst().flatMap { HTMExport.flatten($0.commands).flatMap { $0 } }
+                check(!inside.isEmpty && inside.allSatisfy(outer),"teeth, tongue and cavity stay inside the rounded lip")
+            }
+            let takes:[FilmAgentStory.Phonation]=[
+                .init(target:target,frame:8,levels:levels,active:1..<12),
+                .init(target:target,frame:45,levels:Array(repeating:3,count:6)),
+                .init(target:target,frame:78,levels:[3])]
+            for t in takes {
+                try FilmAgentStory.applySpeech(t.levels,target:target,startFrame:t.frame,active:t.active,to:&p)
+            }
+            func animate(_ p:inout Project) throws -> Int {
+                try FilmAgentStory.voiceJaw(takes,actors:[0:target],sources:[.drawing(parts)],board:board,in:&p)
+            }
+            let count=try animate(&p),again=try animate(&p)
+            check(count==1 && again==0,"multiple lines merge exactly once on their own speaker")
+            let saved=try ProjectFile.decode(JSONEncoder().encode(p))
+            guard let layer=saved.layer(p.layers[h].id),let after=layer.pointAnimation else { throw DirectorPortrait.invalid }
+            func amount(_ f:Int) -> Double {
+                guard let v=after.positions(at:clock.seconds(f)) else { return -1 }
+                return (v[chin.slot].y-base[chin.slot].y)/chin.drop
+            }
+            check(amount(12)>0.98 && (0.45...0.51).contains(amount(17)) && (0.5...0.6).contains(amount(78)),
+                  "open, rounded and one-frame vowels have distinct amplitudes")
+            check((0.26...0.30).contains(amount(14)) && amount(15)<0.10,
+                  "the lips can meet before the jaw comes to rest")
+            check([0,8,20,47,48,51,77,79,143].allSatisfy { abs(amount($0))<1e-8 } && amount(46)>0.9 && amount(49)>0.9,
+                  "cut, take and active range boundaries isolate the speech")
+            let moving=Set(jaw.sites.map(\.slot))
+            check(before.keys.allSatisfy { old in
+                guard let key=after.key(at:old.time),key.id==old.id,key.hold==old.hold else { return false }
+                return base.indices.allSatisfy { moving.contains($0) || key.positions[$0]==old.positions[$0] }
+            },"existing eye and hair exposures survive both merges")
+            check(after.keys.count*base.count<=360_000 && layer.art==head.art,"bounded editable jaw motion retains rest ink")
+        }
+    }
+
     static func lipActingChecks() throws {
         typealias Mood=FilmAgentStory.DrawnMood
         let pivot=Vec2(0,-362)
@@ -2293,6 +2447,7 @@ extension FilmAgentTests {
                 let actual=PointEditing.points(in:VectorArt(shapes:Array(peak.shapes[bank.range]))).map(\.position)
                 check(actual.count==points.count && zip(actual,points).allSatisfy { $0.distance(to:$1)<1e-6 } &&
                       head.vectorArt(at:clock.seconds(47))==face.art,"a silent mouth joins the brow track and resets")
+                check(head.tags.contains("film-portrait-expression"),"embedded mouth shares the chin and cheek performance")
                 var edited=face.art
                 edited.shapes[bank.range.lowerBound].fillHex="#FFE199"
                 check(slim.restingLips(face.withArt(edited),moods:[.happy])==nil,"hand corrections disable lip reconstruction")
