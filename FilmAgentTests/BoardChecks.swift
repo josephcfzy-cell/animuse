@@ -520,6 +520,8 @@ extension FilmAgentTests {
     }
 
     static func boardChecks() async throws {
+        try turnaroundChecks()
+        try await turnaroundFilmChecks()
         try originalStyleChecks()
         try keyArtChecks()
         try await colourRelayChecks()

@@ -1,18 +1,137 @@
 import Foundation
 
-extension FilmAgentTests {
-    /// Exercise the same drawing, ink, stage, persistence and SVG paths as
-    /// production. Fixture art is hand-authored and never shipped in the app.
-    static func keyArtChecks() throws {
-        let brief="剧情成片：6秒，【雨站】检票员在檐下等车。检票员挥手。检票员放下手。"
-        let role=DirectorBoard.Role(name:"检票员",design:"冷蓝雨衣，暖铜袖扣和立体侧脸")
-        var board=DirectorBoard(title:"檐下检票员",setting:"雨站",cast:[role],shots:[
+/// Text-only replies for the injected provider. Share the approved board
+/// and location across two independently drawn character tests.
+enum TurnaroundFixture {
+    static let story="剧情成片：6秒，【雨站】检票员在檐下等车。检票员挥手。检票员放下手。"
+    static let look=DirectorBoard.OriginalLook(key:.upperLeft,shadow:"#182442",mid:"#767A99",
+        light:"#FFF4CE",accent:"#E2804F",air:"#91ABBF",motif:"雨丝与铜扣")
+    static var board:DirectorBoard {
+        var b=DirectorBoard(title:"檐下检票员",setting:"雨站",cast:[
+            .init(name:"检票员",design:"冷蓝雨衣，暖铜袖扣和立体侧脸")
+        ],shots:[
             .init(beat:"检票员在檐下等车",lens:"全景",moves:["静候"],end:[53],weight:1),
             .init(beat:"检票员挥手",lens:"全景",moves:["挥手"],end:[53],weight:1),
             .init(beat:"检票员放下手",lens:"全景",moves:["静候"],end:[53],weight:1)
         ],lockedShotFrames:[48,48,48])
-        var look=DirectorBoard.OriginalLook(key:.upperLeft,shadow:"#182442",mid:"#767A99",
-            light:"#FFF4CE",accent:"#E2804F",air:"#91ABBF",motif:"雨丝与铜扣")
+        b.originalLook=look
+        return b
+    }
+
+    static func reply(_ text:String) throws -> String {
+        if text.contains("Location: ") { return OriginalArtAcceptanceFixture.scenery }
+        if !text.contains("pieces") {
+            return FilmFixture.amendedBoard(String(decoding:try JSONEncoder().encode(board),as:UTF8.self))
+        }
+        let front=text.contains("true front view"),back=text.contains("true rear view")
+        return try VectorCharacterFixture.drawing(front:front,back:back)
+    }
+}
+
+extension FilmAgentTests {
+    static func turnaroundFilmChecks() async throws {
+        let vm=AppModel()
+        vm.plannerKind = .cloud
+        vm.cloudBaseURL = "https://example.invalid/vector-turnaround/v1"
+        let draft=[TurnaroundFixture.story,FilmAgentStory.FilmStyle.anime.marker,
+                   FilmAgentStory.turnaroundMarker].joined(separator:"\n")
+        FilmFixture.reset()
+        defer { FilmFixture.reset() }
+        let previous=vm.project
+        await vm.runConversationFilm(.init(brief:draft),assets:.init(previewOnly:true),protocolClass:FilmFixture.self)
+        if let error=vm.filmAgent.failure {
+            print(vm.filmAgent.steps.suffix(3))
+            throw DirectionFailure("turnaround film: "+error)
+        }
+        let calls=FilmFixture.calls
+        check(calls.filter { $0.contains("true front view") }.count==1 &&
+              calls.filter { $0.contains("true rear view") }.count==1,"one additional text request per missing view")
+        check(vm.project==previous && vm.commits==0,"three-view preview leaves the document intact")
+        check(vm.filmAgent.turnarounds.count==1 && vm.filmAgent.turnarounds.first?.name=="检票员","one sheet per actor")
+        let sheet=vm.filmAgent.turnarounds[0]
+        check(!sheet.preview.isEmpty && String(decoding:sheet.svg,as:UTF8.self).contains("<path"),"shareable vector result")
+        if let path=ProcessInfo.processInfo.environment["ANIMUSE_KEY_ART_EXPORT"] {
+            let dir=URL(fileURLWithPath:path,isDirectory:true)
+            try FileManager.default.createDirectory(at:dir,withIntermediateDirectories:true)
+            try sheet.svg.write(to:dir.appendingPathComponent("三视图.svg"))
+        }
+    }
+
+    static func turnaroundChecks() throws {
+        let style=FilmAgentStory.FilmStyle.anime
+        let marker=FilmAgentStory.turnaroundMarker
+        let story=TurnaroundFixture.story
+        let draft=FilmAgentStory.addingProductionControl(marker,to:story+"\n"+style.marker)
+        let controls=FilmAgentStory.productionControls(draft)
+        check(controls.originalArt && controls.turnaround && controls.style==style && controls.story==story,"three views preserve style")
+        check(!DirectorVisualConsent.split(draft).enabled,"a drawing request never authorizes image review")
+        check(!FilmAgentStory.productionControls(story+marker+"。").turnaround,"story prose is not an instruction")
+        check(!FilmAgentStory.productionControls(FilmAgentStory.addingProductionControl(style.marker,to:draft)).turnaround,
+              "regular art removes the extra text requests")
+        check(TurnaroundFixture.board.drawingViews(turnaround:true).count==2 &&
+              TurnaroundFixture.board.drawingViews(turnaround:false).isEmpty,"no added timeline views")
+        for bad in ["112233 B 1 2 3 4 5 6 0","112233 E 239 -10 4 3","112233 E 0 0 -2 3",
+                    "112233 S 2 3 3 4 3 4 6 7","112233 A 9 -6 2 -6 5 2","112233 S 1 2 3 4 5 6 7 8","112233 B 0 0 -9 -17 40 0 8","112233 S 1 2 3 4 5"] {
+            check((try? DirectorPen.expand(bad))==nil,"refuse malformed brush \(bad)")
+        }
+        let polygon="AABBCC M 12 -33 L 31 -40 L 15 -70 Z"
+        check((try? DirectorPen.expand(polygon))==polygon,"preserve legacy path")
+        func art(_ angle:String) throws -> [DirectorPart] {
+            let json=try TurnaroundFixture.reply("pieces "+angle)
+            let drawing=try JSONDecoder().decode(DirectorDrawing.self,from:Data(json.utf8))
+            let result=try drawing.parts()
+            check(result.reduce(0){ $0+$1.art.shapes.count }==drawing.pieces.reduce(0){ $0+$1.paths.count },"one editable shape per brush")
+            return result
+        }
+        var look=TurnaroundFixture.look
+        look.style=style
+        let main=try art("profile"),front=try art("true front view"),rear=try art("true rear view")
+        let eyes=try DirectorDrawing.finishPortrait(front,look:look,angle:.front)
+        let lights=try DirectorDrawing.finishHighlights(eyes.parts,look:look,angle:.front,previous:nil,freshLids:eyes.eyes)
+        check(eyes.eyes==2 && lights.glints==2,"native almond and ellipse brushes accept paired eyelid ink and highlights")
+        for (angle,parts) in [(DirectorBoard.ActorAngle.front,front),(.back,rear)] {
+            do {
+                let proof=try DirectorDrawing.requireOriginalArtQuality(parts,angle:angle)
+                check(proof.articulatedSites==16,"each view keeps four joint chains")
+            } catch { throw DirectionFailure(angle.label+" · \(error)") }
+        }
+        check(front.first(where:{ $0.joint=="头" })?.eyeGroups?.count==2,"eyes remain bound after expanding brush commands")
+        let sheet=try DirectorStage.turnaround(name:"检票员",primary:main,front:front,back:rear,look:look,allowOverlays:true)
+        let saved=try ProjectFile.decode(JSONEncoder().encode(sheet))
+        check(saved.layers.filter { $0.tags.contains("director:edge-light") }.count==6,"rigged head and coat light per view")
+        var scales=Set<Double>()
+        for (i,drawing) in [main,front,rear].enumerated() {
+            guard let bone=saved.bones.first(where:{
+                $0.tags.contains("director:drawn-root") && $0.tags.contains("director:actor:\(i)")
+            }),let parent=saved.layers.first(where:{ $0.boundBoneIDs.contains(bone.id) })?.parentID,
+                  let root=saved.layer(parent),root.tags.contains("director:drawn-rig")
+            else { throw DirectionFailure("missing registered rig") }
+            let bounds=VectorArt(shapes:drawing.flatMap { $0.art.shapes }).bounds
+            let scale=root.anim.scaleY.value(at:0)
+            scales.insert(scale)
+            check(abs(root.anim.y.value(at:0)+bounds.maxY*scale-978)<0.001,"shared ground line")
+            check(abs(root.anim.x.value(at:0)+bounds.center.x*scale-Double(320+640*i))<0.001,"registered column")
+        }
+        check(scales.count==1,"identical scale across the three drawings")
+        check((try? DirectorStage.turnaround(name:"重复",primary:main,front:main,back:rear,look:look,allowOverlays:true))==nil,
+              "a repeated drawing cannot substitute for a view")
+        let svg=try StandaloneSVG.encode(saved,time:0)
+        check(!svg.isEmpty,"sheet exports after reopening")
+        if let path=ProcessInfo.processInfo.environment["ANIMUSE_KEY_ART_EXPORT"] {
+            let dir=URL(fileURLWithPath:path,isDirectory:true)
+            try FileManager.default.createDirectory(at:dir,withIntermediateDirectories:true)
+            try svg.write(to:dir.appendingPathComponent("原稿.svg"))
+        }
+    }
+
+    /// Exercise the same drawing, ink, stage, persistence and SVG paths as
+    /// production. Fixture art is hand-authored and never shipped in the app.
+    static func keyArtChecks() throws {
+        let brief=TurnaroundFixture.story
+        var board=TurnaroundFixture.board
+        board.originalLook=nil
+        let role=board.cast[0]
+        var look=TurnaroundFixture.look
         let scenery=try JSONDecoder().decode(DirectorScenery.self,from:Data(OriginalArtAcceptanceFixture.scenery.utf8))
         let layers=try scenery.layers()
         var drawing=try JSONDecoder().decode(DirectorDrawing.self,from:Data(OriginalArtAcceptanceFixture.character.utf8))

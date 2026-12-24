@@ -1820,6 +1820,12 @@ struct DirectorBoard: Codable, Equatable {
     }
     var plotThreads: [PlotThread]? = nil
     var actorViews: Set<ActorView> { Set(shots.compactMap(\.actorView)) }
+    /// Supplementary drawings belong to the model sheet. They must never
+    /// insert extra shots or create angle switches on the film timeline.
+    func drawingViews(turnaround:Bool) -> Set<ActorView> {
+        guard turnaround else { return actorViews }
+        return Set(cast.indices.flatMap { i in ActorAngle.allCases.map { ActorView(actor:i,angle:$0) } })
+    }
     private var anglePalmCues: [(view:ActorView,continuous:Bool)] {
         var owners: [String:Int] = [:]
         var cues: [(ActorView,Bool)] = []
@@ -2002,7 +2008,14 @@ struct DirectorBoard: Codable, Equatable {
         let priority=close.isEmpty
             ? "Prioritize the read at full length: negative space between limbs, tapered joints and one recognizable contour break."
             : "The face is seen close. Design the profile from forehead through nose, lips and chin. For each visible open eye, arch the upper lid with a Q or C curve. Keep the tapered brow at least 4 drawing units above the white, including control points. Keep all moving iris points and handles at least 1 unit inside the convex white. Mark the specified eye rig so the light and gaze can move."
-        return "\n"+style.figure+" "+priority
+        let strokes:String
+        switch style {
+        case .anime: strokes="Use S curves for flowing locks and fabric. Try A for the white, E for a fitted iris, narrow B for the brow and hair reflections. Leave room for live eyelid ink."
+        case .comic: strokes="Keep angular M/L shadow shapes. Set a few bold B strokes along the brow, cheek wedge and garment tension lines."
+        case .ink: strokes="Use long B sweeps ending in empty space, one deliberate S wash per broad material, and spare brush cuts at the eyes."
+        }
+        let proportions="For a natural adult human unless the story specifies otherwise, block 6–8 head lengths, eyes near mid-skull, a tapered chin, shoulders wider than the head, elbows near the waist, wrists at the hip and legs about half the figure. Adapt to age, anatomy and stylization. A hair mass needs a crown, a part and grouped tips. Avoid a smooth helmet, ball joints and parallel tube limbs."
+        return "\n"+style.figure+" "+priority+" "+strokes+" "+proportions
             + "\nApproved shot data for this actor's design only. Draw one relaxed bind pose without scenery, other characters, held props or baked-in action: "+cues.joined(separator:" / ")
     }
     func requireOriginalLook(active:Bool) throws {
@@ -4567,6 +4580,9 @@ extension DirectorService {
                 input += "\n"+style.figure+" Follow the requested angle. Omit hidden features, including all face details on a rear view."
             }
             input += try DirectorDrawing.originalViewModelSheet(original)
+            if scope.joints.isEmpty {
+                input += "\nReproject the WHOLE costume and silhouette. Rotate the rib cage, pelvis, hands and feet into this view. Center the neck over the shoulders. Account for near/far order and anatomical left/right. Keep seams that wrap, hide closures facing away, and show a real back panel in rear view."
+            }
         }
         if !wardrobe.isEmpty {
             input += "\nCurrent material fact (supersedes old color prose only). Copy this exact uniform opaque fill on each named cloth layer: "+DirectorWardrobe.paletteFact(wardrobe)

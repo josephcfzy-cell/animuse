@@ -852,6 +852,98 @@ enum DirectorPartLayout {
 
 }
 
+/// Small drawing commands for a text model. Each source row becomes exactly
+/// one closed editable contour before any indexing, rig fit or view checks.
+/// All handles go through the normal integer path and stage bounds checks.
+enum DirectorPen {
+    static let instructions = """
+    For character pieces.paths only, four compact native brushes may replace the ENTIRE M...Z path. Each quoted row still makes ONE editable contour. Six hex digits then a command and space-separated integers, no trailing Z:
+    "20283F B 23 -411 38 -425 54 -412 3" makes a double-tapered stroke along a quadratic curve. Supply start x y, control x y, end x y, middle thickness 1–24. Put the control between the ends along the stroke. Use for a curved brow, hair shine, eyelash or a fold.
+    "FFF4DC A 24 -396 52 -396 7 5" draws an almond. Give left and right corner x y, then heights above and below the chord (1–40). Vary the corner tilt. Use for an eye white, petal or leaf.
+    "324160 E 39 -397 4 4" makes a smooth ellipse at cx cy with radii rx ry (2–80). Use for a single iris, rivet or catchlight. Keep the entire iris inside a separate eye white.
+    "415579 S -20 -350 18 -348 36 -276 3 -248 -35 -265" interpolates a closed smooth plane through 4–12 ordered x y landmarks. Do not repeat the first. Use for organic fabric or hair masses. Keep explicit M/L/Q/C paths for sharp corners, clear profile breaks and angular shadows. Preserve eyeGroups, hair, limb and cel indices. Never use compact brushes in mouth poses or underpaint.
+    """
+
+    static func expand(_ row:String) throws -> String {
+        let words=row.split(separator:" ")
+        guard words.count>=2,["B","A","E","S"].contains(words[1]) else { return row }
+        let bad=DirectionFailure("笔触指令无效。B 需要起点、控制点、终点和中段宽度，A 需要左右端点和上下高度，E 需要中心和双半径，S 需要 4 至 12 个不重复的坐标点。也可改用闭合的 M/L/Q/C 路径。")
+        guard row.utf8.count<=192,words[0].utf8.count==6,words[0].allSatisfy({ $0.isASCII && $0.isHexDigit }),
+              words.count<=26 else { throw bad }
+        let v=try words.dropFirst(2).map { word -> Double in
+            guard let value=Int(word),(-999...999).contains(value) else { throw bad }
+            return Double(value)
+        }
+        var result=String(words[0])
+        func emit(_ verb:String,_ points:Vec2...) throws {
+            result += " "+verb
+            for p in points {
+                let x=p.x.rounded(),y=p.y.rounded()
+                guard (-240...240).contains(x),(-999...999).contains(y) else { throw bad }
+                result += " \(Int(x)) \(Int(y))"
+            }
+        }
+        switch words[1] {
+        case "B":
+            guard v.count==7,(1...24).contains(v[6]) else { throw bad }
+            let a=Vec2(v[0],v[1]),b=Vec2(v[2],v[3]),c=Vec2(v[4],v[5])
+            let length=a.distance(to:c)
+            guard length>=max(3,v[6]),(b-a).dot(c-a)>0,(c-b).dot(c-a)>0 else { throw bad }
+            // At t=1/2 the quadratic handle contributes half of its
+            // offset. Opposite offsets therefore give the requested width.
+            let normal=(c-a).normalized.perpendicular*v[6]
+            try emit("M",a)
+            try emit("Q",b+normal,c)
+            try emit("Q",b-normal,a)
+        case "A":
+            guard v.count==6,v[2]-v[0]>=4,(1...40).contains(v[4]),(1...40).contains(v[5]) else { throw bad }
+            let left=Vec2(v[0],v[1]),right=Vec2(v[2],v[3])
+            // The two cubic handles contribute 3/4 of the height at t=1/2.
+            // Linear x along the chord keeps tilted lids from crossing.
+            let a=left.lerp(right,1.0/3),b=left.lerp(right,2.0/3)
+            let upper=Vec2(0,v[4]*4/3),lower=Vec2(0,v[5]*4/3)
+            try emit("M",left)
+            try emit("C",a-upper,b-upper,right)
+            try emit("C",b+lower,a+lower,left)
+        case "E":
+            guard v.count==4,(2...80).contains(v[2]),(2...80).contains(v[3]) else { throw bad }
+            let center=Vec2(v[0],v[1])
+            let x=Vec2(v[2],0),y=Vec2(0,v[3])
+            let axes=[x,y,x * -1,y * -1]
+            try emit("M",center+x)
+            for i in axes.indices {
+                let a=axes[i],b=axes[(i+1)%4]
+                try emit("C",center+a+b*Shapes.kappa,center+b+a*Shapes.kappa,center+b)
+            }
+        default:
+            guard v.count>=8,v.count%2==0 else { throw bad }
+            let points=stride(from:0,to:v.count,by:2).map { Vec2(v[$0],v[$0+1]) }
+            let count=points.count
+            let axis=points[1]-points[0]
+            guard Set(points).count==count,
+                  points.dropFirst(2).contains(where:{ axis.perpendicular.dot($0-points[0]) != 0 }) else { throw bad }
+            // Limit the shared tangent independently on each axis. At a
+            // local extremum it must flatten instead of overshooting a cuff
+            // or the ground. Keep the same handle on either side of a knot.
+            func slope(_ a:Double,_ b:Double) -> Double {
+                guard a*b>0 else { return 0 }
+                return (2*a*b/(a+b))/3
+            }
+            let handles=points.indices.map { i -> Vec2 in
+                let a=points[i]-points[(i+count-1)%count]
+                let b=points[(i+1)%count]-points[i]
+                return Vec2(slope(a.x,b.x),slope(a.y,b.y))
+            }
+            try emit("M",points[0])
+            for i in points.indices {
+                let j=(i+1)%count
+                try emit("C",points[i]+handles[i],points[j]-handles[j],points[j])
+            }
+        }
+        return result+" Z"
+    }
+}
+
 struct DirectorDrawing:Decodable {
     static let timedArmInstruction = "\nFor this actor's wave, include a separate 近臂 piece pivoted at the shoulder."
     static func requireArm(_ needed:Bool, in parts:[DirectorPart]) throws {
@@ -904,7 +996,7 @@ struct DirectorDrawing:Decodable {
             part = try box.decode(String.self, forKey: .part)
             x = try box.whole(.x)
             y = try box.whole(.y)
-            paths = try box.decode([String].self, forKey: .paths)
+            paths = try box.decode([String].self, forKey: .paths).map(DirectorPen.expand)
             underpaint = try? box.decode([String].self,forKey:.underpaint)
             limb = box.whole(.limb)
             embrace = box.whole(.embrace)
@@ -965,9 +1057,10 @@ struct DirectorDrawing:Decodable {
     For 裙摆, place the centre of the waistband inside the lower 躯干 fill. Overlap actual torso paint by 8–16 units. If the torso ends at y=-160, the skirt must start at y=-172 or similar, NOT at y=-150. A 腰封 alone cannot bridge a gap. Keep the skirt's own pivot inside the waistband.
     Use ASCII JSON punctuation. Write each path on a single line in one quoted string. Separate paths and pieces with commas.
     When a cape, skirt or long back hair is part of this design, give it its own 披风, 裙摆 or 后发 piece respectively. The top band is attached and the lower section will swing. Draw hanging fabric or hair at rest with a clear hem, keep fasteners near the top and paint complete anatomy underneath. Do not bake wind, motion trails or loose head hair markers into these pieces.
-    For base pieces: Use x,y as the rotation pivot at the attachment joint, inside the bounds of that piece's own contours. Do not put the pivot on a different piece or outside the artwork. ALL path coordinates absolute world units: horizontal -240..240 centered at 0, top -520, feet y=0, y grows down. Overlap joints. For each arm or leg you can accurately articulate, include a piece-level "limb":[hingeX,hingeY,tipX,tipY] (elbow/wrist or knee/ankle), integers inside that part's own bounds. Draw a nearly extended bind pose with both segments at least 8 units long and no backward fold. For a biped that crouches or walks, prefer explicitly articulated near and far legs with six limb integers (knee, ankle, toe), aligned ground contacts and naturally bent knee direction. Do not invent landmarks on unsupported anatomy. For an independently articulated hand or foot, optionally append two integers endX,endY to limb (six integers total), the palm or toe endpoint inside the same piece. Its segment must be at least 8 units long, not fold backwards, and the two hinge transitions must be distinct. A right-angle ankle is allowed. Use four integers if unsure; never invent a hand or foot. Omit the field when the anatomy is uncertain or the piece is not an arm/leg. Do not invent joints. For an embrace-ready character, include six limb integers on BOTH arms and optionally a torso-only "embrace":[upperX,upperY,lowerX,lowerY] with two actual contact landmarks on the facing-side upper and lower torso inside its contours, separated vertically by at least 12 units. Omit if uncertain. Draw 14-48 layered solid contours for simple actors, up to 96 for complex layered designs, rich rim lights, eyes, silhouette, joints and shadows. Each path string: 6 hex digits, space, then M x y followed by L x y, Q cx cy x y or C cx cy cx cy x y, finish Z. Integers only separated by spaces. No other markup.
+    For base pieces: Use x,y as the rotation pivot at the attachment joint, inside the bounds of that piece's own contours. Do not put the pivot on a different piece or outside the artwork. ALL path coordinates absolute world units: horizontal -240..240 centered at 0, top -520, feet y=0, y grows down. Overlap joints. For each arm or leg you can accurately articulate, include a piece-level "limb":[hingeX,hingeY,tipX,tipY] (elbow/wrist or knee/ankle), integers inside that part's own bounds. Draw a nearly extended bind pose with both segments at least 8 units long and no backward fold. For a biped that crouches or walks, prefer explicitly articulated near and far legs with six limb integers (knee, ankle, toe), aligned ground contacts and naturally bent knee direction. Do not invent landmarks on unsupported anatomy. For an independently articulated hand or foot, optionally append two integers endX,endY to limb (six integers total), the palm or toe endpoint inside the same piece. Its segment must be at least 8 units long, not fold backwards, and the two hinge transitions must be distinct. A right-angle ankle is allowed. Use four integers if unsure; never invent a hand or foot. Omit the field when the anatomy is uncertain or the piece is not an arm/leg. Do not invent joints. For an embrace-ready character, include six limb integers on BOTH arms and optionally a torso-only "embrace":[upperX,upperY,lowerX,lowerY] with two actual contact landmarks on the facing-side upper and lower torso inside its contours, separated vertically by at least 12 units. Omit if uncertain. Draw 14-48 layered solid contours for simple actors, up to 96 for complex layered designs, rich rim lights, eyes, silhouette, joints and shadows. Each standard path string: 6 hex digits, space, then M x y followed by L x y, Q cx cy x y or C cx cy cx cy x y, finish Z. Integers only separated by spaces. No other markup.
     Design the head as a readable silhouette with a hair mass and, where visible, a face plane and distinct eye detail. Carry one costume motif and a small accent through the outfit. Use broad shadows under overlaps and reserve thin highlights for focal details. Keep fingers and garment hems legible. Match the requested art direction and anatomy.
     For cel-shaded art only, optionally add one "cel":[pathIndex,angle,edge,depth] to a piece for its largest hair, coat or fabric fill. Example [0,120,65,20] shades path 0 towards bottom left. Index is zero-based, angle 0–359 degrees clockwise from right, shadow starts at 40–85 percent, darkens 8–32 percent. Use a consistent light direction. Omit for flat art, ink lines, eyes, skin, small accents or already shaded areas.
+    \(DirectorPen.instructions)
     \(hairInstruction)
     \(eyeInstruction)
     \(fingerInstruction)
@@ -3246,6 +3339,8 @@ struct DirectorDrawing:Decodable {
             return label+": "+band.certain.prefix(4).map(\.hex).joined(separator:", ")
         }
         let height=VectorArt(shapes:original.flatMap { $0.art.shapes }).bounds.height
+        func level(_ y:Double) -> String { String(Int(y.rounded())) }
+        lines.append("Register world y levels: crown \(level(head.art.bounds.minY)), neck \(level(head.pivot.y)), torso \(level(body.art.bounds.minY)) to \(level(body.art.bounds.maxY)), soles 0. Reproject x for this camera.")
         for label in longLimbs {
             guard let part=original.first(where:{ $0.joint==label }),let bone=BoneMeasure(part,height:height),
                   bone.length.isFinite,bone.length<10 else { continue }

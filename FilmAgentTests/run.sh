@@ -138,7 +138,7 @@ sources+=(Animuse/App/ChatTaskStore.swift "$scratch/TaskContext.swift" "$scratch
 sources+=(Animuse/AI/CloudWire.swift)
 # Reuse the original hand-drawn test plates without importing XCTest.
 sed -n '/^enum OriginalArtAcceptanceFixture {/,/^}/p' NativeTests/OriginalArtAcceptanceFixtures.swift > "$scratch/OriginalFixture.swift"
-sources+=("$scratch/OriginalFixture.swift" FilmAgentTests/KeyArtChecks.swift)
+sources+=("$scratch/OriginalFixture.swift" FilmAgentTests/KeyArtChecks.swift FilmAgentTests/VectorCharacterFixture.swift)
 "$sw" -frontend -parse -target arm64-apple-ios17.0 Animuse/App/{AppModel+FilmAgent,FilmAgentStory,FilmSceneContinuity,FilmActionMatch,FilmDialogueOverlap,FilmDialogueMix,AppModel,DirectorArt,DirectorStage,ProductionAgent,AppModel+Chat,ChatAttachmentDraft}.swift Animuse/UI/ChatView.swift NativeTests/FilmAgentAcceptanceTests.swift NativeTests/DrawnVoiceFixture.swift
   "$sw" -whole-module-optimization -num-threads 8 -DANIMUSE_FILM_HOST -DMIMO_WIRE_TESTS -parse-as-library -swift-version 5 -module-cache-path "$scratch/modules" \
       ${sources[@]+"${sources[@]}"} "$scratch/Errors.swift" Animuse/Render/RenderInputs.swift Animuse/Export/StandaloneSVG.swift \

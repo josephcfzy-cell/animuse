@@ -109,6 +109,12 @@ private enum FilmMiMoCasting {
     }
 }
 
+struct FilmTurnaround {
+    let name: String
+    let preview: Data
+    let svg: Data
+}
+
 /// One transient result per window. Never put reference bytes, model settings or
 /// partially generated projects into the conversation archive or autosave.
 struct FilmAgentState {
@@ -116,6 +122,7 @@ struct FilmAgentState {
     var status = ""
     var steps: [String] = []
     var preview: Data?
+    var turnarounds: [FilmTurnaround] = []
     var progress: Double?
     var startedAt: Date? = nil
     var stageStartedAt: Date? = nil
@@ -287,7 +294,8 @@ private struct FilmDrawingHold {
     var pendingDrawingRequests: Int {
         let setCount = hasBackdrop ? 0 : (try? Set(FilmAgentStory.locations(request.brief,board:board)).subtracting(sets.keys).count) ?? 6
         let propCount = Set(board.shots.compactMap(\.prop)).subtracting(props.keys).count
-        let roleCount = max(0,remaining) + board.actorViews.subtracting(actorAngles.keys).count
+        let controls = FilmAgentStory.productionControls(DirectorVisualConsent.split(request.brief).story)
+        let roleCount = max(0,remaining) + board.drawingViews(turnaround:controls.turnaround).subtracting(actorAngles.keys).count
         // DirectorService allows three attempts for a character drawing,
         // including alternate views, and two for a scene or prop.
         return 3*roleCount + 2*(setCount+propCount)
@@ -321,6 +329,7 @@ struct FilmDubbingHold {
     let eyeGuides: [Int:DirectorDrawing.Speaking.Guide]
     let lines: [FilmVoiceReview.Line]
     let pcm: [FilmVoiceReview.RequestKey:[Float]]
+    var modelViews: [DirectorBoard.ActorView:[DirectorPart]] = [:]
 
     static let maxSamples = 60 * 48_000 // ≤ 11.52 MB of Float PCM per window.
     var pending: Int { Set(lines.map(\.key)).subtracting(pcm.keys).count }
@@ -1573,6 +1582,7 @@ extension AppModel {
         let fullRaw = request.brief.trimmingCharacters(in:.whitespacesAndNewlines)
         let visualConsent = DirectorVisualConsent.split(fullRaw)
         let controls = FilmAgentStory.productionControls(visualConsent.story)
+        var modelViews = dubbing?.modelViews ?? [:]
         let originalBrief = controls.story
         let authoredGripShots = DirectorStage.authoredHandoffGripShots(originalBrief)
         let isEpisode = assets.stageEpisode != nil
@@ -1937,6 +1947,15 @@ extension AppModel {
                 update(resume == nil ? "云端编排分镜" : "恢复已通过的分镜",0.05,"已读取创意 · \(seconds) 秒")
                 var instruction = DirectorBoard.instructions + DirectorBoard.lightInstructions(brief) + DirectorBoard.continuousWalkInstruction(brief)
                 if controls.originalArt { instruction += "\n" + DirectorBoard.OriginalLook.instructions }
+                if controls.turnaround {
+                    instruction += """
+
+                    Each role will be drawn independently in profile, front and rear using native vector paths.
+                    Specify a recognizable silhouette, one asymmetry, seams that wrap around the body, and stable
+                    hair, costume and accent colors in cast.design. Keep the shot list faithful to the story.
+                    Do not add turnaround shots, labels, diagrams or extra actors.
+                    """
+                }
                 if let style = controls.style {
                     instruction += "\n" + style.direction + " Express this in artDirection, shape design and the palette while preserving the story's era, setting and specified colors. Do not add style fields."
                     instruction += """
@@ -2500,9 +2519,10 @@ extension AppModel {
                             saveProgress()
                         }
                         checkpointActor()
-                        let required = board.actorViews.filter { $0.actor == i }.sorted { $0.angle.rawValue < $1.angle.rawValue }
+                        let required = board.drawingViews(turnaround:controls.turnaround)
+                            .filter { $0.actor == i }.sorted { $0.angle.rawValue < $1.angle.rawValue }
                         for view in required {
-                            phase = "角色原画 · "+view.angle.label
+                            phase = "绘制角色原画 · "+view.angle.label
                             let anchor = try DirectorIdentityAnchor(parts:parts)
                             let master = try modelParts.map { try DirectorIdentityAnchor(parts:$0) } ?? anchor
                             // A locked established view takes precedence even
@@ -2557,6 +2577,12 @@ extension AppModel {
                     filmAgent.steps.append("\(role.name) · " + kind)
                 }
                 hold = nil
+                if controls.turnaround {
+                    // The shot compiler expects exactly the views used by the script.
+                    modelViews = actorAngles
+                    let visible = staged.actorViews
+                    actorAngles = actorAngles.filter { visible.contains($0.key) }
+                }
                 script = .init(board:staged,sources:sources,originalSets:assets.hasBackdrop ? nil : originalSets,
                                originalProps:originalProps,actorAngles:actorAngles)
                 origin = "AI 原创分镜与分层布景"
@@ -2860,7 +2886,7 @@ extension AppModel {
                         if let angle, case .drawing(let original) = revisedSources[i] {
                             let view = DirectorBoard.ActorView(actor:i,angle:angle)
                             let opposite = DirectorBoard.ActorView(actor:i,angle:angle == .front ? .back : .front)
-                            let other = revisedAngles[opposite]
+                            let other = revisedAngles[opposite] ?? modelViews[opposite]
                             let rejected = revisedAngles[view]
                             revisedAngles[view] = try await reviewer.drawActorAngle(view,board:board,original:original,
                                 modelParts:savedActor?.modelParts ?? savedActor?.parts,design:savedActor?.role.design,otherView:other,
@@ -2870,6 +2896,9 @@ extension AppModel {
                         }
                         var approvedAngles:[DirectorBoard.ActorAngle:[DirectorPart]] = [:]
                         if board.originalLook != nil {
+                            for (view,art) in modelViews where view.actor == i {
+                                approvedAngles[view.angle] = art
+                            }
                             for (view,art) in revisedAngles where view.actor == i {
                                 approvedAngles[view.angle] = art
                             }
@@ -2950,6 +2979,20 @@ extension AppModel {
                         }
                     }
                     saveProgress()
+                }
+            }
+            if controls.turnaround, let look=board.originalLook {
+                phase = "校对角色三视图"
+                for (i,role) in board.cast.enumerated() {
+                    guard case .drawing(let parts)=script.sources[i] else { throw DirectionFailure("缺少角色主视角原画。") }
+                    let bridge = board.shots.contains { $0.turnIntoView == true && $0.actorView?.actor == i }
+                    let sheet = try await worker.turnaround(name:role.name,actor:i,parts:parts,
+                        staged:script.actorAngles,bank:modelViews,look:look,
+                        portrait:!bridge && !board.needsHandoff && !board.omitsLinework(i,brief:brief))
+                    try check()
+                    filmAgent.turnarounds.append(sheet)
+                    filmAgent.preview = sheet.preview
+                    filmAgent.steps.append(role.name+" · 已按统一比例和脚底线校对主视角、正面与背面，可分享矢量设定图")
                 }
             }
             for result in DirectorStage.duelNotes(board,seconds:seconds,in:film) {
@@ -3555,7 +3598,7 @@ extension AppModel {
                                       revision:version,configuration:configuration,voiceConfiguration:setup.version,
                                       request:request,draft:assets.draft ?? request.brief,usesCloud:usesCloud,
                                       origin:origin,script:voiceScript,motionWarnings:motionWarnings,mouths:drawnMouths,eyeGuides:eyeGuides,
-                                      lines:approved,pcm:pcm)
+                                      lines:approved,pcm:pcm,modelViews:modelViews)
                             }
                         }
                         castingNote = "小米 MiMo 配音：\(approved.count) 句、\(Set(approved.map(\.voice)).count) 种预置音色。口型为干声估算。"
@@ -4846,6 +4889,24 @@ private actor FilmAgentWorker {
             p.layers = try drawing.layers()
         }
         return p
+    }
+
+    func turnaround(name:String,actor:Int,parts:[DirectorPart],staged:[DirectorBoard.ActorView:[DirectorPart]],
+                    bank:[DirectorBoard.ActorView:[DirectorPart]],look:DirectorBoard.OriginalLook,
+                    portrait:Bool) throws -> FilmTurnaround {
+        func view(_ angle:DirectorBoard.ActorAngle) throws -> [DirectorPart] {
+            let key=DirectorBoard.ActorView(actor:actor,angle:angle)
+            // A reviewed, possibly repainted shot always wins over the design draft.
+            if let live=staged[key] { return live }
+            guard let raw=bank[key] else { throw DirectionFailure(name+" 缺少"+angle.label+"原画。") }
+            return try finishMaterials(raw,look:look,angle:angle,previous:nil,portrait:portrait,protectContact:false).parts
+        }
+        let p=try DirectorStage.turnaround(name:name,primary:parts,front:try view(.front),back:try view(.back),
+                                           look:look,allowOverlays:portrait)
+        let renderer=FilmAgentMedia()
+        defer { renderer.release() }
+        try renderer.prepare(p)
+        return FilmTurnaround(name:name,preview:try renderer.sample(0),svg:try StandaloneSVG.encode(p,time:0))
     }
 
     func plate(_ board:DirectorBoard,brief:String,seconds:Int,originalSets:[String:DirectorScenery]) throws -> Data {

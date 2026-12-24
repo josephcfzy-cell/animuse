@@ -27,6 +27,49 @@ enum DirectorStage {
         let art = VectorArt(shapes:shapes)
         return Layer(name:name,kind:.vector,order:order,art:art,pivot:art.bounds.center,bounds:art.bounds,bindingMode:.rigid)
     }
+    /// One neutral canvas, all three independent drawings, identical scale
+    /// and baseline. Use the same layer order, rig and light as a film shot.
+    static func turnaround(name:String,primary:[DirectorPart],front:[DirectorPart],back:[DirectorPart],
+                           look:DirectorBoard.OriginalLook,allowOverlays:Bool) throws -> Project {
+        try DirectorDrawing.requireOriginalArtQuality(primary)
+        let anchor=try DirectorIdentityAnchor(parts:primary)
+        try DirectorIdentityAnchor.checkOtherView(front,other:back)
+        for (angle,parts) in [(DirectorBoard.ActorAngle.front,front),(.back,back)] {
+            try anchor.validateAngle(parts,against:primary)
+            try DirectorDrawing.requireOriginalViewIdentity(parts,against:primary,angle:angle)
+        }
+        let drawings=[primary,front,back]
+        let boxes=drawings.map { VectorArt(shapes:$0.flatMap { $0.art.shapes }).bounds }
+        let scale=min(540/max(1,boxes.map(\.width).max() ?? 1),900/max(1,boxes.map(\.height).max() ?? 1))
+        var p=Project(name:name+" · 三视图")
+        p.canvasWidth=1920
+        p.canvasHeight=1080
+        p.backgroundHex="#F4F3EE"
+        p.fps=24
+        p.duration=1
+        let paper=VectorShape(fillHex:p.backgroundHex,commands:Shapes.rect(Rect(minX:0,minY:0,maxX:1920,maxY:1080)))
+        let rule=VectorShape(fillHex:"#C5C8C6",commands:Shapes.rect(Rect(minX:42,minY:976,maxX:1878,maxY:978)))
+        p.layers.append(vector("设定纸",[paper,rule],-800))
+        let angles:[DirectorBoard.ActorAngle?]=[nil,.front,.back]
+        for i in drawings.indices {
+            try Task.checkCancellation()
+            let b=boxes[i],angle=angles[i]
+            let rig=try install(.drawing(drawings[i]),name:name+" · "+(angle?.label ?? "主视角"),
+                                index:i,original:Project(),into:&p,angle:angle)
+            let x=320+Double(i)*640
+            p.layers[rig.base].anim.x.setKey(time:0,value:x-b.center.x*scale)
+            p.layers[rig.base].anim.y.setKey(time:0,value:978-b.maxY*scale)
+            p.layers[rig.base].anim.scaleX.setKey(time:0,value:scale)
+            p.layers[rig.base].anim.scaleY.setKey(time:0,value:scale)
+            p.layers[rig.shadow].anim.x.setKey(time:0,value:x)
+            p.layers[rig.shadow].anim.y.setKey(time:0,value:976)
+            try installCharacterLight(look,rig:rig,actor:i,parts:drawings[i],angles:[:],
+                                      cuts:[0..<24],allowOverlays:allowOverlays,in:&p)
+        }
+        try ProjectFile.validate(p)
+        return p
+    }
+
     static func stageLocations(_ locations:[String],cuts:[Range<Int>],cinematic:Bool = false,in p:inout Project,
                                originalSets:[String:DirectorScenery]? = nil,productionMarks:[String:[Int]]? = nil,
                                look:DirectorBoard.OriginalLook? = nil) throws {

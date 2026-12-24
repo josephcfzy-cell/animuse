@@ -661,6 +661,20 @@ struct ChatView: View {
                 }
             } label: { Label("原画精制 · 从零绘制",systemImage:"paintpalette") }
             .disabled(!canSubmit || !attachments.isEmpty || vm.chatDraft.trimmingCharacters(in:.whitespacesAndNewlines).isEmpty)
+            Menu {
+                Section("为每位角色补齐正背面，增加文本模型用量") {
+                    ForEach(FilmAgentStory.FilmStyle.allCases,id:\.rawValue) { style in
+                        Button(style.rawValue) {
+                            prepareMenuAction()
+                            let text = ChatStoryAction.movie(vm.chatDraft.trimmingCharacters(in:.whitespacesAndNewlines))
+                            let styled = FilmAgentStory.addingProductionControl(style.marker,to:text)
+                            vm.chatDraft = FilmAgentStory.addingProductionControl(FilmAgentStory.turnaroundMarker,to:styled)
+                        }
+                    }
+                }
+            } label: { Label("矢量三视图 · 引擎绘制",systemImage:"rectangle.split.3x1") }
+            .accessibilityIdentifier("chat.vectorTurnaround")
+            .disabled(!canSubmit || !attachments.isEmpty || vm.chatDraft.trimmingCharacters(in:.whitespacesAndNewlines).isEmpty)
             Button {
                 prepareMenuAction()
                 let text = ChatStoryAction.movie(vm.chatDraft.trimmingCharacters(in:.whitespacesAndNewlines))
@@ -1216,12 +1230,41 @@ struct ChatView: View {
     }
 }
 
+private struct TurnaroundSVG: Transferable {
+    let bytes: Data
+    static var transferRepresentation: some TransferRepresentation {
+        DataRepresentation(exportedContentType: .svg) { item in item.bytes }
+    }
+}
+
+private struct FilmTurnaroundGallery: View {
+    let art: [FilmTurnaround]
+    var body: some View {
+        ForEach(art.indices,id:\.self) { i in
+            let sheet = art[i]
+            VStack(alignment:.leading,spacing:8) {
+                Text(sheet.name).font(.headline)
+                if let image = UIImage(data:sheet.preview) {
+                    Image(uiImage:image).resizable().scaledToFit()
+                        .accessibilityLabel(sheet.name+" 的主视角、正面和背面")
+                }
+                ShareLink(item:TurnaroundSVG(bytes:sheet.svg),preview:SharePreview(sheet.name+" · 三视图")) {
+                    Label("分享矢量设定图 · SVG",systemImage:"square.and.arrow.up")
+                }
+            }
+        }
+        Text("设定图仅保留在本次制作结果中，请在下一次制作前分享保存。")
+            .font(.footnote).foregroundStyle(.secondary)
+    }
+}
+
 /// Only completed steps are displayed as complete. The current operation and
 /// its progress always come from the running job, never a decorative timer.
 private struct AgentFilmCard: View {
     @EnvironmentObject private var vm: AppModel
     @Environment(\.scenePhase) private var phase
     @State private var expanded = false
+    @State private var showTurnarounds = false
     @State private var voicePrompt: FilmVoiceReview?
     let compact: Bool
     let playMovie: (URL) -> Void
@@ -1271,6 +1314,24 @@ private struct AgentFilmCard: View {
                     Button(action: dismiss) {
                         Image(systemName:"xmark").frame(width:44,height:44)
                     }.accessibilityLabel("收起制作结果")
+                }
+            }
+            if !film.isRunning, !film.turnarounds.isEmpty {
+                Button { showTurnarounds = true } label: {
+                    Label("角色三视图 · \(film.turnarounds.count) 张",systemImage:"rectangle.split.3x1")
+                        .frame(minHeight:44)
+                }
+                .accessibilityIdentifier("chat.agent.turnarounds")
+                .sheet(isPresented:$showTurnarounds) {
+                    NavigationStack {
+                        ScrollView {
+                            LazyVStack(alignment:.leading,spacing:20) {
+                                FilmTurnaroundGallery(art:film.turnarounds)
+                            }.padding()
+                        }
+                        .navigationTitle("角色三视图")
+                        .toolbar { Button("完成") { showTurnarounds = false } }
+                    }
                 }
             }
             if film.isRunning, let started = film.startedAt {
@@ -2327,6 +2388,9 @@ struct ChatLogSheet: View {
                     if !vm.chatMessages.isEmpty && (!vm.filmAgent.steps.isEmpty || vm.filmAgent.outputURL != nil) {
                         DisclosureGroup("最近一次制作流程") {
                             AgentMilestones(steps: vm.filmAgent.steps)
+                            if !vm.filmAgent.turnarounds.isEmpty {
+                                FilmTurnaroundGallery(art:vm.filmAgent.turnarounds)
+                            }
                             if let url = vm.filmAgent.outputURL {
                                 ShareLink(item:url) { Label("分享成片",systemImage:"square.and.arrow.up") }
                             }
