@@ -61,6 +61,10 @@ extension FilmAgentTests {
         check((try? design.head(at:Vec2(0,-360),speaking:false))==nil,"reject incomplete measurements")
         design.features=Array(repeating:0,count:7)
         check((try? design.head(at:Vec2(0,-499),speaking:false))==nil,"reject a cropped crown")
+        for values in [[0,1],[1,2,11],[1,2,3,4]] {
+            design.features=Array(repeating:0,count:7)+values
+            check((try? design.check())==nil,"reject partial, out of range or trailing acting controls")
+        }
         for sign in [-1,1] {
             design.features=Array(repeating:sign*10,count:7)
             design.size=sign<0 ? 76 : 132
@@ -70,6 +74,24 @@ extension FilmAgentTests {
         for style in DirectorBoard.OriginalLook.Style.allCases {
             var board=TurnaroundFixture.board
             board.originalLook?.style=style
+            // Exercise the actual socket fitter at both extremes, then
+            // vary the ten controls independently of scale and direction.
+            for sample in 0..<24 {
+                var controls=[Int]()
+                for n in 0..<10 {
+                    let mixed=(sample*(n+7)*13+5*n)%21-10
+                    controls.append(sample<2 ? (sample==0 ? -10 : 10) : mixed)
+                }
+                let sizes=[76,132,86]
+                for view in [DirectorPortrait.View.front,.right] {
+                    let model=DirectorPortrait(view:view,style:style,size:sizes[sample%3],skin:"F4C6AE",
+                        hair:"1A2643",iris:"286EAD",features:controls)
+                    let head=try model.head(at:Vec2(0,-350),speaking:false)
+                    let expected=view == .front ? 2 : 1
+                    check(head.eyeGroups?.map(\.pupil)==Array(repeating:3,count:expected) &&
+                          head.art.shapes.count<=128,"acting controls retain every movable iris within budget")
+                }
+            }
             var original:[DirectorPart]?
             var plates=[[DirectorPart]]()
             for angle in [nil,DirectorBoard.ActorAngle.front,.back] {
@@ -85,6 +107,17 @@ extension FilmAgentTests {
                 let eyes=head.eyeGroups ?? []
                 check(eyes.count==(angle == .back ? 0 : angle == .front ? 2 : 1),"visible eyes in each view")
                 check(eyes.allSatisfy { $0.pupil==3 && head.art.shapes[$0.first+1].gradient != nil },"articulated, shaded eyes")
+                check(eyes.allSatisfy { head.art.shapes[$0.first+1].gradient?.isRadial==true },
+                      "the upper lid curves inside the blinking socket")
+                if style != .comic && angle != .back {
+                    check(head.hair?.count==(angle == .front ? 3 : 2) &&
+                          head.hair?.allSatisfy { $0.slots(in:head.art) != nil }==true,
+                          "movable temple and outer locks registered independently of eye slots")
+                }
+                let limit=DirectorDrawing.contourLimit(parts)
+                check(parts.reduce(0){ $0+$1.art.shapes.count }<=limit && limit<=192 &&
+                      DirectorDrawing.contourLimit(parts.filter { $0.joint != "头" })==144,
+                      "local detail budget follows the constructed head only")
                 check(head.portrait?.style==style && head.portrait?.view==(angle == .back ? .back : angle == .front ? .front : .right),
                       "the approved design drives each requested view")
                 let layers=DirectorPartLayout.stack(parts,angle:angle).map(\.name)
@@ -117,6 +150,14 @@ extension FilmAgentTests {
             guard let look=board.originalLook else { throw DirectionFailure("missing design") }
             let p=try DirectorStage.turnaround(name:"检票员",primary:plates[0],front:plates[1],back:plates[2],look:look,allowOverlays:true)
             let saved=try ProjectFile.decode(JSONEncoder().encode(p))
+            let washes=saved.layers.filter { $0.name.hasSuffix(" · 受光与背光") }
+            let rims=saved.layers.filter { $0.tags.contains("director:edge-light") }
+            check(washes.count==6 && rims.count==6,"three detailed heads and garments retain lights on reopen")
+            check(washes.allSatisfy { layer in
+                guard let owner=saved.layer(layer.parentID) else { return false }
+                return layer.maskStencils==[MaskStencil(source:owner.id,excludeStrokes:true)] &&
+                    layer.boundBoneIDs==owner.boundBoneIDs
+            },"lighting follows the source bones and stays inside the painted surface")
             if let path=ProcessInfo.processInfo.environment["ANIMUSE_KEY_ART_EXPORT"] {
                 let dir=URL(fileURLWithPath:path,isDirectory:true)
                 try FileManager.default.createDirectory(at:dir,withIntermediateDirectories:true)

@@ -7233,10 +7233,14 @@ enum DirectorStage {
     /// stencil follows point animation as well as the parent's bone, so
     /// the light cannot float off the figure as it turns or nods.
     private static func edgeLight(_ style:DirectorBoard.OriginalLook.Style,look:DirectorBoard.OriginalLook,
-                                  surface:Layer,head:Bool,root:Layer,ray:Vec2,cuts:[Range<Int>],clock:FrameClock)
+                                  surface:Layer,head:Bool,portrait:Bool,root:Layer,ray:Vec2,cuts:[Range<Int>],clock:FrameClock)
         throws -> (matte:Layer,paint:Layer,strength:Double)? {
         let b=surface.bounds,short=min(b.width,b.height)
-        guard short>=36,let art=surface.art,art.shapes.count<=48,
+        // A portrait uses many short pressure strokes. Bound its stencil by
+        // actual path work as well as shape count. Retain the motion cap.
+        guard short>=36,let art=surface.art,
+              art.shapes.count<=48 || (portrait && head && art.shapes.count<=128 &&
+                  art.shapes.reduce(0,{ $0+$1.commands.count })<=1200),
               art.shapes.allSatisfy({ $0.opacity==1 && $0.liquidMode == .normal && $0.bucketRole==nil }),
               surface.smartShapes==nil else { return nil }
         let silhouettes=art.shapes.map { VectorShape(fillHex:"#FFFFFF",commands:$0.commands) }
@@ -7323,6 +7327,7 @@ enum DirectorStage {
         }
         var casts=0,bounces=0
         var edges=[(parent:Layer,matte:Layer,paint:Layer,strength:Double)]()
+        var modelling=[(parent:Layer,paint:Layer)]()
         func add(_ source:Layer,parent:Layer,masks:[MaskStencil],strength:Double) {
             guard let index=candidate.layers.firstIndex(where:{ $0.id==parent.id }) else { return }
             var layer=source
@@ -7355,11 +7360,29 @@ enum DirectorStage {
             }
             guard ray != .zero else { continue }
             let head=piece("头")
+            let drawing = root.id==primary.id ? parts : angles.first { item in
+                item.key.actor==actor && root.tags.contains("director:angle:"+item.key.angle.rawValue)
+            }?.value
+            let portrait=drawing?.contains { $0.joint=="头" && $0.portrait != nil } == true
             if let style=look.style {
                 for target in [head,garment].compactMap({ $0 }) {
                     if let edge=try edgeLight(style,look:look,surface:target,head:target.id==head?.id,
-                                              root:root,ray:ray,cuts:cuts,clock:clock) {
+                                              portrait:portrait,root:root,ray:ray,cuts:cuts,clock:clock) {
                         edges.append((target,edge.matte,edge.paint,edge.strength))
+                    }
+                    // Model the large planes without baking a grade into
+                    // editable colours. Leave the eyes and middle values
+                    // clear. Mask each wash to the animated source paint.
+                    if portrait,let art=target.art,!art.bounds.isEmpty {
+                        let face=target.id==head?.id
+                        let key=style == .ink ? look.air : look.light
+                        let light=face ? key+"52" : key+"36"
+                        let dark=look.shadow+(style == .comic ? "99" : "70")
+                        let falloff=Gradient.ramp([(0,light),(0.38,key+"00"),
+                            (0.56,look.shadow+"00"),(1,dark)],
+                            from:Vec2(0.5-ray.x*0.42,0),to:Vec2(0.5+ray.x*0.42,1))
+                        let wash=VectorShape(fillHex:key,commands:Shapes.rect(art.bounds),gradient:falloff)
+                        modelling.append((target,vector(target.name+" · 受光与背光",[wash],0)))
                     }
                 }
             }
@@ -7377,9 +7400,6 @@ enum DirectorStage {
                 add(shade,parent:caster,masks:[MaskStencil(source:receiver.id,excludeStrokes:true)],strength:0.24)
                 casts+=1
             }
-            let drawing = root.id==primary.id ? parts : angles.first { item in
-                item.key.actor==actor && root.tags.contains("director:angle:"+item.key.angle.rawValue)
-            }?.value
             if let head,let part=drawing?.first(where:{ $0.joint=="头" }),part.art==head.art,
                let locks=part.hair,var shade=lockPlate(locks,head:head,tint:tint),
                var matte=lockPlate(locks,head:head,tint:tint),
@@ -7400,7 +7420,10 @@ enum DirectorStage {
         p=candidate
         // A tight layer/point budget must never cost the verified contact
         // shadows or the original rig. Commit the extra passes together.
-        guard !edges.isEmpty else { return }
+        guard !edges.isEmpty || !modelling.isEmpty else { return }
+        for wash in modelling {
+            add(wash.paint,parent:wash.parent,masks:[MaskStencil(source:wash.parent.id,excludeStrokes:true)],strength:1)
+        }
         for edge in edges {
             add(edge.matte,parent:edge.parent,masks:[],strength:1)
             add(edge.paint,parent:edge.parent,masks:[

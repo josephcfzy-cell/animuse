@@ -1621,9 +1621,9 @@ struct DirectorDrawing:Decodable {
             guard pieces.count == targets.count,Set(pieces.map(\.part)) == targets else {
                 throw DirectionFailure("局部返修只能交回指定部件，每件一次。")
             }
-            let kept = original.filter { !targets.contains($0.joint) }.reduce(0) { $0+$1.art.shapes.count }
-            let total = pieces.reduce(kept) { $0+$1.paths.count }
-            guard (14...DirectorDrawing.mostContours).contains(total) else {
+            let kept = original.filter { !targets.contains($0.joint) }
+            let total = pieces.reduce(kept.reduce(0) { $0+$1.art.shapes.count }) { $0+$1.paths.count }
+            guard (14...DirectorDrawing.contourLimit(kept)).contains(total) else {
                 throw DirectionFailure("局部返修后的角色轮廓总数超出范围。")
             }
             let merged = try original.map { part -> DirectorPart in
@@ -1755,6 +1755,12 @@ struct DirectorDrawing:Decodable {
     /// The most contours one actor is drawn with. The instruction asks for
     /// up to 96 on richly dressed actors, allowing room for extra detail.
     static let mostContours = 144
+    /// Reserve an extra 48 fills only for locally constructed hair and face
+    /// detail. They cannot be spent on provider paths or a manual head repair.
+    static func contourLimit(_ parts:[DirectorPart]) -> Int {
+        let count=parts.first(where:{ $0.joint=="头" && $0.portrait != nil })?.art.shapes.count ?? 0
+        return mostContours+min(48,max(0,count-80))
+    }
     /// How far a stated joint may lie from its own artwork and still be moved
     /// onto it. Modellers put the neck just under the chin and the shoulder
     /// just outside the sleeve: on 2026-12-18 three drawings in a row were
@@ -1845,6 +1851,7 @@ struct DirectorDrawing:Decodable {
         case solid(Pigment)
         case cheek(base:Pigment,shade:Pigment,center:Vec2,radius:Double)
         case glint(base:Pigment,light:Pigment,center:Vec2,radius:Double)
+        case lid(white:Pigment,shadow:Pigment,ink:Pigment,center:Vec2,radius:Double)
         case band(base:Pigment,light:Pigment,start:Vec2,axis:Vec2,range:ClosedRange<Double>)
         case cel(light:Pigment,shadow:Pigment,start:Vec2,axis:Vec2,edge:Double)
 
@@ -1855,6 +1862,14 @@ struct DirectorDrawing:Decodable {
             guard let g=shape.gradient else { self = .solid(paint);return }
             // Only recognize the bounded native finishes below. An arbitrary
             // artist gradient must not become evidence for an iris colour.
+            if g.isRadial,let c=g.start,c==Vec2(0.5,0.94),g.end==c,
+               let r=g.radius,r==0.76 || r==0.82,let stops=g.stops,
+               stops.map(\.offset)==[0,0.71,0.73,0.88,0.896,1],
+               stops[0].hex==stops[1].hex,stops[2].hex==stops[3].hex,stops[4].hex==stops[5].hex,
+               Pigment(stops[0].hex)==paint,let shadow=Pigment(stops[2].hex),let ink=Pigment(stops[4].hex) {
+                self = .lid(white:paint,shadow:shadow,ink:ink,center:c,radius:r)
+                return
+            }
             if g.isRadial,let c=g.start,g.end==c,let r=g.radius,(0.42...0.75).contains(r),
                (0.2...0.8).contains(c.x),(0.12...0.56).contains(c.y),
                let s=g.stops,s.map(\.offset)==[0,0.88,0.896,1],
@@ -1895,6 +1910,10 @@ struct DirectorDrawing:Decodable {
         func at(_ p:Vec2,in box:Rect) -> Pigment {
             switch self {
             case .solid(let rgb): return rgb
+            case .lid(let white,let shadow,let ink,let center,let radius):
+                let q=Vec2((p.x-box.minX)/box.width,(p.y-box.minY)/box.height)
+                let d=q.distance(to:center)/radius
+                return d<0.72 ? white : d<0.888 ? shadow : ink
             case .cheek(let base,let shade,let center,let radius):
                 let q=Vec2((p.x-box.minX)/box.width,(p.y-box.minY)/box.height)
                 return q.distance(to:center)<0.888*radius ? base : shade
@@ -2297,7 +2316,7 @@ struct DirectorDrawing:Decodable {
     static func requireOriginalArtQuality(_ parts:[DirectorPart],angle:DirectorBoard.ActorAngle? = nil) throws -> OriginalArtQuality {
         try DirectorPartLayout.check(parts)
         guard let head=parts.first(where:{ $0.joint=="头" }),let body=parts.first(where:{ $0.joint=="躯干" }),
-              parts.reduce(0,{ $0+$1.art.shapes.count })<=Self.mostContours else {
+              parts.reduce(0,{ $0+$1.art.shapes.count })<=Self.contourLimit(parts) else {
             throw DirectionFailure("原画精制需要完整的分层角色头部和躯干，不能以局部素材代替。")
         }
         let painter=try artPainter(parts,angle:angle)
@@ -3367,7 +3386,7 @@ struct DirectorDrawing:Decodable {
     static func originalViewModelSheet(_ original:[DirectorPart]) throws -> String {
         try DirectorPartLayout.check(original)
         guard let head=original.first(where:{ $0.joint=="头" }),let body=original.first(where:{ $0.joint=="躯干" }),
-              original.reduce(0,{ $0+$1.art.shapes.count })<=Self.mostContours else {
+              original.reduce(0,{ $0+$1.art.shapes.count })<=Self.contourLimit(original) else {
             throw DirectionFailure("原画精制缺少已核对的主视图，不能生成相同角色的新视角。")
         }
         let painter=try artPainter(original,angle:nil)
@@ -3570,8 +3589,8 @@ struct DirectorDrawing:Decodable {
         let key=angle.label
         guard Set(a.keys)==Set(b.keys),let sourceHead=a["头"],let sourceBody=a["躯干"],
               let head=b["头"],let torso=b["躯干"],
-              original.reduce(0,{ $0+$1.art.shapes.count })<=Self.mostContours,
-              revised.reduce(0,{ $0+$1.art.shapes.count })<=Self.mostContours else {
+              original.reduce(0,{ $0+$1.art.shapes.count })<=Self.contourLimit(original),
+              revised.reduce(0,{ $0+$1.art.shapes.count })<=Self.contourLimit(revised) else {
             throw DirectionFailure("原画精制 · \(key)必须保留同一演员的原画分层。")
         }
         let oldBox=VectorArt(shapes:original.flatMap { $0.art.shapes }).bounds
@@ -3943,7 +3962,7 @@ struct DirectorDrawing:Decodable {
             portraitHead=try portrait.head(at:Vec2(Double(piece.x),Double(piece.y)),speaking:speaking)
         }
         let n = offered.reduce(portraitHead?.art.shapes.count ?? 0) { $0 + $1.paths.count }
-        guard (14...Self.mostContours).contains(n),
+        guard (14...Self.contourLimit(portraitHead.map { [$0] } ?? [])).contains(n),
               DirectorPartLayout.accepts(offered.map(\.part)) else { throw bad }
         var result: [DirectorPart] = []
         for p in offered {
@@ -4891,7 +4910,7 @@ struct DirectorIdentityAnchor {
     private static func checked(_ parts:[DirectorPart]) throws -> Reading {
         let bad = DirectionFailure("原画未通过模型图层校验，无法建立或比对同一演员锚点。")
         try DirectorPartLayout.check(parts)
-        guard (14...DirectorDrawing.mostContours).contains(parts.reduce(0) { $0+$1.art.shapes.count }) else { throw bad }
+        guard (14...DirectorDrawing.contourLimit(parts)).contains(parts.reduce(0) { $0+$1.art.shapes.count }) else { throw bad }
         var seals:[String:Seal] = [:], boxes:[Rect] = []
         for part in parts {
             let b = part.art.bounds
