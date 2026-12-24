@@ -1184,6 +1184,44 @@ enum DirectorStage {
         return place(place(point,head),body)
     }
 
+    /// Retain brief changes in direction between regular samples.
+    /// Each sample stores just the moving landmarks.
+    /// A segment is scored once, then replaced by its two children.
+    private static func portraitSamples(_ frames:[Int],motion:[[Vec2]],fixed:Set<Int>,limit:Int) throws -> Set<Int>? {
+        guard frames.count==motion.count,let first=frames.first,let last=frames.last else { return nil }
+        if frames.count<=limit { return Set(frames) }
+        var keep=fixed
+        keep.insert(first)
+        keep.insert(last)
+        guard keep.count<=limit else { return nil }
+        let stops=frames.indices.filter { keep.contains(frames[$0]) }
+        var work=[(start:Int,end:Int,peak:Int,error:Double)]()
+        func score(_ start:Int,_ end:Int) {
+            guard end>start+1 else { return }
+            let duration=Double(frames[end]-frames[start])
+            var peak=start,worst=0.000001
+            for i in (start+1)..<end {
+                let u=Double(frames[i]-frames[start])/duration
+                for j in motion[i].indices {
+                    let estimated=motion[start][j].lerp(motion[end][j],u)
+                    let delta=estimated-motion[i][j]
+                    let error=delta.dot(delta)
+                    if error>worst { worst=error; peak=i }
+                }
+            }
+            if peak>start { work.append((start,end,peak,worst)) }
+        }
+        for (a,b) in zip(stops,stops.dropFirst()) { score(a,b) }
+        while keep.count<limit,let n=work.indices.max(by:{ work[$0].error<work[$1].error }) {
+            try Task.checkCancellation()
+            let span=work.remove(at:n)
+            keep.insert(frames[span.peak])
+            score(span.start,span.peak)
+            score(span.peak,span.end)
+        }
+        return keep
+    }
+
     /// Bake once after staging. Only explicit lock slots move. A cut or an
     /// angle bridge starts and ends at rest, including the outgoing shutter.
     static func bakeHair(_ part:DirectorPart,body:Layer,head:inout Layer,
@@ -1197,28 +1235,29 @@ enum DirectorStage {
         let budget = 240_000/points.count,room = budget-2*cuts.count
         guard frames > 0,room > 0 else { return }
         let step = max(1,(frames+room-1)/room)
-        guard step <= 4 else { return }
+        let adaptive=step>4
         let base = points.map(\.position)
         var indices = [[Int]]()
         for lock in locks {
             guard let slots = lock.slots(in:art) else { return }
             indices.append(points.indices.filter { slots.contains(points[$0].ref.shape) })
         }
-        var track = VectorPointAnimation(art:art)
-        var moved = false
-        var box = head.bounds
+        var times=[Int](),motion=[[Vec2]](),fixed=Set<Int>(),ends=Set<Int>()
         let dt = clock.seconds(1)
         for cut in cuts where !cut.isEmpty {
+            fixed.insert(cut.lowerBound)
+            fixed.insert(cut.upperBound-1)
+            ends.insert(cut.upperBound-1)
             var last = [Vec2?](repeating:nil,count:locks.count)
             var swing = Array(repeating:0.0,count:locks.count),speed = swing,tip = swing
             for frame in cut {
                 try Task.checkCancellation()
                 let time = clock.seconds(frame)
                 let local = frame-cut.lowerBound,end = cut.upperBound-1-frame
-                let emit = local%step == 0 || end == 0
+                let emit = adaptive || local%step == 0 || end == 0
                 let gust = Drape.hairWind(part.portrait,time:time)
                 let fade = min(1,Double(min(local,end))/3)
-                var positions = base
+                var angles=[Vec2]()
                 for (k,lock) in locks.enumerated() {
                     let axis = lock.tip-lock.root,unit = axis.normalized
                     let mid = lock.root+axis*0.68
@@ -1243,22 +1282,47 @@ enum DirectorStage {
                         swing[k] += speed[k]*h
                         tip[k] += (swing[k]-tip[k])*follow
                     }
-                    guard emit,fade > 0 else { continue }
+                    guard emit else { continue }
                     let cap = min(0.34,22/axis.length)
                     let angle = min(cap,max(-cap,swing[k]))*fade
                     let trailing = min(cap,max(-cap,tip[k]))*fade
-                    for i in indices[k] {
-                        let q = bendHair(base[i],lock:lock,angle:angle,trailingAngle:trailing)
-                        positions[i] = q
-                        if (q-base[i]).length > 0.05 { moved = true }
-                    }
+                    angles.append(Vec2(angle,trailing))
                 }
                 if emit {
-                    guard let ink = art.replacingPositions(positions) else { return }
-                    box = box.union(ink.bounds)
-                    track.keys.append(VectorPointKey(time:time,positions:positions,easing:.linear,hold:end == 0))
+                    times.append(frame)
+                    motion.append(angles)
                 }
             }
+        }
+        // Score projected movement at the tip of every lock. Only
+        // expand the selected poses to full editable control points.
+        var selected=Set(times)
+        if adaptive {
+            let tips=motion.map { pose in
+                locks.indices.map { k in
+                    bendHair(locks[k].tip,lock:locks[k],angle:pose[k].x,trailingAngle:pose[k].y)
+                }
+            }
+            guard let chosen=try portraitSamples(times,motion:tips,fixed:fixed,limit:budget) else { return }
+            selected=chosen
+        }
+        var track=VectorPointAnimation(art:art)
+        var moved=false
+        var box=head.bounds
+        for j in times.indices where selected.contains(times[j]) {
+            try Task.checkCancellation()
+            var positions=base
+            for k in locks.indices {
+                let bend=motion[j][k]
+                for i in indices[k] {
+                    let q=bendHair(base[i],lock:locks[k],angle:bend.x,trailingAngle:bend.y)
+                    positions[i]=q
+                    if q.distance(to:base[i])>0.05 { moved=true }
+                }
+            }
+            guard let ink=art.replacingPositions(positions) else { return }
+            box=box.union(ink.bounds)
+            track.keys.append(.init(time:clock.seconds(times[j]),positions:positions,easing:.linear,hold:ends.contains(times[j])))
         }
         guard moved,track.keys.count <= budget else { return }
         try track.validate(for:art)
@@ -1640,6 +1704,8 @@ enum DirectorStage {
             guard hair.keys.allSatisfy({ key in slots.allSatisfy { key.positions[$0] == rest[$0] } }) else { return }
         }
         var keys = Dictionary(uniqueKeysWithValues:(hair?.keys ?? []).map { ($0.time,$0) })
+        var plan=[(frame:Int,cut:Int,pose:EyePose,hold:Bool)]()
+        var fixed=Set<Int>()
         var moved = false
         for (i,cut) in cuts.enumerated() where !cut.isEmpty {
             try Task.checkCancellation()
@@ -1682,27 +1748,74 @@ enum DirectorStage {
                 let pose = poses[j]
                 let mouthKey=lips != nil && phrase?.mouthFrames.contains(cut.lowerBound+j)==true
                 if !mouthKey && j > 0 && !end && pose == poses[j-1] && pose == poses[j+1] && keys[time] == nil { continue }
-                var key = keys[time] ?? VectorPointKey(time:time,positions:hair?.positions(at:time) ?? rest,
-                                                       easing:.linear,hold:end)
-                if pose != EyePose() {
-                    for edit in edits {
-                        let q = edit.pose(pose)
-                        key.positions[edit.slot] = q
-                        if q.distance(to:rest[edit.slot]) > 0.01 { moved = true }
-                    }
-                }
-                if let phrase,let a=lips?.poses[phrase.first],let b=lips?.poses[phrase.last],
-                   a.count==lipSlots.count,b.count==lipSlots.count {
-                    let (x,y)=phrase.weights(cut.lowerBound+j)
-                    for (n,slot) in lipSlots.enumerated() {
-                        let q=rest[slot]
-                        key.positions[slot]=q+(a[n]-q)*x+(b[n]-q)*y
-                        if key.positions[slot].distance(to:q)>0.01 { moved=true }
-                    }
-                }
-                keys[time] = key
-                guard keys.count <= 360_000/points.count else { return }
+                let frame=cut.lowerBound+j
+                let blink=phrase?.blinkFrame==frame
+                if j==0 || end || mouthKey || blink { fixed.insert(frame) }
+                plan.append((frame,i,pose,end))
             }
+        }
+        let limit=360_000/points.count
+        if plan.count>limit {
+            // Prefer the already staged hair keys. In a dense sequence
+            // of beats let those compete on actual tip travel, while
+            // retaining the director's expression and blink timings.
+            let stamps=Set(keys.keys.map { Int(($0*clock.rate).rounded()) })
+            let keepHair=stamps.union(fixed).count<=limit
+            if keepHair { fixed.formUnion(stamps) }
+            var tips=[Int]()
+            if !keepHair {
+                for lock in part.hair ?? [] {
+                    guard let range=lock.slots(in:art) else { continue }
+                    let sites=points.indices.filter { range.contains(points[$0].ref.shape) }
+                    if let i=sites.min(by:{ rest[$0].distance(to:lock.tip)<rest[$1].distance(to:lock.tip) }) {
+                        tips.append(i)
+                    }
+                }
+            }
+            var controls=[[Vec2]]()
+            for sample in plan {
+                try Task.checkCancellation()
+                let p=sample.pose,l=p.lids
+                // Compare changes at eyelid, pupil, brow and lip scale.
+                // A brief closure must outweigh the slower head motion.
+                var values=[Vec2(7*p.height,10*l.closure),Vec2(p.gaze,p.gazeY)*3,
+                            Vec2(4*p.lift,0.1*p.tilt),Vec2(l.bias,l.opening)*3,Vec2(l.rise,l.angle)]
+                let blend=phrases[sample.cut]?.weights(sample.frame) ?? (0,0)
+                values.append(Vec2(blend.0,blend.1)*3)
+                if !tips.isEmpty,let hair {
+                    let t=clock.seconds(sample.frame)
+                    let row=keys[t]?.positions ?? hair.positions(at:t) ?? rest
+                    for i in tips { values.append(row[i]-rest[i]) }
+                }
+                controls.append(values)
+            }
+            guard let chosen=try portraitSamples(plan.map(\.frame),motion:controls,fixed:fixed,limit:limit) else { return }
+            plan.removeAll { !chosen.contains($0.frame) }
+            keys=keys.filter { chosen.contains(Int(($0.key*clock.rate).rounded())) }
+        }
+        for sample in plan {
+            try Task.checkCancellation()
+            let time=clock.seconds(sample.frame)
+            let pose=sample.pose,phrase=phrases[sample.cut]
+            var key=keys[time] ?? VectorPointKey(time:time,positions:hair?.positions(at:time) ?? rest,
+                                                  easing:.linear,hold:sample.hold)
+            if pose != EyePose() {
+                for edit in edits {
+                    let q = edit.pose(pose)
+                    key.positions[edit.slot] = q
+                    if q.distance(to:rest[edit.slot]) > 0.01 { moved = true }
+                }
+            }
+            if let phrase,let a=lips?.poses[phrase.first],let b=lips?.poses[phrase.last],
+               a.count==lipSlots.count,b.count==lipSlots.count {
+                let (x,y)=phrase.weights(sample.frame)
+                for (n,slot) in lipSlots.enumerated() {
+                    let q=rest[slot]
+                    key.positions[slot]=q+(a[n]-q)*x+(b[n]-q)*y
+                    if key.positions[slot].distance(to:q)>0.01 { moved=true }
+                }
+            }
+            keys[time] = key
         }
         guard moved else { return }
         var track = VectorPointAnimation(art:art)

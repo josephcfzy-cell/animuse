@@ -49,6 +49,9 @@ struct DirectorPortrait: Codable, Equatable {
         var midface:Int?
         var volume:Int?
         var hairpin:String?
+        // Natural shape in still air, separate from the wind and from
+        // the waves of a shoulder-length extension in the body rig.
+        var hairWave:Int?
     }
     var threeQuarter:ThreeQuarter? = nil
 
@@ -59,8 +62,8 @@ struct DirectorPortrait: Codable, Equatable {
         else { throw Self.invalid }
         if let q=threeQuarter {
             guard (18...42).contains(q.degrees),
-                  [q.bridge,q.chin,q.cheek,q.midface,q.volume].allSatisfy({ (-10...10).contains($0 ?? 0) }) else {
-                throw DirectionFailure("斜侧人像的 threeQuarter.degrees 取 18–42，bridge、chin、cheek、midface 和 volume 取 -10 至 10。")
+                  [q.bridge,q.chin,q.cheek,q.midface,q.volume,q.hairWave].allSatisfy({ (-10...10).contains($0 ?? 0) }) else {
+                throw DirectionFailure("斜侧人像的 threeQuarter.degrees 取 18–42，bridge、chin、cheek、midface、volume 和 hairWave 取 -10 至 10。")
             }
             if let pin=q.hairpin {
                 if let flow=figure?.longHair,flow.shape != .loose {
@@ -92,9 +95,10 @@ struct DirectorPortrait: Codable, Equatable {
                           a?.browWeight ?? 0,a?.mouthWidth ?? 0,other.features[4],other.irisSize,other.lashWeight]
                 let structure:[Int]=[q?.cheek ?? 0,q?.chin ?? 0,q?.midface ?? 0,q?.bridge ?? 0]
                 face.append(contentsOf:structure)
-                guard let figure=other.figure else { return String(describing:face) }
+                let outline=String(describing:face)+" hairWave="+String(q?.hairWave ?? 0)
+                guard let figure=other.figure else { return outline }
                 let body=[figure.build,a?.legs ?? 0,a?.reach ?? 0,a?.hips ?? 0,a?.shoulderSlope ?? 0,a?.fingerLength ?? 0]
-                var row=String(describing:face)+" "+String(describing:body)
+                var row=outline+" "+String(describing:body)
                 if let flow=figure.longHair {
                     let kind=flow.shape == .loose ? 1 : flow.shape == .ponytail ? 2 : 3
                     row+=" "+String(describing:[kind,flow.length ?? 0,flow.volume ?? 0,flow.wave ?? 0])
@@ -104,7 +108,7 @@ struct DirectorPortrait: Codable, Equatable {
             guard !lines.isEmpty else { return "" }
             return """
 
-            Earlier cast silhouettes in this drawing pass [size,jaw,faceWidth,eyeWidth,browWeight,mouthWidth,hairLength,irisSize,lashWeight,cheek,chin,midface,bridge] then optional [build,legs,reach,hips,shoulderSlope,fingerLength] and [longHair 1 loose/2 ponytail/3 braid,length,volume,wave].
+            Earlier cast silhouettes in this drawing pass [size,jaw,faceWidth,eyeWidth,browWeight,mouthWidth,hairLength,irisSize,lashWeight,cheek,chin,midface,bridge] hairWave then optional [build,legs,reach,hips,shoulderSlope,fingerLength] and [longHair 1 loose/2 ponytail/3 braid,length,volume,wave].
             \(lines.joined(separator:" / "))
             Respect the story first, including intentional doubles or family resemblance. For unrelated actors vary both a facial proportion and the overall silhouette. They should read distinctly even in matching uniforms. Keep anatomy consistent across their shots. Compare cheek, chin, midface and bridge separately. Do not copy every face from the example.
             """
@@ -127,11 +131,16 @@ struct DirectorPortrait: Codable, Equatable {
                       "mask","skirt","dress","helmet","cloak","child","barefoot","sandal","sneaker","heels","wings"])
         }
 
+        static let hairDirections="""
+
+        Choose threeQuarter.hairWave for hair framing the face. Use an integer from -10 (sleek cut curling inward) through 0 (natural fall) to 10 (full S-shaped waves, tousled if cropped). Choose from the story independently of wind, volume, fringe and length. Keep the same texture across angles. This controls the short locks around the face even with figure.longHair.
+        """
+
         static let figureDirections="""
         FULL HUMAN FIGURE. Design this standing adult for the approved shots. Reply with ONE JSON measurement record. The engine draws the complete actor, hands, face and speech. Omit paths, rig, view and style. Shot text is reference only. If visible face, human anatomy, hair, trousers, boots or one of the cuts below conflicts with the design, or special equipment is required, reply {"custom":true}.
         {"size":80,"skin":"F6CCB2","hair":"273556","iris":"288E94","features":[-4,3,2,-4,5,1,2,-3,1,0,4,-2],"threeQuarter":{"degrees":28,"bridge":-4,"chin":-3,"fringe":"wisps","cheek":1,"midface":3,"volume":-2},"anatomy":{"faceWidth":-5,"eyeWidth":4,"browWeight":-3,"mouthWidth":2,"legs":5,"reach":1,"hips":-3,"shoulderSlope":4,"fingerLength":2},"figure":{"cut":"tailored","coat":"294668","trousers":"26304A","accent":"BA4036","metal":"E6BA69","build":-4,"stance":3,"hem":-1,"emblem":"leaf"}}
         Choose unique measurements from the character. Size 76–88, colours six hex digits. Other measurements are integers -10..10 except degrees 18..42. Twelve features in order: jaw width, eye opening, eye tilt, hair part, length (-10..-6 cropped, -5..7 bob, 8..10 knot), wind (-10 left, 0 still, 10 right), smile, brow determination, eye spacing, gaze (-10 looking back, 0 centred, 10 looking forward), irisSize (-10 small to 10 large), lashWeight (-10 fine upper lash to 10 heavy ink). Keep the last two stable across expressions and views. For a faceBeat, design relaxed eyes, brows and lips at rest. Keep gaze near 0 when looking at a partner. The engine animates the emotional change from that resting drawing. Use threeQuarter for both eyes, omit for strict profile. For threeQuarter choose cheek (lean to full), chin (tapered to broad), midface (compact to long) and bridge (low to projecting) independently. A full cheek can lead to a narrow chin. Choose the part and fringe together: sweep for a strong diagonal, curtain to open the brow, wisps for broken tips. Set wind to 0 in still air. Optional hairpin RGB only with knot. Figure cut tailored (uniform/coat), flight (jacket) or wrap (crossed tunic). Build slim to broad, stance (-10 braced on the back foot, 0 weight even, 10 poised over the front foot), hem short to long. Choose the stance for the resting beat of the story. Omit emblem unless star, leaf or crescent is appropriate.
-        """ + Anatomy.directions + DirectorFigure.LongHair.directions
+        """ + Anatomy.directions + hairDirections + DirectorFigure.LongHair.directions
 
         /// Only the initial measurement request has this shorthand. Route the
         /// result through the ordinary drawing decoder and rig quality checks.
@@ -186,7 +195,7 @@ struct DirectorPortrait: Codable, Equatable {
             Design the RGB colours and twelve integers from the role and its first readable acting beat. Each runs from -10 to 10 in this order: narrow to square jaw, narrowed to open eyes, lowered to raised outer corners, left to right hair parting, cut (-10 to -6 cropped, -5 to 7 progressively longer bob, 8 to 10 gathered with a knot), wind (-10 left, 0 still, 10 right), frown to smile, worried raised inner brow to determined lowered inner brow, close to wide eye spacing, gaze back to forward (0 centred), irisSize (small to large), lashWeight (fine to heavy upper lashes). Choose the last two from the character design, independent of gaze, emotion and how far the eyes open. When a faceBeat is planned, give the actor a relaxed resting expression so the lids and mouth can change together. Keep gaze near 0 for animated dialogue. Do not copy the example.
             Size 76–132 is neck to crown in stage units. For an adult use 76–88 at 455–495 units tall unless the story specifies other proportions. Keep the shoulders relaxed, offset rib cage and pelvis, wrap folds around the supporting leg. Give the hands a palm, opposing thumb and unequal curled fingers. Put the neck pivot inside torso paint, 8–14 units below shoulder top. Allow another 15 units above the crown for a knot. Keep the top of a high collar within 8 units of the pivot.
             The engine draws facial planes, ears, hair, lashes, moving irises, brows, and any requested dialogue mouths. For this head omit paths, eye groups, faceInk, mouth cels and separate bangs. Keep hats and earrings on their own layers. For creatures, masks, baldness, facial hair or other hairstyles draw the full head manually with the normal path and speech instructions.
-            """ + DirectorFigure.instructions + Anatomy.directions
+            """ + DirectorFigure.instructions + Anatomy.directions + Self.hairDirections
         }
         func apply(to pieces:inout [DirectorDrawing.Piece]) throws {
             guard let i=pieces.firstIndex(where:{ $0.part=="头" }),
@@ -374,6 +383,12 @@ private final class PortraitPen {
             put(lip,"94 195 L 307 190 Q 279 279 168 334 L 152 296")
         }
         let start=rows.count
+        if hairWave != 0 {
+            shapedNape()
+            hairRanges.append(start..<rows.count)
+            if !back { neck() }
+            return
+        }
         if washStyle {
             inkNape()
             hairRanges.append(start..<rows.count)
@@ -659,7 +674,7 @@ private final class PortraitPen {
             for i in 0..<3 { stroke(blush,near-3+i*7,253,near+i*7,250,near+3+i*7,248,2) }
         }
         cheekRange=cheekStart..<rows.count
-        if side { ear(temple+1) }
+        if side && (length<270 || hairWave<=0) { ear(temple+1) }
     }
     func face() {
         if let construction { turnedFace(construction); return }
@@ -1441,7 +1456,12 @@ private final class PortraitPen {
     }
 
     func hairMass() {
-        if length<270 { cropped(); return }
+        if length<270 {
+            if hairWave>=0 { cropped() }
+            if hairWave != 0 { shapedCrop() }
+            return
+        }
+        if hairWave != 0 { shapedCrown(); return }
         if washStyle { inkHair(); return }
         let a=part,w=curl,end=length
         if back {
@@ -2245,5 +2265,246 @@ extension DirectorPortrait {
         var fall=HairFall(self,figure,flow)
         let piece=fall.part(at:pivot)
         return view == .left ? piece.lookingLeft() : piece
+    }
+}
+
+// Work in vertical sections of a lock. Each section describes the
+// centre of the bundle and its half-width. Shared cubic tangents keep
+// the highlight running through the bend of the same piece of hair.
+private extension PortraitPen {
+    var hairWave:Int { construction?.hairWave ?? 0 }
+
+    struct Curl {
+        let centres,offsets:[Vec2]
+
+        func band(_ outer:[Double],_ inner:[Double],from start:Int=0) -> String {
+            func points(_ fractions:[Double]) -> [Vec2] {
+                fractions.enumerated().map { i,f in centres[i+start]+offsets[i+start]*f }
+            }
+            func xy(_ p:Vec2) -> String { "\(Int(p.x.rounded())) \(Int(p.y.rounded()))" }
+            func path(_ points:[Vec2]) -> String {
+                var line=""
+                for i in 1..<points.count {
+                    let a=points[i-1],b=points[i]
+                    let lead=(b-points[max(0,i-2)])/6
+                    let trail=(points[min(points.count-1,i+1)]-a)/6
+                    line+=" C "+xy(a+lead)+" "+xy(b-trail)+" "+xy(b)
+                }
+                return line
+            }
+            let a=points(outer),b=Array(points(inner).reversed())
+            let link=xy(a[a.count-1])==xy(b[0]) ? "" : " L "+xy(b[0])
+            return xy(a[0])+path(a)+link+path(b)
+        }
+    }
+
+    // Distances are measured outwards from the sagittal line. Tension
+    // at the temple keeps the first two sections anchored; the breeze
+    // acts across the drawing and never changes the natural curl.
+    func curtain(_ s:Int,face:Bool,loose:Bool=false) -> Curl {
+        let sign=Double(s)
+        let full=Double(max(0,hairWave))/10
+        let smooth=Double(max(0,-hairWave))/10
+        let yaw=side ? across : 0
+        let y0=face ? 107.0 : 91.0
+        let fall=sign*Double(part-200)*0.22
+        let stagger=face ? 5+12*full*sign : (loose ? 5-5*sign : 7+2*sign)
+        let end=Double(length)+fall+stagger
+        let reach=max(y0+142,end)
+        let u:[Double]=[0,0.23,0.43,0.60,0.77,0.91,1]
+        let radius:[Double]
+        let bent:[Double]
+        let sleek:[Double]
+        let widths:[Double]
+        if loose {
+            radius=[116,151,160,163,166,174,192]
+            bent=[106,155,185,180,169,195,233]
+            sleek=[111,148,160,164,164,155,132]
+            widths=[2,6,8,7,6,4,0]
+        } else if face {
+            radius=[99,119,121,124,126,119,102]
+            bent=[104,133,146,120,101,125,146]
+            sleek=[96,112,118,121,121,110,86]
+            widths=[14,21,18,16,14,10,0]
+        } else {
+            radius=[113,135,141,141,146,156,185]
+            bent=[108,138,149,150,151,163,193]
+            sleek=[112,129,136,138,136,122,94]
+            widths=[20,30,34,36,35,25,0]
+        }
+        let bias=Double(part-200)*0.22
+        let wind=Double(curl-(ink ? 13 : 0))
+        var centres=[Vec2](),offsets=[Vec2]()
+        for i in u.indices {
+            let t=u[i]
+            var r=radius[i]+(bent[i]-radius[i])*full+(sleek[i]-radius[i])*smooth
+            if face {
+                let turn=39-12*t
+                // A straight side lock tucks behind the ear. A wave
+                // sweeps across the cheek and hides its attachment.
+                let tuck=smooth*[20.0,31,65,71,59,40,34][i]
+                r-=yaw*(turn-tuck)
+            }
+            let asymmetry=face ? [0.0,-2,3,4,-3,-9,-20] : [0.0,3,-1,-5,4,-5,-13]
+            r+=asymmetry[i]*full*sign
+            let x=200+sign*r+bias*(1-t)+wind*t*t*(face ? 0.55 : 1)
+            let y=y0+t*(reach-y0)+sign*full*[0.0,1,7,9,5,2,0][i]*(face ? -1:1)
+            let width=widths[i]*(1+0.23*full-0.07*smooth)
+            centres.append(Vec2(x,y))
+            offsets.append(Vec2(sign*width,width*[0.0,-0.10,0.04,0.14,0.04,-0.24,0][i]*full))
+        }
+        return Curl(centres:centres,offsets:offsets)
+    }
+
+    func looseLock(_ s:Int,face:Bool) {
+        let lockInk=curtain(s,face:face,loose:!face)
+        let band=lockInk.band
+        let start=rows.count
+        let bright=facesLight(s<0)
+        put(edge,band([1,1,1,1,1,1,0],[-1,-1,-1,-1,-1,-1,0],0))
+        put(hair,band([0.9,0.84,0.81,0.83,0.86,0.7,0],[-0.88,-0.78,-0.7,-0.72,-0.76,-0.65,0],0))
+        if face {
+            put(comic ? edge : root,band([0.55,0.58,0.8,0.58,0.61,0],[0.55,-0.6,-0.37,0.18,-0.1,0],1))
+            put(bright ? sky : sheen,band([-0.05,0.41,0.1,-0.58],[-0.05,-0.36,-0.57,-0.58],0))
+            put(edge,band([-0.89,-1.12,-1.27,-2.4,-1.6],[-0.89,-1.27,-1.40,-2.56,-1.6],2))
+        } else {
+            put(bright ? sheen : hair,band([-0.45,0.17,-0.47],[-0.45,-0.68,-0.47],3))
+            put(edge,band([1.0,1.8,2.1,2.17,1.4],[1.0,1.6,1.86,1.99,1.4],0))
+        }
+        let a=lockInk.centres[0],b=lockInk.centres[6]
+        lock(start,Int(a.x.rounded()),Int(a.y.rounded()),Int(b.x.rounded()),Int(b.y.rounded()),
+             face ? (ink ? 44 : 32) : 61)
+    }
+
+    // Start with a single shadow mass behind the face. Round the
+    // underside of the cut, then let the outer strands turn past it.
+    func shapedNape() {
+        let e=length-9,w=(curl-(ink ? 13 : 0))/3
+        put(edge,"54 184 C 32 61 108 6 187 6 C 294 0 370 82 346 193 Q 352 \(e-25) \(317+w) \(e) Q 270 \(e+15) 251 \(e+6) L 262 \(e-14) Q 235 \(e+8) \(204+w) \(e-1) Q 150 \(e+16) 137 \(e+14) L 140 \(e-12) Q 120 \(e+11) \(92+w) \(e+10) Q 43 \(e-17) 54 184")
+        put(root,"59 184 C 42 66 102 13 187 11 C 288 4 362 85 341 193 Q 346 \(e-32) \(312+w) \(e-5) Q 270 \(e+9) 260 \(e+3) L 273 \(e-25) Q 230 \(e+4) \(202+w) \(e-9) Q 152 \(e+11) 143 \(e+7) L 149 \(e-23) Q 120 \(e+6) \(95+w) \(e+4) Q 52 \(e-24) 59 184")
+        if back {
+            put(hair,"57 162 Q 45 9 202 10 Q 340 17 344 170 Q 322 \(e-12) \(271+w) \(e-7) L 277 \(e-36) Q 262 \(e-8) 227 \(e-5) Q 247 \(e-17) 224 \(e-63) Q 201 \(e-23) 156 \(e-5) L 164 \(e-28) Q 145 \(e-13) \(107+w) \(e-7) Q 62 \(e-22) 57 162")
+            let fullness=Double(max(0,hairWave))/13
+            for i in 0..<5 {
+                let a=Double([117,155,178,227,278][i])
+                let h=Double(e+[11,6,1,14,3][i])
+                let d=Double([-19,-25,-31,23,30][i])
+                let width=Double([26,24,31,34,30][i])
+                var centres=[Vec2](),offsets=[Vec2]()
+                for j in 0...5 {
+                    let t=Double(j)*0.2
+                    let sway=d*[0.0,-0.5,-0.8,0.55,1,-0.2][j]*fullness
+                    let drift=Double(w)*t*t*2.2
+                    let x=a+(a-180)*t*0.24+sway+drift
+                    centres.append(Vec2(x,78+(h-78)*t))
+                    offsets.append(Vec2(width*[0.36,0.75,0.95,1.0,0.84,0][j],0))
+                }
+                let ribbon=Curl(centres:centres,offsets:offsets)
+                put(root,ribbon.band([1,1,1,1,0.97,0],[0.99,0.89,0.71,-0.15,-0.40,0]))
+                put(hair,ribbon.band([0.81,0.79,0.65,-0.20,-0.46,0],[-0.32,-0.4,-0.63,-0.8,-0.72,0]))
+                put(i%2==0 ? sheen : edge,ribbon.band([-0.3,0.14,-0.18,-0.7],[-0.3,-0.45,-0.33,-0.7],from:1))
+            }
+        }
+        for s in [-1,1] {
+            let band=curtain(s,face:false).band
+            let bright=facesLight(s<0)
+            put(edge,band([1,1,1,1,1,1,0],[-1,-1,-1,-1,-1,-1,0],0))
+            put(hair,band([0.93,0.91,0.91,0.9,0.9,0.84,0],[-0.88,-0.91,-0.92,-0.87,-0.86,-0.86,0],0))
+            put(comic ? edge : root,band([-0.44,0.3,0.12,0.72,0.45,0],[-0.44,-0.92,-0.95,-0.88,-0.93,0],1))
+            put(bright ? sheen : root,band([0.5,0.73,0.65,0.39,0.33],[0.5,-0.29,-0.42,0.25,0.33],0))
+            put(bright ? sky : sheen,band([0.21,0.62,0.42],[0.21,0.27,0.42],1))
+            put(sheen,band([0.48,0.77,0.61],[0.48,0.19,0.61],3))
+        }
+        if back {
+            put(sheen,"51 150 Q 49 34 191 12 Q 318 12 342 132 L 296 101 L 315 125 Q 263 92 208 113 L 221 95 Q 161 89 100 146 L 117 119")
+            stroke(shine,71,109,107,34,195,47,5)
+            stroke(shine,202,45,254,34,312,93,4)
+        }
+    }
+
+    func shapedCrown() {
+        if back {
+            looseLock(-1,face:false)
+            looseLock(1,face:false)
+            return
+        }
+        let split=min(269,part+Int(across*54))
+        let temple=104+Int(across*63)
+        let lift=max(0,hairWave)
+        put(edge,"41 189 C 16 73 87 \(8-lift) 179 \(3-lift) C 301 \(-5-lift) 379 82 348 192 Q 300 141 \(split) 86 Q 124 145 92 202 L 77 178 L 60 200")
+        put(hair,"46 185 C 21 71 90 \(14-lift) 178 \(8-lift) C 292 \(1-lift) 373 80 346 177 Q 296 134 \(split) 74 Q 140 127 91 187 L 80 166")
+        put(sheen,"49 139 C 43 78 97 13 182 \(8-lift) Q 291 2 333 101 L 301 74 L 310 89 Q 246 34 160 74 L 187 52 Q 111 69 90 127 L 101 91")
+        stroke(sheen,136,17,187,-12,260,18,6)
+        if length<=370 {
+            stroke(edge,301,57,380,96,354+lift*3,238,2)
+            stroke(hair,356,199,372+lift*2,291,374+lift*3,length-11,2)
+        }
+        stroke(edge,54,104,71,25,184,-1-lift,2)
+        looseLock(-1,face:false)
+        looseLock(-1,face:true)
+        if !side { looseLock(1,face:true) }
+        if let fringe=construction?.fringe,fringe != .sweep {
+            partedFringe(fringe,split,temple)
+        } else {
+            sweptFringe(split,temple)
+        }
+        // Break the crown at the part. The shorter outer arc opens
+        // into a wider section with a single fine, loose end.
+        if hairWave>0 && length<=370 {
+            let parting=split-15,high=3-2*lift
+            put(edge,"\(parting) 35 C \(parting-20) \(high-36) 61 \(high+7) 40 128 C 63 \(high+36) \(parting-77) \(high+4) \(parting) 35")
+            put(sheen,"\(parting+7) 43 C \(parting-18) \(high-25) 78 \(high+3) 55 98 Q 84 39 157 36 L 136 44 Q \(parting-5) \(high+6) \(parting+7) 43")
+            stroke(edge,57,64,parting-83,high-44,parting-5,high+19,2)
+        }
+        if comic { comicCrown() }
+        else if !ink { reflection() }
+    }
+
+    // The short cut exposes the ear. Tie the silhouette into the
+    // existing hairline, with a longer swept crest for a tousled cut.
+    func shapedCrop() {
+        let s=part+(back ? 0 : Int(across*23))
+        if hairWave<0 {
+            let high=12+hairWave
+            put(edge,"47 191 C 19 82 97 \(high) 188 \(high-2) C 304 \(high-9) 373 89 345 191 Q 312 120 \(s+11) 75 Q 137 99 88 212 L 73 181 L 59 212")
+            put(hair,"52 183 C 24 84 101 \(high+4) 185 \(high+3) C 301 \(high-5) 364 86 344 172 Q 302 111 \(s+11) 67 Q 143 92 86 193 L 71 162 L 58 191")
+            put(sheen,"54 144 Q 63 16 180 12 Q 304 7 342 132 Q 256 38 145 93 L 168 65 Q 108 86 92 124 L 106 92")
+            if back {
+                put(hair,"52 141 Q 190 34 344 112 Q 337 205 277 232 L 286 207 L 245 256 L 243 233 Q 197 265 136 247 L 138 229 Q 85 240 52 141")
+                for j in -2...2 {
+                    let x=200+j*52
+                    stroke(root,x,93,x+1,173,x-10-j*9,246-abs(j)*19,comic ? 12 : 7)
+                }
+            } else {
+                let temple=94+Int(across*66)
+                put(root,"\(s+9) 40 Q \(s-59) 73 \(temple) 193 L \(temple+4) 157 L \(temple-24) 196 Q \(temple-10) 59 \(s+9) 40")
+                put(hair,"\(s+9) 41 Q \(s-61) 64 \(temple) 180 Q \(temple) 140 \(temple+15) 119 L \(temple-19) 184 Q \(temple-10) 58 \(s+9) 41")
+                put(edge,"\(s) 68 Q \(s+8) 141 329 155 L 294 130 L 350 158 Q 312 73 \(s) 68")
+                put(hair,"\(s-3) 61 Q \(s+21) 141 319 149 L 288 118 L 351 150 Q 319 61 \(s-3) 61")
+                stroke(edge,s+6,58,s-61,61,temple-9,165,3)
+                stroke(sheen,s+12,61,s+32,121,315,138,6)
+            }
+            stroke(shine,68,102,97,38,180,37,5)
+            return
+        }
+        let k=hairWave
+        let h=6-2*k
+        let u=176+(part-200)/2
+        // Two opposing arcs climb away from the part. The near one
+        // curls underneath itself. The distant one follows the skull.
+        put(edge,"41 159 Q 4 132 \(68-k) 69 Q 34 79 \(17-k) 110 C 39 29 \(u-96) 36 \(u-24) 16 Q \(u-47) \(h-24) \(u-91) \(h+14) Q \(u-27) \(h-45) \(u+15) \(h+19) C \(u+92) \(h-25) 344 29 \(368+k) 67 Q 340 45 294 45 Q 368 64 374 125 L 354 98 Q 339 57 \(u+27) 76 Q 120 45 41 159")
+        put(hair,"39 150 Q 18 115 79 59 L 39 81 C 84 28 \(u-75) 45 \(u-18) 18 Q \(u-33) \(h-21) \(u-78) \(h+10) Q \(u-23) \(h-35) \(u+9) \(h+30) C \(u+65) \(h-24) 329 24 357 54 Q 311 26 260 40 Q 349 49 367 107 Q 307 39 \(u+37) 75 Q 113 54 39 150")
+        put(sheen,"43 123 Q 64 46 \(u+7) 35 L \(u-17) 54 Q 112 59 61 113 L 77 84")
+        put(sheen,"\(u+10) 35 Q 239 \(h-21) 345 48 Q 295 25 276 35 L 297 42 Q 267 28 \(u+10) 35")
+        stroke(shine,53,84,90,43,146,45,5)
+        stroke(edge,u-50,6,u-17,h-34,u+11,40,3)
+        stroke(edge,314,46,385,68,381,153,3)
+        if !back {
+            let t=122+Int(across*71)
+            put(edge,"\(t-65) 132 Q \(s-50) 43 \(s+43) 59 Q \(s-8) 69 \(t+24) 164 Q \(t+24) 136 \(t+40) 117 Q \(t+11) 139 \(t-11) 186 Q \(t-15) 158 \(t-10) 132 L \(t-39) 169")
+            put(hair,"\(t-70) 130 Q \(s-39) 26 \(s+44) 56 Q \(s+5) 66 \(t+29) 148 Q \(t+35) 119 \(t+54) 101 Q \(t+8) 129 \(t-7) 171 L \(t-2) 116 L \(t-39) 159")
+            stroke(sheen,s+7,57,t-24,108,t-47,144,9)
+            stroke(edge,s-7,62,t+28,95,t+5,162,3)
+        }
     }
 }

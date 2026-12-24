@@ -643,6 +643,206 @@ extension FilmAgentTests {
         }
     }
 
+    static func curlChecks() throws {
+        try curlMinuteChecks()
+        let pivot=Vec2(0,-350)
+        for style in DirectorBoard.OriginalLook.Style.allCases {
+            let data=Data(TurnaroundFixture.quarterReply(style).utf8)
+            var board=TurnaroundFixture.board
+            board.originalLook?.style=style
+            guard let request=DirectorPortrait.Request(board,actor:0),let look=board.originalLook else {
+                throw DirectorPortrait.invalid
+            }
+            var input=try JSONDecoder().decode(DirectorDrawing.self,from:data)
+            try request.apply(to:&input.pieces)
+            guard var model=input.pieces.first?.portrait,model.threeQuarter != nil else { throw DirectorPortrait.invalid }
+            check(request.instructions.contains("hairWave") &&
+                  DirectorPortrait.Request.figureDirections.contains("hairWave"),"both drawing routes accept curl independent of wind")
+            for bad in [-11,11] {
+                model.threeQuarter?.hairWave=bad
+                check((try? model.check())==nil,"reject a hair wave beyond the construction range")
+            }
+            // A tight turn used to pull the inner curl too far back for
+            // the short lock to bind. Test the limiting pose on both sides.
+            var turn=model
+            turn.size=76
+            turn.features[3]=10
+            turn.features[4] = -5
+            turn.features[5]=10
+            turn.threeQuarter = .init(degrees:42,fringe:.wisps,volume:10,hairWave:-10)
+            for view:DirectorPortrait.View in [.left,.right] {
+                turn.view=view
+                let head=try turn.head(at:pivot,speaking:false)
+                check(head.hair?.count==2,"the short lock stays attached on a turn in strong wind")
+            }
+            // Test the composed frame. The moving contours are above
+            // both eyes, so comparing the two eye rigs alone misses occlusion.
+            var project=Project()
+            project.fps=24
+            let body=Layer(name:"人物",kind:.group)
+            for facing:DirectorPortrait.View in [.left,.right] {
+                model.view=facing
+                model.features[4]=4
+                model.features[5]=10
+                model.threeQuarter?.hairWave=10
+                let face=try model.head(at:pivot,speaking:true)
+                var layer=DirectorStage.vector("头",face.art.shapes,1)
+                let clock=project.frameClock
+                try DirectorStage.bakeHair(face,body:body,head:&layer,cuts:[0..<24,24..<48],clock:clock)
+                guard let locks=face.hair,let eyes=face.eyeGroups,let track=layer.pointAnimation,
+                      let end=eyes.last?.range(in:face.art)?.upperBound else { throw DirectorPortrait.invalid }
+                let original=PointEditing.points(in:face.art)
+                let base=original.map(\.position)
+                check([0,23,24,47].allSatisfy { track.positions(at:clock.seconds($0))==base },
+                      "cuts restore the drawn wave without flattening the hair")
+                let sockets=eyes.flatMap { group -> [Vec2] in
+                    let i=group.first+group.eye-group.pupil
+                    let b=VectorArt(shapes:[face.art.shapes[i]]).bounds
+                    return [-0.22,0,0.22].map { b.center+Vec2($0*b.width,0) }
+                }
+                for frame in [0,4,11,17,20,32,40] {
+                    guard let art=layer.vectorArt(at:clock.seconds(frame)) else { throw DirectorPortrait.invalid }
+                    let top=VectorArt(shapes:Array(art.shapes.dropFirst(end)))
+                    let obscures=DirectorDrawing.Retouch.paintCoverage(top,tolerance:0)
+                    check(!sockets.contains(where:obscures),"eye centres remain legible after the locks move")
+                }
+                for lock in locks {
+                    guard let rows=lock.slots(in:face.art) else { throw DirectorPortrait.invalid }
+                    let ids=original.indices.filter { rows.contains(original[$0].ref.shape) }
+                    check(ids.contains { i in track.keys.contains { $0.positions[i].distance(to:base[i])>0.035 } },
+                          "the gust reaches each registered lock")
+                }
+            }
+            model.view = .right
+            model.features[4]=4
+            model.features[5]=0
+            model.threeQuarter?.hairWave=10
+            let guide=DirectorPortrait.Request.castGuide([model])
+            check(guide.contains("hairWave=10") && !guide.contains(model.hair),"cast guide shares the texture but no palette")
+            input.pieces[0].portrait=model
+            let actor=try input.parts()
+            try DirectorDrawing.requireOriginalArtQuality(actor)
+            let reopened=try JSONDecoder().decode([DirectorPart].self,from:JSONEncoder().encode(actor))
+            let anchor=try DirectorIdentityAnchor(parts:reopened)
+            for angle in [DirectorBoard.ActorAngle.front,.back] {
+                guard let next=DirectorPortrait.Request(board,actor:0,angle:angle,previous:reopened) else {
+                    throw DirectorPortrait.invalid
+                }
+                var view=try JSONDecoder().decode(DirectorDrawing.self,from:data)
+                try next.apply(to:&view.pieces)
+                let drawing=try view.parts()
+                try anchor.validateAngle(drawing,against:reopened)
+                check(drawing.first(where:{ $0.joint=="头" })?.portrait?.threeQuarter?.hairWave==10,
+                      "the angle inherits its silhouette from the saved actor")
+            }
+            for view:DirectorPortrait.View in [.front,.left,.right,.back] {
+                model.view=view
+                for length in [-9,-5,5,10] {
+                    model.features[4]=length
+                    model.threeQuarter?.hairWave=nil
+                    let old=try model.head(at:pivot,speaking:false)
+                    model.threeQuarter?.hairWave=0
+                    let plain=try model.head(at:pivot,speaking:false)
+                    check(plain.art==old.art && plain.hair==old.hair,"the zero texture preserves the drawing and rig")
+                    model.threeQuarter?.hairWave = -10
+                    let tucked=try model.head(at:pivot,speaking:false)
+                    model.threeQuarter?.hairWave=10
+                    let wave=try model.head(at:pivot,speaking:false)
+                    check(wave.art != tucked.art && tucked.art != plain.art,"three different contour constructions")
+                    if length>=(-5) {
+                        check(wave.art.bounds.width>tucked.art.bounds.width+3,"the crest changes the outer silhouette")
+                    }
+                    for head in [tucked,wave] {
+                        check(head.art.shapes.count<=128 && PointEditing.points(in:head.art).count<=4096,
+                              "head remains within the pose and drafting budgets")
+                        if length>=(-5) {
+                            check((head.hair?.count ?? 0)>=2 && head.hair?.allSatisfy { $0.slots(in:head.art) != nil }==true,
+                                  "the tapered strands keep their bindings")
+                        }
+                        if view != .back {
+                            guard let style=head.portrait,let lit=try style.relit(head,look:look) else { throw DirectorPortrait.invalid }
+                            check(lit.hair==head.hair && lit.eyeGroups==head.eyeGroups,
+                                  "light follows the same curves without shifting the eyes")
+                            let eyes=head.eyeGroups ?? [],other=old.eyeGroups ?? []
+                            for (a,b) in zip(eyes,other) {
+                                guard let x=a.range(in:head.art),let y=b.range(in:old.art) else { throw DirectorPortrait.invalid }
+                                check(head.art.shapes[x].elementsEqual(old.art.shapes[y]),"haircut preserves the original eye artwork")
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    static func curlMinuteChecks() throws {
+        let source=try JSONDecoder().decode(DirectorDrawing.self,from:Data(TurnaroundFixture.quarterReply(.anime).utf8))
+        var board=TurnaroundFixture.board
+        board.originalLook?.style = .anime
+        guard var model=source.pieces.first?.portrait,let look=board.originalLook else { throw DirectorPortrait.invalid }
+        model.style = .anime
+        model.view = .right
+        model.features[4]=6
+        model.features[5]=9
+        model.threeQuarter?.hairWave=10
+        let draft=try model.head(at:Vec2(0,-350),speaking:false)
+        guard let face=try model.relit(draft,look:look),let eyes=face.eyeGroups,let locks=face.hair else {
+            throw DirectorPortrait.invalid
+        }
+        var film=Project()
+        film.duration=60
+        film.fps=24
+        let clock=film.frameClock
+        let body=Layer(name:"演员",kind:.group)
+        var shot=board.shots[0]
+        shot.moves=["表情"]
+        shot.faceBeat = .init(actor:0,mood:"惊讶",settle:"开心",blink:true)
+        let points=PointEditing.points(in:face.art)
+        let rest=points.map(\.position)
+        let count=rest.count
+        let strand=points.indices.filter { i in locks.contains { ($0.first..<($0.first+$0.count)).contains(points[i].ref.shape) } }
+        let montage=(0..<16).map { i in (90*i)..<(90*i+90) }
+        for cuts in [[0..<1440],[0..<360,360..<900,900..<1440],montage] {
+            board.shots=Array(repeating:shot,count:cuts.count)
+            var layer=DirectorStage.vector("头",face.art.shapes,1)
+            try DirectorStage.bakeHair(face,body:body,head:&layer,cuts:cuts,clock:clock)
+            guard let movement=layer.pointAnimation else { throw DirectorPortrait.invalid }
+            check(count*movement.keys.count<=240_000,"a minute of curls stays inside the hair budget")
+            try DirectorStage.bakeEyes(face,body:body,head:&layer,actor:0,board:board,cuts:cuts,clock:clock)
+            film.layers=[layer]
+            let saved=try ProjectFile.decode(JSONEncoder().encode(film))
+            guard let head=saved.layers.first,let track=head.pointAnimation else { throw DirectorPortrait.invalid }
+            check(head.tags.contains(DirectorStage.hairTag) && head.tags.contains(DirectorStage.eyeTag) &&
+                  head.tags.contains("film-portrait-expression") &&
+                  count*track.keys.count<=360_000,"a minute of expressions and wind survives project reload")
+            for span in cuts {
+                guard let phrase=FilmAgentStory.FacePhrase(actor:0,shot:shot,cut:span,cue:""),let blink=phrase.blinkFrame,
+                      let closed=head.vectorArt(at:clock.seconds(blink)) else { throw DirectorPortrait.invalid }
+                let start=track.key(at:clock.seconds(span.lowerBound))
+                let end=track.key(at:clock.seconds(span.upperBound-1))
+                check(end?.hold==true && strand.allSatisfy { start?.positions[$0]==rest[$0] && end?.positions[$0]==rest[$0] },
+                      "the first and last pose of each cut keep their roots and tips")
+                for eye in eyes {
+                    // Measure the white itself. Curved lashes retain ink on a closed eye.
+                    func box(_ art:VectorArt) -> Rect {
+                        let white=VectorArt(shapes:[art.shapes[eye.first+1]])
+                        return Rect.bounding(points:PointEditing.points(in:white).map(\.position))
+                    }
+                    let open=box(face.art),shut=box(closed)
+                    check(open.height>1 && shut.height<open.height*0.10,"the short blink survives a long held expression")
+                }
+                for mark in phrase.mouthFrames {
+                    check(track.key(at:clock.seconds(mark)) != nil,"preserve mouth beats over long cuts")
+                }
+            }
+            for start in stride(from:0,to:1440,by:120) {
+                let burst=track.keys.filter { $0.time>=clock.seconds(start) && $0.time<clock.seconds(start+120) }
+                check(burst.contains { key in strand.contains { key.positions[$0].distance(to:rest[$0])>0.10 } },
+                      "wind still moves the locks throughout the minute")
+            }
+        }
+    }
+
     static func templeWindChecks() throws {
         let data=Data(TurnaroundFixture.quarterReply(.anime).utf8)
         let source=try JSONDecoder().decode(DirectorDrawing.self,from:data)
@@ -706,6 +906,7 @@ extension FilmAgentTests {
     static func longHairChecks() throws {
         try crownLightChecks()
         try templeWindChecks()
+        try curlChecks()
         let matrix=ProcessInfo.processInfo.environment["ANIMUSE_PORTRAIT_MATRIX"]=="1"
         hairContactChecks()
         let shapes:[DirectorFigure.LongHair.Shape]=[.loose,.ponytail,.braid]
