@@ -336,6 +336,10 @@ extension FilmAgentTests {
                 check(measured.threeQuarter==q && pin.count>=3 && part.art.shapes.count<=128,
                       "all three plates preserve the ornament and bounded head")
                 if i<2 {
+                    let angle:DirectorBoard.ActorAngle?=i==1 ? .front : nil
+                    let lit=try DirectorDrawing.finishFaceVolume(plate,look:look,angle:angle)
+                    _=try DirectorDrawing.requireOriginalArtQuality(lit.parts,angle:angle)
+                    check(lit.planes==1,"a pinned updo keeps the visible planes after lighting")
                     check(part.eyeGroups?.map(\.pupil)==[3,3] && (part.hair?.count ?? 0)>=2,
                           "detached locks and pupil travel survive the volume change")
                 } else {
@@ -587,7 +591,121 @@ extension FilmAgentTests {
         check(mixedError<=0.080001,"reopened 24-cut hand tracks retain the same point tolerance")
     }
 
+    /// Sample the frontmost paint above the hairline. A bright path
+    /// hidden under a coil must not count as a change in illumination.
+    static func crownLightChecks() throws {
+        let pivot=Vec2(0,-350)
+        func sample(_ art:VectorArt) throws -> (Vec2)->Int {
+            let plates=try art.shapes.reversed().compactMap { shape -> (Rect,(Vec2)->Bool,Int)? in
+                let piece=VectorArt(shapes:[shape]),b=piece.bounds
+                guard b.minY<pivot.y-54 else { return nil }
+                guard let c=DirectorCelPaint.rgb(shape.fillHex) else { throw DirectorPortrait.invalid }
+                let value=(21*c[0]+72*c[1]+7*c[2])/100
+                return (b,DirectorDrawing.Retouch.paintCoverage(piece,tolerance:0),value)
+            }
+            return { p in plates.first { $0.0.contains(p) && $0.1(p) }?.2 ?? -1 }
+        }
+        for style in DirectorBoard.OriginalLook.Style.allCases {
+            let data=Data(TurnaroundFixture.quarterReply(style).utf8)
+            let source=try JSONDecoder().decode(DirectorDrawing.self,from:data)
+            guard var spec=source.pieces.first?.portrait else { throw DirectorPortrait.invalid }
+            spec.style=style
+            spec.size=80
+            var lamp=TurnaroundFixture.look
+            lamp.style=style
+            for view:DirectorPortrait.View in [.front,.left,.right] {
+                spec.view=view
+                for (i,length) in [-9,2,9].enumerated() {
+                    spec.features[3]=[-6,3,-2][i]
+                    spec.features[4]=length
+                    let pin=length>7 ? "CF9244" : nil
+                    spec.threeQuarter = .init(degrees:35,fringe:[.sweep,.curtain,.wisps][i],hairpin:pin)
+                    let rest=try spec.head(at:pivot,speaking:false)
+                    lamp.key = .upperLeft
+                    guard let a=try spec.relit(rest,look:lamp) else { throw DirectorPortrait.invalid }
+                    lamp.key = .upperRight
+                    guard let b=try spec.relit(rest,look:lamp) else { throw DirectorPortrait.invalid }
+                    check(a.art.shapes.count<=128 && a.art.bounds==b.art.bounds && a.hair==b.hair &&
+                          a.eyeGroups==b.eyeGroups,"crown paint preserves the rig and head budget")
+                    let left=try sample(a.art),right=try sample(b.art)
+                    var west=0,east=0
+                    for y in stride(from:20,through:120,by:3) {
+                        for x in stride(from:60,through:340,by:3) {
+                            let p=pivot+Vec2(Double(x-200),Double(y-400))*0.2
+                            let l=left(p),r=right(p)
+                            if l<0 || r<0 { continue }
+                            if x<200 { west+=l-r } else { east+=r-l }
+                        }
+                    }
+                    check(west>100 && east>100,"visible sheen follows both lamps \(style) \(view) \(length) \(west) \(east)")
+                }
+            }
+        }
+    }
+
+    static func templeWindChecks() throws {
+        let data=Data(TurnaroundFixture.quarterReply(.anime).utf8)
+        let source=try JSONDecoder().decode(DirectorDrawing.self,from:data)
+        guard var spec=source.pieces.first?.portrait else { throw DirectorPortrait.invalid }
+        spec.style = .anime
+        spec.features[4]=5
+        spec.figure=nil
+        let body=Layer(name:"演员",kind:.group)
+        var project=Project()
+        project.fps=24
+        func pose(_ face:DirectorPart) throws -> Layer {
+            var head=DirectorStage.vector("头",face.art.shapes,1)
+            try DirectorStage.bakeHair(face,body:body,head:&head,cuts:[0..<24,24..<48],clock:project.frameClock)
+            return head
+        }
+        for view:DirectorPortrait.View in [.right,.left] {
+            spec.view=view
+            spec.features[5]=0
+            let still=try pose(spec.head(at:Vec2(0,-350),speaking:false))
+            check(still.pointAnimation==nil,"a stationary actor in still air needs no hair track")
+            spec.features[5]=10
+            let face=try spec.head(at:Vec2(0,-350),speaking:false)
+            let layer=try pose(face)
+            guard let locks=face.hair,let track=layer.pointAnimation,track.keys.count==48,
+                  let lock=locks.last else { throw DirectorPortrait.invalid }
+            try track.validate(for:face.art)
+            let points=PointEditing.points(in:face.art)
+            let base=points.map(\.position)
+            check([0,23,24,47].allSatisfy { track.keys[$0].positions==base } &&
+                  track.keys[23].hold && track.keys[47].hold,"reset both arcs at every cut")
+            let fixed=points.indices.filter { i in
+                !locks.contains { l in
+                    let delta=l.tip-l.root
+                    return (l.first..<(l.first+l.count)).contains(points[i].ref.shape) &&
+                        (base[i]-l.root).dot(delta)>0.15*delta.dot(delta)
+                }
+            }
+            check(track.keys.allSatisfy { k in fixed.allSatisfy { k.positions[$0]==base[$0] } },
+                  "roots and unregistered paint stay still")
+            let sign = view == .left ? -1.0 : 1.0
+            for slot in lock.first..<(lock.first+lock.count) {
+                let indices=points.indices.filter { points[$0].ref.shape==slot }
+                check(indices.contains { (track.keys[17].positions[$0].x-base[$0].x)*sign>0.04 },
+                      "a gust reaches both reflected drawings, including the lock highlight")
+            }
+            let axis=lock.tip-lock.root
+            let middle=lock.root+axis*0.5
+            func bent(_ p:Vec2,_ tip:Double) -> Vec2 {
+                DirectorStage.bendHair(p,lock:lock,angle:0.16,trailingAngle:tip)
+            }
+            check(bent(middle,-0.18)==bent(middle,0.16) &&
+                  bent(lock.tip,-0.18).distance(to:bent(lock.tip,0.16))>0.2,
+                  "the distal bend can trail without displacing the upper arc")
+            let joint=lock.root+axis*0.575,step=axis.normalized*0.001
+            let incoming=bent(joint,-0.18)-bent(joint-step,-0.18)
+            let outgoing=bent(joint+step,-0.18)-bent(joint,-0.18)
+            check(incoming.distance(to:outgoing)<1e-6,"tangents agree at the joint")
+        }
+    }
+
     static func longHairChecks() throws {
+        try crownLightChecks()
+        try templeWindChecks()
         let matrix=ProcessInfo.processInfo.environment["ANIMUSE_PORTRAIT_MATRIX"]=="1"
         hairContactChecks()
         let shapes:[DirectorFigure.LongHair.Shape]=[.loose,.ponytail,.braid]
@@ -608,7 +726,7 @@ extension FilmAgentTests {
             if matrix {
                 // Include intermediate winds where a highlight across the
                 // knot once split the reflected band on the ink portrait.
-                let winds=style == .ink ? [-10,4,5,10] : [-10,10]
+                let winds=style == .ink ? Array(-10...10) : [-10,10]
                 for wind in winds {
                     var draft=model,coat=figure
                     draft.style=style

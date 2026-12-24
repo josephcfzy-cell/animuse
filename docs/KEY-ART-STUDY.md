@@ -20,6 +20,8 @@
 | [CLIP STUDIO 鼻部结构和简化示范](https://www.clipstudio.net/how-to-draw/archives/160376) | 先把鼻梁、鼻尖和鼻翼看成立体的形，再根据角色和画风取舍线条。 | 在同一光源下对照正面与斜侧面。鼻尖的投影应比鼻翼移动得远，正面保留鼻底的宽度。 |
 | [Proko 眼睛结构课](https://www.proko.com/course-lesson/how-to-draw-eyes-anatomy-and-structure)和[CLIP STUDIO 动漫眼睛教程](https://www.clipstudio.net/how-to-draw/archives/162395) | 上下眼睑绕眼球转折，最高和最低处可以错开。眼睑在虹膜上部投下阴影，下半部可接反光。 | 先看眼形和暗部，再开眼神光。把画面缩到实际景别，确认亮缝或白点没有改变视线。 |
 | [CLIP STUDIO 官方指南的眼睛和头发上色示范](https://www.clipstudio.net/oekaki/archives/153050)与[虹膜分层上色课](https://www.clipstudio.net/how-to-draw/archives/159611) | 区分虹膜本色、反射光和最后的高光，调整边缘硬度。 | 固定色样和灯位，比较斜侧脸的近眼和远眼。上睫线加重时应保留虹膜颜色。 |
+| [Hyanna Natsu 的动漫头发课](https://www.clipstudio.net/painting/archives/165326)与[日文版头发光泽上色课](https://www.clipstudio.net/oekaki/archives/152759) | 从颅骨、发缝和发量推断发流。先定弧形的受光区，再沿发束削出缺口。深色头发也会映出环境色。 | 保持头部轮廓不变，把灯从画面左上移到右上，只比较最终能看见的发顶亮度。 |
+| [Animation Mentor 的重叠与跟随动作示范](https://www.animationmentor.com/blog/tutorial-animate-overlap-and-follow-through/) | 先确定主动部位的动作，让连接部位依次跟上。 | 保持发根不动，观察鬓发弧线的连续性、发梢的延迟及停稳时刻。 |
 | [Miyuli 的手足作画教程](https://www.clipstudio.net/how-to-draw/archives/156318)、[Proko 的手骨结构课](https://www.proko.com/course-lesson/how-to-draw-hand-bones-anatomy-for-artists/)和[手部构思示范](https://www.proko.com/course-lesson/how-to-draw-hands-from-imagination-step-by-step/) | 四指的根部和指节错落成弧。拇指沿独立方向转动，掌侧指腹和手背骨点的轮廓各有软硬。先确定能看到哪一面，再决定哪里要留出指缝。 | 同一个人张手、指向、伸出两指和握拳时，检查指缝、拇指的前后遮挡和手腕连接。替换服装后再比较指长。 |
 | [CLIP STUDIO 的背景作画课](https://www.clipstudio.net/oekaki/archives/151260)和[以剪影组织风景](https://www.clipstudio.net/how-to-draw/archives/163026) | 远处的形状要能分层辨认。山体和建筑先组织成大小不同的剪影，再决定受光面和局部细节。 | 只改变光源横坐标，核对山脊、楼顶和透视地砖的位置。亮窗要在楼体之内。 |
 | [大都会博物馆的中国绘画解读](https://www.metmuseum.org/exhibitions/listings/2008/anatomy-of-a-masterpiece/photo-gallery)和[王翚山水画馆藏说明](https://www.metmuseum.org/art/collection/search/49150) | 山石的轮廓、皴笔和层层淡染共同表现体积。云气可使山脚消融，前后两道山脊仍需错落。 | 查看不同山峰的坡向和笔触长短，检查渐变在相邻区域的接缝。 |
@@ -54,6 +56,15 @@
 脸部比例参数继承已有的 −10 到 10 区间。多人同场时，文字模型还会看到本轮已绘角色的脸颊、下巴、面中长度和鼻梁数值，便于保留亲缘相似性或突出差异。实际转面沿用已确认的人设。上述投影用于带 `threeQuarter` 的双眼人像。严格侧面和手工路径保留原有绘制方式。
 
 `facialStructureChecks` 在三种画风下取正面和左右 18、30、42 度，检查眼白、肤色、主阴影和张嘴轮廓。正面与 18 度转面另换顶光和柔光，核对颈部投影的范围。用经过投影的曲线作比较，避免头发和脖子的外接矩形掩盖越界。参数组合和采样位置是 Animuse 的测试选择。
+
+## 发束怎样接住灯光和风
+
+试写「站台右上方的灯亮了。她挽着发髻，鬓边垂着两绺头发。她停步望向车窗，一阵风掠过」。可以先固定演员、转头角度和风力，只换主光方向。第二次固定灯和机位，只改风力。分别看这两处。
+
+- **看缩图里的体积**　日漫的亮面分成主块和短缺口，美漫保留鬓角连成片的暗部，国漫用两笔长短不同的弧线。三种画法共用从头顶分缝到太阳穴的曲面。沿曲面一个方向顺着发流落笔，另一个方向控制发束的宽度。发髻和簪子最后盖在受光带上。转头时，发缝跟随角色，主光仍按画面左右解释。
+- **看静止镜头里的发梢**　模型给出人设中的风力。风向沿用原画局部坐标，角色镜像时前后发的受风方向一起翻转。软件让松散的鬓发与后发共用阵风的时间变化。后发仍按披发、马尾和辫子的束缚程度分别响应。鬓发靠近头皮的 15% 固定，其余部分沿两段相切的圆弧弯曲。末段延迟跟随，轮廓、底色和反光共用这两段弧线。镜头首尾回到原画，静止无风时不会给鬓发添加运动轨道。
+
+`crownLightChecks` 取三种画风、正面和左右转面、短发和中发及带簪发髻共 27 组。对每组替换左右主光，按图层从前向后找每个采样点的可见颜色，分别比较头部左右两边的亮度。`templeWindChecks` 检查固定点、镜像后的风向、两段曲线在接点的切线和切镜复位。开启完整测试矩阵后，`longHairChecks` 用正面和斜侧面分别检验国漫披发的 21 档风力。另用同一位带簪角色在三种画风下检查布光后的亮暗大形。测试能查出遮挡和断层，画风的美感还要放回实际镜头评判。
 
 ## 视线怎样从剧情落到原画
 

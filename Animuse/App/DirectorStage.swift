@@ -1121,23 +1121,34 @@ enum DirectorStage {
 
     static let hairTag = "director:hair-motion"
 
-    /// A constant-curvature strand in local head space. The first 15% stays
-    /// sewn to the scalp. Equal arc length and a common normal move both
-    /// sides of the lock and its highlight without changing the drawing order.
-    static func bendHair(_ point:Vec2,lock:DirectorPart.HairLock,angle:Double) -> Vec2 {
+    /// Two tangent arcs share a moving normal for outline, paint and glint.
+    /// Each angle is curvature measured over the entire free length. Equal
+    /// angles give the original circular bend. The top 15% stays pinned.
+    static func bendHair(_ point:Vec2,lock:DirectorPart.HairLock,angle:Double,
+                         trailingAngle:Double? = nil) -> Vec2 {
         let axis = lock.tip-lock.root,length = axis.length
-        guard length > 0,angle.isFinite,abs(angle) > 1e-7 else { return point }
+        let trailing = trailingAngle ?? angle
+        guard length > 0,angle.isFinite,trailing.isFinite,
+              max(abs(angle),abs(trailing)) > 1e-7 else { return point }
         let u = axis.normalized,v = Vec2(-u.y,u.x)
         let distance = (point-lock.root).dot(u)-0.15*length
         guard distance > 0 else { return point }
-        let radius = 0.85*length/min(0.34,max(-0.34,angle))
-        let along = min(0.85*length,distance)
-        let theta = along/radius
+        let free = 0.85*length,half = 0.5*free
         let width = (point-lock.root).dot(v)
-        let c = cos(theta),s = sin(theta)
-        let x = (radius-width)*s + (distance-along)*c
-        let y = width+(radius-width)*(1-c)+(distance-along)*s
-        return lock.root+u*(0.15*length+x)+v*y
+        var centre = lock.root+u*(0.15*length)
+        var tangent = u,normal = v
+        func advance(_ travel:Double,_ bend:Double) {
+            let theta = travel*min(0.34,max(-0.34,bend))/free
+            guard abs(theta)>1e-7 else { centre += tangent*travel; return }
+            let c = cos(theta),s = sin(theta)
+            centre += (tangent*s+normal*(1-c))*(travel/theta)
+            let next = tangent*c+normal*s
+            normal = normal*c-tangent*s
+            tangent = next
+        }
+        advance(min(half,distance),angle)
+        if distance>half { advance(min(half,distance-half),trailing) }
+        return centre+normal*width+tangent*max(0,distance-free)
     }
 
     /// Evaluate the two authored layers, excluding camera motion. Project
@@ -1178,12 +1189,13 @@ enum DirectorStage {
         let dt = clock.seconds(1)
         for cut in cuts where !cut.isEmpty {
             var last = [Vec2?](repeating:nil,count:locks.count)
-            var swing = Array(repeating:0.0,count:locks.count),speed = swing
+            var swing = Array(repeating:0.0,count:locks.count),speed = swing,tip = swing
             for frame in cut {
                 try Task.checkCancellation()
                 let time = clock.seconds(frame)
                 let local = frame-cut.lowerBound,end = cut.upperBound-1-frame
                 let emit = local%step == 0 || end == 0
+                let gust = Drape.hairWind(part.portrait,time:time)
                 let fade = min(1,Double(min(local,end))/3)
                 var positions = base
                 for (k,lock) in locks.enumerated() {
@@ -1194,22 +1206,28 @@ enum DirectorStage {
                     let velocity = (current-(last[k] ?? current)).dot(normal)/(dt*max(0.01,normal.dot(normal)))
                     last[k] = current
                     let flex = Double(lock.flex)/100
-                    let target = min(0.32,max(-0.32,-velocity*flex*0.0013))
+                    // Local wind projects onto the same normal as inertia.
+                    // A free temple lock has no braid or ponytail binding.
+                    let pressure = -unit.y*gust*0.52
+                    let target = min(0.32,max(-0.32,(pressure-velocity*0.0013)*flex))
                     // Damped angular spring. Substeps keep the integrator
                     // stable independently of the keyframe density.
                     let omega = 26-13*flex
                     let steps = max(1,Int(ceil(dt*120)))
                     let h = dt/Double(steps)
+                    let follow = 1-exp(-h/(0.026+0.12*flex))
                     for _ in 0..<steps {
                         let acceleration = omega*omega*(target-swing[k])-1.25*omega*speed[k]
                         speed[k] += acceleration*h
                         swing[k] += speed[k]*h
+                        tip[k] += (swing[k]-tip[k])*follow
                     }
                     guard emit,fade > 0 else { continue }
                     let cap = min(0.34,22/axis.length)
                     let angle = min(cap,max(-cap,swing[k]))*fade
+                    let trailing = min(cap,max(-cap,tip[k]))*fade
                     for i in indices[k] {
-                        let q = bendHair(base[i],lock:lock,angle:angle)
+                        let q = bendHair(base[i],lock:lock,angle:angle,trailingAngle:trailing)
                         positions[i] = q
                         if (q-base[i]).length > 0.05 { moved = true }
                     }
@@ -12052,13 +12070,18 @@ extension DirectorStage {
 
         // Use the same signed, local wind as the resting hair drawing.
         // The shot clock drives gusts even if the actor is holding still.
-        // A braid responds less than loose hair of the same length.
-        static func breeze(_ portrait:DirectorPortrait?,time:Double) -> Double {
-            guard let portrait,let flow=portrait.figure?.longHair,portrait.features.count>5 else { return 0 }
+        static func hairWind(_ portrait:DirectorPortrait?,time:Double) -> Double {
+            guard let portrait,portrait.features.count>5 else { return 0 }
             let direction=portrait.view == .left || portrait.view == .back ? -1.0 : 1.0
             let wind=Double(min(10,max(-10,portrait.features[5])))*0.1*direction
+            return wind*(0.08+0.56*sin(4.3*time-1.1)+0.26*sin(7.3*time-1.6))
+        }
+
+        // A braid responds less than loose hair of the same length.
+        static func breeze(_ portrait:DirectorPortrait?,time:Double) -> Double {
+            guard let flow=portrait?.figure?.longHair else { return 0 }
             let drag=flow.shape == .braid ? 0.38 : flow.shape == .ponytail ? 0.74 : 1.0
-            return wind*drag*(0.08+0.56*sin(4.3*time-1.1)+0.26*sin(7.3*time-1.6))
+            return hairWind(portrait,time:time)*drag
         }
 
         mutating func append(matrix:AffineTransform,obstacles:[Capsule],floor:Double,
