@@ -2699,7 +2699,7 @@ extension AppModel {
                         filmAgent.steps.append(board.cast[i].name+" · 可编辑线稿 · 外轮廓 \(rims) 段，衣褶 \(folds) 段（含转面）")
                     }
                     if planes>0 {
-                        filmAgent.steps.append(board.cast[i].name+" · 已为 \(planes) 个视角添加可编辑的脸颊与下颌阴影")
+                        filmAgent.steps.append(board.cast[i].name+" · 已为 \(planes) 个视角添加可编辑的头颈明暗")
                     }
                     if glints+bands>0 {
                         filmAgent.steps.append(board.cast[i].name+" · 原画细节 · 眼神光 \(glints) 处，发束亮带 \(bands) 处（含转面）")
@@ -2845,7 +2845,7 @@ extension AppModel {
             }
             // Refresh composite approvals after changing silhouette, ink
             // or acting. Saved scene artwork itself remains editable.
-            let reviewVersion = 19
+            let reviewVersion = 20
             let cachedVisualApproved = !rebuiltProductionSet && !finish.changed && reusableSceneDraft &&
                 (reusablePropDraft || (script.originalProps ?? [:]).isEmpty) && saved?.visualPassed == true &&
                 (board.originalLook == nil || saved?.faceReviewVersion == reviewVersion)

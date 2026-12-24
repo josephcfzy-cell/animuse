@@ -2584,7 +2584,8 @@ struct DirectorDrawing:Decodable {
         if let index=parts.firstIndex(where:{ $0.joint=="头" }),let portrait=parts[index].portrait,
            portrait.threeQuarter != nil {
             let face=parts[index]
-            guard angle != .back,previous?.contains(where:{ $0.joint=="头" && $0.art==face.art }) != true,
+            guard (angle == .back)==(portrait.view == .back),
+                  previous?.contains(where:{ $0.joint=="头" && $0.art==face.art }) != true,
                   let lit=try portrait.relit(face,look:look) else { return unchanged }
             var result=parts
             result[index]=lit

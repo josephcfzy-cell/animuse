@@ -197,6 +197,8 @@ extension FilmAgentTests {
               figures[1].contains("Earlier cast silhouettes") && figures[1].contains("年长") &&
               figures[1].contains("maturity=0") && figures[1].contains("threeQuarter.maturity") &&
               !figures[1].contains("长脸细眉"),"only the second artist gets the previous silhouette measurements")
+        check(figures.allSatisfy { $0.contains("-10 high nape to -6 low nape") },
+              "both actors get the short hair measurements on the text-only route")
         check(pair.commits==0 && pair.exportTask==nil,"cast review stops before delivery")
     }
 
@@ -1272,6 +1274,151 @@ extension FilmAgentTests {
         }
     }
 
+    /// Export a fixed-light contact sheet of the native paths so artists
+    /// can check overlap, silhouette and graphic weight at the same scale.
+    private static func shortHairProof(in directory:URL) throws {
+        var doc=Project()
+        doc.canvasWidth=1920
+        doc.canvasHeight=1080
+        let rect=Rect(minX:0,minY:0,maxX:1920,maxY:1080)
+        doc.layers.append(DirectorStage.vector("校样",[VectorShape(fillHex:"#F1EFEA",commands:Shapes.rect(rect))],1))
+        let views:[(DirectorPortrait.View,Int)]=[(.front,30),(.right,18),(.right,30),(.right,42),(.back,30)]
+        for (row,style) in DirectorBoard.OriginalLook.Style.allCases.enumerated() {
+            let data=Data(TurnaroundFixture.quarterReply(style).utf8)
+            let source=try JSONDecoder().decode(DirectorDrawing.self,from:data)
+            guard var model=source.pieces.first?.portrait else { throw DirectorPortrait.invalid }
+            model.style=style
+            model.features[3...5]=[3,-8,0]
+            var light=TurnaroundFixture.look
+            light.style=style
+            light.key = .upperLeft
+            for (col,view) in views.enumerated() {
+                model.view=view.0
+                model.threeQuarter = .init(degrees:view.1,bridge:1,chin:-2,fringe:.curtain,
+                                           cheek:1,midface:-1,hairWave:3,maturity:0)
+                let draft=try model.head(at:Vec2(0,-362),speaking:false)
+                guard let head=try model.relit(draft,look:light) else { throw DirectorPortrait.invalid }
+                let centre=head.pivot+Vec2(0,-Double(model.size)/2)
+                let scale=299/Double(model.size)
+                let cell=Vec2(Double(192+col*384),Double(172+row*360))
+                let map=AffineTransform.translation(cell)*AffineTransform.scale(scale,scale)*AffineTransform.translation(-centre)
+                doc.layers.append(DirectorStage.vector("头",head.art.transformed(by:map).shapes,30+col+8*row))
+            }
+        }
+        try FileManager.default.createDirectory(at:directory,withIntermediateDirectories:true)
+        try StandaloneSVG.encode(doc,time:0).write(to:directory.appendingPathComponent("短发转面.svg"))
+    }
+
+    /// Check the exposed contours in the posed drawing, after the hair
+    /// and local colours are resolved. An ear hidden under a solid block
+    /// of hair must not pass merely because the paths are in the file.
+    static func earChecks() throws {
+        if let path=ProcessInfo.processInfo.environment["ANIMUSE_KEY_ART_EXPORT"] {
+            try shortHairProof(in:URL(fileURLWithPath:path,isDirectory:true))
+        }
+        let pivot=Vec2(0,-416)
+        for style in DirectorBoard.OriginalLook.Style.allCases {
+            let source=try JSONDecoder().decode(DirectorDrawing.self,from:Data(TurnaroundFixture.quarterReply(style).utf8))
+            guard var model=source.pieces.first?.portrait else { throw DirectorPortrait.invalid }
+            model.style=style
+            model.features[4] = -8
+            var light=TurnaroundFixture.look
+            light.style=style
+            let unit=Double(model.size)/400
+            func shells(_ art:VectorArt) -> [Int] {
+                let topology=art.pointTopology
+                return topology.indices.dropLast().filter { i in
+                    guard topology[i]=="MCCQCQZ",topology[i+1]==topology[i] else { return false }
+                    let box=VectorArt(shapes:[art.shapes[i]]).bounds
+                    return (60...102).contains(box.height/unit) && abs(box.center.x)>unit*75
+                }
+            }
+            for amount in [-10,10] {
+                model.anatomy = .init(faceWidth:amount)
+                var previous=0.0
+                for view:DirectorPortrait.View in [.front,.back,.right,.left] {
+                    for angle in view == .right || view == .left ? [18,30,42] : [30] {
+                        model.view=view
+                        model.threeQuarter = .init(degrees:angle,fringe:.sweep,cheek:amount,volume:amount,hairWave:amount)
+                        let original=try model.head(at:pivot,speaking:false)
+                        let slots=shells(original.art)
+                        let pair=view == .front || view == .back || angle==18
+                        check(slots.count==(pair ? 2 : 1),"ear count follows the skull turn \(style) \(view) \(angle)")
+                        var pigments=[String]()
+                        for key in [DirectorBoard.OriginalLook.Key.upperLeft,.upperRight] {
+                            light.key=key
+                            let shot:DirectorBoard.ActorAngle?=view == .back ? .back : view == .front ? .front : nil
+                            let pass=try DirectorDrawing.finishFaceVolume([original],look:light,angle:shot)
+                            guard pass.planes==1,let head=pass.parts.first else { throw DirectorPortrait.invalid }
+                            let art=head.art
+                            let i=slots.max { a,b in
+                                VectorArt(shapes:[art.shapes[a]]).bounds.height<VectorArt(shapes:[art.shapes[b]]).bounds.height
+                            }!
+                            let shell=VectorArt(shapes:[art.shapes[i]])
+                            let box=shell.bounds
+                            check(art.shapes[i].commands==original.art.shapes[i].commands &&
+                                  art.shapes.count<=128 && PointEditing.points(in:art).count<=4096,
+                                  "relighting never moves the rim or exhausts the head budget")
+                            pigments.append(art.shapes[i+1].fillHex)
+                            if view == .back {
+                                func paint(_ y:Double) -> String? {
+                                    let point=pivot+Vec2(0,(y-400)*unit)
+                                    return art.shapes.last { shape in
+                                        DirectorDrawing.Retouch.paintCoverage(VectorArt(shapes:[shape]),tolerance:0)(point)
+                                    }?.fillHex
+                                }
+                                let nape=paint(345)
+                                check(nape != nil && nape==paint(370),"the nape shadow meets the neck without a colour seam")
+                            }
+                            if key == .upperRight { continue }
+                            if view == .right {
+                                check(box.minX<0 && box.width>previous,"near rim opens with the turn")
+                                previous=box.width
+                            } else if view == .left {
+                                check(box.minX>0,"attach the ear on the correct side of a mirrored head")
+                            }
+                            for slot in slots where angle != 18 || slot==i {
+                                let area=VectorArt(shapes:[art.shapes[slot]])
+                                let rect=area.bounds
+                                let inside=DirectorDrawing.Retouch.paintCoverage(area,tolerance:0)
+                                let later=VectorArt(shapes:Array(art.shapes.dropFirst(slot+(view == .back ? 3 : 5))))
+                                let covered=DirectorDrawing.Retouch.paintCoverage(later,tolerance:0)
+                                let seen=(1..<10).contains { row in
+                                    (1..<10).contains { col in
+                                        let q=rect.center+Vec2(Double(col-5)*rect.width*0.1,Double(row-5)*rect.height*0.1)
+                                        return inside(q) && !covered(q)
+                                    }
+                                }
+                                check(seen,"the ear remains exposed \(style) \(view) \(amount) \(angle)")
+                            }
+                        }
+                        check(pigments[0] != pigments[1],"the ear follows the lamp")
+                    }
+                }
+            }
+            model.view = .back
+            model.features[4] = -10
+            let close=try model.head(at:pivot,speaking:false)
+            model.features[4] = -6
+            let soft=try model.head(at:pivot,speaking:false)
+            check(close.art != soft.art && shells(close.art)==shells(soft.art),
+                  "the exposed nape responds to length without changing the ears")
+            let held=try DirectorDrawing.finishFaceVolume([soft],look:light,angle:.back,previous:[soft])
+            var edited=soft.art
+            edited.shapes[0].fillHex="#90CAFE"
+            let revised=try DirectorDrawing.finishFaceVolume([soft.withArt(edited)],look:light,angle:.back)
+            check(held.planes==0 && revised.planes==0 && held.parts.first?.art==soft.art &&
+                  revised.parts.first?.art==edited,"preserve approved and retouched back views")
+            model.features[4]=2
+            let bob=try model.head(at:pivot,speaking:false)
+            let kept=try DirectorDrawing.finishFaceVolume([bob],look:light,angle:.back)
+            check(kept.planes==0 && kept.parts.first?.art==bob.art,"keep the covered nape intact")
+            model.view = .front
+            let covered=try model.head(at:pivot,speaking:false)
+            check(shells(covered.art).isEmpty,"a closed bob never sprouts a pair of ears over the hair")
+        }
+    }
+
     // Isolate age from palette, hairstyle and facial acting. Check
     // the actual outlines in addition to the measurement record.
     static func maturityChecks() throws {
@@ -1383,6 +1530,7 @@ extension FilmAgentTests {
     }
 
     static func quarterChecks() throws {
+        try earChecks()
         try maturityChecks()
         for style in DirectorBoard.OriginalLook.Style.allCases {
             var board=TurnaroundFixture.board
@@ -3364,6 +3512,9 @@ extension FilmAgentTests {
             check([request.instructions,DirectorPortrait.Request.figureDirections].allSatisfy {
                 $0.contains("irisSize") && $0.contains("lashWeight")
             },"both text planning paths request independent iris and lash measurements")
+            check([request.instructions,DirectorPortrait.Request.figureDirections].allSatisfy {
+                $0.contains("-10 high nape to -6 low nape")
+            },"both planning prompts describe the cropped hair range")
             try browChecks(model,board:board,clock:clock)
             let old=Array(model.features.prefix(7))+[2,-4,0]
             model.features=old+[10,-10]
@@ -3452,7 +3603,7 @@ extension FilmAgentTests {
                           light.width<lit.width*0.4 && box(opening,i+2).width<light.width,
                           "the descending lid covers the glint before the iris, and opens more slowly")
                 }
-                func containsEyePaint(_ source:Layer,frames:Range<Int>) throws {
+                func containsEyePaint(_ source:Layer,frames:Range<Int>,eyes:[DirectorPart.EyeGroup]) throws {
                     var count=0
                     for half in stride(from:0.5,through:Double(frames.count)-1.5,by:1.0) {
                         guard let art=source.vectorArt(at:half/24) else { throw DirectorPortrait.invalid }
@@ -3475,13 +3626,17 @@ extension FilmAgentTests {
                     }
                     check(count==(frames.count-1)*2,"pigment and reflection stay on both irises between blink frames")
                 }
-                try containsEyePaint(layer,frames:cut)
+                try containsEyePaint(layer,frames:cut,eyes:eyes)
                 // Regression for the padded bounds of a narrow far eye.
                 // The upper-left glint is at its limit on a rightward look.
                 var narrow=model
                 narrow.features=[-3,-10,-10,1,2,-6,-5,4,0,-10,-10,10]
                 let draft=try narrow.head(at:pivot,speaking:true)
-                guard let side=try narrow.relit(draft,look:board.originalLook!),side.eyeGroups==eyes else {
+                // A different haircut exposes different ear contours beneath the eyes.
+                // Check shape counts across cuts and exact indices within each cut.
+                guard let side=try narrow.relit(draft,look:board.originalLook!),
+                      let narrowEyes=side.eyeGroups,narrowEyes==draft.eyeGroups,narrowEyes.count==eyes.count,
+                      zip(narrowEyes,eyes).allSatisfy({ a,b in a.eye==b.eye && a.pupil==b.pupil && a.brow==b.brow }) else {
                     throw DirectorPortrait.invalid
                 }
                 var alternate=board
@@ -3489,7 +3644,7 @@ extension FilmAgentTests {
                 var second=DirectorStage.vector("窄眼",side.art.shapes,1)
                 try DirectorStage.bakeEyes(side,body:Layer(name:"演员",kind:.group),head:&second,
                                            actor:0,board:alternate,cuts:[0..<32],clock:clock)
-                try containsEyePaint(second,frames:0..<32)
+                try containsEyePaint(second,frames:0..<32,eyes:narrowEyes)
                 check(layer.vectorArt(at:clock.seconds(47))==bold.art,
                       "the blink and the displaced reflection return to their exact rest ink")
             }
