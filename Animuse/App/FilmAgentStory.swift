@@ -2955,6 +2955,9 @@ enum FilmAgentStory {
             let top = ink.shapes.suffix(guide.eyes+guide.brows)
             var eye = DirectorStage.vector(name+" · 眼神",Array(top.prefix(guide.eyes)),p.layers[h].order+1)
             var brow = DirectorStage.vector(name+" · 眉毛",Array(top.suffix(guide.brows)),p.layers[h].order+2)
+            let profile=refined && measuredHead?.art==ink && guide.eyes==5 && guide.brows==1 && guide.pupilInk==3
+                ? DirectorPortrait.ProfileEye(measuredHead) : nil
+            var closures=[Int:Double]()
             let e = eye.bounds, b = brow.bounds
             guard !e.isEmpty, !b.isEmpty, b.maxY <= e.minY, e.maxY < lip.minY else { throw invalid }
             let gap = e.minY-b.maxY
@@ -3023,6 +3026,7 @@ enum FilmAgentStory {
                     for frame in cut {
                         let pose=phrase.sample(frame,facing:facing)
                         let stamp=p.frameClock.seconds(frame)
+                        if profile != nil,pose.lids.closure>0 { closures[frame]=pose.lids.closure }
                         let ease:Easing=frame==last ? .segmentStep : .linear
                         let rise=min((b.minY-head.minY)*0.5,max(-gap*0.2,pose.lift*e.height))
                         let scale=min(maxHeight,pose.height)
@@ -3048,6 +3052,7 @@ enum FilmAgentStory {
                     let time = p.frameClock.seconds(f)
                     let amount = response.map { min(1,$0.tilt(f)/12*(listener?.gain ?? 1)) } ?? min(1,Double(f-first)/3,Double(last-f)/3)
                     let shut = blink && (beat...beat+1).contains(f)
+                    if profile != nil,shut { closures[f]=1 }
                     let scale = shut ? 0.08 : 1+(min(mark.height,maxHeight)-1)*amount
                     let ease:Easing = f == last ? .segmentStep : .easeInOut
                     eye.anim.scaleY.setKey(time:time,value:scale,easing:ease)
@@ -3063,6 +3068,9 @@ enum FilmAgentStory {
                 try keyDrawnPupil(&eye,count:count,facing:facing,cuts:cuts,cues:cues,moods:moods,
                                   listeners:listeners,duelGaze:duelGaze,phrases:phrases,root:root,project:p)
                 pupilKeys = eye.pointAnimation?.keys.count ?? 0
+                if let profile,!closures.isEmpty {
+                    try profile.blink(&eye,closures:closures,cuts:cuts,clock:p.frameClock)
+                }
             }
             let remaining = VectorArt(shapes:Array(ink.shapes.dropLast(top.count)))
             if let hair = p.layers[h].pointAnimation {

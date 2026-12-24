@@ -1567,6 +1567,7 @@ enum DirectorStage {
             sockets.append((group,range,eye,brow,travel))
         }
         let focus=board.originalLook == nil ? nil : PairedGaze(part)
+        let profile=board.originalLook == nil ? nil : DirectorPortrait.ProfileEye(part)
         let hairStart=sockets.map { $0.range.upperBound }.max() ?? art.shapes.count
         let centres=sockets.map { $0.eye.center.x }.sorted()
         for (group,range,eye,brow,travel) in sockets {
@@ -1622,7 +1623,7 @@ enum DirectorStage {
                 }
             }
             for j in points.indices where range.contains(points[j].ref.shape) {
-                let local = points[j].ref.shape-group.first,point = rest[j]
+                let ref=points[j].ref,local=ref.shape-group.first,point=rest[j]
                 if local < group.eye {
                     let radius = travel.map { local >= $0.firstShape ? $0.radius : 0 } ?? 0
                     let fallback=min(radius,share.x*eye.width)
@@ -1639,6 +1640,11 @@ enum DirectorStage {
                     edits.append((j,{ pose in
                         let scale = max(0.08,min(limit,pose.height+paired*pose.lids.opening))
                         let shift=pose.lids.offset(scale:scale,height:eye.height)
+                        if let profile {
+                            let delta=Vec2(pose.gaze,pose.gazeY)*(travel?.radius ?? 0)
+                            let q=profile.point(point,ref:ref,slot:local,glance:delta,closure:pose.lids.closure)
+                            return Vec2(q.x,q.y+(q.y-eye.center.y)*(scale-1)+shift)
+                        }
                         // Compress vertical pupil travel with the socket.
                         // The corneal reflection travels less than the
                         // pupil. Its entire sweep is a subset of the

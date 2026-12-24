@@ -2582,7 +2582,7 @@ struct DirectorDrawing:Decodable {
         try Task.checkCancellation()
         let unchanged=(parts:parts,planes:0)
         if let index=parts.firstIndex(where:{ $0.joint=="头" }),let portrait=parts[index].portrait,
-           portrait.threeQuarter != nil {
+           portrait.threeQuarter != nil || DirectorPortrait.ProfileEye(parts[index]) != nil {
             let face=parts[index]
             guard (angle == .back)==(portrait.view == .back),
                   previous?.contains(where:{ $0.joint=="头" && $0.art==face.art }) != true,

@@ -171,14 +171,14 @@ extension FilmAgentTests {
         // the first silhouette alongside its own role and shared direction.
         struct Storyboard:Decodable { let board:DirectorBoard }
         var board=try JSONDecoder().decode(Storyboard.self,from:data).board
-        board.cast[0].design="成年检票员，长脸细眉，长腿平肩，深蓝制服长裤黑靴"
+        board.cast[0].design="成年检票员，纯侧脸，长脸细眉，长腿平肩，深蓝制服长裤黑靴"
         board.cast.append(.init(name:"站长",design:"年长的站长，圆脸浓眉，束高马尾，身材紧凑，深蓝制服长裤黑靴"))
         board.shots=[board.shots[0],board.shots[2],board.shots[4]]
         for i in board.shots.indices {
             board.shots[i].moves.append("静候")
             board.shots[i].end.append(72)
         }
-        guard let prompt=ChatStoryAction.styledMovie("6秒，【雨站】检票员和年长的站长穿同款制服。长脸细眉的检票员向车窗挥别，圆脸浓眉、束高马尾的站长静静目送。无对白。",
+        guard let prompt=ChatStoryAction.styledMovie("6秒，【雨站】检票员和年长的站长穿同款制服。长脸细眉的检票员以纯侧脸入镜，向车窗挥别，圆脸浓眉、束高马尾的站长静静目送。无对白。",
                                                      style:.anime) else { throw DirectorPortrait.invalid }
         FilmFixture.reset(boards:[board])
         let pair=AppModel()
@@ -192,6 +192,9 @@ extension FilmAgentTests {
         guard figures.count==2 else { throw DirectionFailure("expected one drawing per actor, got \(figures.count)") }
         check(FilmFixture.calls.contains { $0.contains("cast[].design") && $0.contains("body silhouette") && $0.contains("explicit age cues") },
               "storyboard request preserves body and face cues")
+        check(FilmFixture.calls.contains { $0.contains("cast[].design") && $0.contains("retain that one-eye profile") } &&
+              figures[0].contains("纯侧脸") && figures[0].contains("one visible eye") && !figures[1].contains("纯侧脸"),
+              "pass a requested strict profile from the novel to the correct actor's measurements")
         check(figures[0].contains("长脸细眉") && !figures[0].contains("Earlier cast silhouettes") &&
               figures[1].contains("圆脸浓眉") && figures[1].contains("束高马尾") && figures[1].contains("longHair") &&
               figures[1].contains("Earlier cast silhouettes") && figures[1].contains("年长") &&
@@ -1276,13 +1279,17 @@ extension FilmAgentTests {
 
     /// Export a fixed-light contact sheet of the native paths so artists
     /// can check overlap, silhouette and graphic weight at the same scale.
-    private static func shortHairProof(in directory:URL) throws {
+    private static func portraitProof(in directory:URL,profile:Bool) throws {
         var doc=Project()
         doc.canvasWidth=1920
         doc.canvasHeight=1080
         let rect=Rect(minX:0,minY:0,maxX:1920,maxY:1080)
-        doc.layers.append(DirectorStage.vector("校样",[VectorShape(fillHex:"#F1EFEA",commands:Shapes.rect(rect))],1))
-        let views:[(DirectorPortrait.View,Int)]=[(.front,30),(.right,18),(.right,30),(.right,42),(.back,30)]
+        let paper=VectorShape(fillHex:profile ? "#E8E8F1" : "#F1EFEA",commands:Shapes.rect(rect))
+        doc.layers.append(DirectorStage.vector("校样",[paper],1))
+        let views:[(DirectorPortrait.View,Int?)]=profile ?
+            [(.right,nil),(.left,nil),(.right,nil),(.left,nil),(.right,nil),(.left,nil)] :
+            [(.front,30),(.right,18),(.right,30),(.right,42),(.back,30)]
+        let spacing=1920/views.count
         for (row,style) in DirectorBoard.OriginalLook.Style.allCases.enumerated() {
             let data=Data(TurnaroundFixture.quarterReply(style).utf8)
             let source=try JSONDecoder().decode(DirectorDrawing.self,from:data)
@@ -1294,19 +1301,21 @@ extension FilmAgentTests {
             light.key = .upperLeft
             for (col,view) in views.enumerated() {
                 model.view=view.0
-                model.threeQuarter = .init(degrees:view.1,bridge:1,chin:-2,fringe:.curtain,
-                                           cheek:1,midface:-1,hairWave:3,maturity:0)
+                if profile { model.features[4]=[-10,0,9][col/2] }
+                model.threeQuarter=view.1.map {
+                    .init(degrees:$0,bridge:1,chin:-2,fringe:.curtain,cheek:1,midface:-1,hairWave:3,maturity:0)
+                }
                 let draft=try model.head(at:Vec2(0,-362),speaking:false)
                 guard let head=try model.relit(draft,look:light) else { throw DirectorPortrait.invalid }
                 let centre=head.pivot+Vec2(0,-Double(model.size)/2)
-                let scale=299/Double(model.size)
-                let cell=Vec2(Double(192+col*384),Double(172+row*360))
+                let scale=(profile ? 270.0 : 299.0)/Double(model.size)
+                let cell=Vec2(Double(spacing/2+col*spacing),Double((profile ? 176 : 172)+row*360))
                 let map=AffineTransform.translation(cell)*AffineTransform.scale(scale,scale)*AffineTransform.translation(-centre)
                 doc.layers.append(DirectorStage.vector("头",head.art.transformed(by:map).shapes,30+col+8*row))
             }
         }
         try FileManager.default.createDirectory(at:directory,withIntermediateDirectories:true)
-        try StandaloneSVG.encode(doc,time:0).write(to:directory.appendingPathComponent("短发转面.svg"))
+        try StandaloneSVG.encode(doc,time:0).write(to:directory.appendingPathComponent(profile ? "纯侧脸.svg" : "短发转面.svg"))
     }
 
     /// Check the exposed contours in the posed drawing, after the hair
@@ -1314,7 +1323,7 @@ extension FilmAgentTests {
     /// of hair must not pass merely because the paths are in the file.
     static func earChecks() throws {
         if let path=ProcessInfo.processInfo.environment["ANIMUSE_KEY_ART_EXPORT"] {
-            try shortHairProof(in:URL(fileURLWithPath:path,isDirectory:true))
+            try portraitProof(in:URL(fileURLWithPath:path,isDirectory:true),profile:false)
         }
         let pivot=Vec2(0,-416)
         for style in DirectorBoard.OriginalLook.Style.allCases {
@@ -2703,7 +2712,143 @@ extension FilmAgentTests {
         }
     }
 
+    /// Verify the geometry in a profile's own coordinate system. The
+    /// pointed temporal corner, iris and nose change sides together.
+    static func profileChecks() throws {
+        if let path=ProcessInfo.processInfo.environment["ANIMUSE_KEY_ART_EXPORT"] {
+            try portraitProof(in:URL(fileURLWithPath:path,isDirectory:true),profile:true)
+        }
+        let pivot=Vec2(0,-350)
+        for style in DirectorBoard.OriginalLook.Style.allCases {
+            var board=TurnaroundFixture.board
+            board.originalLook?.style=style
+            let data=Data(TurnaroundFixture.figureReply(style).utf8)
+            var drawing=try JSONDecoder().decode(DirectorDrawing.Speaking.self,from:data)
+            guard let request=DirectorPortrait.Request(board,actor:0) else { throw DirectorPortrait.invalid }
+            try request.apply(to:&drawing.pieces)
+            let speech=try drawing.checked()
+            guard let look=board.originalLook else { throw DirectorPortrait.invalid }
+            let lit=try DirectorDrawing.finishFaceVolume(speech.parts,look:look)
+            guard lit.planes==1,let head=lit.parts.first(where:{ $0.joint=="头" }),var model=head.portrait,
+                  let guide=speech.guide,guide.eyes==5,guide.pupilInk==3,
+                  DirectorPortrait.ProfileEye(head) != nil else { throw DirectorPortrait.invalid }
+            let old=model.features
+            check([request.instructions,DirectorPortrait.Request.figureDirections].allSatisfy {
+                $0.contains("one visible eye") && $0.contains("Do not reverse the number")
+            },"gaze stays actor-relative on both planning routes")
+            for view:DirectorPortrait.View in [.right,.left] {
+                let facing=view == .right ? 1.0 : -1.0
+                model.view=view
+                model.size=76
+                model.features=old
+                let clean=try model.head(at:pivot,speaking:false)
+                var lamp=look
+                for key in [DirectorBoard.OriginalLook.Key.upperLeft,.upperRight] {
+                    lamp.key=key
+                    let result=try DirectorDrawing.finishFaceVolume([clean],look:lamp)
+                    guard result.planes==1,let face=result.parts.first,let group=face.eyeGroups?.first else {
+                        throw DirectorPortrait.invalid
+                    }
+                    let disk=VectorArt(shapes:[face.art.shapes[group.first+2]]).bounds
+                    let light=VectorArt(shapes:[face.art.shapes[group.first+4]]).bounds
+                    check((key == .upperLeft ? light.center.x<disk.center.x : light.center.x>disk.center.x) &&
+                          face.eyeGroups==clean.eyeGroups,"profile catchlight follows screen light across both facings")
+                    let protected=try DirectorDrawing.finishFaceVolume(result.parts,look:lamp)
+                    check(protected.planes==0 && protected.parts.first?.art==face.art,"never relight finished profile paths")
+                }
+                for size in [-10,10] {
+                    var previous=0.0
+                    var reference=0.0
+                    for gaze in [-10,0,10] {
+                        model.features=Array(old.prefix(7))+[-10,0,gaze,size,size]
+                        let plate=try model.head(at:pivot,speaking:false)
+                        guard let group=plate.eyeGroups?.first,group.pupil==3,
+                              let range=group.range(in:plate.art) else { throw DirectorPortrait.invalid }
+                        let eye=VectorArt(shapes:Array(plate.art.shapes[range].prefix(5)))
+                        guard let socket=DirectorDrawing.Speaking.PupilTravel.Aperture(art:eye,count:3),
+                              case .move(let corner)=eye.shapes[1].commands.first else { throw DirectorPortrait.invalid }
+                        let iris=VectorArt(shapes:[eye.shapes[2]])
+                        let disk=Rect.bounding(points:PointEditing.points(in:iris).map(\.position))
+                        let offset=facing*(disk.center.x-socket.bounds.center.x)
+                        check((corner.x-socket.bounds.center.x)*facing < -socket.bounds.width*0.45 &&
+                              disk.width<disk.height*0.78 && offset>previous,
+                              "profile looks out of the broad end of the opening \(view) \(gaze)")
+                        if gaze == -10 { reference=disk.height }
+                        check(abs(reference-disk.height)<0.00001,"turning the eye never resizes its pigment")
+                        previous=offset
+                    }
+                }
+            }
+            board.shots[0].moves=["表情"]
+            board.shots[0].faceBeat = .init(actor:0,mood:"惊讶",settle:"开心",blink:true)
+            let cuts=[0..<48,48..<96,96..<144]
+            let name=board.cast[0].name
+            var doc=Project()
+            doc.fps=24
+            doc.duration=6
+            let clock=doc.frameClock
+            let rig=try DirectorStage.install(.drawing(lit.parts),name:name,index:0,original:Project(),into:&doc)
+            guard let index=rig.joints["头"],let blink=FilmAgentStory.FacePhrase(actor:0,shot:board.shots[0],cut:cuts[0],cue:"")?.blinkFrame else {
+                throw DirectorPortrait.invalid
+            }
+            let body=doc.layers[rig.base]
+            try DirectorStage.bakeHair(head,body:body,head:&doc.layers[index],cuts:cuts,clock:clock)
+            let mouth=try FilmAgentStory.prepareSpeaker(name,drawnMouths:speech.poses,in:&doc)
+            _=try FilmAgentStory.performDrawing(mouth,for:0,name:name,guide:guide,cuts:cuts,
+                slots:[.init(frames:48..<96,actor:name,text:"请慢走。")],roles:[0:0],shots:board.shots,refined:true,
+                measuredHead:head,look:board.originalLook,in:&doc)
+            try FilmAgentStory.applySpeech([0,1,2,3,2,1,0],target:mouth,startFrame:55,to:&doc)
+            let saved=try ProjectFile.decode(JSONEncoder().encode(doc))
+            guard let talk=saved.layers.first(where:{ $0.tags.contains("film-eyes") }),
+                  let bank=saved.layer(mouth) else { throw DirectorPortrait.invalid }
+            check(Pose(project:saved,time:clock.seconds(58)).activeSwitchChild(bank)?.id==bank.childIDs[3],
+                  "profile blink keys preserve the mouth switch")
+            guard let source=head.portrait else { throw DirectorPortrait.invalid }
+            let silent=try source.head(at:head.pivot,speaking:false)
+            guard let group=silent.eyeGroups?.first else { throw DirectorPortrait.invalid }
+            var layer=DirectorStage.vector("侧脸",silent.art.shapes,1)
+            try DirectorStage.bakeEyes(silent,body:body,head:&layer,actor:0,board:board,cuts:cuts,clock:clock)
+            for (track,start) in [(layer,group.first),(talk,0)] {
+                func sample(_ f:Int,_ range:Range<Int>) throws -> Rect {
+                    guard let art=track.vectorArt(at:clock.seconds(f)) else { throw DirectorPortrait.invalid }
+                    let piece=VectorArt(shapes:Array(art.shapes[(start+range.lowerBound)..<(start+range.upperBound)]))
+                    return Rect.bounding(points:PointEditing.points(in:piece).map(\.position))
+                }
+                let open=try sample(0,4..<5),fade=try sample(blink-1,4..<5)
+                let stop=try sample(blink,1..<5),ink=try sample(blink,0..<1)
+                let rest=try sample(47,4..<5)
+                check(open.width>0 && fade.width<open.width*0.2 && ink.height>0.1 && stop.height<0.00001,
+                      "side lashes retain ink while the reflection and all eye paint disappear")
+                check(rest==open,"restore the side reflection before the cut")
+                let height=try sample(0,0..<1).height
+                let scale=track.anim.scaleY.value(at:clock.seconds(blink))
+                check(ink.height*scale>height*0.16,"closed side lash retains a readable arc")
+                // Check the fractional poses between full blink keys too.
+                for f in (blink-3)...(blink+3) {
+                    guard let art=track.vectorArt(at:(Double(f)+0.5)/24) else { throw DirectorPortrait.invalid }
+                    let visible=DirectorDrawing.Retouch.paintCoverage(VectorArt(shapes:[art.shapes[start+1]]),tolerance:0)
+                    let iris=VectorArt(shapes:Array(art.shapes[(start+2)...(start+4)]))
+                    let disk=DirectorDrawing.Retouch.paintCoverage(VectorArt(shapes:[art.shapes[start+2]]),tolerance:0)
+                    let light=VectorArt(shapes:[art.shapes[start+4]])
+                    check(PointEditing.points(in:iris).allSatisfy { visible($0.position) } &&
+                          PointEditing.points(in:light).allSatisfy { disk($0.position) },
+                          "profile pigment remains inside the blink on interpolated frames")
+                }
+            }
+            guard let profile=DirectorPortrait.ProfileEye(head),let art=talk.art,let registered=head.profileEye else { throw DirectorPortrait.invalid }
+            var still=DirectorStage.vector("无转眼",art.shapes,1)
+            try profile.blink(&still,closures:[46:1,47:1],cuts:cuts,clock:clock)
+            check(still.vectorArt(at:clock.seconds(47)) != art && still.vectorArt(at:clock.seconds(48))==art,
+                  "a held profile blink on a static gaze cannot carry into another cut")
+            var legacy=head.art
+            legacy.shapes[registered.first+1].gradient=nil
+            check(DirectorPortrait.ProfileEye(head.withArt(legacy))==nil,
+                  "a hand-altered socket never assumes the new pressure-lash topology")
+        }
+    }
+
     static func portraitChecks() throws {
+        try profileChecks()
         let manual=TurnaroundFixture.board
         check(DirectorPortrait.Request(manual,actor:0)==nil,"a manual design never opts into the portrait constructor")
         var design=DirectorPortrait(view:.front,style:.anime,size:96,skin:"F0C3B0",hair:"192047",iris:"4495A5",features:[0])

@@ -196,6 +196,12 @@ final class FilmFixture: URLProtocol {
                     outfit["longHair"]=["shape":"ponytail","length":4,"volume":2,"wave":5]
                     stationMaster["figure"]=outfit
                     reply=stationMaster
+                } else if body.contains("纯侧脸") {
+                    // Vary only the construction in the recorded text.
+                    // Keep the original GLM response on the unmarked route.
+                    var profile=pieces[0]["portrait"] as! [String:Any]
+                    profile.removeValue(forKey:"threeQuarter")
+                    reply=profile
                 } else { reply=pieces[0]["portrait"]! }
             } else if let scripted {
                 reply=try! JSONSerialization.jsonObject(with:Data(scripted.utf8))

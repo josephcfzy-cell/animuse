@@ -146,7 +146,8 @@ struct DirectorPortrait: Codable, Equatable {
 
         static let ageDirections="""
 
-        Set threeQuarter.maturity for the adult's apparent age in this story. Integer 0..10, e.g. 0 for a young adult, 4 for a mature adult, 6 for middle age, 9 for an elder. This controls the cheek, jaw and eyelids. Keep the actor's own hair colour, build, gaze and resting expression independent. If there is no age cue you may omit it. Never change maturity between angles or to express fatigue.
+        When the story explicitly calls for a strict side profile (one visible eye), omit the whole threeQuarter object, including maturity. Use feature 10 for gaze relative to the face: 0 looks ahead, negative turns back, positive looks farther forward. Do not reverse the number for a left-facing actor.
+        Otherwise set threeQuarter.maturity for the adult's apparent age in this story. Integer 0..10, e.g. 0 for a young adult, 4 for a mature adult, 6 for middle age, 9 for an elder. This controls the cheek, jaw and eyelids. Keep the actor's own hair colour, build, gaze and resting expression independent. If there is no age cue you may omit it. Never change maturity between angles or to express fatigue.
         """
 
         static let figureDirections="""
@@ -797,21 +798,31 @@ private final class PortraitPen {
             // The brow ridge recedes at the bridge. The upper and lower
             // lips step back towards the chin instead of sharing a bevel.
             put(line,"103 158 C 135 46 314 34 332 151 C 339 183 323 193 325 211 Q 328 231 349 252 Q 352 257 336 262 Q 330 269 333 279 L 336 284 Q 338 287 331 291 C 339 298 328 301 325 309 C 321 322 \(chin+29) 353 \(chin+8) 354 Q \(chin-5) 355 223 332 Q 166 307 129 \(angle) Q 90 249 103 158")
-            put(skin,"106 159 C 135 52 313 40 329 152 C 336 180 319 192 322 211 Q 326 233 346 254 Q 346 256 333 261 Q 327 267 331 281 L 334 285 Q 335 287 328 291 C 335 297 326 300 322 308 C 318 320 \(chin+27) 350 \(chin+8) 351 Q \(chin-5) 352 223 328 Q 166 302 132 \(angle-3) Q 92 250 106 159")
-            put(shade,"105 154 Q 162 79 304 111 L 327 172 Q 305 164 289 142 Q 264 123 221 163 L 238 134 Q 222 159 211 218 Q 212 253 245 283 L 219 256 Q 248 310 \(chin+8) 351 Q \(chin-5) 353 223 328 Q 166 302 132 \(angle-3) Q 92 250 105 154")
-            put(wash,"322 211 Q 325 235 346 254 L 330 258 L 312 257 Q 328 256 322 211")
-            put(shade,"346 254 Q 341 259 333 261 L 327 267 L 307 257 Q 322 259 346 254")
+            // The profile is drafted facing right. With the lamp behind
+            // the face let the temple and cheek take the light. Keep the
+            // ridge of the nose and the lip facing into the shadow.
+            let rim=lamp == .upperLeft
+            put(rim ? shadowInk : skin,"106 159 C 135 52 313 40 329 152 C 336 180 319 192 322 211 Q 326 233 346 254 Q 346 256 333 261 Q 327 267 331 281 L 334 285 Q 335 287 328 291 C 335 297 326 300 322 308 C 318 320 \(chin+27) 350 \(chin+8) 351 Q \(chin-5) 352 223 328 Q 166 302 132 \(angle-3) Q 92 250 106 159")
+            if rim {
+                let cheek=comic ? "L 260 225 L 237 240 L 286 233 L 250 259 L 205 282 L 223 308" :
+                    "Q 250 225 274 229 L 260 239 Q 270 236 286 239 C 258 249 268 279 239 298 L 250 310"
+                put(skin,"106 159 Q 166 83 246 120 L 215 172 Q 241 147 263 156 L 249 164 Q 275 158 290 170 Q 250 188 234 211 "+cheek+" Q 191 299 136 \(angle-7) Q 95 248 106 159")
+            } else {
+                put(shadowInk,"105 154 Q 162 79 304 111 L 327 172 Q 305 164 289 142 Q 264 123 221 163 L 238 134 Q 222 159 211 218 Q 212 253 245 283 L 219 256 Q 248 310 \(chin+8) 351 Q \(chin-5) 353 223 328 Q 166 302 132 \(angle-3) Q 92 250 105 154")
+            }
+            put(rim ? bounceInk : wash,"322 211 Q 325 235 346 254 L 330 258 L 312 257 Q 328 256 322 211")
+            put(rim ? castInk : shadowInk,"346 254 Q 341 259 333 261 L 327 267 L 307 257 Q 322 259 346 254")
             stroke(line,304,259,309,256,315,260,2)
-            stroke(pearl,326,232,334,245,344,252,4)
+            stroke(rim ? bounceInk : pearl,326,232,334,245,344,252,4)
             stroke(blush,317,301,325,298,329,295,3)
             if comic {
                 put(lip,"128 211 L 169 273 L 221 327 L 142 288")
-                put(shade,"212 250 L 294 239 L 259 259 L 225 277 L 261 246")
+                put(rim ? bounceInk : shadowInk,"212 250 L 294 239 L 259 259 L 225 277 L 261 246")
                 put(line,"312 256 L 337 259 L 329 271 L 326 263")
                 stroke(lip,247,272,260,266,275,255,3)
             } else {
                 stroke(wash,218,253,239,235,284,245,11)
-                stroke(pearl,233,246,247,242,255,245,3)
+                stroke(lamp == nil ? pearl : catchInk,233,246,247,242,255,245,3)
             }
             ear(148)
         } else {
@@ -1030,13 +1041,40 @@ private final class PortraitPen {
         put(ink ? "FFFBF2" : "FFF9F3",arch+lower)
     }
 
+    /// Draw looking right, then mirror the complete socket with the head.
+    /// The lids converge at the temporal corner and roll around the cornea
+    /// on the nose side. Keep the white convex for the pupil travel solver.
+    private func profileLid(_ x:Int,corner:Int,top:Int,base:Int) {
+        let mid=(top+base)/2
+        let nib=(comic ? 7 : ink ? 5 : 4)+lashWeight*3/10
+        let arch=top-nib
+        let tail=ink ? 16 : comic ? 7 : 11
+        let wing:String
+        if comic {
+            wing="L \(x-34) \(corner-6) L \(x-34-tail) \(corner-10) L \(x-28) \(corner+5) "
+        } else {
+            wing="Q \(x-31) \(corner-9) \(x-34-tail) \(corner-16) Q \(x-37) \(corner-5) \(x-33) \(corner-4) "
+                + "L \(x-38-tail) \(corner-8) Q \(x-39) \(corner) \(x-28) \(corner+4) "
+        }
+        // Taper the lid at the corneal overhang, leave the lower rim
+        // open towards the light and carry the weight to the outer lash.
+        let upper="\(x+31) \(mid-2) Q \(x+30) \(arch-2) \(x+13) \(arch) Q \(x-12) \(arch) \(x-31) \(corner-6) "
+        let lower="Q \(x-6) \(base+4) \(x+12) \(base+1) Q \(x-9) \(base-2) \(x-26) \(corner) Q \(x+14) \(top-10) \(x+31) \(mid-2)"
+        put(edge,upper+wing+lower)
+        let white="\(x-30) \(corner) Q \(x-6) \(top) \(x+13) \(top) Q \(x+28) \(top) \(x+28) \(mid) "
+            + "Q \(x+28) \(base) \(x+12) \(base) Q \(x-5) \(base) \(x-30) \(corner)"
+        put(ink ? "FFFBF2" : "FFF9F3",white)
+    }
+
     /// The dark limbal ring, exposed pigment and one corneal reflection
     /// are the three movable fills. Nothing depends on a raster texture.
     private func projectedIris(_ x:Int,_ sign:Int,top:Int,base:Int) {
         let radius=comic ? 15 : ink ? 17 : 21
         let half=Double(base+1-top)*0.5
         let centre=Double(top)+half
-        let rx=Double(radius+opening/3+(side && sign>0 ? 1 : 0)-maturity/3)
+        let profile=side && construction==nil
+        let rx=profile ? half*(comic ? 0.51 : ink ? 0.54 : 0.58) :
+            Double(radius+opening/3+(side && sign>0 ? 1 : 0)-maturity/3)
         let ry=half*(comic ? 0.80 : ink ? 0.88 : 0.92)
         func point(_ u:Double,_ v:Double) -> String {
             let a=((Double(x)+rx*u)*100).rounded()/100
@@ -1080,6 +1118,7 @@ private final class PortraitPen {
         let socket=rows.count
         func X(_ offset:Int) -> Int { x+offset*sign }
         let projected=construction != nil
+        let profile=side && !projected
         let normalWidth=side ? 36 : (ink ? 40 : 39)
         let span=washStyle ? (side ? 38 : 42) : normalWidth-(projected ? 2 : 0)
         let w=span-maturity*3/5,y=212
@@ -1089,7 +1128,10 @@ private final class PortraitPen {
         let weight=top-(comic ? 6 : 4)-(projected ? 0 : lashWeight*3/10)
         // The stage couples these two skin strokes to the upper and
         // lower lids. Only the lash below them closes with the sclera.
-        if maturity>=3 {
+        if profile {
+            stroke(lip,x-26,outer-11,x+6,weight-15,x+23,weight-5,comic ? 4 : 2)
+            stroke(shade,x-21,outer+10,x-7,base+6,x+13,base+5,comic ? 4 : 3)
+        } else if maturity>=3 {
             // Both planes still use the eyelid rig, including blinks.
             let arch=weight-9
             let end=outer+14
@@ -1101,7 +1143,9 @@ private final class PortraitPen {
             stroke(shade,X(-22),base+1,X(7),base+11,X(w+1),outer+10,3)
         }
         let start=rows.count
-        if projected {
+        if profile {
+            profileLid(x,corner:outer+4,top:top,base:base)
+        } else if projected {
             lid(x,sign,w,inner:inner,outer:outer,top:top,base:base)
         } else {
             let flick=comic ? "L \(X(w+8)) \(outer-7)" :
@@ -1115,11 +1159,11 @@ private final class PortraitPen {
         let white="#"+rows[rows.count-1].prefix(6)
         let center=Vec2(0.5,0.94)
         let penumbra=comic ? "#AD8782" : ink ? "#CCBBB5" : "#BAB1C8"
-        let bands=projected ? DirectorPortrait.archedLid : DirectorPortrait.classicLid
+        let bands=(projected || profile) ? DirectorPortrait.archedLid : DirectorPortrait.classicLid
         let colors=[white,white,penumbra,penumbra,"#"+deep,"#"+deep]
         lights[rows.count-1]=Gradient.ramp(Array(zip(bands,colors)),from:center,to:center,radius:ink && !projected ? 0.76 : 0.82)
-        if projected {
-            projectedIris(x,sign,top:top,base:base)
+        if projected || profile {
+            projectedIris(profile ? x+11 : x,sign,top:top,base:base)
         } else {
             let radius=comic ? 13 : ink ? 16 : 17
             let r=radius+opening/3+irisSize/4
@@ -1857,6 +1901,134 @@ extension DirectorPortrait {
         }
     }
 
+    /// A strict side eye sits at the end of the measured head. The silent
+    /// rig keeps it there. Dialogue detaches those same paths into an eye
+    /// layer. Pose both in local coordinates, before the vertical lid scale.
+    struct ProfileEye {
+        let centre:Vec2
+        let corner:Double
+        let span:Double
+        let height:Double
+        let iris:Vec2
+        let graphic:Bool
+
+        init?(_ head:DirectorPart?) {
+            guard let head,let model=head.portrait,model.threeQuarter==nil,
+                  model.view == .right || model.view == .left,
+                  let group=head.profileEye ?? head.eyeGroups?.first,
+                  group.eye==5,group.brow==1,group.pupil==3,
+                  let range=group.range(in:head.art),range.upperBound==head.art.shapes.count,
+                  let (eye,_)=group.boxes(in:head.art),
+                  head.art.shapes[group.first+1].gradient?.stops?.map(\.offset)==DirectorPortrait.archedLid else { return nil }
+            let socket=VectorArt(shapes:Array(head.art.shapes[range].prefix(5)))
+            let outline=socket.pointTopology
+            guard ["MQQLLLQQQZ","MQQQQLQQQQZ"].contains(outline[0]),outline[1]=="MQQQQZ",
+                  case .move(let tip)=socket.shapes[0].commands.first,
+                  case .move(let tail)=socket.shapes[1].commands.first,
+                  let aperture=DirectorDrawing.Speaking.PupilTravel.Aperture(art:socket,count:3) else { return nil }
+            centre=eye.center
+            corner=tail.x
+            span=tip.x-tail.x
+            height=eye.height-2
+            graphic=outline[0]=="MQQLLLQQQZ"
+            iris=aperture.center
+        }
+
+        // Match the profileLid command stream. Its last three curves
+        // double back around the open sclera. On closure they form the
+        // continuous underside of one tapered lash. The signed span
+        // accounts for reflected actors. Y includes the lid's 8% scale.
+        private func closedLash(_ ref:PointRef) -> Vec2 {
+            func p(_ x:Double,_ y:Double) -> Vec2 {
+                Vec2(corner+span*x,centre.y+height*y)
+            }
+            let handle=ref.role != .anchor
+            let tip=p(1,-0.55)
+            switch ref.command {
+            case 0: return tip
+            case 1: return handle ? p(0.77,0.30) : p(0.57,0.30)
+            case 2: return handle ? p(0.30,0.30) : p(0.04,-0.92)
+            default: break
+            }
+            let lower=graphic ? 6 : 7
+            switch ref.command-lower {
+            // Retrace the lower lash on the way back. Preserving the
+            // order of these handles prevents a black wedge on reopening.
+            case 0: return handle ? p(0.27,1.72) : p(0.67,1.12)
+            case 1: return handle ? p(0.27,1.72) : p(0.02,0.45)
+            case 2: return handle ? p(0.58,2.72) : tip
+            default: break
+            }
+            if graphic {
+                switch ref.command {
+                case 3: return p(-0.06,-1.24)
+                case 4: return p(-0.19,-1.71)
+                default: return p(0.02,0.45)
+                }
+            }
+            switch ref.command {
+            case 3: return handle ? p(-0.10,-1.68) : p(-0.23,-2.90)
+            case 4: return handle ? p(-0.14,-1.07) : p(-0.06,-0.61)
+            case 5: return p(-0.29,-1.58)
+            default: return handle ? p(-0.16,-0.03) : p(0.02,0.45)
+            }
+        }
+
+        func point(_ position:Vec2,ref:PointRef,slot:Int,glance:Vec2,closure:Double) -> Vec2 {
+            let t=min(1,max(0,closure))
+            let fold=t*t*t
+            if slot==0 {
+                return t==0 ? position : position.lerp(closedLash(ref),fold*t*t)
+            }
+            var q=position
+            if slot==4 {
+                // The reflection vanishes before the bottom of the iris.
+                let f=min(1,t/0.64)
+                q=q.lerp(iris,f*f*(3-2*f))
+            }
+            if slot>=2 { q=q+glance }
+            // One common squeeze keeps the iris and highlight inside the
+            // sclera even on the interpolated frames next to full closure.
+            if fold>0 { q.y += (centre.y-q.y)*fold }
+            return q
+        }
+
+        /// Compose with dialogue's existing, independently timed gaze before
+        /// the eye layer is scaled. Keep the original keys at both cuts.
+        func blink(_ layer:inout Layer,closures:[Int:Double],cuts:[Range<Int>],clock:FrameClock) throws {
+            guard let art=layer.art else { return }
+            let points=PointEditing.points(in:art)
+            guard let first=points.firstIndex(where:{ $0.ref.shape==2 }) else { return }
+            let rest=points.map(\.position)
+            let source=layer.pointAnimation ?? VectorPointAnimation(art:art)
+            var track=source
+            var keys=Dictionary(uniqueKeysWithValues:source.keys.map { ($0.time,$0) })
+            for cut in cuts where !cut.isEmpty {
+                for f in cut {
+                    let t=closures[f] ?? 0
+                    let prev=f>cut.lowerBound ? closures[f-1] ?? 0 : 0
+                    let next=f+1<cut.upperBound ? closures[f+1] ?? 0 : 0
+                    // Even a dialogue track without a gaze key needs a
+                    // rest key on the far side of a held eye closure.
+                    let boundary=f==cut.lowerBound || f==cut.upperBound-1
+                    let time=clock.seconds(f)
+                    if !boundary && prev==t && t==next && (t==0 || keys[time]==nil) { continue }
+                    try Task.checkCancellation()
+                    var key=keys[time] ?? VectorPointKey(time:time,positions:source.positions(at:time) ?? rest,
+                                                        easing:.linear,hold:f==cut.upperBound-1)
+                    if t>0 {
+                        let delta=key.positions[first]-rest[first]
+                        key.positions=points.map { point($0.position,ref:$0.ref,slot:$0.ref.shape,glance:delta,closure:t) }
+                    }
+                    keys[time]=key
+                }
+            }
+            track.keys=keys.values.sorted { $0.time<$1.time }
+            try track.validate(for:art)
+            layer.pointAnimation=track
+        }
+    }
+
     // Anchor reflections in iris space for both the far eye and a blink.
     static let irisCenter=Vec2(0.5,0.18)
     static let irisRadius=0.82
@@ -1873,21 +2045,24 @@ extension DirectorPortrait {
         return .ramp(Array(zip(offsets,colors)),from:irisCenter,to:irisCenter,radius:irisRadius)
     }
 
-    /// Size the two irises for a range of looks before choosing a gaze.
+    /// Size the visible irises for a range of looks before choosing a gaze.
     /// Moving the eyes must not refit one pupil independently of the other.
     private func fitGaze(_ groups:[DirectorPart.EyeGroup],in art:inout VectorArt) throws {
         typealias Opening=DirectorDrawing.Speaking.PupilTravel.Aperture
         let turn=(view == .front ? 0 : Double(threeQuarter?.degrees ?? 0))*Angle.deg2rad
         let direction=view == .left ? -1.0 : 1.0
+        // The profile iris already sits under the forward bulge of the
+        // cornea. Recentring it on the white would give a backward stare.
+        let profile=groups.count==1
         let aim=0.065*sin(turn)+Double(features.count>=10 ? features[9] : 0)*0.012
-        let reserve=0.088
+        let reserve=profile ? 0.062 : 0.088
         var span=reserve
         var fits=[(slots:Range<Int>,eye:Opening,scale:Double)]()
         for group in groups {
             let end=group.first+group.eye
             let ink=VectorArt(shapes:Array(art.shapes[group.first..<end]))
             guard let eye=Opening(art:ink,count:group.pupil) else { throw Self.invalid }
-            let offset=eye.bounds.center-eye.center
+            let offset=profile ? Vec2.zero : eye.bounds.center-eye.center
             var neutral=1.0,sweep=1.0
             // Retain the same half-unit paper margin at every scale.
             // The remaining sweep is relative to the projected opening.
@@ -1914,9 +2089,9 @@ extension DirectorPortrait {
         // pair focused. Reflect the whole construction for left profiles.
         for (index,fit) in fits.enumerated() {
             let eye=fit.eye
-            let bias=index==0 ? 0.009 : -0.009
+            let bias=profile ? 0.0 : index==0 ? 0.009 : -0.009
             let x=direction*(aim+bias)*min(1,span/(0.129+0.065*sin(turn)))
-            let target=eye.bounds.center+Vec2(x*eye.bounds.width,0)
+            let target=(profile ? eye.center : eye.bounds.center)+Vec2(x*eye.bounds.width,0)
             let map=AffineTransform.translation(target)*AffineTransform.scale(fit.scale,fit.scale)
                 * AffineTransform.translation(-eye.center)
             for slot in fit.slots {
@@ -1964,18 +2139,19 @@ extension DirectorPortrait {
     /// Repaint only a fresh, verifiable measured head. Hand-drawn,
     /// corrected or previously finished plates keep their actual ink.
     func relit(_ face:DirectorPart,look:DirectorBoard.OriginalLook) throws -> DirectorPart? {
-        guard threeQuarter != nil,face.joint=="头",face.portrait==self,
+        guard threeQuarter != nil || ProfileEye(face) != nil,face.joint=="头",face.portrait==self,
               face.limb==nil,face.trail==nil,face.embrace==nil else { return nil }
         for speaking in [false,true] {
             try Task.checkCancellation()
             guard let raw=try? head(at:face.pivot,speaking:speaking),
-                  raw.art==face.art,raw.eyeGroups==face.eyeGroups,raw.hair==face.hair else { continue }
+                  raw.art==face.art,raw.eyeGroups==face.eyeGroups,raw.profileEye==face.profileEye,
+                  raw.hair==face.hair else { continue }
             // Only the short back view exposes the ears and nape. The
             // validated source may be a saved draft from a previous cut.
             if view == .back,PortraitPen(self).length>=270 { return nil }
             let lit=try head(at:face.pivot,speaking:speaking,light:look)
             guard lit.art.shapes.count==face.art.shapes.count,lit.eyeGroups==face.eyeGroups,
-                  lit.hair==face.hair,lit.art.bounds==face.art.bounds else { return nil }
+                  lit.profileEye==face.profileEye,lit.hair==face.hair,lit.art.bounds==face.art.bounds else { return nil }
             var result=lit
             result.hiddenInk=face.hiddenInk
             result.frontMouths=face.frontMouths
@@ -1998,7 +2174,7 @@ extension DirectorPortrait {
         // Reserve close-up clearance in stage units, after projection.
         // A low inner brow on a small far eye can otherwise fail the
         // same detail check even when redrawn from identical measurements.
-        if threeQuarter != nil || anatomy != nil {
+        if threeQuarter != nil || anatomy != nil || pen.side {
             for group in pen.eyes {
                 guard let (eye,brow)=group.boxes(in:art) else { throw Self.invalid }
                 let lift=1.6-(eye.minY-brow.maxY)
@@ -2008,7 +2184,9 @@ extension DirectorPortrait {
                 }
             }
         }
-        if threeQuarter != nil,pen.eyes.count==2 { try fitGaze(pen.eyes,in:&art) }
+        if (threeQuarter != nil && pen.eyes.count==2) || (pen.side && pen.eyes.count==1) {
+            try fitGaze(pen.eyes,in:&art)
+        }
         var head=DirectorPart("头",pivot.x,pivot.y,"").withArt(art)
         if !pen.eyes.isEmpty {
             let groups=pen.eyes
