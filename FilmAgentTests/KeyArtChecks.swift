@@ -254,6 +254,10 @@ extension FilmAgentTests {
               let drops=storm.pointAnimation,
               let wet=saved.layers.first(where:{ $0.tags.contains("film-weather:shimmer") }),
               let pool=wet.pointAnimation else { throw DirectorPortrait.invalid }
+        guard let sky=saved.layers.first(where:{ $0.tags.contains("film-weather:cloudsLeft") }),
+              let clouds=sky.pointAnimation else { throw DirectorFigure.invalid }
+        check(clouds.keys.count==2 && clouds.positions(at:0) != clouds.positions(at:1),
+              "the rainy story bakes a continuous wind across all cuts")
         check(drops.keys.count==144 && drops.keys.allSatisfy(\.hold) && pool.keys.count==48,
               "native rain exposures and interpolated glints survive project decoding")
         check(wet.bounds.minY>810 && wet.art?.shapes.first?.gradient?.isRadial==true,
@@ -1789,6 +1793,7 @@ extension FilmAgentTests {
         try stylePortraitChecks()
         try rainPortraitChecks()
         try setDrawingChecks()
+        try skylineChecks()
         try figureChecks()
         try portraitChecks()
         let style=FilmAgentStory.FilmStyle.anime
@@ -2116,5 +2121,94 @@ extension FilmAgentTests {
             }
             check(sizes[1]-sizes[0]>4,"finger length responds to character design")
         }
+    }
+
+    static func skylineChecks() throws {
+        func read(_ text:String) throws -> DirectorScenery {
+            try JSONDecoder().decode(DirectorScenery.self,from:Data(text.utf8))
+        }
+        let source=try TurnaroundFixture.setReply("platform")
+        let lake=try TurnaroundFixture.setReply("lake")
+        let left=try read(source.replacingOccurrences(of:#""seed":131"#,with:#""seed":131,"lightX":0"#))
+        let right=try read(source.replacingOccurrences(of:#""seed":131"#,with:#""seed":131,"lightX":1920"#))
+        let original=try read(source)
+        let sky="晚霞云隙"
+        func paths(_ scene:DirectorScenery,_ name:String) -> [String] {
+            scene.pieces.first { $0.name==name }?.paths ?? []
+        }
+        let glow=try read(source.replacingOccurrences(of:#""x":925"#,with:#""x":1920"#))
+        for name in [sky,"云岭","江岸","城南灯火"] {
+            check(paths(left,name) != paths(right,name) && paths(right,name)==paths(glow,name),
+                  "far glow and explicit light place the same key on "+name)
+        }
+        check(paths(left,"云岭").prefix(4)==paths(right,"云岭").prefix(4) &&
+              paths(left,"石砖")==paths(right,"石砖"),"relighting keeps the crest and the perspective grid")
+        check(paths(left,sky)[6]==paths(right,sky)[6],"sunlight changes the cloud rim without moving the cloud")
+        check((try? read(source.replacingOccurrences(of:#""seed":131"#,with:#""seed":131,"lightX":2021"#)))==nil,
+              "unbounded distant lighting is rejected")
+        let city=try read(TurnaroundFixture.setReply("city"))
+        let town=try city.layers()
+        for name in ["港区","远城","街区"] {
+            guard let art=town.first(where:{ $0.name==name })?.art,art.shapes.count==35 else { throw DirectorFigure.invalid }
+            for i in stride(from:0,to:35,by:5) {
+                let wall=DirectorDrawing.Retouch.paintCoverage(VectorArt(shapes:[art.shapes[i]]),tolerance:0.02)
+                check((i+2...i+4).allSatisfy { LiveCloth.polygon(art.shapes[$0]).allSatisfy(wall) },
+                      "each window stays on its own building mass")
+            }
+        }
+        let baseLake=try read(lake)
+        let specific=lake.replacingOccurrences(of:#""kind":"lake""#,with:#""kind":"lake","source":"墨岭""#)
+        let bound=try read(specific)
+        let moved=try read(specific.replacingOccurrences(of:#""size":170"#,with:#""size":99"#))
+        let other=try read(specific.replacingOccurrences(of:#""size":198"#,with:#""size":140"#))
+        check(paths(bound,"湖面")==paths(baseLake,"湖面") && paths(bound,"湖面")==paths(other,"湖面") &&
+              paths(bound,"湖面") != paths(moved,"湖面"),"the reflection follows just the selected ridge")
+        check((try? read(specific.replacingOccurrences(of:#""source":"墨岭""#,with:#""source":"寒钟塔""#)))==nil,
+              "water needs a previously drawn mountain")
+        let landscape=try bound.layers()
+        guard let water=landscape.first(where:{ $0.name=="湖面" })?.art,
+              let hills=landscape.first(where:{ $0.name=="墨岭" })?.art else { throw DirectorFigure.invalid }
+        for i in 0..<4 {
+            let upper=LiveCloth.polygon(hills.shapes[i]).dropFirst().dropLast()
+            let lower=LiveCloth.polygon(water.shapes[i+1]).dropFirst().dropLast()
+            check(upper.count==lower.count && upper.count>40 && zip(upper,lower).allSatisfy { a,b in
+                abs(a.x-b.x)<1e-6 && b.y>673 && b.y-673 <= (673-a.y)*0.64
+            },"mountain reflection stays at its horizontal bearing beneath the waterline")
+        }
+
+        let clock=Project().frameClock
+        func clouds(_ input:DirectorScenery,_ spans:[Range<Int>]) throws -> Layer {
+            var layers=try input.layers()
+            try DirectorSetDrawing.animate(input,in:&layers,exposures:spans,clock:clock)
+            guard let layer=layers.first(where:{ $0.name==sky }) else { throw DirectorFigure.invalid }
+            return layer
+        }
+        let extra="BFA899 M 100 20 L 350 10 L 220 163 Z"
+        let annotated=try read(source.replacingOccurrences(of:#""name":"晚霞云隙""#,
+            with:#""name":"晚霞云隙","paths":["\#(extra)"],"opacity":85"#))
+        let archive=try JSONEncoder().encode(annotated)
+        let reopened=try JSONDecoder().decode(DirectorScenery.self,from:archive)
+        let cloud=try clouds(reopened,[0..<12,12..<24,70..<95])
+        let sub=try clouds(reopened,[70..<95])
+        guard let art=cloud.art,let motion=cloud.pointAnimation,let first=motion.positions(at:0),
+              let last=motion.positions(at:clock.seconds(94)) else { throw DirectorFigure.invalid }
+        check(motion.keys.count==4 && motion.keys.map(\.hold)==[false,true,false,true],
+              "contiguous cuts share a single wind interval")
+        check(sub.pointAnimation?.keys.last?.positions==last && motion.keys[2].positions==sub.pointAnimation?.keys.first?.positions,
+              "clouds use absolute time even when leaving and returning to a set")
+        let controls=PointEditing.points(in:art)
+        check(controls.indices.allSatisfy { i in
+            (5..<21).contains(controls[i].ref.shape) ? (last[i].x<first[i].x && first[i].y==last[i].y) : first[i]==last[i]
+        } && controls.last?.ref.shape==21,"follow the rain but preserve custom ink and sky gradients")
+        let still=try read(source.replacingOccurrences(of:#""kind":"sky""#,with:#""kind":"sky","rise":0"#))
+        let frozen=try clouds(still,[0..<96])
+        check(frozen.pointAnimation==nil,"an explicit still sky overrides the rain")
+        let breeze=try read(source.replacingOccurrences(of:#""kind":"sky""#,with:#""kind":"sky","rise":31"#))
+        let reversed=try clouds(breeze,[0..<96])
+        guard let track=reversed.pointAnimation,let a=track.positions(at:0),let b=track.positions(at:clock.seconds(40)),
+              let near=controls.firstIndex(where:{ $0.ref.shape==17 }),let far=controls.firstIndex(where:{ $0.ref.shape==5 })
+        else { throw DirectorFigure.invalid }
+        check(b[near].x-a[near].x>b[far].x-a[far].x && b[far].x>a[far].x,"the nearer bank moves faster downwind")
+        check(original.pieces.reduce(0){ $0+$1.paths.count }==316,"the busy platform scene keeps its existing contour budget")
     }
 }

@@ -8,9 +8,9 @@ enum DirectorSetDrawing {
 
     OPTIONAL PERSPECTIVE PAINT for original sets. For architecture or landscapes prefer a shared layout and compose individual planes with paint. Keep bespoke story silhouettes in paths. Choose only elements actually in this location. Example top-level field:
     "layout":{"vanish":1350,"horizon":600,"shadow":"101A38","air":"568BC4","light":"FFF4D2","accent":"FF914C","seed":28}
-    Match the palette to this beat. Vanish x 0..1920, horizon y 380..680, optional integer seed. On any named piece replace paths with e.g. "paint":{"kind":"arcade","x":2020,"y":800,"size":720}. May add paths over it (lights index your paths). Painter order, exact landmark and depths still apply. With layout use 3–16 pieces, max 40 contours per piece and 320 total after expansion. Approximate costs:
-    far: sky (21), ridge (8, y crest baseline, size relief), town (35, y base, size tower height).
-    Landscape brushes for any depth: pine (33, x,y root, size height, rise signed sideways lean), pagoda (up to 39, x,y base, size height, tiers 2..7), lake (35, y waterline). A wash, sun or other custom shape can be its own paths piece. Set field:"vertical" on a light to span the exact contour height.
+    Match the palette to this beat. Vanish x 0..1920, horizon y 380..680, optional integer seed. Set layout.lightX (integer -100..2020) to the horizontal position of the distant light. If omitted, the largest far glow sets the light, otherwise the sky is lit from the centre. On any named piece replace paths with e.g. "paint":{"kind":"arcade","x":2020,"y":800,"size":720}. May add paths over it (lights index your paths). Painter order, exact landmark and depths still apply. With layout use 3–16 pieces, max 40 contours per piece and 320 total after expansion. Approximate costs:
+    far: sky (21, optional size for the height of cloud banks, rise for wind shear: negative drifts left, positive right, 0 holds still, omit to follow a rain brush), ridge (8, y crest baseline, size relief), town (35, y base, size tower height).
+    Landscape brushes for any depth: pine (33, x,y root, size height, rise signed sideways lean), pagoda (up to 39, x,y base, size height, tiers 2..7), lake (35, y waterline, reflects the last ridge by default or name a previous ridge in source). A wash, sun or other custom shape can be its own paths piece. Set field:"vertical" on a light to span the exact contour height.
     mid: paving (37, horizon<y<840), arcade (36, x,y near outside foot, y>horizon, x at least 320 from vanish on either side, size height), rail (24, y base, size height), eave (26, y lower edge at left, rise signed change at right), clock (22, x,y centre, size radius, minute 0..719 since twelve), lamp (14, x,y lit centre, size half-width), glow (1, x,y centre, size radius, own layer opacity 20–65).
     near: shimmer (20, moving glints, x aligned to light, y start on paving or water, size width), rain (32, one animated curtain, opacity 25–50, rise horizontal drift per 100 down, optional y first wet ground for splashes), or custom framing paths. For wet surfaces add {"name":"wet stone","depth":"mid","opacity":45,"paint":{"kind":"reflection","source":"exact earlier arcade name"}} (13 paths) after the arcade. glow and shimmer can take source naming an earlier lamp to align automatically. Integers x -100..2020, y 0..1080, size 8..1100, rise -500..500. Optional paint.tint overrides local colour. Omit layout for fully freehand sets.
     """
@@ -19,7 +19,7 @@ enum DirectorSetDrawing {
     private struct Layout:Decodable {
         let vanish,horizon:Int
         let shadow,air,light,accent:String
-        var seed:Int?
+        var seed,lightX:Int?
     }
     private struct Brush:Decodable {
         enum Kind:String,Decodable { case sky,ridge,pine,pagoda,lake,town,paving,arcade,reflection,rail,eave,clock,lamp,glow,shimmer,rain }
@@ -38,19 +38,40 @@ enum DirectorSetDrawing {
     }
     static func expand(_ decoder:Decoder) throws -> [Piece]? {
         let box=try decoder.container(keyedBy:Keys.self)
-        guard let layout=try box.decodeIfPresent(Layout.self,forKey:.layout) else { return nil }
+        guard var layout=try box.decodeIfPresent(Layout.self,forKey:.layout) else { return nil }
         func pigment(_ v:String) -> Bool { v.utf8.count==6 && DirectorCelPaint.rgb(v) != nil }
-        guard (0...1920).contains(layout.vanish),(380...680).contains(layout.horizon),
+        guard (-100...2020).contains(layout.lightX ?? 960),(0...1920).contains(layout.vanish),(380...680).contains(layout.horizon),
               [layout.shadow,layout.air,layout.light,layout.accent].allSatisfy(pigment) else {
-            throw DirectionFailure("布景消失点应在 x 0–1920、y 380–680，色板使用六位十六进制")
+            throw DirectionFailure("布景消失点应在 x 0–1920、y 380–680，远景光源 lightX 为 -100–2020，色板使用六位十六进制")
         }
         var rows=try box.nestedUnkeyedContainer(forKey:.pieces)
-        var result=[Piece](),sources=[String:Brush](),total=0
+        // The sky glow may follow a brush in painter order. Collect only
+        // the bounded input before painting. Lamps illuminate their own
+        // pools and must not steer the mountains or the entire skyline.
+        var planes=[Plane]()
         while !rows.isAtEnd {
-            guard result.count<16 else { throw DirectionFailure("透视布景最多 16 层") }
-            let row=try rows.decode(Plane.self)
+            guard planes.count<16 else { throw DirectionFailure("透视布景最多 16 层") }
+            planes.append(try rows.decode(Plane.self))
+        }
+        if layout.lightX==nil {
+            let suns=planes.compactMap { row -> Brush? in
+                guard row.piece.depth == .far,let b=row.paint,b.kind == .glow,
+                      b.source==nil,(-100...2020).contains(b.x ?? 1400) else { return nil }
+                return b
+            }
+            if let sun=suns.max(by:{ ($0.size ?? 176)<($1.size ?? 176) }) {
+                layout.lightX=sun.x ?? 1400
+            }
+        }
+        let rain=planes.first { $0.paint?.kind == .rain }?.paint
+        let wind=rain.map { $0.rise ?? -28 }
+        var result=[Piece](),sources=[String:Brush](),total=0
+        var ridges=[String:MountainRange]()
+        var distantShore:MountainRange?
+        for row in planes {
             var piece=row.piece
             if var b=row.paint {
+                if b.kind == .sky,b.rise==nil { b.rise=wind }
                 guard (-100...2020).contains(b.x ?? 0),(0...1080).contains(b.y ?? 0),
                       (8...1100).contains(b.size ?? 80),(-500...500).contains(b.rise ?? 0),
                       (0...719).contains(b.minute ?? 0),
@@ -61,6 +82,8 @@ enum DirectorSetDrawing {
                         throw DirectionFailure("\(piece.name) 须引用前面已绘制的景物名称")
                     }
                     switch (b.kind,original.kind) {
+                    case (.lake,.ridge):
+                        guard ridges[name] != nil else { throw DirectionFailure("湖面只能映照已绘制的远山") }
                     case (.reflection,.arcade):
                         b.x=original.x
                         b.y=original.y
@@ -70,7 +93,7 @@ enum DirectorSetDrawing {
                         if b.kind == .glow { b.y=original.y }
                     default: throw DirectionFailure("倒影需引用拱廊，光晕或碎光需引用灯具")
                     }
-                    b.tint=b.tint ?? original.tint
+                    if b.kind != .lake { b.tint=b.tint ?? original.tint }
                 }
                 // The footprint of the colonnade is the projection of its
                 // lower rail. A reflection must start below it, even when
@@ -97,7 +120,15 @@ enum DirectorSetDrawing {
                 }
                 sources[piece.name]=b
                 let pen=Pen(layout,b)
+                if b.kind == .lake {
+                    pen.shore=b.source.flatMap { ridges[$0] } ?? distantShore
+                    pen.lightBudget=8-(piece.lights?.count ?? 0)
+                }
                 try pen.draw()
+                if b.kind == .ridge,let profile=pen.shore {
+                    ridges[piece.name]=profile
+                    if piece.foreground != true { distantShore=profile }
+                }
                 let count=pen.paths.count
                 guard b.kind != .glow || piece.paths.isEmpty,
                       count+piece.paths.count<=40,pen.lights.count+(piece.lights?.count ?? 0)<=8 else {
@@ -108,6 +139,9 @@ enum DirectorSetDrawing {
                 }
                 piece=Piece(name:piece.name,paths:pen.paths+piece.paths,foreground:piece.foreground,
                             lights:pen.lights.isEmpty ? nil : pen.lights,cutouts:piece.cutouts,opacity:piece.opacity,depth:piece.depth)
+                if b.kind == .sky,let drift=b.rise,drift != 0 {
+                    piece.motion=drift<0 ? .cloudsLeft : .cloudsRight
+                }
                 if b.kind == .rain { piece.motion = .rain }
                 if b.kind == .shimmer { piece.motion = .shimmer }
             }
@@ -118,9 +152,26 @@ enum DirectorSetDrawing {
         return result
     }
 
+    /// Uniform horizontal samples let the shoreline cast a reflection
+    /// without reparsing a path, re-rolling a seed or copying manual ink.
+    private struct MountainRange {
+        static let span=43
+        static let panels=4
+        static func x(_ i:Int) -> Int { -244+i*14 }
+        let crest:[Int]
+        let pigment:String
+        let base:Int
+        static func indices(_ panel:Int) -> ClosedRange<Int> {
+            let start=panel*span
+            return start...min(start+span+1,panels*span)
+        }
+    }
+
     private final class Pen {
+        var shore:MountainRange?
+        var lightBudget=8
         let b:Brush
-        let v,h:Int
+        let v,h,keyX:Int
         let dark,air,lit,fire:String
         var paths=[String](),lights=[Piece.Light]()
         var seed:UInt64
@@ -128,6 +179,7 @@ enum DirectorSetDrawing {
             b=brush
             v=layout.vanish
             h=layout.horizon
+            keyX=layout.lightX ?? 960
             dark=layout.shadow
             air=layout.air
             lit=layout.light
@@ -196,57 +248,218 @@ enum DirectorSetDrawing {
             bar(mix(fire,lit,24),-280,h-80,2480,84)
             fade(edge)
             bar(edge,-280,h+2,2480,660)
-            for i in 0..<8 {
-                let x=pick(-180...1650), y=h-pick(55...325)
-                let w=pick(190...630),a=pick(9...45)
-                let base=mix(top,fire,i%2==0 ? 51 : 30)
-                let cloud=i<4 ? mix(top,dark,pick(8...42)) : base
-                path(cloud,"\(point(x,y)) Q \(point(x+w/6,y-5)) \(point(x+w/4,y-a/2)) Q \(point(x+w/3,y-a)) \(point(x+w/2,y-a*2/3)) C \(point(x+w*3/5,y-2*a)) \(point(x+w*2/3,y-a)) \(point(x+w*3/4,y-a/2)) L \(point(x+w,y-4)) Q \(point(x+w/2,y+6)) \(point(x,y))")
-                if i<4 { fade(base) }
-                poly(mix(edge,base,24),x-26,y+4,x+w*3/4,y-1,x+w/2,y+4,x+w/5,y+6)
+            // Build up banks of increasing apparent size away from the
+            // horizon. Let sunlit edges break before they reach the shadow
+            // side. Wind shears the crown, leaving the lower shelf level.
+            let depth=min(150,max(16,b.size ?? 81))
+            let shear=min(125,max(-125,b.rise ?? -36))
+            for i in 0..<4 {
+                let z=h-[94,128,194,264][i]+pick(-19...19)
+                let w=pick(500...780)+i*61
+                let x=[363,1500,582,1420][i]+pick(-186...186)
+                let amp=depth*[26,48,96,133][i]/100
+                let dir=i.isMultiple(of:2) ? 1 : -1
+                let heat=max(0,100-abs(keyX-x)/13)
+                let shade=mix(top,dark,pick(6...28))
+                let dusk=mix(top,fire,57-i*9)
+                let body=mix(shade,dusk,81-i*22)
+                let rim=mix(fire,lit,37+heat/3)
+                let glow=mix(dusk,rim,36+heat/3)
+                func p(_ u:Int,_ a:Int) -> String {
+                    let dy=amp*a/100
+                    return point(x+dir*(u-500)*w/1000+dy*shear/100,z-dy)
+                }
+                // The summit and its smaller lobes share tangent arcs.
+                // Reuse them on the underpainting for a tapering silver edge.
+                let height=pick(88...123),shoulder=pick(29...57)
+                let crest=pick(502...642)
+                func bank(_ offset:Int) -> String {
+                    func q(_ u:Int,_ a:Int) -> String {
+                        let facing=(keyX-x)*dir>0 ? u : 1000-u
+                        return p(u,a+offset*max(0,min(100,(facing-188)/3))/100)
+                    }
+                    if i==0 || i==3 {
+                        return q(-36,5)+" L "+q(204,12)+" Q "+q(253,30)+" "+q(369,29) +
+                            " Q "+q(417,55)+" "+q(463,41)+" L "+q(520,44) +
+                            " C "+q(539,69)+" "+q(584,49)+" "+q(603,58) +
+                            " C "+q(661,height+7)+" "+q(722,height)+" "+q(759,67) +
+                            " Q "+q(820,79)+" "+q(846,49)+" Q "+q(886,57)+" "+q(907,27) +
+                            " Q "+q(946,6)+" "+q(1058,3)+" L "+q(863,2) +
+                            " Q "+q(832,-7)+" "+q(709,-3)+" L "+q(752,2)+" L "+q(343,0)
+                    }
+                    return q(0,0)+" Q "+q(80,3)+" "+q(152,12) +
+                        " C "+q(191,31)+" "+q(238,16)+" "+q(277,26) +
+                        " Q "+q(crest-182,shoulder+17)+" "+q(crest-137,shoulder) +
+                        " C "+q(crest-124,height-19)+" "+q(crest-70,height-4)+" "+q(crest-44,height-18) +
+                        " C "+q(crest-5,height+21)+" "+q(crest+87,height)+" "+q(crest+91,height-40) +
+                        " Q "+q(crest+146,height-34)+" "+q(crest+156,32) +
+                        " C "+q(837,49)+" "+q(852,25)+" "+q(917,12) +
+                        " L "+q(996,4)+" Q "+q(662,-8)+" "+q(294,0)
+                }
+                path(glow,bank(7))
+                path(body,bank(0))
+                fade(mix(dusk,glow,49))
+                let plane:String
+                if i==0 || i==3 {
+                    plane=p(163,9)+" Q "+p(295,18)+" "+p(462,22) +
+                        " Q "+p(502,37)+" "+p(541,31)+" Q "+p(594,60)+" "+p(651,41) +
+                        " C "+p(716,49)+" "+p(716,74)+" "+p(785,53) +
+                        " Q "+p(819,56)+" "+p(848,24)+" L "+p(807,28)+" Q "+p(705,7)+" "+p(408,11)
+                } else {
+                    plane=p(126,5)+" Q "+p(284,12)+" "+p(355,28) +
+                    " Q "+p(423,52)+" "+p(crest-38,40) +
+                    " C "+p(crest+39,64)+" "+p(crest+84,43)+" "+p(crest+101,27) +
+                    " Q "+p(crest+136,33)+" "+p(809,18) +
+                    " L "+p(949,8)+" L "+p(677,10)+" L "+p(760,5)+" L "+p(431,4)
+                }
+                path(mix(body,shade,36),plane)
+                path(mix(glow,lit,17),p(515,-6)+" Q "+p(753,0)+" "+p(933,0) +
+                     " L "+p(1124,-2)+" L "+p(916,-4)+" L "+p(971,-7) +
+                     " Q "+p(745,-4)+" "+p(703,-10)+" L "+p(797,-5))
             }
         }
 
         func ridge(_ y:Int,_ relief:Int) {
             let c=b.tint ?? mix(dark,air,60)
             let floor=min(1320,y+212),mist=mix(air,lit,67)
-            var panels=[(line:String,top:Int)]()
-            var x = -218, z=y
-            for _ in 0..<8 {
-                let right=x+300, summit=x+pick(62...239),peak=y-relief*pick(33...105)/100
-                let end=y-relief*pick(2...42)/100
-                var high=min(z,end)
-                var line=point(x,floor)+" L "+point(x,z)
-                for j in 1...36 {
-                    let u=x+8*j
-                    let slope = u<summit ? (z-peak)*(summit-u)/(summit-x) : (end-peak)*(u-summit)/(right-summit)
-                    let noise=pick(-8...8)+Int(7*sin(Double(u)/24))
-                    high=min(high,peak+slope+noise)
-                    line += " L "+point(u,peak+slope+noise)
-                }
-                panels.append((line+" L "+point(right,end)+" L "+point(right,floor),max(-300,high)))
-                x=right-1
-                z=end
+            let height=min(y+284,relief)
+            // One silhouette shared by all four washes. Vary the spacing
+            // between spurs, then break each shoulder into finer planes.
+            let count=MountainRange.span*MountainRange.panels
+            var ridge=[Int](repeating:y,count:count+1)
+            let x=MountainRange.x
+            func breakSlope(_ l:Int,_ r:Int,_ amplitude:Int) {
+                guard r>l+1 else { return }
+                let m=(l+r)/2
+                let line=(ridge[l]*(r-m)+ridge[r]*(m-l))/(r-l)
+                let offset=pick(-amplitude...amplitude)
+                ridge[m]=min(y,max(y-height,line+offset))
+                let next=amplitude*2/3
+                breakSlope(l,m,next)
+                breakSlope(m,r,next)
             }
-            // One continuous air gradient across the entire range. Restarting
-            // the same gradient at each summit leaves visible vertical seams.
-            let top=panels.map(\.top).min() ?? y
-            for panel in panels {
-                let start=Double(panel.top-top)/Double(floor-top)
-                path(String(HexColor.mix(c,mist,start).dropFirst()),panel.line)
+            var left=0
+            ridge[0]=y-height/4
+            var summits=[Int]()
+            while left<count {
+                let next=min(count,left+pick(16...39))
+                ridge[next]=y-height*pick(7...32)/100
+                if next-left>=6 {
+                    let top=left+(next-left)*pick(28...76)/100
+                    summits.append(top)
+                    ridge[top]=y-height*pick(63...100)/100
+                    breakSlope(left,top,height/3)
+                    breakSlope(top,next,height/3)
+                } else { breakSlope(left,next,height/10) }
+                left=next
+            }
+            // Match the stops at every join, even when one wash contains
+            // a much taller summit than its neighbour.
+            shore=MountainRange(crest:ridge,pigment:c,base:y)
+            let high=ridge.min() ?? y
+            func haze(_ z:Int) -> String {
+                mix(c,mist,(z-high)*100/(floor-high))
+            }
+            for i in 0..<MountainRange.panels {
+                let indices=MountainRange.indices(i)
+                let a=indices.lowerBound,end=indices.upperBound
+                var line=point(x(a),floor)
+                for j in a...end { line+=" L "+point(x(j),ridge[j]) }
+                let top=ridge[a...end].min() ?? y
+                path(haze(top),line+" L "+point(x(end),floor))
                 fade(mist)
+            }
+            // Rank the visible summits, rather than darkening every peak
+            // uniformly. Trace the unlit slope, then return along the
+            // broken ends of narrow descending rock faces.
+            let ranked=summits.sorted { a,b in
+                func score(_ i:Int) -> Int {
+                    let margin=max(0,-x(i),x(i)-1920)
+                    return ridge[i]+margin
+                }
+                return score(a)<score(b)
+            }
+            for peak in ranked.prefix(4) {
+                let away=x(peak)<keyX ? -1 : 1
+                let n=min(pick(6...12),away<0 ? peak : count-peak)
+                var line=point(x(peak),ridge[peak])
+                var edges=[(Int,Int)]()
+                var wash=pick(46...84)
+                for step in 1...n {
+                    let k=peak+step*away
+                    let z=ridge[k]
+                    line+=" L "+point(x(k),z)
+                    wash=min(94,max(14,wash+pick(-32...27)))
+                    let reach=max(3,(y-z+height/5)*wash/100)
+                    edges.append((x(k),min(floor,z+reach)))
+                }
+                for j in edges.indices.reversed() {
+                    let (u,z)=edges[j]
+                    let top=ridge[peak+(j+1)*away]
+                    // Alternate broad, sloping planes with slender dry
+                    // brush marks. Anchor the splits within each slope.
+                    if j<n-1,j>0,z-top>=10 {
+                        let outer=ridge[peak+(j+2)*away]
+                        let inner=ridge[peak+j*away]
+                        let start=max(top,outer)+3
+                        if edges[j+1].1>start {
+                            line+=" L "+point(u+away*3,start)
+                        }
+                        let tip=max(z,top,max(inner,outer)+6)
+                        line+=" Q "+point(u+away*4,(tip+top)/2)+" "+point(u,tip)
+                        line+=" L "+point(u-away*5,max(top,inner)+(tip-max(top,inner))/3)
+                    } else {
+                        line+=" L "+point(u,z)
+                    }
+                }
+                let bottom=edges.map { $0.1 }.max() ?? y
+                path(mix(haze(ridge[peak]),dark,44),line)
+                fade(haze(bottom))
             }
         }
 
         func lake(_ y:Int) {
             let c=b.tint ?? air
-            bar(mix(c,lit,63),-260,y,2440,1360-y)
+            let surface=mix(c,lit,63)
+            bar(surface,-260,y,2440,1360-y)
             fade(c)
-            for i in 0..<34 {
-                let x=pick(-120...1980),z=y+pick(0...max(1,1060-y))
-                let w=pick(60...510),d=pick(1...5)
-                let hue=i%3==0 ? mix(c,dark,13) : mix(c,lit,pick(52...92))
-                poly(hue,x,z,x+w/3,z-d,x+w,z,x+w*3/4,z+d/2,x+w/5,z+1)
+            if let shore,shore.base<=y,y-shore.base<=212 {
+                // Preserve the horizontal bearing of each mountain. Small
+                // waves shorten and fragment the reflected silhouette.
+                let reflection=mix(surface,shore.pigment,47)
+                let x=MountainRange.x
+                let spans=shore.crest.map { z in
+                    max(2,min(1320-y,(y-z)*pick(48...63)/100))
+                }
+                let extent=spans.max() ?? 2
+                let water=mix(surface,c,extent*100/(1360-y))
+                for i in 0..<MountainRange.panels {
+                    let indices=MountainRange.indices(i)
+                    var line=point(x(indices.lowerBound),y)
+                    for j in indices { line+=" L "+point(x(j),y+spans[j]) }
+                    line+=" L "+point(x(indices.upperBound),y)
+                    let bottom=indices.map { spans[$0] }.max() ?? 2
+                    if lightBudget>MountainRange.panels {
+                        path(reflection,line)
+                        fade(mix(reflection,water,bottom*100/extent))
+                    } else {
+                        path(mix(reflection,water,65),line)
+                    }
+                }
+            }
+            // Blades of light get wider and less frequent towards the
+            // camera. Keep their upper tips below the shore at any zoom.
+            let remaining=35-paths.count
+            for i in 0..<remaining {
+                let t=i*100/remaining
+                let z=y+4+max(0,1075-y)*t*t/10000
+                let x=i%4==1 ? min(1760,max(-45,keyX+pick(-271...171))) : pick(-55...1860)
+                let w=pick(98...246)*(105+t)/100
+                let d=min(z-y,2+pick(1...6)*t/75)
+                let base=mix(surface,c,min(100,(z-y)*100/(1360-y)))
+                let hot=abs(x+w/2-keyX)<w
+                let hue=i%4==0 ? mix(base,c,54) : mix(base,lit,hot ? 93 : pick(36...73))
+                poly(hue,x,z,x+w/4,z-1,x+w/3,z-d,x+w,z,x+w*3/5,z+1,x+w*2/3,z+d,x+w/6,z+1)
             }
         }
 
@@ -341,32 +554,94 @@ enum DirectorSetDrawing {
             foliage(crown,top+r/5,r,max(4,r/2))
         }
 
+        /// Each district has a high point, lower neighbours and a shared
+        /// street plane. Ink the roofline first. Facets and lit floors are
+        /// inset from the very same parapets, including on short buildings.
         func town(_ y:Int,_ scale:Int) {
             let walls=b.tint ?? mix(dark,air,32)
+            let glow=mix(fire,lit,32)
+            let height=min(scale,y+220)
+            let bays=height<120 ? 7 : 5
             for i in 0..<7 {
-                let start = -85+i*305
-                var x=start, line=point(x,y+160)
-                for j in 0..<7 {
-                    let roof=y-scale*pick(30...112)/100
-                    let width=j==6 ? start+313-x : pick(26...48)
-                    line += " L "+point(x,roof)+" L "+point(x+width/3,roof)
-                    let peak=roof-pick(4...19)
-                    line += " L "+point(x+width/3,peak)+" L "+point(x+2*width/3,peak)
-                    line += " L "+point(x+2*width/3,roof)+" L "+point(x+width,roof)
-                    x+=width
-                }
-                path(mix(walls,air,pick(2...22)),line+" L "+point(x,y+160))
-                fade(air)
-                for _ in 0..<4 {
-                    let px=pick(start...start+298),py=y-pick(2...max(3,scale/3))
-                    let glow=mix(fire,lit,pick(15...100))
-                    let w=pick(3...7)
-                    var lights=point(px,py)
-                    for j in 0..<pick(2...5) {
-                        let u=px+j*(w+5)
-                        lights += " L \(point(u,py)) L \(point(u,py-5)) L \(point(u+w,py-5)) L \(point(u+w,py))"
+                let start = -94+i*305
+                let tower=pick(1...(bays-2))
+                let widths=(0..<bays).map { $0==tower ? pick(46...68) : pick(21...54) }
+                let span=widths.reduce(0,+)
+                let prominence=pick(72...109)
+                var blocks=[(x:Int,roof:Int,width:Int)]()
+                var line=point(start,y+160),used=0
+                for j in 0..<bays {
+                    let x=start+used*307/span
+                    used+=widths[j]
+                    let right=start+used*307/span,w=right-x
+                    let peak=j==tower
+                    let percent=peak ? prominence : pick(24...max(34,prominence-9))
+                    let z=y-max(9,height*percent/100)
+                    let step=min(26,max(3,w/5))
+                    blocks.append((x,z,w))
+                    line+=" L "+point(x,z)
+                    switch peak ? pick(1...3) : pick(0...2) {
+                    case 0: break
+                    case 1:
+                        line+=" L "+point(x+w/5,z)+" L "+point(x+w/5,z-step)
+                        line+=" L "+point(x+w/2,z-step)+" L "+point(x+w/2,z)
+                    case 2:
+                        let lip=right-w/4
+                        line+=" L "+point(x,z-step)+" L "+point(lip,z-step)+" L "+point(lip,z)
+                    default:
+                        let mid=x+w/2
+                        line+=" L "+point(x+w/5,z)+" L "+point(x+w/5,z-step)
+                        line+=" L "+point(mid-2,z-step)+" L "+point(mid,z-3*step)
+                        line+=" L "+point(mid+2,z-step)+" L "+point(right-w/5,z-step)
+                        line+=" L "+point(right-w/5,z)
                     }
-                    path(glow,lights)
+                    line+=" L "+point(right,z)
+                }
+                let wall=mix(walls,air,pick(1...14))
+                path(wall,line+" L "+point(start+307,y+160))
+                fade(mix(walls,air,76))
+
+                let hero=blocks[tower]
+                let sign=hero.x+hero.width/2>keyX ? 1 : -1
+                let edge=sign>0 ? hero.x : hero.x+hero.width
+                let base=hero.roof
+                let facet=max(4,hero.width*pick(18...35)/100)
+                let foot=base+(y-base)*4/5
+                // Break the side plane into a parapet and two vertical
+                // strips. Only the face toward the sky catches this light.
+                poly(mix(wall,glow,height>125 ? 23 : 14),
+                     edge,base,edge+sign*(hero.width-3),base,
+                     edge+sign*(hero.width-3),base+2,edge+sign*facet,base+2,
+                     edge+sign*facet,foot,edge+sign*(facet-3),base+(foot-base)/3,
+                     edge+sign*3,base+(foot-base)/4,edge+sign*2,y,edge,y)
+                for j in [tower,tower-1,tower+1] {
+                    let block=blocks[j]
+                    let available=y-block.roof
+                    let width=min(8,max(2,block.width/9))
+                    let pitch=width+max(3,width/2)
+                    let cols=min(available>=88 ? 3 : 4,max(2,(block.width-5)/pitch))
+                    let rows=available>=88 ? pick(2...3) : 1
+                    let size=min(6,max(2,available/18))
+                    let gap=min(18,max(6,available/10))
+                    let top=block.roof+pick(3...max(3,available-(rows-1)*gap-size-2))
+                    let margin=max(2,(block.width-(cols-1)*pitch-width)/2)
+                    let left=block.x+margin
+                    var windows=point(left,top)
+                    // Retrace the sill between panes so separate windows
+                    // remain one editable fill with a transparent gap.
+                    for row in 0..<rows {
+                        let z=top+row*gap
+                        let omit=pick(0...cols)
+                        windows+=" L "+point(left,z)
+                        for k in 0..<cols where k != omit {
+                            let x=left+k*pitch
+                            windows+=" L "+point(x,z)+" L "+point(x,z+size)
+                            windows+=" L "+point(x+width,z+size)+" L "+point(x+width,z)
+                        }
+                        windows+=" L "+point(left,z)
+                    }
+                    let lamp=pick(0...3)==0 ? mix(air,lit,51) : mix(fire,lit,pick(6...80))
+                    path(mix(wall,lamp,pick(44...87)),windows)
                 }
             }
         }
@@ -608,6 +883,10 @@ extension DirectorSetDrawing {
                   let slot=layers.firstIndex(where:{ $0.name==piece.name && $0.tags.contains("film-original-set") }),
                   var art=layers[slot].art,art.shapes.count>=motion.count else { continue }
             try Task.checkCancellation()
+            if motion == .cloudsLeft || motion == .cloudsRight {
+                try moveClouds(art,motion:motion,spans:spans,clock:clock,budget:&budget,layer:&layers[slot])
+                continue
+            }
             let raining=motion == .rain
             let types=art.pointTopology
             if raining {
@@ -666,6 +945,44 @@ extension DirectorSetDrawing {
             layers[slot].pointAnimation=track
             layers[slot].tags.append("film-weather:"+motion.rawValue)
         }
+    }
+
+    /// Advection in screen space. A bank's lit rim, underpainting and
+    /// shelf follow the same wind field, even on interpolated exposures.
+    /// The five sky bands and any added ink stay fixed. Linear motion
+    /// needs just the first and last exposed frames in each location run.
+    private static func moveClouds(_ art:VectorArt,motion:Piece.Motion,spans:[Range<Int>],clock:FrameClock,
+                                   budget:inout Int,layer:inout Layer) throws {
+        let bank=["MLQQLCCQQQLQLLZ","MLQQLCCQQQLQLLZ","MQQQCQLQZ","MQLLLQLZ"]
+        let veil=["MQCQCCQCLQZ","MQCQCCQCLQZ","MQQCQLLLLZ","MQLLLQLZ"]
+        let expected=Array(repeating:"MLLLZ",count:5)+bank+veil+veil+bank
+        guard art.pointTopology.starts(with:expected),layer.pointAnimation==nil else { return }
+        let points=PointEditing.points(in:art)
+        let frames=spans.flatMap { $0.count==1 ? [$0.lowerBound] : [$0.lowerBound,$0.upperBound-1] }
+        guard (1...4096).contains(points.count),frames.count<=min(24_000,budget)/points.count else { return }
+        let sign=motion == .cloudsLeft ? -1.0 : 1.0
+        let bases=(0..<4).map { VectorArt.computeBounds([art.shapes[6+4*$0]]).maxY }
+        let velocity=points.map { point -> Double in
+            let shape=point.ref.shape
+            guard (5..<motion.count).contains(shape) else { return 0 }
+            let i=(shape-5)/4
+            let height=max(0,bases[i]-point.position.y)
+            return sign*(1.2+0.9*Double(i)+height*0.003)
+        }
+        var track=VectorPointAnimation(art:art)
+        var bounds=art.bounds
+        let ends=Set(spans.map { $0.upperBound-1 })
+        for frame in frames {
+            let time=clock.seconds(frame)
+            let pose=points.indices.map { points[$0].position+Vec2(time*velocity[$0],0) }
+            bounds=bounds.union(Rect.bounding(points:pose))
+            track.keys.append(.init(time:time,positions:pose,easing:.linear,hold:ends.contains(frame)))
+        }
+        try track.validate(for:art)
+        budget-=points.count*frames.count
+        layer.pointAnimation=track
+        layer.bounds=bounds
+        layer.tags.append("film-weather:"+motion.rawValue)
     }
 
     private static func rainPose(_ pose:inout [Vec2],boxes:[Rect],time:Double,streams:Int) {

@@ -4229,8 +4229,14 @@ struct DirectorScenery: Codable, Sendable {
         // Only the leading brush contours participate. A director may add
         // stationary ornament and lights on the very same plane.
         enum Motion: String, Codable, Sendable {
-            case rain, shimmer
-            var count:Int { self == .rain ? 32 : 20 }
+            case rain, shimmer, cloudsLeft, cloudsRight
+            var count:Int {
+                switch self {
+                case .rain: return 32
+                case .shimmer: return 20
+                case .cloudsLeft,.cloudsRight: return 21
+                }
+            }
         }
         var motion:Motion? = nil
         private enum CodingKeys: String, CodingKey { case name, paths, foreground, lights, cutouts, opacity, depth, motion }

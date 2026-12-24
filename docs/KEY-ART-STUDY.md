@@ -17,6 +17,9 @@
 | [Proko 的挤压褶课程介绍](https://www.proko.com/course-lesson/intro-to-compression-half-lock-folds)、[CLIP STUDIO 的关节衣褶教程](https://www.clipstudio.net/oekaki/archives/151672)和[漫画家 Miyuli 的面料与褶皱示范](https://www.clipstudio.net/how-to-draw/archives/157926) | 先找支撑点和多出的布。弯肘时内侧受挤压，外侧沿肘尖拉紧。袖宽和面料会改变折痕的形状。 | 对比垂手、抬手中途和完全抬起的袖子。检查弯曲方向反转后，折痕与受拉的轮廓能否交换位置。 |
 | [Animator Island 的视线校准](https://www.animatorisland.com/making-eyes-that-see/)、[CLIP STUDIO 的眼球与透视](https://www.clipstudio.net/oekaki/archives/156114)和[Animation Mentor 的转眼与眨眼课](https://www.animationmentor.com/blog/tutorial-animate-blinks-eye-movement/) | 两只眼睛要看向同一目标。脸部转向会改变远眼的投影，视线通常先于头部移动。 | 固定头部角度，让对方换到画面另一边。分别观察近眼、远眼，再检查眨眼前后能否看出同一个注视目标。 |
 | [Miyuli 的手足作画教程](https://www.clipstudio.net/how-to-draw/archives/156318)、[Proko 的手骨结构课](https://www.proko.com/course-lesson/how-to-draw-hand-bones-anatomy-for-artists/)和[手部构思示范](https://www.proko.com/course-lesson/how-to-draw-hands-from-imagination-step-by-step/) | 四指的根部和指节错落成弧。拇指沿独立方向转动，掌侧指腹和手背骨点的轮廓各有软硬。先确定能看到哪一面，再决定哪里要留出指缝。 | 同一个人张手、指向、伸出两指和握拳时，检查指缝、拇指的前后遮挡和手腕连接。替换服装后再比较指长。 |
+| [CLIP STUDIO 的背景作画课](https://www.clipstudio.net/oekaki/archives/151260)和[以剪影组织风景](https://www.clipstudio.net/how-to-draw/archives/163026) | 远处的形状要能分层辨认。山体和建筑先组织成大小不同的剪影，再决定受光面和局部细节。 | 只改变光源横坐标，核对山脊、楼顶和透视地砖的位置。亮窗要在楼体之内。 |
+| [大都会博物馆的中国绘画解读](https://www.metmuseum.org/exhibitions/listings/2008/anatomy-of-a-masterpiece/photo-gallery)和[王翚山水画馆藏说明](https://www.metmuseum.org/art/collection/search/49150) | 山石的轮廓、皴笔和层层淡染共同表现体积。云气可使山脚消融，前后两道山脊仍需错落。 | 查看不同山峰的坡向和笔触长短，检查渐变在相邻区域的接缝。 |
+| [James Gurney 对水面倒影的讲解](https://gurneyjourney.blogspot.com/2022/05/why-are-reflections-of-bright-lights-so.html) | 亮光在水中沿垂直方向延展，横向波纹打散山体倒影。 | 让湖面引用一层远山，保持水线不变。更改被引用的山势后，倒影也应在对应的横向位置变化。 |
 
 ## 怎样检查一张动作原画
 
@@ -46,6 +49,17 @@
 3. 最后看握拳。指节先绕各自的轴转动。接近握紧时，引擎把每一指的轮廓和贝塞尔控制点逐渐移到收拢的姿势。手背侧露出指节的窄亮面，掌心侧画出叠起的指腹，拇指盖住弯曲的食指和部分中指。抓住道具时仍使用原来的抓握解算。
 
 这套收拢轮廓针对新绘制、指根和笔画都与人设匹配的完整双手。已有手绘和修改过指形的手沿用普通关节投影。掌心或手背在画人设时确定，目前不能在同一个手势中完整翻掌。也没有用三维手指碰撞来自动纠正所有姿势。
+
+## 远景、风向和水面
+
+以“暮色里，云向左走，远山映进湖里，岸边的风灯在水面留下一道碎光”为例。
+
+- `layout.lightX` 是远景光源的横坐标，范围为 −100 到 2020。省略时，从 `far` 层里选半径最大的独立 `glow`。没有合适的光晕时用画幅中心。这个位置决定云边、山体和楼侧的受光方向，近处灯具仍各自照亮附近。人物用分镜的 `originalLook.key`，两者可以不同。
+- `sky` 用五段底色和四组云。云的亮边、主体、暗部和下方薄云共用风场。可在 `paint` 里用 `rise` 指定方向，负数向左，正数向右，0 保持静止。若未指定，沿用第一层 `rain` 的斜率。两者都没提供时不加云层动作。风速按云层高低分配，每段连续出镜只写首尾两个节点关键帧。单帧出镜只写一个。时间取自整部工程。
+- `town` 先确定各楼的跨度和高度，再分配楼顶、受光面和窗格。调整画面灯位时，楼的轮廓和亮窗位置保持稳定。
+- `ridge` 把同一条起伏的山脊分成四段渲染，共用雾色，再加四组背光山石。紧接远山的 `lake` 默认使用前面最近的非前景山脊，也可以写 `{"kind":"lake","y":673,"source":"墨岭"}`。山脚需位于水线上方 0 到 212 个画布单位内。山体倒影是静态的色块和横向笔触，变化的碎光由 `shimmer` 单独绘制。当前不计算人物、船只或手绘附加物的镜面倒影。
+
+这些关系在生成时展开成可编辑路径。工程重开后修改单个光源的位置，需要相应调整反光路径。可在 `FilmAgentTests/KeyArtChecks.swift` 的 `skylineChecks` 中复查受光方向、倒影位置和分镜切换时的云层运动。
 
 ## 工程取舍
 
