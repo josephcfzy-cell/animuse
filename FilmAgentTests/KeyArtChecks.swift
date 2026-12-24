@@ -3910,6 +3910,7 @@ extension FilmAgentTests {
         struct Summit:Decodable {
             let brief:String
             var board:DirectorBoard
+            let actor:DirectorPortrait
             let scene:DirectorScenery
         }
         let document=try TurnaroundFixture.setReply("glm54-summit")
@@ -3942,6 +3943,124 @@ extension FilmAgentTests {
         carried.shots[0].carry=0
         check(DirectorPropDrawing.fixedLandmark(prop,board:carried,brief:take.brief,sets:sets)==nil &&
               DirectorPortrait.Request(carried,actor:0)?.figureTrial==false,"never bind a held item to the background")
+        guard let request=DirectorPortrait.Request(board,actor:0),let fixed,
+              let payload=try DirectorPortrait.Request.figureDocument(JSONEncoder().encode(take.actor)) else {
+            throw DirectorFigure.invalid
+        }
+        var actor=try JSONDecoder().decode(DirectorDrawing.self,from:payload)
+        try request.apply(to:&actor.pieces)
+        let parts=try actor.parts()
+        let film=try DirectorStage.compile(board,brief:take.brief,seconds:6,sources:[.drawing(parts)],
+                    original:Project(),originalSets:sets,originalProps:[prop:fixed])
+        let saved=try ProjectFile.decode(JSONEncoder().encode(film))
+        try waveRecoveryChecks(board,brief:take.brief,in:saved)
+        guard let head=parts.first(where:{ $0.joint=="头" }),let portrait=head.portrait,
+              let bank=portrait.restingLips(head,moods:[.happy]),
+              let track=saved.layers.first(where:{ $0.name==board.cast[0].name+" · 头" })?.pointAnimation else {
+            throw DirectorFigure.invalid
+        }
+        let sites=PointEditing.points(in:head.art)
+        func lips(_ frame:Int) throws -> [Vec2] {
+            guard let row=track.positions(at:saved.frameClock.seconds(frame)) else { throw DirectorFigure.invalid }
+            return sites.indices.filter { bank.range.contains(sites[$0].ref.shape) }.map { row[$0] }
+        }
+        let neutral=try lips(36),peak=try lips(50),smile=try lips(63)
+        check(neutral != smile && peak != smile,"keep the settled smile instead of the peak")
+        for f in [71,72,89,107,108,143] {
+            let shape=try lips(f)
+            check(shape==smile,"the embedded lip contours keep the smile through frame \(f)")
+        }
+
+        var talk=try JSONDecoder().decode(DirectorDrawing.Speaking.self,from:payload)
+        try request.apply(to:&talk.pieces)
+        let speech=try talk.checked(),name=board.cast[0].name
+        let cuts=board.cuts(6)
+        guard let active=speech.parts.first(where:{ $0.joint=="头" }) else { throw DirectorFigure.invalid }
+        var p=Project()
+        p.fps=24
+        p.duration=6
+        _=try DirectorStage.install(.drawing(speech.parts),name:name,index:0,original:Project(),into:&p)
+        let target=try FilmAgentStory.prepareSpeaker(name,drawnMouths:speech.poses,in:&p)
+        _=try FilmAgentStory.performDrawing(target,for:0,name:name,guide:nil,cuts:cuts,slots:[],roles:[:],
+              shots:board.shots,refined:true,measuredHead:active,look:board.originalLook,in:&p)
+        guard let mouth=p.layer(target),mouth.childIDs.count==4 else { throw DirectorFigure.invalid }
+        for id in mouth.childIDs {
+            guard let keys=p.layer(id)?.pointAnimation,let landed=keys.positions(at:63.0/24) else {
+                throw DirectorFigure.invalid
+            }
+            check(landed != keys.positions(at:36.0/24) && landed==keys.positions(at:71.0/24) &&
+                  landed==keys.positions(at:72.0/24) && landed==keys.positions(at:143.0/24),
+                  "each switch drawing carries its own settled smile")
+        }
+        guard let phrase=FilmAgentStory.FacePhrase(actor:0,shot:board.shots[1],cut:cuts[1],cue:"") else {
+            throw DirectorFigure.invalid
+        }
+        let blocked=FilmAgentStory.SmileHold.plan(board.shots,cuts:cuts,phrases:[1:phrase],blocked:[2])
+        check(blocked.isEmpty,"the silent smile cannot override a speaking shot")
+        var neutralCut=board.shots
+        neutralCut[2].beat="笑意消失，她挥别。"
+        check(FilmAgentStory.SmileHold.plan(neutralCut,cuts:cuts,phrases:[1:phrase]).isEmpty,
+              "a fading smile is not a continuation")
+    }
+
+    /// Use the original actor, clock and adjacent picture beats. Measure
+    /// the articulated wrist before the camera pulls back on the last shot.
+    private static func waveRecoveryChecks(_ board:DirectorBoard,brief:String,in film:Project) throws {
+        let notes=try DirectorStage.gestureNotes(board,brief:brief,seconds:6,in:film)
+        check(notes.count==2 && notes[0].contains("F75→F103") && notes[0].contains("50%") &&
+              notes[1].contains("落手 F108→F130"),"the GLM lift keeps its window and the hand settles in the next shot")
+        guard let arm=film.layers.first(where:{ $0.kind == .vector && $0.tags.contains(DirectorFigure.Wave.tag) }),
+              let hand=arm.pointAnimation,arm.boundBoneIDs.count==3,
+              let elbow=film.bone(arm.boundBoneIDs[1]),
+              let palm=film.bones.firstIndex(where:{ $0.id==arm.boundBoneIDs[2] }) else { throw DirectorFigure.invalid }
+        func wrist(_ frame:Int) throws -> Vec2 {
+            let pose=Pose.unprojected(project:film,time:film.frameClock.seconds(frame))
+            guard let space=pose.layerTransform[arm.id] else { throw DirectorFigure.invalid }
+            return space.apply(pose.boneTail(elbow))
+        }
+        let rest=try wrist(75),hold=try wrist(103),outgoing=try wrist(107),incoming=try wrist(108)
+        let end=try wrist(130),last=try wrist(143)
+        check(rest.y-hold.y>90 && (outgoing-hold).length<0.01 && (incoming-hold).length<0.01,
+              "keep the lifted wrist through the cut, without a one-frame pop")
+        let fall=try (108...130).map(wrist)
+        let distances=zip(fall,fall.dropFirst()).map { ($1-$0).length }
+        check((distances.max() ?? 100)<22 && distances.filter({ $0>1 }).count>=12 &&
+              (end-rest).length<0.01 && (last-end).length<0.01,"one gradual recovery and a quiet final pose")
+        func positions(_ frame:Int) throws -> [Vec2] {
+            guard let points=hand.positions(at:film.frameClock.seconds(frame)) else { throw DirectorFigure.invalid }
+            return points
+        }
+        let raised=try positions(107),matched=try positions(108),relaxed=try positions(143)
+        let initial=try positions(75)
+        check(raised==matched && raised != relaxed && initial==relaxed,"the open fingers follow the same cut and close")
+        var edited=film
+        edited.bones[palm].anim.rotation.setKey(time:117.0/24,value:47,easing:.linear)
+        check((try? DirectorStage.gestureNotes(board,brief:brief,seconds:6,in:edited))==nil,
+              "audit the wrist during recovery after the cut")
+
+        func joins(_ script:DirectorBoard,_ text:String) -> Bool {
+            (try? FilmWaveRelease.plan(script,brief:text,cuts:script.cuts(6),repair:nil,in:film)) != nil
+        }
+        for text in ["她挥手，挥完保持不动。","她挥手，没放下手。","她挥手，放下手机。","她挥手，右手放下手机。",
+                     "她说：“挥手，放下手。”",
+                     "她放下手，又挥手。","她挥手，她放下手里的书。"] {
+            check(!joins(board,text),"a model beat cannot invent a second action: \(text)")
+        }
+        var other=board
+        other.shots[3].beat="她没有放下手。"
+        check(!joins(other,brief),"require agreement with the incoming beat")
+        other.shots[3].beat="她放下左手。"
+        check(!joins(other,brief),"a different hand cannot finish the wave")
+        other=board
+        other.shots[3].location="山谷"
+        check(!joins(other,brief),"do not bridge a change of location")
+        other=board
+        other.shots[0].carry=0
+        check(!joins(other,brief),"a hold from an earlier shot owns the hand")
+        other=board
+        other.shots[2].gestureTiming=nil
+        check(joins(other,"她挥了挥手，手臂缓缓垂下。") && joins(other,"她挥别后轻轻放下手。"),
+              "a full-shot greeting can have its own recovery")
     }
 
     static func cloudBrushChecks() throws {

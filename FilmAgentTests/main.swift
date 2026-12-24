@@ -9,6 +9,23 @@ final class FilmFixture: URLProtocol {
     private static let lock = NSLock()
     private static var recorded:[String] = []
     private static var boards:[String] = []
+    private static var archive:[String:String]?
+    /// Archive turns bypass the synthetic board, drawing and prop routes.
+    static func replay(_ recording:String) throws -> String {
+        let data=Data(try TurnaroundFixture.setReply(recording).utf8)
+        guard let source=try JSONSerialization.jsonObject(with:data) as? [String:Any],
+              let story=source["brief"] as? String else { throw DirectorFigure.invalid }
+        var replies=[String:String]()
+        for key in ["adaptation","board","review","scene","actor"] {
+            guard let value=source[key] else { throw DirectorFigure.invalid }
+            replies[key]=String(decoding:try JSONSerialization.data(withJSONObject:value),as:UTF8.self)
+        }
+        lock.lock(); defer { lock.unlock() }
+        recorded.removeAll()
+        boards.removeAll()
+        archive=replies
+        return story
+    }
     static var calls: [String] {
         lock.lock(); defer { lock.unlock() }
         return recorded
@@ -16,6 +33,7 @@ final class FilmFixture: URLProtocol {
     static func reset(boards values:[DirectorBoard] = []) {
         lock.lock(); defer { lock.unlock() }
         recorded.removeAll()
+        archive=nil
         boards = values.map { String(decoding:try! JSONEncoder().encode($0),as:UTF8.self) }
     }
     /// The shared native fixtures predate the reviewedBoard schema
@@ -73,6 +91,7 @@ final class FilmFixture: URLProtocol {
                      "fixture detected forbidden project or actor identifier")
         Self.lock.lock()
         Self.recorded.append(body)
+        let archive=Self.archive
         let boardRoute = anthropic || url.absoluteString == "https://example.invalid/board-fixture/v1/chat/completions"
         let reviewTurn = body.contains("You are a continuity editor")
         // The GLM story route can ask for sentence edits before the
@@ -170,7 +189,12 @@ final class FilmFixture: URLProtocol {
         // The semantic storyboard review always approves the scripted board;
         // scenery and prop commissions must be matched before the drawn
         // fixture routes because their instruction text also contains "pieces".
-        if reviewTurn {
+        if let archive {
+            precondition(measurements && !body.contains("image_url") && !body.contains("base64"))
+            let key=beats ? "adaptation" : reviewTurn ? "review" : body.contains("Location: ") ? "scene" :
+                body.contains("FULL HUMAN FIGURE") ? "actor" : "board"
+            content=archive[key]!
+        } else if reviewTurn {
             content = "{\"issues\":[]}"
         } else if beats {
             content = #"{"edits":[]}"#
@@ -751,9 +775,37 @@ enum FilmAgentTests {
         }
     }
 
+    static func summitReplayChecks() async throws {
+        let prose=try FilmFixture.replay("glm54-summit")
+        defer { FilmFixture.reset() }
+        guard let text=ChatStoryAction.styledMovie(prose,style:.anime) else { throw DirectorFigure.invalid }
+        let vm=AppModel()
+        vm.plannerKind = .cloud
+        vm.cloudProvider = .anthropic
+        vm.cloudBaseURL=CloudWire.GLM54Messages.address
+        vm.cloudModel=CloudWire.GLM54Messages.model
+        await vm.runConversationFilm(.init(brief:text),assets:.init(previewOnly:true),protocolClass:FilmFixture.self)
+        if let failure=vm.filmAgent.failure { throw DirectionFailure("summit replay: "+failure) }
+        let calls=FilmFixture.calls
+        check(calls.count==5 && calls[0].contains("Adapt these ordered events") && calls[2].contains("continuity editor") &&
+              calls[3].contains("PERSPECTIVE PAINT") && calls[4].contains("FULL HUMAN FIGURE"),
+              "only the five recorded GLM messages, with no separate prop or drawing fallback")
+        check(vm.filmAgent.steps.contains { $0.contains("挥手 F75→F103") } &&
+              vm.filmAgent.steps.contains { $0.contains("接上镜落手 F108→F130") },
+              "the conversation pipeline reads back both halves of the greeting")
+        check(vm.previews.count>6 && vm.commits==0 && vm.exportTask==nil,"preview only")
+    }
+
     static func runAll() async throws {
+        if ProcessInfo.processInfo.environment["ANIMUSE_SUMMIT_ONLY"] == "1" {
+            try stationLandmarkChecks()
+            try await summitReplayChecks()
+            print("PASS GLM summit replay: \(checks) checks")
+            return
+        }
         if ProcessInfo.processInfo.environment["ANIMUSE_KEY_ART_ONLY"] == "1" {
             try turnaroundChecks()
+            try await summitReplayChecks()
             try await turnaroundFilmChecks()
             try originalStyleChecks()
             try keyArtChecks()

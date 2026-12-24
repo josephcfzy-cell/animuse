@@ -2115,7 +2115,7 @@ enum FilmAgentStory {
     /// Position all four drawings on the same acting clock. The actual
     /// choice of exposure remains owned by the speech scheduler.
     private static func keyMouth(_ owner:Int,cuts:[Range<Int>],moods:[DrawnMood],
-                                 phrases:[Int:FacePhrase],space:Rect,facing:Double,
+                                 phrases:[Int:FacePhrase],holds:[Int:SmileHold],space:Rect,facing:Double,
                                  measured:DirectorPart?,spoken:Set<Int>,in p:inout Project) throws {
         let invalid = DirectionFailure("无法保留这位演员的表情口型，请重新制作。")
         let ids = p.layers[owner].childIDs
@@ -2123,14 +2123,15 @@ enum FilmAgentStory {
         var frames=[LipFrame]()
         var chart=LipActing(measured,ids:ids,in:p)
         for (k,cut) in cuts.enumerated() {
-            if let phrase=phrases[k] {
+            let hold=holds[k]
+            if let phrase=hold?.source ?? phrases[k] {
                 let a=phrase.first.transform(mouth:lip,in:space,facing:facing,curved:true)
                 let b=phrase.last.transform(mouth:lip,in:space,facing:facing,curved:true)
                 var drawings:(from:[[Vec2]],to:[[Vec2]])?
                 if let from=chart?.drawing(phrase.first,silent:!spoken.contains(k)),
                    let to=chart?.drawing(phrase.last,silent:!spoken.contains(k)) { drawings=(from,to) }
-                for f in phrase.mouthFrames {
-                    let (x,y)=phrase.weights(f)
+                for f in hold?.landmarks(cut) ?? phrase.mouthFrames {
+                    let (x,y)=phrase.weights(hold?.sample(f) ?? f)
                     frames.append(LipFrame(frame:f,a:a,b:b,x:x,y:y,hold:f==cut.upperBound-1,drawings:drawings))
                 }
             } else {
@@ -2442,6 +2443,70 @@ enum FilmAgentStory {
             let tiltDelta=(initial.angle*brow+settled.angle*next)*tension*direction
             let lids=LidMotion(bias:bias,closure:shut,opening:opening,rise:liftDelta,angle:tiltDelta)
             return FaceSample(height:max(0.08,height),lift:rise,tilt:angle,gaze:gaze,lids:lids)
+        }
+    }
+
+    /// A held expression reuses the exact settled drawing, including the
+    /// cheeks. Only follow an explicit continuation on a solo stationary
+    /// shot. A new expression, speaker or angle owns its own face.
+    struct SmileHold {
+        let source:FacePhrase
+        let last:Int
+        let fade:Int
+
+        static func plan(_ shots:[DirectorBoard.Shot],cuts:[Range<Int>],phrases:[Int:FacePhrase],
+                         blocked:Set<Int> = []) -> [Int:SmileHold] {
+            guard shots.count==cuts.count else { return [:] }
+            var result=[Int:SmileHold]()
+            for (i,source) in phrases {
+                guard shots.indices.contains(i),shots[i].moves.count==1,shots[i].actorView==nil,
+                      shots[i].faceBeat?.mood=="开心",source.first == .happy,source.last == .happy,
+                      !blocked.contains(i),!source.cut.isEmpty else { continue }
+                var j=i+1
+                while j<shots.count {
+                    let s=shots[j]
+                    guard !blocked.contains(j),phrases[j]==nil,!cuts[j].isEmpty,
+                          s.moves==["挥手"] || s.moves==["静候"],s.end==shots[i].end,
+                          s.location==nil || s.location==shots[i].location,
+                          s.carry==nil,s.actorView==nil,s.originalPerformance==nil,s.listenerReaction==nil,
+                          s.beat.range(of:#"[“”「」『』\"‘’]|消失|收起|收敛|褪去|不再|没有|强颜|苦笑|冷笑|僵|退去|散去|凝固|止住|泪"#,
+                                       options:.regularExpression)==nil,
+                          s.beat.range(of:#"笑意(?:仍|未减|不减|还在|温和|犹在)|(?:依旧|仍然|依然|保持|继续|带着|含着)(?:微笑|笑意|笑容|笑着)|笑容(?:依旧|仍在|未变)"#,
+                                       options:.regularExpression) != nil else { break }
+                    j+=1
+                }
+                guard j>i+1 else { continue }
+                let fade=j==shots.count ? 0 : min(cuts[j-1].count-1,source.cut.upperBound-1-source.settle)
+                let hold=SmileHold(source:source,last:cuts[j-1].upperBound-1,fade:fade)
+                for k in i..<j { result[k]=hold }
+            }
+            return result
+        }
+
+        func sample(_ frame:Int) -> Int {
+            if fade>0,frame>last-fade {
+                let tail=source.cut.upperBound-1-source.settle
+                return source.settle+(frame-last+fade)*tail/fade
+            }
+            return min(frame,source.settle)
+        }
+
+        func landmarks(_ cut:Range<Int>) -> [Int] {
+            if cut==source.cut { return source.mouthFrames }
+            let end=cut.upperBound-1
+            return fade>0 && end==last && end-fade>cut.lowerBound ? [cut.lowerBound,end-fade,end] : [cut.lowerBound,end]
+        }
+
+        static func jaw(_ phrases:[Int:FacePhrase],holds:[Int:SmileHold],spoken:Set<Int>,
+                        cuts:[Range<Int>]) -> [Int:Vec2] {
+            var samples=DirectorPortrait.JawRig.acting(phrases,spoken:spoken)
+            for (i,hold) in holds {
+                for frame in cuts[i] {
+                    let (a,b)=hold.source.weights(hold.sample(frame))
+                    samples[frame]=Vec2(0,a+b)
+                }
+            }
+            return samples
         }
     }
 
@@ -3102,12 +3167,17 @@ enum FilmAgentStory {
         }
         if moods.contains(where:{ $0 != .neutral }) || phrases.values.contains(where:{ $0.first != .neutral }) {
             let measured=refined && guide==nil && measuredHead?.art==ink ? measuredHead : nil
-            try keyMouth(owner,cuts:cuts,moods:moods,phrases:phrases,space:space,facing:facing,
+            let blocked=Set(slots.indices.filter { roles[$0]==actor }.compactMap { n in
+                cuts.firstIndex(where:{ $0.overlaps(slots[n].frames) })
+            })
+            let holds=measured?.portrait?.threeQuarter == nil ? [:] :
+                SmileHold.plan(shots,cuts:cuts,phrases:phrases,blocked:blocked)
+            try keyMouth(owner,cuts:cuts,moods:moods,phrases:phrases,holds:holds,space:space,facing:facing,
                          measured:measured,spoken:spoken,in:&p)
             if let measured,let look,!phrases.isEmpty,
                LipActing(measured,ids:p.layers[owner].childIDs,in:p) != nil,
                let jaw=measured.portrait?.jawRig(measured,look:look) {
-                let samples=DirectorPortrait.JawRig.acting(phrases,spoken:spoken)
+                let samples=SmileHold.jaw(phrases,holds:holds,spoken:spoken,cuts:cuts)
                 try jaw.install(samples,head:h,tag:"film-portrait-expression",in:&p)
             }
         }

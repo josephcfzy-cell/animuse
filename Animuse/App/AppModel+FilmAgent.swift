@@ -3370,7 +3370,7 @@ extension AppModel {
             let drapeLayers = film.layers.filter { $0.tags.contains(DirectorStage.Drape.tag) }
             let lightNotes = try DirectorStage.lightNotes(board,brief:brief,seconds:seconds,in:film)
             filmAgent.steps.append(contentsOf:lightNotes)
-            let gestureNotes = try DirectorStage.gestureNotes(board,seconds:seconds,repair:script.shotRepair,in:film)
+            let gestureNotes = try DirectorStage.gestureNotes(board,brief:brief,seconds:seconds,repair:script.shotRepair,in:film)
             filmAgent.steps.append(contentsOf:gestureNotes)
             let cameraNotes = try DirectorStage.timedLensNotes(board,brief:brief,seconds:seconds,in:film)
             filmAgent.steps.append(contentsOf:cameraNotes)
@@ -3850,7 +3850,7 @@ extension AppModel {
             guard try DirectorStage.lightNotes(board,brief:brief,seconds:seconds,in:film) == lightNotes else {
                 throw DirectionFailure("声音制作后光色接力已变化，未保存。")
             }
-            guard try DirectorStage.gestureNotes(board,seconds:seconds,repair:script.shotRepair,in:film) == gestureNotes else {
+            guard try DirectorStage.gestureNotes(board,brief:brief,seconds:seconds,repair:script.shotRepair,in:film) == gestureNotes else {
                 throw DirectionFailure("声音制作后表演时段已变化，未保存。")
             }
             guard try DirectorStage.timedLensNotes(board,brief:brief,seconds:seconds,in:film) == cameraNotes else {

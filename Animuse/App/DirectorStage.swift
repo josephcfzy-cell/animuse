@@ -906,7 +906,9 @@ enum DirectorStage {
         return cut
     }
 
-    private static func waveBeat(_ shot:DirectorBoard.Shot,actor:Int,span:Range<Int>,frame:Int) -> DirectorFigure.Wave? {
+    private static func waveBeat(_ shot:DirectorBoard.Shot,actor:Int,span:Range<Int>,frame:Int,
+                                 release:FilmWaveRelease?) -> DirectorFigure.Wave? {
+        if let release { return .init(phase:release.phase(frame),gain:release.cue.gain) }
         guard span.contains(frame),shot.moves.indices.contains(actor),
               ["挥手","前行挥手"].contains(shot.moves[actor]) else { return nil }
         if let cue=shot.gestureTiming?.first(where:{ $0.actor == actor }),let window=cue.window(span) {
@@ -975,7 +977,7 @@ enum DirectorStage {
     static func bakeFingers(_ part:DirectorPart,layer:inout Layer,board:DirectorBoard,actor:Int,
                             cuts:[Range<Int>],owners:[[String:Int]],carryRun:Range<Int>?,
                             matches:[Int:FilmActionMatch.Pair],walks:[FilmWalkMatch.Run],clock:FrameClock,
-                            head:DirectorPortrait?=nil) throws {
+                            head:DirectorPortrait?=nil,release:FilmWaveRelease?=nil) throws {
         guard let digits = part.fingers,part.withFingers(digits).fingers == digits,
               let palm = part.limb?.end,layer.boundBoneIDs.count == 3,layer.bindingMode == .smooth,
               var ink = layer.art,ink == part.art,layer.pointAnimation == nil,!layer.hasPointRig,
@@ -1021,11 +1023,12 @@ enum DirectorStage {
             if script != nil { directed=true }
             let stops=Set(script?.stops.map(\.frame) ?? [])
             let span=waveSpan(shot,index:i,actor:actor,cut:cut,matches:matches,walks:walks)
+            let recovery=release.flatMap { $0.covers(i) ? $0 : nil }
             let measured=waveArm && !holding
             var angles=Array(repeating:0.0,count:cut.count)
             let poses = cut.map { frame -> HandPose in
                 if let script { return script.pose(at:frame) }
-                if measured,let wave=waveBeat(shot,actor:actor,span:span,frame:frame) {
+                if measured,let wave=waveBeat(shot,actor:actor,span:span,frame:frame,release:recovery) {
                     if roll != nil { angles[frame-cut.lowerBound]=wave.wristRoll }
                     return .init(spread:wave.spread,bends:wave.bends)
                 }
@@ -1167,7 +1170,7 @@ enum DirectorStage {
 
     private static func applyFingers(_ parts:[DirectorPart],rig:Rig,actor:Int,board:DirectorBoard,
                                      cuts:[Range<Int>],carryRun:Range<Int>?,walks:[FilmWalkMatch.Run],matches:[Int:FilmActionMatch.Pair] = [:],
-                                     in p:inout Project) throws {
+                                     release:FilmWaveRelease?=nil,in p:inout Project) throws {
         let required=board.fingerJoints(actor)
         try DirectorPart.preserveFingers(required,in:parts)
         guard parts.contains(where:{ $0.fingers != nil }) else { return }
@@ -1177,7 +1180,7 @@ enum DirectorStage {
                   p.bones[chain[2]].tags.contains("director:hand") else { continue }
             try bakeFingers(part,layer:&p.layers[slot],board:board,actor:actor,cuts:cuts,
                             owners:owners,carryRun:carryRun,matches:matches,walks:walks,clock:clock,
-                            head:parts.first(where:{ $0.joint=="头" })?.portrait)
+                            head:parts.first(where:{ $0.joint=="头" })?.portrait,release:release)
         }
         for label in required {
             guard let index=rig.joints[label],p.layers[index].tags.contains(fingerTag) else {
@@ -1582,7 +1585,7 @@ enum DirectorStage {
     }
     private static func bakeEyes(_ part:DirectorPart,body:Layer,head:inout Layer,actor:Int,
                                 board:DirectorBoard,cuts:[Range<Int>],clock:FrameClock,repair:DirectorShotRepair?,
-                                matches:[Int:FilmActionMatch.Pair],walks:[FilmWalkMatch.Run]) throws {
+                                matches:[Int:FilmActionMatch.Pair],walks:[FilmWalkMatch.Run],release:FilmWaveRelease?=nil) throws {
         guard let groups = part.eyeGroups,part.withEyes(groups).eyeGroups == groups,
               let art = head.art,art == part.art,head.smartShapes == nil,
               board.shots.count == cuts.count,clock.rate > 0 else { return }
@@ -1749,6 +1752,9 @@ enum DirectorStage {
             return FilmAgentStory.FacePhrase(actor:actor,shot:board.shots[i],cut:cut,cue:"",
                                               frontDrawing:board.shots[i].actorView?.angle == .front)
         }
+        var beats=[Int:FilmAgentStory.FacePhrase]()
+        for (i,phrase) in phrases.enumerated() { beats[i]=phrase }
+        let holds=focus == nil ? [:] : FilmAgentStory.SmileHold.plan(board.shots,cuts:cuts,phrases:beats)
         let moods=Set(phrases.compactMap { $0 }.flatMap { [$0.first,$0.last] })
         let lips=focus == nil ? nil : part.portrait?.restingLips(part,moods:moods)
         let lipSlots=lips.map { bank in points.indices.filter { bank.range.contains(points[$0].ref.shape) } } ?? []
@@ -1763,12 +1769,14 @@ enum DirectorStage {
         for (i,cut) in cuts.enumerated() where !cut.isEmpty {
             try Task.checkCancellation()
             let gain = repair?.listenerGain(i,actor:actor) ?? 1
-            let phrase=phrases[i]
+            let smile=holds[i],phrase=smile?.source ?? phrases[i]
+            let mouthFrames=smile?.landmarks(cut) ?? phrase?.mouthFrames ?? []
             let span=waveSpan(board.shots[i],index:i,actor:actor,cut:cut,matches:matches,walks:walks)
+            let recovery=release.flatMap { $0.covers(i) ? $0 : nil }
             let poses = cut.map { frame -> EyePose in
                 if let phrase {
                     let reflected=body.anim.scaleX.value(at:clock.seconds(frame))<0
-                    let pose=phrase.sample(frame,facing:actor==0 ? 1 : -1,mirrored:reflected)
+                    let pose=phrase.sample(smile?.sample(frame) ?? frame,facing:actor==0 ? 1 : -1,mirrored:reflected)
                     // A smile raises the cheek under the eye. Its iris is
                     // still visible, unlike a blink on the same frame.
                     var height=pose.height
@@ -1778,6 +1786,15 @@ enum DirectorStage {
                         let smile=min(1,max(0,-pose.lids.bias/0.12))
                         height += squeeze*(0.27+0.21*smile)
                     }
+                    // Keep the settled lower lids and let the pupils
+                    // follow the outgoing hand, even during a held smile.
+                    if smile != nil,body.tags.contains(DirectorFigure.Wave.tag),
+                       let wave=waveBeat(board.shots[i],actor:actor,span:span,frame:frame,release:recovery) {
+                        let w=wave.watch
+                        let target=pose.gaze.lerp(Vec2(actor==0 ? 0.76 : -0.76,-0.36),w)
+                        return EyePose(height:height+0.05*w,lift:pose.lift+0.07*w,tilt:pose.tilt+2*w,
+                                       gaze:target.x,gazeY:target.y,lids:pose.lids)
+                    }
                     return EyePose(height:height,lift:pose.lift,tilt:pose.tilt,
                                    gaze:pose.gaze.x,gazeY:pose.gaze.y,lids:pose.lids)
                 }
@@ -1785,7 +1802,7 @@ enum DirectorStage {
                     return bow
                 }
                 if body.tags.contains(DirectorFigure.Wave.tag),board.shots[i].listenerReaction?.actor != actor,
-                   let wave=waveBeat(board.shots[i],actor:actor,span:span,frame:frame) {
+                   let wave=waveBeat(board.shots[i],actor:actor,span:span,frame:frame,release:recovery) {
                     // The gaze leads the lift. Stay in authored face space:
                     // the camera-facing root already reflects the entire eye.
                     let focus=wave.watch
@@ -1799,7 +1816,7 @@ enum DirectorStage {
                 let time = clock.seconds(cut.lowerBound+j)
                 let end = j == poses.count-1
                 let pose = poses[j]
-                let mouthKey=lips != nil && phrase?.mouthFrames.contains(cut.lowerBound+j)==true
+                let mouthKey=lips != nil && mouthFrames.contains(cut.lowerBound+j)
                 if !mouthKey && j > 0 && !end && pose == poses[j-1] && pose == poses[j+1] && keys[time] == nil { continue }
                 let frame=cut.lowerBound+j
                 let blink=phrase?.blinkFrame==frame
@@ -1833,7 +1850,8 @@ enum DirectorStage {
                 // A brief closure must outweigh the slower head motion.
                 var values=[Vec2(7*p.height,10*l.closure),Vec2(p.gaze,p.gazeY)*3,
                             Vec2(4*p.lift,0.1*p.tilt),Vec2(l.bias,l.opening)*3,Vec2(l.rise,l.angle)]
-                let blend=phrases[sample.cut]?.weights(sample.frame) ?? (0,0)
+                let smile=holds[sample.cut],phrase=smile?.source ?? phrases[sample.cut]
+                let blend=phrase?.weights(smile?.sample(sample.frame) ?? sample.frame) ?? (0,0)
                 values.append(Vec2(blend.0,blend.1)*3)
                 if !tips.isEmpty,let hair {
                     let t=clock.seconds(sample.frame)
@@ -1850,7 +1868,7 @@ enum DirectorStage {
         for sample in plan {
             try Task.checkCancellation()
             let time=clock.seconds(sample.frame)
-            let pose=sample.pose,phrase=phrases[sample.cut]
+            let pose=sample.pose,smile=holds[sample.cut],phrase=smile?.source ?? phrases[sample.cut]
             var key=keys[time] ?? VectorPointKey(time:time,positions:hair?.positions(at:time) ?? rest,
                                                   easing:.linear,hold:sample.hold)
             if pose != EyePose() {
@@ -1862,7 +1880,7 @@ enum DirectorStage {
             }
             if let phrase,let a=lips?.poses[phrase.first],let b=lips?.poses[phrase.last],
                a.count==lipSlots.count,b.count==lipSlots.count {
-                let (x,y)=phrase.weights(sample.frame)
+                let (x,y)=phrase.weights(smile?.sample(sample.frame) ?? sample.frame)
                 for (n,slot) in lipSlots.enumerated() {
                     let q=rest[slot]
                     key.positions[slot]=q+(a[n]-q)*x+(b[n]-q)*y
@@ -1884,9 +1902,7 @@ enum DirectorStage {
         head.pointAnimation = track
         head.tags += [eyeTag,"director:eyes:\(groups.count)"]
         if lips != nil,let jaw=part.portrait?.jawRig(part,look:board.originalLook) {
-            var beats=[Int:FilmAgentStory.FacePhrase]()
-            for (i,phrase) in phrases.enumerated() { beats[i]=phrase }
-            let samples=DirectorPortrait.JawRig.acting(beats,spoken:[])
+            let samples=FilmAgentStory.SmileHold.jaw(beats,holds:holds,spoken:[],cuts:cuts)
             try jaw.bake(samples,head:&head,clock:clock,tag:"film-portrait-expression")
         }
     }
@@ -1894,12 +1910,12 @@ enum DirectorStage {
     private static func applyEyes(_ parts:[DirectorPart],rig:Rig,actor:Int,board:DirectorBoard,
                                   cuts:[Range<Int>],repair:DirectorShotRepair? = nil,
                                   matches:[Int:FilmActionMatch.Pair] = [:],walks:[FilmWalkMatch.Run] = [],
-                                  in p:inout Project) throws {
+                                  release:FilmWaveRelease?=nil,in p:inout Project) throws {
         guard let index = rig.joints["头"],let part = parts.first(where:{ $0.joint == "头" }),
               part.eyeGroups != nil else { return }
         let body = p.layers[rig.base],clock = p.frameClock
         try bakeEyes(part,body:body,head:&p.layers[index],actor:actor,board:board,cuts:cuts,clock:clock,
-                     repair:repair,matches:matches,walks:walks)
+                     repair:repair,matches:matches,walks:walks,release:release)
     }
 
     /// The original drawing's face overlays can share its exact head bind.
@@ -6029,10 +6045,12 @@ enum DirectorStage {
         return (root,part)
     }
 
-    static func gestureNotes(_ board:DirectorBoard,seconds:Int,repair:DirectorShotRepair? = nil,in p:Project) throws -> [String] {
-        guard board.shots.contains(where:{ $0.gestureTiming != nil || $0.listenerReaction != nil }) else { return [] }
+    static func gestureNotes(_ board:DirectorBoard,brief:String = "",seconds:Int,repair:DirectorShotRepair? = nil,in p:Project) throws -> [String] {
+        let timed=board.shots.contains(where:{ $0.gestureTiming != nil || $0.listenerReaction != nil })
+        guard timed || (!brief.isEmpty && board.shots.contains(where:{ $0.moves==["挥手"] })) else { return [] }
         try board.validateClock(seconds)
         let cuts = board.cuts(seconds)
+        let release=try FilmWaveRelease.plan(board,brief:brief,cuts:cuts,repair:repair,in:p)
         var notes = [String]()
         for (i,shot) in board.shots.enumerated() {
             if let cue = shot.listenerReaction {
@@ -6067,12 +6085,14 @@ enum DirectorStage {
                 let pair = board.cast[cue.actor].name+" → "+board.cast[cue.toward].name
                 notes.append("镜 \(i+1) · \(pair) · 听者反应 F\(window.start)→F\(window.end) · 保持 F\(window.peak)–F\(window.release)")
             }
-            for cue in shot.gestureTiming ?? [] {
+            let recovery=release.flatMap { $0.covers(i) ? $0 : nil }
+            let cues=recovery.map { [$0.cue] } ?? shot.gestureTiming ?? []
+            for cue in cues {
                 let fail = DirectionFailure("镜头 \(i+1) 的表演时段与原生关键帧不符，未保存。")
                 let actor = cue.actor, cut = cuts[i]
-                guard let window = cue.window(cut), board.cast.indices.contains(actor),
+                guard let window = recovery?.lift ?? cue.window(cut), board.cast.indices.contains(actor),
                       shot.moves.indices.contains(actor) else { throw fail }
-                let move = shot.moves[actor], name = board.cast[actor].name
+                let move = recovery == nil ? shot.moves[actor] : "挥手", name = board.cast[actor].name
                 let label = move == "挥手" ? "近臂" : "头"
                 let (root,part) = try gestureNotesChannels(actor,label,fail,board:board,in:p)
                 let track:Track
@@ -6081,13 +6101,13 @@ enum DirectorStage {
                           upper.tags.contains("director:limb:upper") else { throw fail }
                     track = upper.anim.rotation
                 } else { track = part.anim.rotation }
-                let times = cue.samples(cut)
+                let times = recovery?.frames(cut,index:i) ?? cue.samples(cut)
                 func verify(_ channel:Track, _ expected:(Double,Double,Double) -> Double) throws {
                     let keys = channel.keys.filter { $0.time >= Double(cut.lowerBound)/24 && $0.time < Double(cut.upperBound)/24 }
                     guard !channel.isMuted, !channel.isDiscrete, channel.modifier == nil,
                           keys.count == times.count else { throw fail }
                     for (frame,key) in zip(times,keys) {
-                        let t = Double(frame)/24, u = cue.phase(frame,in:window)
+                        let t = Double(frame)/24, u = recovery?.phase(frame) ?? cue.phase(frame,in:window)
                         let pulse = sin(Double.pi*u)
                         let hold = i < cuts.count-1 && frame == cut.upperBound-1
                         let value = expected(u,pulse,pulse*pulse*cue.gain)
@@ -6141,7 +6161,11 @@ enum DirectorStage {
                     try verify(root.anim.rotation) { _,_,accent in direction*24*accent }
                 default: throw fail
                 }
-                notes.append("镜 \(i+1) · \(name) · \(move) F\(window.lowerBound)→F\(window.upperBound) · 强度 \(cue.strength ?? 100)%")
+                if let recovery,recovery.incoming==i {
+                    notes.append("镜 \(i+1) · \(name) · 接上镜落手 F\(recovery.settle.lowerBound)→F\(recovery.settle.upperBound)")
+                } else {
+                    notes.append("镜 \(i+1) · \(name) · \(move) F\(window.lowerBound)→F\(window.upperBound) · 强度 \(cue.strength ?? 100)%")
+                }
             }
         }
         return notes
@@ -7384,6 +7408,7 @@ enum DirectorStage {
             }
         }
         // Resolve just once. Fingers and skeleton share the repaired clock.
+        let release=try FilmWaveRelease.plan(board,brief:brief,cuts:cuts,repair:shotRepair,in:p)
         var performanceBoard=board
         if let repair=shotRepair {
             for (i,shot) in board.shots.enumerated() {
@@ -7395,7 +7420,7 @@ enum DirectorStage {
         }
         for (actor,rig) in rigs.enumerated() {
             guard case .drawing(let parts) = sources[actor] else { continue }
-            try applyFingers(parts,rig:rig,actor:actor,board:performanceBoard,cuts:cuts,carryRun:carryRun,walks:walks,matches:matched,in:&p)
+            try applyFingers(parts,rig:rig,actor:actor,board:performanceBoard,cuts:cuts,carryRun:carryRun,walks:walks,matches:matched,release:release,in:&p)
         }
         let walkExchanges = try FilmWalkMatch.exchanges(board,brief:brief,seconds:seconds)
         let retreatBeats=handoffRetreatBeats(brief)
@@ -7505,18 +7530,29 @@ enum DirectorStage {
                     DirectorBoard.isWalk(shot.moves[i]) && end[i] != from[i]
             }
             let timed = shot.gestureTiming ?? []
-            let actingSlots = Set(timed.map(\.actor))
-            for cue in timed {
-                let i = cue.actor
-                let joint = shot.moves[i] == "挥手" ? "近臂" : "头"
-                guard let window = cue.window(cut), rigs[i].joints[joint] != nil,
-                      from[i] == end[i], matched[k]?.actor != i, passage[i] == nil else {
-                    throw DirectionFailure("镜头 \(k+1) 的定时表演需原地站定并有独立\(joint)部件。")
-                }
-                for frame in cue.samples(cut) {
+            var actingSlots = Set(timed.map(\.actor))
+            if let release,release.covers(k) {
+                // Both sides sample the same performance. Leave shot and
+                // camera time alone, including any hold before the cut.
+                actingSlots.insert(0)
+                for frame in release.frames(cut,index:k) {
                     try Task.checkCancellation()
-                    act(rigs[i],shot.moves[i],i,Double(from[i]),cue.phase(frame,in:window),Double(frame)/24,&p,
-                        travel:0,screenFacing:directions[i],gestureGain:cue.gain)
+                    act(rigs[0],"挥手",0,Double(from[0]),release.phase(frame),Double(frame)/24,&p,
+                        travel:0,screenFacing:directions[0],gestureGain:release.cue.gain)
+                }
+            } else {
+                for cue in timed {
+                    let i = cue.actor
+                    let joint = shot.moves[i] == "挥手" ? "近臂" : "头"
+                    guard let window = cue.window(cut), rigs[i].joints[joint] != nil,
+                          from[i] == end[i], matched[k]?.actor != i, passage[i] == nil else {
+                        throw DirectionFailure("镜头 \(k+1) 的定时表演需原地站定并有独立\(joint)部件。")
+                    }
+                    for frame in cue.samples(cut) {
+                        try Task.checkCancellation()
+                        act(rigs[i],shot.moves[i],i,Double(from[i]),cue.phase(frame,in:window),Double(frame)/24,&p,
+                            travel:0,screenFacing:directions[i],gestureGain:cue.gain)
+                    }
                 }
             }
             // Use a single clock for the arm drive, camera target, airborne
@@ -8119,7 +8155,7 @@ enum DirectorStage {
             }
             try applyHair(parts,rig:rig,cuts:visible.filter { !$0.isEmpty },in:&p)
             try applyEyes(parts,rig:rig,actor:actor,board:board,cuts:visible,repair:shotRepair,
-                          matches:matched,walks:walks,in:&p)
+                          matches:matched,walks:walks,release:release,in:&p)
         }
         let lockedCamera = FilmSceneContinuity.cameraLocks(blocking)
         if rigs.count==1,board.originalLook != nil,case .drawing(let parts)=sources[0],
@@ -8153,7 +8189,7 @@ enum DirectorStage {
         try ProjectFile.validate(p)
         _ = try lightNotes(board,brief:brief,seconds:seconds,in:p)
         _ = try timedLensNotes(board,brief:brief,seconds:seconds,in:p)
-        _ = try gestureNotes(board,seconds:seconds,repair:shotRepair,in:p)
+        _ = try gestureNotes(board,brief:brief,seconds:seconds,repair:shotRepair,in:p)
         _ = try handshakeNotes(board,seconds:seconds,in:p)
         _ = try throwNotes(board,seconds:seconds,in:p)
         _ = try strideNotes(board,seconds:seconds,in:p)

@@ -113,6 +113,94 @@ enum FilmActionMatch {
     }
 }
 
+/// A single, free hand can settle on the following shot. This is the
+/// recovery of one greeting. Explicit 动作接切 keeps its own clock.
+/// Both the story and the two picture beats must describe it in order.
+struct FilmWaveRelease {
+    let incoming:Int
+    let cue:DirectorBoard.GestureTiming
+    let lift:ClosedRange<Int>
+    let settle:ClosedRange<Int>
+
+    private static func actions(_ text:String) -> (wave:Bool,lower:Bool) {
+        guard text.contains("挥") || text.contains("手") || text.contains("胳膊") else { return (false,false) }
+        guard text.range(of:#"[“”「」『』\"‘’]|不(?!减)|没|未(?!减)|别再|禁止|拒绝|并非|似乎|仿佛|想要|打算|始终|一直举|已经|早已|切回|转场|闪回"#,
+                         options:.regularExpression)==nil else { return (false,false) }
+        let wave=text.range(of:#"挥(?:了挥)?(?:手|别)|挥动[左右]?手"#,options:.regularExpression) != nil
+        // Exclude objects such as 手机、手袋、手中 or 手里的…
+        let hand=#"(?:[左右]?手(?:臂)?|胳膊)"#
+        let down=#"(?:放下|垂下|放回|落回|放低)(?:了)?"#+hand+#"(?=$|[，,。；;、\s]|到|至|在|后)"#
+        let subject=hand+#"(?:又|再|轻轻|缓缓|慢慢|自然|悄然|逐渐|地|终于|才|也|向下){0,4}(?:落回|落下|垂回|垂下|放下|放回|收回身侧)(?:了)?(?=$|[，,。；;、\s]|身侧|身旁|到|至|在|后)"#
+        let lower=text.range(of:down+"|"+subject,options:.regularExpression) != nil
+        return (wave,lower)
+    }
+
+    private static func requested(_ text:String) -> Bool {
+        guard text.rangeOfCharacter(from:CharacterSet(charactersIn:"“”「」『』\"‘’")) == nil else { return false }
+        let marked=text.replacingOccurrences(of:#"(挥(?:了挥)?(?:手|别))(?:之后|过后|然后|随后|再|又|后)"#,
+                                             with:"$1，",options:.regularExpression)
+        let phrases=marked.components(separatedBy:CharacterSet(charactersIn:"，,。；;！!？?\n"))
+            .map(actions).filter { $0.wave || $0.lower }
+        return phrases.count==2 && phrases[0].wave && !phrases[0].lower && !phrases[1].wave && phrases[1].lower
+    }
+
+    static func plan(_ board:DirectorBoard,brief:String,cuts:[Range<Int>],repair:DirectorShotRepair?,
+                     in project:Project) throws -> FilmWaveRelease? {
+        guard board.cast.count==1,board.shots.count==cuts.count,cuts.count>1,
+              board.shots.filter({ $0.moves==["挥手"] }).count==1,
+              project.layers.contains(where:{ $0.kind == .group && $0.parentID==nil && $0.order==30 &&
+                  $0.name==board.cast[0].name && $0.tags.contains(DirectorFigure.Wave.tag) }),
+              requested(brief),let i=board.shots.firstIndex(where:{ $0.moves==["挥手"] }),
+              i+1<cuts.count else { return nil }
+        let next=i+1,a=board.shots[i],b=board.shots[next]
+        let first=actions(a.beat),last=actions(b.beat)
+        let gestures=a.beat+b.beat
+        guard first.wave,!first.lower,last.lower,!last.wave,b.moves==["静候"],b.gestureTiming==nil,
+              !(gestures.contains("左手") && gestures.contains("右手")),
+              !FilmActionMatch.reservedShots(brief).contains(where:{ $0==i || $0==next }),
+              repair?.gestures[i]?[0]==nil,repair?.gestures[next]?[0]==nil,
+              cuts[i].count>=12,cuts[next].count>=12 else { return nil }
+        for shot in [a,b] {
+            guard shot.actorView==nil,shot.carry==nil,shot.originalPerformance==nil,
+                  shot.faceBeat==nil,shot.listenerReaction==nil,shot.duel==nil else { return nil }
+        }
+        let places=try FilmAgentStory.locations(brief,board:board)
+        let staging=try FilmSceneContinuity.plan(board,brief:brief,places:places)
+        let holders=try board.propHolders()
+        guard places[i]==places[next],staging[i].end==staging[next].start,
+              [i,next].allSatisfy({ staging[$0].recalled==nil && staging[$0].start==staging[$0].end &&
+                  holders[$0].isEmpty }) else { return nil }
+        let cue=a.gestureTiming?.first ?? .init(actor:0,start:0,end:100)
+        guard cue.actor==0,let lift=cue.window(cuts[i]) else { return nil }
+        let start=cuts[next].lowerBound
+        // Aim for three fifths of the new shot, with a half-second
+        // minimum when available and room for stillness on long shots.
+        let span=min(cuts[next].count-1,max(12,min(22,(cuts[next].count*3+2)/5)))
+        return .init(incoming:next,cue:cue,lift:lift,settle:start...(start+span))
+    }
+
+    func covers(_ index:Int) -> Bool { index==incoming || index==incoming-1 }
+
+    func frames(_ cut:Range<Int>,index:Int) -> [Int] {
+        if index != incoming { return cue.samples(cut) }
+        let end=cut.upperBound-1
+        return Array(settle)+(settle.upperBound<end ? [end] : [])
+    }
+
+    func phase(_ frame:Int) -> Double {
+        // End the last outward swing before the elbow opens. Ease to
+        // zero speed on the held drawing and start recovery from rest.
+        let split=0.69
+        func startSlow(_ t:Double) -> Double {
+            if t>=0.2 { return t }
+            let x=t/0.2
+            return t*x*(2-x)
+        }
+        if frame<settle.lowerBound { return split*(1-startSlow(1-cue.phase(frame,in:lift))) }
+        return split+(1-split)*startSlow(cue.phase(frame,in:settle))
+    }
+}
+
 /// Actors cross picture edits without restarting their walk.
 /// Use one monotone path through the staged positions and one footfall clock.
 enum FilmWalkMatch {
