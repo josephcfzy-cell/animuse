@@ -4091,6 +4091,90 @@ extension FilmAgentTests {
               "leaving the station and returning does not reset the updraft")
     }
 
+    private static func pineMotionChecks(_ scene:DirectorScenery,in project:Project) throws {
+        guard let layer=project.layers.first(where:{ $0.tags.contains("film-weather:pineRight") }),
+              let art=layer.art,let track=layer.pointAnimation,let first=track.keys.first,
+              let last=track.keys.last else { throw DirectorFigure.invalid }
+        let clock=project.frameClock
+        let points=PointEditing.points(in:art)
+        let rest=points.map(\.position)
+        check(art.shapes.count==33 && first.positions==rest && last.time==clock.seconds(143) &&
+              track.keys.filter(\.hold).count==1 && last.hold,
+              "the rooted tree keeps its path budget and one wind interval across the station cuts")
+        let times=Set(track.keys.map(\.time))
+        check(track.keys.count<37 && (0..<6).allSatisfy { times.contains(Double($0)) },
+              "thin repeated tree positions without shifting the whole-second wind samples")
+        for j in 6..<15 {
+            let twig=art.shapes[j].commands
+            let inside=DirectorDrawing.Retouch.paintCoverage(VectorArt(shapes:[art.shapes[15+2*(j-6)]]),tolerance:0.1)
+            check([2,4].allSatisfy { twig[$0].endPoint.map(inside)==true },
+                  "both fork tips support the needle pad on bough \(j)")
+        }
+        var shared=0,peak=0.0,still=true,registered=true
+        for key in track.keys {
+            var mapped=[Vec2:Vec2]()
+            for j in points.indices {
+                let p=rest[j],q=key.positions[j]
+                if points[j].ref.shape<4 || p.y>=830 { still = still && p==q }
+                if let match=mapped.updateValue(q,forKey:p) {
+                    registered = registered && match==q
+                    if p != q { shared+=1 }
+                }
+                peak=max(peak,q.x-p.x)
+            }
+        }
+        check(still && registered && shared>100 && peak>4 && peak<9,
+              "the socket stays planted and the lit needle edges flex with the crown")
+        var layers=try scene.layers()
+        try DirectorSetDrawing.animate(scene,in:&layers,exposures:[0..<25,96..<144],clock:clock)
+        let returning=layers.first { $0.tags.contains("film-weather:pineRight") }?.pointAnimation
+        check(returning?.keys.last?.positions==last.positions &&
+              returning?.positions(at:clock.seconds(96))==track.positions(at:clock.seconds(96)) &&
+              returning?.keys.filter(\.hold).map(\.time)==[24,143].map(clock.seconds),
+              "use absolute wind time after leaving the station and hold through only the hidden gap")
+    }
+
+    static func pineWeatherChecks() throws {
+        // Synthetic geometry checks only. Keep the archived responses
+        // untouched for stationLandmarkChecks and the application replay.
+        func testSet(_ drift:Int,_ lean:Int,_ extra:String="") throws -> DirectorScenery {
+            let text=#"""
+            {"background":"626178","layout":{"vanish":900,"horizon":620,"shadow":"212337","air":"979CB2",
+             "light":"FFE6AD","accent":"FCB042","lightX":1150,"seed":27},
+             "pieces":[{"name":"空","depth":"far","paint":{"kind":"sky","rise":\#(drift)}},
+              {"name":"山","depth":"far","paint":{"kind":"ridge"}},
+              {"name":"树","depth":"near","paint":{"kind":"pine","x":414,"y":920,"size":652,"rise":\#(lean)}\#(extra)}]}
+            """#
+            let scene=try JSONDecoder().decode(DirectorScenery.self,from:Data(text.utf8))
+            let (saved,repairs)=scene.settled()
+            check(repairs.isEmpty,"the pine conforms to the contour and light grammar")
+            return try JSONDecoder().decode(DirectorScenery.self,from:JSONEncoder().encode(saved))
+        }
+        let still=try testSet(0,260),left=try testSet(-12,260),right=try testSet(15,-185)
+        let marked=try testSet(12,170,#","paths":["353452 M 410 910 L 422 917 L 416 876 Z"]"#)
+        check(still.pieces.last?.motion==nil && left.pieces.last?.motion == .pineLeft &&
+              right.pieces.last?.motion == .pineRight && left.pieces.last?.paths==still.pieces.last?.paths,
+              "wind direction and persistent trunk lean are independent")
+        check(marked.pieces.last?.motion==nil && marked.pieces.last?.paths.count==34,
+              "custom paint keeps the original static brush and the artist's last contour")
+        let clock=Project().frameClock
+        guard let frames=clock.count(seconds:60) else { throw DirectorFigure.invalid }
+        let minute=0..<frames
+        for (scene,sign) in [(left,-1.0),(right,1.0)] {
+            var layers=try scene.layers()
+            try DirectorSetDrawing.animate(scene,in:&layers,exposures:[minute],clock:clock)
+            guard let layer=layers.first(where:{ $0.name=="树" }),let track=layer.pointAnimation,
+                  let first=track.keys.first,let last=track.keys.last else { throw DirectorFigure.invalid }
+            let cost=layers.compactMap(\.pointAnimation).reduce(0) { total,track in
+                total+track.keys.count*(track.keys.first?.positions.count ?? 0)
+            }
+            let offsets=zip(first.positions,last.positions).map { ($1.x-$0.x)*sign }
+            check(cost<=360_000 && offsets.min()==0 && (offsets.max() ?? 0)>0.5 &&
+                  last.time==clock.seconds(minute.upperBound-1) && last.hold,
+                  "a minute preserves anchored roots and the downwind canopy within the weather budget")
+        }
+    }
+
     static func timedPortraitChecks(_ board:DirectorBoard,brief:String,in p:Project) throws {
         let cuts=board.cuts(6),cut=cuts[1],camera=p.camera
         guard let head=p.layers.first(where:{ $0.tags.contains("director:body:头") }) else {
@@ -4334,6 +4418,8 @@ extension FilmAgentTests {
                     original:Project(),originalSets:sets,originalProps:[prop:fixed])
         let saved=try ProjectFile.decode(JSONEncoder().encode(film))
         try cloudLiftChecks(scene,in:saved)
+        try pineMotionChecks(scene,in:saved)
+        try pineWeatherChecks()
         try edgeExposureChecks(board.cast[0].name,in:saved)
         try timedPortraitChecks(board,brief:take.brief,in:saved)
         try waveRecoveryChecks(board,brief:take.brief,in:saved)

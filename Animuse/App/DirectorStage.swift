@@ -8366,10 +8366,19 @@ enum DirectorStage {
         guard let count=keys.first?.positions.count,count>0 else { return nil }
         let limit=30_000/count
         if keys.count<=limit { return source }
-        guard compact,limit>=2,source.clothLayout==nil,
+        guard compact else { return nil }
+        return try reducedLinearTrack(source,limit:limit)
+    }
+
+    /// Retain explicit timing marks and the keys on both sides of a cut.
+    /// Checking each source key bounds linear interpolation between them.
+    static func reducedLinearTrack(_ source:VectorPointAnimation,limit:Int,anchors:Set<Int>=[]) throws -> VectorPointAnimation? {
+        let keys=source.keys
+        guard let count=keys.first?.positions.count,count>0,limit>=2,source.clothLayout==nil,
+              anchors.allSatisfy({ keys.indices.contains($0) }),
               keys.allSatisfy({ $0.positions.count==count && $0.easing == .linear && $0.curveWindow==nil })
         else { return nil }
-        var keep=Set([0,keys.count-1])
+        var keep=anchors.union([0,keys.count-1])
         for i in keys.indices.dropLast() where keys[i].hold {
             keep.insert(i)
             keep.insert(i+1)

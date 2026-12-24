@@ -4308,13 +4308,14 @@ struct DirectorScenery: Codable, Sendable {
         // Only the leading brush contours participate. A director may add
         // stationary ornament and lights on the very same plane.
         enum Motion: String, Codable, Sendable {
-            case rain, shimmer, cloudsLeft, cloudsRight, rainGlass
+            case rain, shimmer, cloudsLeft, cloudsRight, rainGlass, pineLeft, pineRight
             var count:Int {
                 switch self {
                 case .rain: return 32
                 case .shimmer: return 20
                 case .rainGlass: return 13
                 case .cloudsLeft,.cloudsRight: return 21
+                case .pineLeft,.pineRight: return 33
                 }
             }
         }

@@ -13,7 +13,7 @@ enum DirectorSetDrawing {
     Match the palette to this beat. Vanish x 0..1920, horizon y 380..680, optional integer seed. Set layout.lightX (integer -100..2020) to the horizontal position of the distant light. If omitted, the largest far glow sets the light, otherwise the sky is lit from the centre. Set layout.wetness (0 matte to 100 rain-slick) to control paving reflections. The engine casts character shadows on paving in directional light and reflects boots on wet paving. Leave actors, their shadows and shoe reflections out of the background. Without it rain or a reflected arcade implies wet stone. For dry ground omit reflection and shimmer. On any named piece replace paths with e.g. "paint":{"kind":"arcade","x":2020,"y":800,"size":720}. May add paths over it (lights index your paths). Painter order, exact landmark and depths still apply. With layout use 3–16 pieces, max 40 contours per piece and 320 total after expansion. Approximate costs:
     far: sky (21, clear costs 5), ridge (8, y crest baseline, size relief), town (35, y base, size building height, roofs "gables" for receding tiled streets or "towers" for a tall skyline).
     Choose paint.clouds on sky for the story, e.g. "paint":{"kind":"sky","clouds":"veil","rise":24}. Use "cumulus" for sunlit billows, "storm" for a dark ceiling, "veil" for high thin streaks or "clear" for open sky. Omit clouds to infer storm with rain or cumulus otherwise. Use layout.accent for the horizon hue. Optional size controls cloud height, rise for wind shear (negative drifts left, positive right, 0 holds still, omit to follow rain).
-    Landscape brushes for any depth: pine (33, x,y root, size height, rise signed sideways lean), pagoda (up to 39, x,y base, size height, tiers 2..7), lake (35, y waterline, reflects the last ridge by default or name a previous ridge in source). A wash, sun or other custom shape can be its own paths piece. Set field:"vertical" on a light to span the exact contour height.
+    Landscape brushes for any depth: pine (33, x,y root, size height, rise signed sideways lean), pagoda (up to 39, x,y base, size height, tiers 2..7), lake (35, y waterline, reflects the last ridge by default or name a previous ridge in source). Mid and near pines of size 160+ sway with rain drift or, in dry weather, cloud drift. Set rise on the pine for its resting lean. A wash, sun or other custom shape can be its own paths piece. Set field:"vertical" on a light to span the exact contour height.
     mid: paving (37, horizon<y<840), arcade (36, x,y near outside foot, y>horizon, x at least 320 from vanish on either side, size height), rail (24, y base, size height), eave (26, y lower edge at left, rise signed change at right), clock (22, x,y centre, size radius, minute 0..719 since twelve), lamp (14, x,y lit centre, size half-width), glow (1, x,y centre, size radius, own layer opacity 20–65).
     near: shimmer (20, moving glints, x aligned to light, y start on paving or water, size width), rain (32, one animated curtain, opacity 25–50, rise horizontal drift per 100 down, optional y first wet ground for splashes), or custom framing paths. For wet surfaces add {"name":"wet stone","depth":"mid","opacity":45,"paint":{"kind":"reflection","source":"exact earlier arcade name"}} (13 paths) after the arcade. Rain breaks the window reflections into moving ripples. glow and shimmer can take source naming an earlier lamp to align automatically. Integers x -100..2020, y 0..1080, size 8..1100, rise -500..500. Optional paint.tint overrides local colour. Omit layout for fully freehand sets.
     """
@@ -27,7 +27,7 @@ enum DirectorSetDrawing {
     pieces 按远中近顺序，三种深度都要清楚可见，共约 6–10 件。每件格式 {"name":"独立名称","depth":"far","paint":{"kind":"笔刷名"}}。画面 1920×1080，向下为正，用整数。关键物件留足面积，避开演员头脸，站位 y=880 要有地面。按剧情选笔刷，省略无关参数。可用 paint.tint 指定局部色。
     far 远景 sky（paint.clouds 选 cumulus 积云、storm 雨云、veil 薄云、clear 无云，rise 正数右漂负数左漂，size 云高 16–150），ridge 山脉、town 城镇（y 底线，size 高度，roofs 可选 gables 坡屋顶或 towers 楼群）。
     mid 中景 paving 地面（y 在地平线和 840 之间）、arcade 拱廊（x 靠边，距消失点至少 320，y 为近端地面，size 高）、rail 栏杆（y 底线，size 高）、clock 钟（x,y 中心，size 半径，minute 当日分钟数 0–719）、lamp 灯（x,y 中心，size 半宽）、lake 水面（y 水线）。
-    near 近景 eave 屋檐（y 左下沿，rise 右侧高差）、rain 雨幕（rise 风向）、shimmer 碎光（x,y 起点）。pine 松树、pagoda 塔（x,y 根部，size 高）、glow 光晕（x,y 中心，size 半径）可选任意深度。雨幕、碎光和光晕可在该件用 opacity 25–60。
+    near 近景 eave 屋檐（y 左下沿，rise 右侧高差）、rain 雨幕（rise 风向）、shimmer 碎光（x,y 起点）。pine 松树（x,y 根部，size 高，rise 为树梢相对树根的水平偏移，中近景高度 160 以上随雨幕风向摆动，无雨时随云）、pagoda 塔（x,y 根部，size 高）、glow 光晕（x,y 中心，size 半径）可选任意深度。雨幕、碎光和光晕可在该件用 opacity 25–60。
     """
 
     static func brushBrief(system:String,input:String) -> String? {
@@ -105,6 +105,9 @@ enum DirectorSetDrawing {
         }
         let rain=planes.first { $0.paint?.kind == .rain }?.paint
         let wind=rain.map { $0.rise ?? -28 }
+        // The pine's rise describes the permanent lean of its trunk.
+        // Read the moving air from the weather, independent of layer order.
+        let breeze=wind ?? planes.first { $0.paint?.kind == .sky && $0.paint?.clouds != .clear }?.paint?.rise
         let canopy=planes.last { $0.paint?.kind == .eave && $0.piece.depth != .far && ($0.piece.opacity ?? 100)>=90 }?.paint
         let paving=planes.first { $0.paint?.kind == .paving && $0.piece.foreground != true }?.paint
         if layout.wetness==nil {
@@ -195,6 +198,10 @@ enum DirectorSetDrawing {
                     pen.seed &+= UInt64(ridges.count) &* 0x9e3779b97f4a7c15
                     pen.defaultRelief=max(65,150-ridges.count*36)
                 }
+                let pine=b.kind == .pine && (b.size ?? 820)>=160 &&
+                    (piece.depth == .mid || piece.depth == .near) && piece.foreground != true &&
+                    piece.paths.isEmpty && piece.lights?.isEmpty != false
+                if pine,let paving { pen.pavingEdge=paving.y ?? layout.horizon+114 }
                 if b.kind == .town {
                     if piece.depth == .far,let paving { pen.pavingEdge=paving.y ?? layout.horizon+114 }
                     pen.foothills=distantShore
@@ -208,7 +215,10 @@ enum DirectorSetDrawing {
                 if b.kind == .lake {
                     pen.shore=b.source.flatMap { ridges[$0] } ?? distantShore
                 }
-                try pen.draw()
+                if pine {
+                    let height=b.size ?? 820
+                    pen.layeredPine(b.x ?? 1800,b.y ?? 980,height,b.rise ?? -min(190,height/3))
+                } else { try pen.draw() }
                 if b.kind == .ridge,let profile=pen.shore {
                     ridges[piece.name]=profile
                     if piece.paths.isEmpty { ridgelineDetails.append((result.count,pen.accents)) }
@@ -228,6 +238,9 @@ enum DirectorSetDrawing {
                 if b.kind == .paving { piece.pavingWetness=pen.wetness }
                 if b.kind == .sky,b.clouds != .clear,let drift=b.rise,drift != 0 {
                     piece.motion=drift<0 ? .cloudsLeft : .cloudsRight
+                }
+                if pine,let breeze,breeze != 0 {
+                    piece.motion=breeze<0 ? .pineLeft : .pineRight
                 }
                 if b.kind == .rain { piece.motion = .rain }
                 if b.kind == .reflection,rain != nil { piece.motion = .rainGlass }
@@ -717,6 +730,134 @@ enum DirectorSetDrawing {
             poly(c,x-scale/30,spire,x,y-scale,x+scale/30,spire)
             oval(c,x,spire-scale/12,max(1,scale/49),max(1,scale/49))
             bar(edge,x-base,y,base*2,max(1,step/16))
+        }
+
+        /// The same 33 slots as the distant silhouette. Six for the
+        /// footing and trunk, then a branch, foliage and a broken sunlit
+        /// plane for each of eight boughs and the leader.
+        func layeredPine(_ x:Int,_ y:Int,_ scale:Int,_ lean:Int) {
+            let c=b.tint ?? dark
+            let shade=mix(c,dark,42),glaze=mix(air,lit,47)
+            let sun=keyX<x ? -1 : 1
+            let paved=pavingEdge.map { y >= $0 } ?? false
+            func offset(_ u:Int) -> Int { u*scale/1000 }
+            func ground(_ u:Int,_ v:Int) -> String { point(x+offset(u),y+offset(v)) }
+            func spine(_ t:Int) -> Int {
+                let f=Double(t)
+                let bend=0.043*sin(f/108)+0.013*sin(f/53)
+                return x+lean*t/1000+Int(Double(scale)*bend)
+            }
+            func p(_ t:Int,_ d:Int) -> String { point(spine(t)+offset(d),y-offset(t)) }
+
+            // Cast a short contact shadow away from the key. A curb sits
+            // flush with the paving. On open ground the roots fan out.
+            let tail = -sun
+            let heel=mix(dark,c,30)
+            path(heel,ground(-tail*118,3)+" Q "+ground(0,-21)+" "+ground(tail*117,2)
+                 + " L "+ground(tail*296,27)+" L "+ground(tail*162,25)+" L "+ground(tail*201,34)
+                 + " Q "+ground(tail*27,31)+" "+ground(-tail*118,3))
+            if lights.count<lightBudget { fade(mix(heel,air,32)) }
+            if paved {
+                let w=offset(134),r=offset(24)
+                oval(mix(c,air,48),x,y,w,r)
+                oval(shade,x,y,offset(112),offset(17))
+                path(mix(c,glaze,53),ground(sun*134,0)+" Q "+ground(sun*128,-29)+" "+ground(-sun*55,-21)
+                     + " Q "+ground(sun*101,-20)+" "+ground(sun*112,0))
+            } else {
+                path(mix(c,air,16),ground(-141,1)+" L "+ground(-84,-12)+" L "+ground(-47,-10)
+                     + " L "+ground(-28,-24)+" L "+ground(90,-12)+" L "+ground(146,4)
+                     + " L "+ground(12,15)+" L "+ground(-111,10))
+                path(heel,ground(-119,7)+" L "+p(55,-7)+" L "+ground(126,9)
+                     + " L "+ground(48,9)+" L "+ground(-18,15))
+                path(mix(c,glaze,23),ground(sun*136,2)+" L "+p(48,sun*20)
+                     + " L "+ground(sun*43,0)+" L "+ground(sun*93,-3))
+            }
+            let knots=[0,35,86,143,212,296,355,440,528,580,665,746,833,886,955,1000]
+            func radius(_ t:Int) -> Int { max(5,38-t*35/1000)+max(0,80-t)/4 }
+            func strip(_ a:(Int)->Int,_ b:(Int)->Int) -> String {
+                let front=knots.map { p($0,a($0)) }
+                let back=knots.reversed().map { p($0,b($0)) }
+                return (front+back).joined(separator:" L ")
+            }
+            path(c,strip({ -radius($0) },radius))
+            if lights.count<lightBudget { fade(mix(c,dark,65)) }
+            path(mix(c,glaze,hasSolarKey ? 36 : 18),strip({ sun*radius($0) },{ t in
+                sun*radius(t)*(4+abs((t/11)%7))/11
+            }))
+            if lights.count<lightBudget { fade(mix(c,air,18)) }
+
+            var pads=[(ink:String,edge:String,light:String,cap:String)]()
+            for i in 0...8 {
+                let leader=i==8
+                let side=i%2==0 ? -1 : 1
+                let t=leader ? 886 : 267+76*i+pick(-22...22)
+                let height=leader ? 954 : t+pick(32...102)
+                let origin=spine(t),reach=side*offset(pick(220...387)*(15-i)/15)
+                let middle=leader ? spine(1000) : origin+reach*76/100
+                let width=leader ? offset(158) : abs(reach)*46/100+offset(pick(54...101))
+                let z=y-offset(height)
+                let h=leader ? offset(102) : offset(pick(69...116))
+                // Taper to two separate supports within the pad. The
+                // leader forks on one side of the last trunk segment.
+                let limb=leader && middle>origin ? 1 : side
+                let outside=middle+limb*width*(leader ? 5 : 3)/8
+                let inside=middle+limb*width*(leader ? 1 : -3)/8
+                let fork=origin+(outside-origin)*pick(37...51)/100
+                let elbow=z+offset((height-t)*2/3+pick(-4...13))
+                let knee=origin+(fork-origin)/2,heel=y-offset(t)+offset(pick(-4...21))
+                let bend=fork+(outside-fork)*2/3,spur=(inside+fork)/2+limb*offset(9)
+                let weight=offset(17-i)
+                let branch=point(origin,y-offset(t)+weight)
+                    + " Q "+point(knee,heel+weight)+" "+point(fork,elbow)
+                    + " Q "+point(bend,elbow-weight)+" "+point(outside,z)
+                    + " Q "+point(bend,elbow-2*weight)+" "+point(fork,elbow-weight)
+                    + " Q "+point(spur,(elbow+z)/2)+" "+point(inside,z)
+                    + " Q "+point(spur-limb*weight,(elbow+z)/2)+" "+point(fork-limb*weight,elbow-weight)
+                    + " Q "+point(knee,heel-weight)+" "+point(origin,y-offset(t)-weight)
+                path(shade,branch)
+
+                let phase=Double(pick(0...62))/10
+                var tips=[String](),arcs=[String](),returnEdge=[String]()
+                // Vary the spacing of needle tips on a few larger lobes.
+                // A curved approach to a sharp tip keeps a distinct edge
+                // at close range without drawing every individual needle.
+                for j in 0...32 {
+                    let u=Double(j-16)/16
+                    let pad=0.69+0.14*sin(9*u+phase)+0.09*cos(16*u-phase)
+                    let rise=Int(Double(h)*(1-u*u)*pad)
+                    let px=middle+width*(j-16)/16
+                    let top=z-rise+(j%2==0 ? 0 : rise*pick(8...27)/100)
+                    let mark=point(px,top)
+                    tips.append(mark)
+                    if j>0 {
+                        if j%2==0 { arcs.append(" Q "+point(px-width/20,top)+" "+mark) }
+                        else { arcs.append(" L "+mark) }
+                    }
+                    let depth=(z-top)*pick(18...51)/100
+                    returnEdge.append(point(px,top+depth))
+                }
+                var edge=tips[0]+arcs.joined()
+                for j in stride(from:15,through:1,by:-1) {
+                    let px=middle+width*(j-8)/8
+                    let base=z+h*pick(5...28)/100
+                    if j%3==2 { edge+=" Q "+point(px+width/12,base)+" "+point(px,base) }
+                    else { edge+=" L "+point(px,base) }
+                }
+                let ink=mix(shade,air,leader ? 20 : pick(1...13))
+                let start=sun<0 ? pick(2...6) : pick(12...16)
+                let end=start+pick(12...16)
+                let cap=tips[start]+arcs[start..<end].joined()
+                let back=returnEdge[start...end].reversed().joined(separator:" L ")
+                let strength=(leader ? 55 : side==sun ? 41 : 20)+(hasSolarKey ? 0 : -10)
+                pads.append((ink,edge,mix(ink,glaze,strength),cap+" L "+back))
+            }
+            // Lay the foliage over the complete branch structure, so
+            // the next branch never cuts through a lower pad.
+            for (i,pad) in pads.enumerated() {
+                path(pad.ink,pad.edge)
+                path(pad.light,pad.cap)
+                if i%2==0,lights.count<lightBudget { fade(mix(pad.ink,air,18)) }
+            }
         }
 
         func pine(_ x:Int,_ y:Int,_ scale:Int,_ lean:Int) {
@@ -1469,6 +1610,7 @@ extension DirectorSetDrawing {
                   let slot=layers.firstIndex(where:{ $0.name==piece.name && $0.tags.contains("film-original-set") }),
                   var art=layers[slot].art,art.shapes.count>=motion.count else { continue }
             try Task.checkCancellation()
+            if motion == .pineLeft || motion == .pineRight { continue }
             if motion == .cloudsLeft || motion == .cloudsRight {
                 try moveClouds(art,motion:motion,spans:spans,clock:clock,budget:&budget,layer:&layers[slot])
                 continue
@@ -1541,6 +1683,94 @@ extension DirectorSetDrawing {
             layers[slot].pointAnimation=track
             layers[slot].tags.append("film-weather:"+motion.rawValue)
         }
+        // Reserve the existing rain, cloud and reflection tracks first.
+        // Divide what remains among the exposed pines in painter order.
+        let trees=scene.pieces.filter {
+            ($0.motion == .pineLeft || $0.motion == .pineRight) && $0.foreground != true
+        }
+        for (i,piece) in trees.enumerated() {
+            guard let motion=piece.motion,
+                  let slot=layers.firstIndex(where:{ $0.name==piece.name && $0.tags.contains("film-original-set") }),
+                  layers[slot].pointAnimation==nil,let art=layers[slot].art else { continue }
+            let share=budget/(trees.count-i)
+            let cost=try swayPine(art,motion:motion,spans:spans,clock:clock,budget:share,layer:&layers[slot])
+            budget-=cost
+        }
+    }
+
+    /// Bend the tree as a continuous field. The needle silhouette and
+    /// lit edge can share positions even though they are separate fills.
+    private static func swayPine(_ art:VectorArt,motion:Piece.Motion,spans:[Range<Int>],clock:FrameClock,
+                                 budget:Int,layer:inout Layer) throws -> Int {
+        let types=art.pointTopology
+        let stripe="M"+String(repeating:"L",count:31)+"Z"
+        let tuft="M"+String(repeating:"LQ",count:16)+String(repeating:"LQL",count:5)+"Z"
+        guard types.count==motion.count,types[4]==stripe,types[5]==stripe else { return 0 }
+        guard types[6..<15].allSatisfy({ $0=="MQQQQQQZ" }) else { return 0 }
+        for k in stride(from:15,to:types.count,by:2) {
+            guard types[k]==tuft,(27...35).contains(types[k+1].count) else { return 0 }
+        }
+        let points=PointEditing.points(in:art)
+        let trunk=points.filter { $0.ref.shape==4 }.map(\.position)
+        guard let a=trunk.first,let b=trunk.last,trunk.count==32,abs(a.y-b.y)<0.01 else { return 0 }
+        let root=(a+b)*0.5,height=root.y-trunk[15].y
+        guard height>=150 else { return 0 }
+
+        // On long takes, keep at least four samples per shortest gust.
+        // Never bridge two visits to the location across a hidden span.
+        let limit=min(104_000,budget)/points.count
+        let maximum=max(1,Int(min(120,clock.rate*0.82)))
+        var step=max(1,Int(min(120,clock.rate*0.18)))
+        while step<maximum && sampledKeyCount(spans,step:step)>limit { step+=1 }
+        guard sampledKeyCount(spans,step:step)<=limit else { return 0 }
+
+        let sign=motion == .pineLeft ? -1.0 : 1.0
+        let travel=min(15,height*0.024)
+        let rest=points.map(\.position)
+        let weights=points.map { point -> Vec2 in
+            let p=point.position
+            // Hold the foot, the root flare and the first bark knots.
+            guard point.ref.shape>=4,p.y<root.y-height*0.14 else { return .zero }
+            let u=min(1,(root.y-p.y-height*0.14)/(height*0.86))
+            let flex=u*u
+            return Vec2(flex*travel,sign*p.x/238+0.67*u)
+        }
+        var track=VectorPointAnimation(art:art)
+        var bounds=art.bounds
+        for span in spans {
+            var frame=span.lowerBound
+            while true {
+                try Task.checkCancellation()
+                let time=clock.seconds(frame)
+                let onset=1-exp(-time*2)
+                var pose=rest
+                for j in pose.indices where weights[j].x>0 {
+                    let phase=weights[j].y
+                    let gust=0.55+0.34*sin(1.14*time-phase)+0.11*sin(1.87*time-2*phase)
+                    let swing=onset*weights[j].x*gust
+                    pose[j]=rest[j]+Vec2(sign*swing,swing*(0.11+0.08*sin(1.14*time-phase)))
+                }
+                let end=frame==span.upperBound-1
+                bounds=bounds.union(Rect.bounding(points:pose))
+                track.keys.append(.init(time:time,positions:pose,easing:.linear,hold:end))
+                if end { break }
+                frame=min(span.upperBound-1,frame+step)
+            }
+        }
+        // Keep whole-second samples and each return to the location.
+        // The shared reducer bounds every other handle to 0.08 units.
+        let anchors=Set(track.keys.indices.filter { i in
+            let t=track.keys[i].time
+            return abs(t-t.rounded())<1e-8
+        })
+        if let reduced=try DirectorStage.reducedLinearTrack(track,limit:track.keys.count,anchors:anchors) {
+            track=reduced
+        }
+        try track.validate(for:art)
+        layer.pointAnimation=track
+        layer.bounds=bounds
+        layer.tags.append("film-weather:"+motion.rawValue)
+        return points.count*track.keys.count
     }
 
     private static func isWindowReflection(_ art:VectorArt) -> Bool {
