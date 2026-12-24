@@ -64,6 +64,34 @@
 
 `KeyArtChecks.supportChecks` 在三种画风、四个视角、三种站姿下比较肩胯和膝踝。再保存重开鞠躬工程，检查从静候进入和退出动作时双腿所有矢量控制点的偏移。24 帧行礼样本在整帧要求偏移小于 0.000001 个画布单位，在半帧要求小于 0.18。`bowFilmChecks` 用三镜分镜、80% 强度和指定起止时间，核对重开后的表演时段、眼睑、视线、衣领和衣摆。运行 `ANIMUSE_KEY_ART_ONLY=1 ANIMUSE_FIGURE_MATRIX=1 bash FilmAgentTests/run.sh` 还会检查 135 张不同衣型、尺寸与角度的原画。
 
+### 让观众看出俯身行礼
+
+上一轮固定了脚底。再遮住衣服细节看剪影，远侧手臂向前悬空，头和肩一起侧歪，人物很像在探头。这个问题要从三个距离检查。
+
+* **全身看动作。** [Walt Stanchfield《Drawn to Life》第二版的公开目录](https://www.routledge.com/Drawn-to-Life-20-Golden-Years-of-Disney-Master-Classes-Two-Volume-Set/Stanchfield-Hahn/p/book/9781032494814)把动作分析和头部速写分列为练习。[Anthony Wong 的姿势课](https://www.animationmentor.com/blog/tutorial-building-appealing-character-poses-for-animation/)从意图、剪影和动作线评判关键姿势。对照[站立行礼的侧面示范](https://eacf.jp/lecture/pdf/text_Service_01.pdf#page=11)，先画从髋到颈根的倾斜，再安排手的位置。这个例子选用手落在腿侧的行礼方式。
+* **半身看体积。** [Proko 的躯干示范](https://www.proko.com/course-lesson/bean-examples-tilt-lean-twist-and-foreshortening)把侧倾、前倾、扭转和透视缩短分开画。人物朝斜前方俯身，画面中髋到颈根的距离会缩短。肩缝、领口和胸前的衣褶要跟着胸腔，腿和衣摆仍然朝下。[Miyuli 的布料课](https://www.clipstudio.net/how-to-draw/archives/157926)也建议根据手臂的牵拉、衣服的宽窄和重力来安排褶子。
+* **近景看眉眼。** [Proko 的头部俯仰示范](https://www.proko.com/course-lesson/how-to-draw-the-head-from-extreme-angles/)用耳朵到眉弓的连线判断俯仰，并比较各段脸长。低头时露出的头顶变多，眼、鼻、口之间的距离发生变化。检查时用耳朵和后颈定位，再看眼睑、视线和刘海之间有没有挤压。
+
+`DirectorFigure.Bow` 读取分镜的实际转角，根据双髋中点缩短胸腔在画面上的长度，颈根和两个袖子的起点使用同一投影。用人设里的上臂、前臂长度和静止时的腕位反推肩角。只限定手腕的横向落点，让纵向位置由臂长和肘部弯曲决定。宽袖多留一段空间，手腕经过同一角度时有轻微的来回差。制服和交领长衫的下摆按离髋部的距离逐渐抵消上身缩短，避免起身时衣摆忽长忽短。短夹克只跟随躯干。
+
+`DirectorPortrait.bowRelief` 先比对头部原稿的笔画和光影。匹配时，一只眼的眼白、虹膜、高光与眉毛共享一次下移，原有的凝视和眼睑控制继续生效。两眼、刘海、面颊和下巴各有自己的移动幅度。嘴形另有独立图层、头部被重绘或分镜另有表演指令时，保留原有的五官定位。旧工程里的已画关键帧不会自动改写。
+
+![日漫、国漫、美漫原地行礼的全身和头部，同一人设左为上一版，右为新版](figure-bow-pose.png)
+
+上图左右两侧用相同的原画参数、灯光、脚底位置与 24° 分镜转角。近景以颈根对齐，全身以地面为准。取第 24 帧，按画布单位比较上一版与新版，左右朝向统一按面向的方向计量。
+
+| 样本 | 远侧手腕与髋中心的水平距离 | 髋中心至颈根的画面长度 |
+| --- | ---: | ---: |
+| 日漫制服 | 100.27 → 43.14 | 158.72 → 139.57 |
+| 国漫交领长衫 | 108.49 → 47.68 | 158.60 → 139.43 |
+| 美漫飞行夹克 | 114.11 → 50.84 | 158.80 → 139.66 |
+
+![第 0、12、24、36、48 帧，比较下俯和起身时手臂的先后与衣摆位置](figure-bow-return.png)
+
+两张校样取自 Swift 主机的原生矢量姿势。使用 `TurnaroundFixture.quarterReply`、`finishFaceVolume`、`DirectorStage.act` 和 `syncDetails`，对长外套计算下摆，再合并头发和眼神轨道。取样后用 `StandaloneSVG` 排版，省略布景和摄影机。表中数值是这些人设的测量结果。人物比例、倾角和衣型变化时，落点也会变。这里使用二维近似，低头时还无法重画任意角度下颌的遮挡关系。
+
+`KeyArtChecks.bowLandmarks` 读取保存重开后的工程，在五个时刻检查肩缝、颈根、两段臂长、手掌方向和复位。`bowFilmChecks` 另外检查非满幅行礼下的眉眼间距。执行 `ANIMUSE_KEY_ART_ONLY=1 bash FilmAgentTests/run.sh` 可连同其他原画检查一起验证。
+
 ## 相同发型下怎样区分脸型
 
 试写一场戏。检票员和站长穿着相同的制服，头发都在耳后挽起。检票员脸颊饱满、下巴小巧，站长面中偏长、鼻梁高、下颌方正。两人先看向列车，再面向对方说话。

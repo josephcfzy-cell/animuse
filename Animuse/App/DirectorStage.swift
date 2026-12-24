@@ -1345,6 +1345,7 @@ enum DirectorStage {
         var tilt = 0.0
         var gaze = 0.0
         var gazeY = 0.0
+        var pitch = 0.0
         var lids=FilmAgentStory.LidMotion()
     }
 
@@ -1426,7 +1427,7 @@ enum DirectorStage {
         let advance=lean(min(span.upperBound,frame+lead))
         let fade=min(1,Double(frame-span.lowerBound)/Double(lead))
         let glance=min(1,advance*2.3)*fade
-        return EyePose(height:1-0.59*now,lift:-0.07*now,gazeY:0.94*glance,lids:.init(bias:0.32))
+        return EyePose(height:1-0.59*now,lift:-0.07*now,gazeY:0.94*glance,pitch:now,lids:.init(bias:0.32))
     }
 
     /// A projected pair uses the intersection of the two eyes' safe
@@ -1793,6 +1794,7 @@ enum DirectorStage {
             plan.removeAll { !chosen.contains($0.frame) }
             keys=keys.filter { chosen.contains(Int(($0.key*clock.rate).rounded())) }
         }
+        let pitch=plan.contains { $0.pose.pitch>0 } ? part.portrait?.bowRelief(part,look:board.originalLook) : nil
         for sample in plan {
             try Task.checkCancellation()
             let time=clock.seconds(sample.frame)
@@ -1814,6 +1816,12 @@ enum DirectorStage {
                     key.positions[slot]=q+(a[n]-q)*x+(b[n]-q)*y
                     if key.positions[slot].distance(to:q)>0.01 { moved=true }
                 }
+            }
+            // Add pitch after the gaze and hair passes. They share a
+            // point track, so neither can overwrite the other's work.
+            if pose.pitch>0,let pitch {
+                for site in pitch { key.positions[site.slot] += site.delta*pose.pitch }
+                moved=true
             }
             keys[time] = key
         }
@@ -5444,6 +5452,7 @@ enum DirectorStage {
     private struct PlantedBow {
         let hips,offset:Vec2
         let localDegrees,follow:Double
+        var draft:DirectorFigure.Bow { .init(hips:hips,degrees:localDegrees) }
 
         init?(_ rig:Rig,in p:Project,degrees:Double,facing:Double,reflection:Double,phase:Double) {
             guard p.layers[rig.base].tags.contains(DirectorFigure.Wave.tag),
@@ -5456,7 +5465,7 @@ enum DirectorStage {
             offset=scaled-scaled.rotated(by:turn*Angle.deg2rad)
             localDegrees=turn*reflection
             // Arms trail the descent, then continue briefly as the body rises.
-            follow=localDegrees*0.26*sin(2*Double.pi*phase)
+            follow=localDegrees*0.32*sin(2*Double.pi*phase)
         }
 
         func plant(_ upper:inout Bone,at joint:Vec2,time:Double) {
@@ -5499,10 +5508,14 @@ enum DirectorStage {
                 let limit=abs(now)*0.35
                 let lag=min(limit,max(-limit,0.45*(past-now)))
                 let turn=(0.91*now+lag)*Angle.deg2rad
+                let projection=DirectorFigure.Bow(hips:hip,degrees:-now)
                 var points=base
                 if !end,frame>cut.lowerBound,abs(turn)>1e-6 {
                     for i in weights.indices where weights[i]>0 {
-                        points[i]=hip+(base[i]-hip).rotated(by:turn*weights[i])
+                        // Undo the chest foreshortening below the hip.
+                        let fall=(base[i]-hip).rotated(by:turn*weights[i])
+                        let restore=1+weights[i]*projection.depth/(1-projection.depth)
+                        points[i]=hip+Vec2(fall.x,fall.y*restore)
                     }
                     guard let ink=art.replacingPositions(points) else { return }
                     box=box.union(ink.bounds)
@@ -5617,6 +5630,14 @@ enum DirectorStage {
             if leg {
                 p.layers[i].anim.y.setKey(time:t,value:lift,easing:.linear)
             }
+            if let planted,label=="躯干" || label=="头" {
+                let draft=planted.draft
+                let drop=draft.drop(p.layers[i].pivot)
+                p.layers[i].anim.y.setKey(time:t,value:drop,easing:.linear)
+                if label=="躯干" {
+                    p.layers[i].anim.scaleY.setKey(time:t,value:1-draft.depth,easing:.linear)
+                }
+            }
             switch label {
             case "头":
                 rotation = side*((action == "回望" ? -14 : -3)*pulse-lean*0.6+nod+shake+bow*0.8)
@@ -5668,9 +5689,9 @@ enum DirectorStage {
                     continue
                 }
                 if let planted,chain.count==3,label.hasSuffix("臂") {
-                    let upper=label=="近臂" ? 0.70 : 0.78
-                    let angle=planted.localDegrees
-                    let angles=[-upper*angle+planted.follow,-0.29*angle,0.12*angle+planted.follow*0.35]
+                    let draft=planted.draft,socket=p.layers[i].pivot
+                    let angles=draft.arm(chain.map { p.bones[$0] },at:socket,near:label=="近臂",follow:planted.follow)
+                    p.bones[chain[0]].anim.y.setKey(time:t,value:draft.drop(socket),easing:.linear)
                     for (bone,value) in zip(chain,angles) {
                         p.bones[bone].anim.rotation.setKey(time:t,value:value,easing:.linear)
                     }

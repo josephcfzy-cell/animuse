@@ -73,6 +73,45 @@ struct DirectorFigure: Codable, Equatable {
 }
 
 extension DirectorFigure {
+    /// A three-quarter bow has a component towards the viewer. Keep
+    /// the director's screen lean, shorten the projected hip-to-neck
+    /// distance, and use the very same map for the shoulder sockets.
+    struct Bow {
+        let hips:Vec2
+        let degrees:Double
+        var radians:Double { degrees*Angle.deg2rad }
+        var depth:Double { min(0.22,1.40*(1-cos(radians))) }
+        func drop(_ point:Vec2) -> Double { (hips.y-point.y)*depth }
+
+        /// Aim in the unreflected drawing. The wrist slides along the
+        /// thigh, free in y. Solve for shoulder rotation after choosing
+        /// the elbow shape, then turn the palm separately. This keeps
+        /// the two arm lengths and the authored hand drawing intact.
+        func arm(_ bones:[Bone],at socket:Vec2,near:Bool,follow:Double) -> [Double] {
+            guard abs(degrees)>1e-7 else { return [0,0,0] }
+            let sign:Double=degrees<0 ? -1 : 1
+            let a=bones[0],b=bones[1],hand=bones[2]
+            let mix=min(1,abs(degrees)/24)
+            let elbow=(sign*(near ? -20 : -10)-b.restAngle)*mix
+            let flex=(b.restAngle+elbow)*Angle.deg2rad
+            let reach=Vec2(a.length+b.length*cos(flex),b.length*sin(flex))
+            let shoulder=socket+Vec2(0,drop(socket))-hips
+            let shift=shoulder.rotated(by:radians).x
+            let rest=(socket-hips).x+a.length*cos(a.restAngle*Angle.deg2rad)
+                + b.length*cos((a.restAngle+b.restAngle)*Angle.deg2rad)
+            // Preserve some of the air around a wide sleeve. At the
+            // apex the near hand crosses onto the front of the thigh.
+            let clearance=near ? -16 : 43+min(12,max(0,(sign*rest-50)*0.55))
+            let target=rest+(sign*clearance-rest)*mix
+            let ratio=min(0.90,max(-0.90,(target-shift)/max(1,reach.length)))
+            let upright=(acos(ratio)-atan2(reach.y,reach.x))*Angle.rad2deg
+            let upper=upright-a.restAngle-degrees+follow
+            let palm=a.restAngle+b.restAngle+hand.restAngle
+            let wrist=(90+sign*(near ? 4 : -3)-palm)*mix-degrees-upper-elbow+0.35*follow
+            return [upper,elbow,wrist]
+        }
+    }
+
     /// Return the contact-free fist drawn in the same wrist space as
     /// the open hand. Match both the declared axes and individual brush
     /// paths. A recolour may use the drawing, a retouched finger may not.

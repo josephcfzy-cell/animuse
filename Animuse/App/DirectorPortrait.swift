@@ -1883,6 +1883,48 @@ extension DirectorPortrait {
         return result
     }
 
+    /// Shorten the lower face on a downward turn. The ear and nape
+    /// are landmarks, the two sockets are rigid, and the cheek shadow
+    /// uses the same relief as the contour underneath it. A head with
+    /// separate speech cels must keep its original mouth registration.
+    func bowRelief(_ part:DirectorPart,look:DirectorBoard.OriginalLook?) -> [(slot:Int,delta:Vec2)]? {
+        guard threeQuarter != nil,view == .left || view == .right,part.portrait==self,
+              let eyes=part.eyeGroups,eyes.count==2 else { return nil }
+        for light in look == nil ? [nil] : [look,nil] {
+            guard let proof=try? head(at:part.pivot,speaking:false,light:light),
+                  proof.art==part.art,proof.eyeGroups==eyes else { continue }
+            let pen=PortraitPen(self,light:light)
+            pen.base()
+            let outline=pen.rows.count
+            pen.face()
+            guard let cheeks=pen.cheekRange,let near=eyes[0].range(in:part.art),
+                  let far=eyes[1].range(in:part.art) else { return nil }
+            let map=placement(part.pivot)
+            var sites=[(slot:Int,delta:Vec2)]()
+            for (slot,point) in PointEditing.points(in:part.art).enumerated() {
+                let shape=point.ref.shape
+                let x=(point.position.x-part.pivot.x)/map.a
+                let y=(point.position.y-part.pivot.y)/map.d+400
+                let lift:Double
+                if near.contains(shape) || far.contains(shape) {
+                    // Never shear the pupils away from their whites.
+                    lift=near.contains(shape) ? 31 : 25
+                } else if shape>=far.upperBound {
+                    // Carry the fringe over the forehead. Long tips
+                    // keep the inertial animation from the hair pass.
+                    let edge=max(0,1-pow(x/167,2))
+                    lift=24*edge*max(0,1-abs(y-149)/152)
+                } else if (outline..<cheeks.upperBound).contains(shape) || (pen.rows.count..<near.lowerBound).contains(shape) {
+                    let recede=max(0,min(1,(y-216)/142))
+                    lift=30*max(0,min(1,(y-64)/105))*(1-0.91*recede)
+                } else { continue }
+                if lift>0 { sites.append((slot,Vec2(0,lift*map.d))) }
+            }
+            return sites
+        }
+        return nil
+    }
+
     /// Identify the ink before assigning motion. The skin, its contour and
     /// the light terminator share a displacement field, so their common
     /// anchors and handles stay together through the in-betweens.

@@ -2088,6 +2088,48 @@ extension FilmAgentTests {
         print("PASS full figure matrix: \(count) views")
     }
 
+    /// Check the native transformed landmarks, including mirrored roots.
+    /// The arm is skinned, the neck and hip use torso-local scale.
+    static func bowLandmarks(_ rig:DirectorStage.Rig,in saved:Project,facing:Double) throws {
+        guard let body=rig.joints["躯干"],let head=rig.joints["头"],
+              let a=rig.joints["近腿"],let b=rig.joints["远腿"] else { throw DirectorFigure.invalid }
+        let hips=saved.layers[a].pivot.lerp(saved.layers[b].pivot,0.5)
+        let neck=saved.layers[head].pivot
+        let rest=hips.distance(to:neck)
+        for frame in [0,7,13,19,26] {
+            let pose=Pose(project:saved,time:Double(frame)/24)
+            func world(_ i:Int) throws -> AffineTransform {
+                guard let transform=pose.layerTransform[saved.layers[i].id] else { throw DirectorFigure.invalid }
+                return transform
+            }
+            let torso=try world(body),collar=try world(head).apply(neck)
+            let waist=torso.apply(hips)
+            check(collar.distance(to:torso.apply(neck))<1e-6,"neck stays in the collar throughout a bow")
+            if frame==13 {
+                check((0.80...0.93).contains(waist.distance(to:collar)/rest),"a forward lean shortens the projected spine")
+            } else if frame==0 || frame==26 {
+                check(abs(waist.distance(to:collar)-rest)<1e-6,"the upright torso recovers its original proportions")
+            }
+            for label in ["近臂","远臂"] {
+                guard let layer=rig.joints[label],let arm=rig.drawnLimbs[label],arm.count==3 else { throw DirectorFigure.invalid }
+                let place=try world(layer)
+                let shoulder=place.apply(pose.boneHead(saved.bones[arm[0]]))
+                let elbow=place.apply(pose.boneTail(saved.bones[arm[0]]))
+                let wrist=place.apply(pose.boneTail(saved.bones[arm[1]]))
+                let palm=place.apply(pose.boneTail(saved.bones[arm[2]]))
+                check(shoulder.distance(to:torso.apply(saved.layers[layer].pivot))<1e-6,"the sleeve meets the shoulder seam")
+                check(abs(shoulder.distance(to:elbow)-saved.bones[arm[0]].length)<1e-6 &&
+                      abs(elbow.distance(to:wrist)-saved.bones[arm[1]].length)<1e-6,"arm links keep their length")
+                if frame==13 {
+                    let reach=(wrist.x-waist.x)*facing
+                    let corridor:ClosedRange<Double> = label=="近臂" ? -26 ... -6 : 35 ... 56
+                    check(corridor.contains(reach) && palm.y>wrist.y && abs(palm.x-wrist.x)<3,
+                          "a relaxed palm falls alongside the thigh, even on a mirrored actor")
+                }
+            }
+        }
+    }
+
     static func supportChecks() throws {
         for style in DirectorBoard.OriginalLook.Style.allCases {
             let reply=Data(TurnaroundFixture.quarterReply(style).utf8)
@@ -2137,6 +2179,11 @@ extension FilmAgentTests {
             }
             DirectorStage.act(rig,"静候",actor,50,0,26.0/24,&p,screenFacing:facing)
             let saved=try ProjectFile.decode(JSONEncoder().encode(p))
+            try bowLandmarks(rig,in:saved,facing:facing)
+            guard let closed=parts.first(where:{ $0.joint=="头" }) else { throw DirectorFigure.invalid }
+            let open=try model.head(at:closed.pivot,speaking:true)
+            check(model.bowRelief(closed,look:nil) != nil && model.bowRelief(open,look:nil)==nil,
+                  "a dialogue mouth stays registered on a speaking head")
             guard let head=rig.joints["头"],let arm=rig.joints["近臂"] else { throw DirectorFigure.invalid }
             func ink(_ i:Int,_ frame:Double) throws -> VectorArt {
                 let pose=Pose(project:saved,time:frame/24)
@@ -2201,6 +2248,14 @@ extension FilmAgentTests {
                   "both eyes lower with the bow, staying open and returning to rest within the cue")
             check(early.aim>late.aim && early.height>low.height,
                   "the glance leads the torso at matching angles on descent and recovery")
+        }
+        guard let peak=motion.positions(at:72.0/24),let ink=rest.replacingPositions(peak) else {
+            throw DirectorFigure.invalid
+        }
+        for eye in eyes {
+            guard let a=eye.boxes(in:rest),let b=eye.boxes(in:ink) else { throw DirectorFigure.invalid }
+            check(b.eye.center.y>a.eye.center.y+2 && b.brow.maxY<b.eye.minY,
+                  "the tilted sockets drop while the eyebrow remains clear of the lid")
         }
         guard let torso=saved.layers.first(where:{ $0.name=="检票员 · 躯干" }),let art=torso.art,let track=torso.pointAnimation,
               let apex=track.positions(at:72.0/24),let before=track.positions(at:47.0/24),let after=track.positions(at:96.0/24)
