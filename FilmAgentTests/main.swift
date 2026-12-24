@@ -193,6 +193,7 @@ final class FilmFixture: URLProtocol {
                         stationMaster["threeQuarter"]=head
                     }
                     var outfit=stationMaster["figure"] as! [String:Any]
+                    if body.contains("宽松外套") { outfit["ease"]=8 }
                     outfit["longHair"]=["shape":"ponytail","length":4,"volume":2,"wave":5]
                     stationMaster["figure"]=outfit
                     reply=stationMaster
@@ -200,6 +201,11 @@ final class FilmFixture: URLProtocol {
                     // Vary only the construction in the recorded text.
                     // Keep the original GLM response on the unmarked route.
                     var profile=pieces[0]["portrait"] as! [String:Any]
+                    if body.contains("合身制服") {
+                        var uniform=profile["figure"] as! [String:Any]
+                        uniform["ease"] = -6
+                        profile["figure"]=uniform
+                    }
                     profile.removeValue(forKey:"threeQuarter")
                     reply=profile
                 } else { reply=pieces[0]["portrait"]! }

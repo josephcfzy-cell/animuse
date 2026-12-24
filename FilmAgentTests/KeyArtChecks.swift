@@ -171,14 +171,14 @@ extension FilmAgentTests {
         // the first silhouette alongside its own role and shared direction.
         struct Storyboard:Decodable { let board:DirectorBoard }
         var board=try JSONDecoder().decode(Storyboard.self,from:data).board
-        board.cast[0].design="成年检票员，纯侧脸，长脸细眉，长腿平肩，深蓝制服长裤黑靴"
-        board.cast.append(.init(name:"站长",design:"年长的站长，圆脸浓眉，束高马尾，身材紧凑，深蓝制服长裤黑靴"))
+        board.cast[0].design="成年检票员，纯侧脸，长脸细眉，长腿平肩，深蓝合身制服长裤黑靴"
+        board.cast.append(.init(name:"站长",design:"年长的站长，圆脸浓眉，束高马尾，身材紧凑，深蓝制服宽松外套长裤黑靴"))
         board.shots=[board.shots[0],board.shots[2],board.shots[4]]
         for i in board.shots.indices {
             board.shots[i].moves.append("静候")
             board.shots[i].end.append(72)
         }
-        guard let prompt=ChatStoryAction.styledMovie("6秒，【雨站】检票员和年长的站长穿同款制服。长脸细眉的检票员以纯侧脸入镜，向车窗挥别，圆脸浓眉、束高马尾的站长静静目送。无对白。",
+        guard let prompt=ChatStoryAction.styledMovie("6秒，【雨站】检票员和年长的站长穿同款制服，检票员的制服合身，站长的外套宽松。长脸细眉的检票员以纯侧脸入镜，向车窗挥别，圆脸浓眉、束高马尾的站长静静目送。无对白。",
                                                      style:.anime) else { throw DirectorPortrait.invalid }
         FilmFixture.reset(boards:[board])
         let pair=AppModel()
@@ -200,6 +200,10 @@ extension FilmAgentTests {
               figures[1].contains("Earlier cast silhouettes") && figures[1].contains("年长") &&
               figures[1].contains("maturity=0") && figures[1].contains("threeQuarter.maturity") &&
               !figures[1].contains("长脸细眉"),"only the second artist gets the previous silhouette measurements")
+        check(FilmFixture.calls.contains { $0.contains("clothing fit separately from body build") } &&
+              figures.allSatisfy { $0.contains("figure.ease") } && figures[0].contains("合身制服") &&
+              figures[1].contains("宽松外套") && figures[1].contains("ease=-6"),
+              "carry fit separately from anatomy through the two costume commissions")
         check(figures.allSatisfy { $0.contains("-10 high nape to -6 low nape") },
               "both actors get the short hair measurements on the text-only route")
         check(pair.commits==0 && pair.exportTask==nil,"cast review stops before delivery")
@@ -2638,7 +2642,221 @@ extension FilmAgentTests {
               "the coat bend cannot distort a collar or lapel")
     }
 
+    static func shoulderChecks() throws {
+        for style in DirectorBoard.OriginalLook.Style.allCases {
+            let record=try JSONDecoder().decode(DirectorDrawing.self,from:Data(TurnaroundFixture.quarterReply(style).utf8))
+            guard var head=record.pieces.first?.portrait,let spec=head.figure else { throw DirectorFigure.invalid }
+            check(spec.ease==nil && DirectorFigure.instructions.contains("figure.ease") &&
+                  DirectorPortrait.Request.figureDirections.contains("figure.ease"),
+                  "old figures omit garment ease and both model routes can request it")
+            head.figure?.ease=11
+            let invalid=try JSONEncoder().encode(head)
+            do {
+                _=try DirectorPortrait.Request.figureDocument(invalid)
+                check(false,"reject invalid garment ease")
+            } catch let failure as DirectionFailure {
+                check(failure.message.contains("ease"),"measurement request checks garment ease")
+            }
+            head.style=style
+            for view:DirectorPortrait.View in [.right,.left,.front,.back] {
+                head.view=view
+                var sizes=[Double](),widths=[Double]()
+                var base=[DirectorPart]()
+                for ease in [-10,0,10] {
+                    head.figure?.ease=ease
+                    guard let outfit=head.figure else { throw DirectorFigure.invalid }
+                    let parts=try outfit.parts(head,speaking:false)
+                    if base.isEmpty { base=parts }
+                    let same=zip(base,parts).allSatisfy { a,b in
+                        guard a.joint==b.joint,a.pivot==b.pivot,a.fingers==b.fingers else { return false }
+                        return a.limb?.hinge==b.limb?.hinge && a.limb?.tip==b.limb?.tip && a.limb?.end==b.limb?.end
+                    }
+                    check(same,"fit never changes bone lengths, knuckles or registration between garments")
+                    guard let arm=parts.first(where:{ $0.joint=="近臂" }),
+                          let body=parts.first(where:{ $0.joint=="躯干" }) else { throw DirectorFigure.invalid }
+                    // Measure horizontal sections through the ink, not the
+                    // flare of the coat or the width of a waving hand.
+                    func span(_ piece:DirectorPart,_ y:Double) -> Double {
+                        let ring=Array(HTMExport.flatten(piece.art.shapes[0].commands).joined())
+                        let xs=zip(ring,ring.dropFirst()).compactMap { a,b -> Double? in
+                            guard (a.y<y) != (b.y<y) else { return nil }
+                            return a.x+(b.x-a.x)*((y-a.y)/(b.y-a.y))
+                        }
+                        return (xs.max() ?? 0)-(xs.min() ?? 0)
+                    }
+                    sizes.append(span(arm,arm.pivot.y+20))
+                    widths.append(span(body,arm.pivot.y+34))
+                    if ease==0 {
+                        var legacy=head
+                        legacy.figure=spec
+                        let prior=try spec.parts(legacy,speaking:false)
+                        check(prior.map(\.art)==parts.map(\.art),"zero ease and the missing field draw the same contours")
+                    }
+                }
+                check(sizes[2]>sizes[1]+3 && sizes[1]>sizes[0]+3 &&
+                      widths[2]>widths[1]+2 && widths[1]>widths[0]+2,
+                      "a looser cut adds sleeve and chest room in \(view) \(style) \(sizes) \(widths)")
+                try shoulderMotion(base)
+            }
+            // A tight sleeve on a narrow, sloped shoulder has the least
+            // fabric left to cover the socket when reaching overhead.
+            var narrow=head
+            narrow.size=76
+            narrow.anatomy = .init(legs:-10,reach:-10,hips:10,shoulderSlope:-10)
+            let coat=DirectorFigure(cut:spec.cut,coat:spec.coat,trousers:spec.trousers,accent:spec.accent,
+                                    metal:spec.metal,build:-10,stance:-10,hem:-10,emblem:spec.emblem,ease:-10)
+            narrow.figure=coat
+            for view:DirectorPortrait.View in [.front,.right] {
+                narrow.view=view
+                try shoulderMotion(coat.parts(narrow,speaking:false))
+            }
+            if let path=ProcessInfo.processInfo.environment["ANIMUSE_KEY_ART_EXPORT"] {
+                try exportShoulders(style,to:URL(fileURLWithPath:path,isDirectory:true))
+            }
+        }
+    }
+
+    static func shoulderMotion(_ parts:[DirectorPart]) throws {
+        var p=Project(name:"提肩")
+        let rig=try DirectorStage.install(.drawing(parts),name:"演员",index:0,original:Project(),into:&p)
+        guard let body=rig.joints["躯干"],let head=rig.joints["头"],
+              let spec=parts.first(where:{ $0.joint=="头" })?.portrait,
+              let ink=p.layers[body].art else { throw DirectorFigure.invalid }
+        guard let mark=DirectorFigure.Shoulder.registration(spec,p.layers[body]),!mark.badge.isEmpty else {
+            throw DirectorFigure.invalid
+        }
+        var edited=p.layers[body]
+        edited.art?.shapes[0].commands[0] = .move(edited.pivot)
+        check(DirectorFigure.Shoulder.registration(spec,edited)==nil,"an edited bodice keeps its own pose")
+        if spec.view == .right,ink.shapes.count<=48 {
+            var lit=p,look=TurnaroundFixture.look
+            lit.fps=24
+            lit.duration=1
+            look.style=spec.style
+            try DirectorStage.installCharacterLight(look,rig:rig,actor:0,parts:parts,angles:[:],
+                                                    cuts:[0..<24],allowOverlays:true,in:&lit)
+            let saved=try ProjectFile.decode(JSONEncoder().encode(lit))
+            let mask=saved.layers.first { $0.name==p.layers[body].name+" · 轮廓光遮片" }
+            check(mask?.smartShapes==p.layers[body].smartShapes,"the displaced light stencil pulls with the shoulder")
+        }
+        for name in ["近臂","远臂"] {
+            guard let index=rig.joints[name],let chain=rig.drawnLimbs[name],
+                  let arm=parts.first(where:{ $0.joint==name }),let limb=arm.limb,
+                  let sleeve=DirectorFigure.Sleeve(arm,head:spec) else { throw DirectorFigure.invalid }
+            let driver=p.bones[chain[0]].id
+            let layer=p.layers[index]
+            guard let shoulder=layer.smartShapes?.first(where:{ $0.driver==driver }),
+                  let shirt=p.layers[body].smartShapes?.first(where:{ $0.driver==driver }) else { throw DirectorFigure.invalid }
+            let points=PointEditing.points(in:arm.art),cloth=PointEditing.points(in:ink)
+            if spec.view == .right,let digits=arm.fingers {
+                // Simulate a saved drawing with fewer sleeve contours
+                // before the palm and the original registered digits.
+                var previous=arm.art
+                previous.shapes.remove(at:5)
+                let shifted=digits.map { DirectorPart.Finger(first:$0.first-1,count:$0.count,base:$0.base,tip:$0.tip) }
+                let old=arm.withArt(previous).withFingers(shifted)
+                check(DirectorFigure.Sleeve(old,head:spec)==nil && DirectorFigure.foldedHand(old,head:spec) != nil,
+                      "a legacy sleeve does not disable the matched hand or inherit a new armhole")
+            }
+            check(shoulder.stops.allSatisfy({ stop in stop.indices.allSatisfy {
+                points[$0].ref.shape<sleeve.shapeCount && points[$0].position.y<limb.hinge.y-15
+            } }) && shirt.stops.allSatisfy({ stop in stop.indices.allSatisfy {
+                cloth[$0].position.y<p.layers[body].pivot.y
+            } }),"correction stops clear of elbow, hand, waist and coattails")
+            var film=p
+            for (frame,degrees) in [0.0,-90,0,90,0,-135,0,135,0].enumerated() {
+                let time=Double(frame)/24
+                film.bones[chain[0]].anim.rotation.setKey(time:time,value:degrees,easing:.linear)
+                film.bones[chain[1]].anim.rotation.setKey(time:time,value:degrees*0.87,easing:.linear)
+            }
+            let saved=try ProjectFile.decode(JSONEncoder().encode(film))
+            let active=saved.layers[index],coat=saved.layers[body]
+            var rigid=active
+            rigid.smartShapes?.removeAll { $0.driver==driver }
+            let neck=saved.layers[head].pivot
+            for frame in [0.0,0.5,1,2,3,3.5,4,5,7,8] {
+                let pose=Pose.unprojected(project:saved,time:frame/24)
+                guard let art=VectorPointPose(layer:active,pose:pose)?.canvas,
+                      let original=VectorPointPose(layer:rigid,pose:pose)?.canvas,
+                      let jacket=VectorPointPose(layer:coat,pose:pose)?.canvas else { throw DirectorFigure.invalid }
+                let cap=VectorArt(shapes:[art.shapes[0]])
+                let seam=DirectorDrawing.Retouch.paintCoverage(cap,tolerance:0)
+                let shirt=DirectorDrawing.Retouch.paintCoverage(VectorArt(shapes:[jacket.shapes[0]]),tolerance:0)
+                check((0...12).allSatisfy { i in
+                    let position=neck.lerp(arm.pivot,Double(i)/12)
+                    return seam(position) || shirt(position)
+                },"no hole between neck and shoulder during the lift")
+                check(art.shapes[sleeve.shapeCount...]==original.shapes[sleeve.shapeCount...],
+                      "the upper arm correction never changes a single hand control")
+                if frame.truncatingRemainder(dividingBy:2) != 0 {
+                    let moved=PointEditing.points(in:jacket)
+                    let badge=cloth.indices.filter { mark.badge.contains(cloth[$0].ref.shape) }
+                    guard let first=badge.first else { throw DirectorFigure.invalid }
+                    let shift=moved[first].position-cloth[first].position
+                    check(badge.allSatisfy { (cloth[$0].position+shift).distance(to:moved[$0].position)<1e-6 },
+                          "the pinned emblem can shift with the cloth but never distort")
+                    let a=PointEditing.points(in:cap)
+                    let b=PointEditing.points(in:VectorArt(shapes:[original.shapes[0]]))
+                    let raised=zip(a,b).contains { $1.position.y-$0.position.y>1 }
+                    let pulled=zip(PointEditing.points(in:jacket),cloth).contains { $1.position.y-$0.position.y>1 }
+                    check(raised && pulled,"sleeve cap and armhole rise together at integer and half exposures")
+                    check(HTMExport.flatten(art.shapes[5].commands).joined().allSatisfy(seam),
+                          "the moving shoulder glint stays within the outline")
+                } else {
+                    check(art==original && jacket==ink,"sleeve and jacket both settle to rest on neutral keys")
+                }
+            }
+        }
+    }
+
+    /// Use evaluated points after a native project round trip. Arrange
+    /// three still poses on paper, without any rendered image layers.
+    static func exportShoulders(_ style:DirectorBoard.OriginalLook.Style,to folder:URL) throws {
+        try FileManager.default.createDirectory(at:folder,withIntermediateDirectories:true)
+        for fit in [false,true] {
+            var sheet=Project(name:"肩线")
+            sheet.canvasWidth=1920
+            sheet.canvasHeight=1080
+            let paper=Shapes.rect(Rect(minX:0,minY:0,maxX:1920,maxY:1080))
+            sheet.layers.append(DirectorStage.vector("纸",[VectorShape(fillHex:"#F5F2ED",commands:paper)],-1))
+            let source=try JSONDecoder().decode(DirectorDrawing.self,from:Data(TurnaroundFixture.quarterReply(style).utf8))
+            guard var head=source.pieces.first?.portrait,head.figure != nil else { throw DirectorFigure.invalid }
+            head.style=style
+            var look=TurnaroundFixture.look
+            look.style=style
+            for col in 0..<3 {
+                if fit { head.figure?.ease=(col-1)*10 }
+                guard let figure=head.figure else { throw DirectorFigure.invalid }
+                head.view=fit || col==0 ? .front : .right
+                let parts=try DirectorDrawing.finishFaceVolume(figure.parts(head,speaking:false),look:look,angle:fit || col==0 ? .front : nil).parts
+                var p=Project(name:"招手")
+                p.fps=24
+                p.duration=2
+                let rig=try DirectorStage.install(.drawing(parts),name:"旅客",index:0,original:Project(),into:&p)
+                DirectorStage.act(rig,"挥手",0,50,!fit && col==2 ? 0.47 : 0,0,&p)
+                let saved=try ProjectFile.decode(JSONEncoder().encode(p))
+                let pose=Pose.unprojected(project:saved,time:0)
+                guard let socket=rig.joints["头"],let root=pose.layerTransform[saved.layers[rig.base].id] else { throw DirectorFigure.invalid }
+                let center=Vec2(Double(fit ? 320+col*640 : [315,918,1490][col]),310)
+                let place=AffineTransform.translation(center)*AffineTransform.scale(3,3)*AffineTransform.translation(-root.apply(saved.layers[socket].pivot))
+                for layer in saved.layers.filter({ $0.parentID==saved.layers[rig.base].id }).sorted(by:{ $0.order<$1.order }) {
+                    guard let art=VectorPointPose(layer:layer,pose:pose)?.canvas else { throw DirectorFigure.invalid }
+                    let posed=art.transformed(by:place)
+                    if layer.name.hasSuffix("臂") {
+                        let box=posed.bounds
+                        check(box.minX>0 && box.maxX<1920 && box.minY>0 && box.maxY<1080,
+                              "the comparison keeps both hands in frame")
+                    }
+                    sheet.layers.append(DirectorStage.vector(layer.name,posed.shapes,sheet.layers.count))
+                }
+            }
+            let name=style.rawValue+(fit ? "松量.svg" : "肩线.svg")
+            try StandaloneSVG.encode(sheet,time:0).write(to:folder.appendingPathComponent(name))
+        }
+    }
+
     static func figureChecks() throws {
+        try shoulderChecks()
         try supportChecks()
         if ProcessInfo.processInfo.environment["ANIMUSE_FIGURE_MATRIX"]=="1" {
             try figureMatrix(DirectorBoard.OriginalLook.Style.allCases)

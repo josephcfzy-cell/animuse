@@ -40,6 +40,39 @@
 
 最后放大关节。垂手、抬手中途、挥手停顿、放回原位各看一次。肘部要保留厚度，外侧的受力线要连贯，内侧的褶皱不能挤穿袖筒。把袖口和指尖一起放在画面里，能看出局部修形有没有误伤手势。
 
+## 肩线与上衣松量
+
+先遮住头脸看人物挥手。旧稿把一圈亮边横穿过上臂，肩头近似一个圆盖。手抬到胸前时，这圈亮边跟着手臂转了大半圈，胸前的布却没动。肩头和胸口看起来像两件分离的物体。
+
+### 从结构到服装
+
+[Burne Hogarth《Dynamic Wrinkles and Drapery》](https://www.penguinrandomhouse.com/books/81469/dynamic-wrinkles-and-drapery-by-burne-hogarth/)的出版介绍区分推挤、弯曲和交叉形成的褶皱。[Naoto Date《How to Draw Clothing for Manga》](https://www.quarto.com/books/9780760376980/How-to-Draw-Clothing-for-Manga)还比较厚硬面料与柔软垂坠面料。用同一个挥手动作做两次观察，先看静止时多余的布留在哪儿，再看抬手时哪些地方被拉平。这样就能分别调整衣服的初始轮廓和运动中的褶皱。
+
+- [Proko 的三角肌结构课](https://www.proko.com/course-lesson/how-to-draw-deltoids-anatomy-for-artists)指出，三角肌从锁骨、肩峰和肩胛冈绕过肩关节，向上臂中段收束。画衣服时先从颈根画到肩峰，再用较长的曲面把袖顶接到上臂。转面时要能认出肩的前面、顶面和后面。
+- [CLIP STUDIO 的手臂结构课](https://www.clipstudio.net/how-to-draw/archives/164594)展示抬臂时锁骨和胸背轮廓的变化。将动作停在半途，检查颈根到上臂之间是否留有白缝，腋下有没有随手臂上提。
+- [Miyuli 的布料与褶皱示范](https://www.clipstudio.net/how-to-draw/archives/157926)把布料厚度、接缝和拉力放在一起考虑。制服沿短肩缝留一线金边，夹克在袖侧留出贴袋和衬垫的厚度，宽袖长衣用落肩和一段较长的暗面表现下垂。夹克下摆在束口上方收拢。
+
+### 固定同一人设比较
+
+前两栏的校样从左到右是正面站立、斜侧面站立、斜侧面挥手。两版使用相同的文字人设、镜头比例和动作相位。最后一栏只改变松量，三个人的骨架、肩斜、手指和脸保持一致。点击图片可以放大。
+
+| 版型 | 改前 | 改后 | 松量 −10、0、10 |
+| --- | --- | --- | --- |
+| 日漫制服 | [![旧制服](shoulder-anime-before.png)](shoulder-anime-before.png) | [![制服](shoulder-anime.png)](shoulder-anime.png) | [![制服松量](shoulder-anime-fit.png)](shoulder-anime-fit.png) |
+| 美漫夹克 | [![旧夹克](shoulder-comic-before.png)](shoulder-comic-before.png) | [![飞行夹克](shoulder-comic.png)](shoulder-comic.png) | [![夹克松量](shoulder-comic-fit.png)](shoulder-comic-fit.png) |
+| 国漫长衣 | [![旧长衣](shoulder-ink-before.png)](shoulder-ink-before.png) | [![交领长衣](shoulder-ink.png)](shoulder-ink.png) | [![长衣松量](shoulder-ink-fit.png)](shoulder-ink-fit.png) |
+
+### 从剧情到可编辑的肩部动作
+
+1. 例如「两个人穿同款制服。检票员的外套剪裁合身，站长瘦削，宽松外套里还套着毛衣。」分镜把这些信息分别写进各自的 `cast[].design`，角色设计请求据此选择体格 `figure.build`、肩斜 `anatomy.shoulderSlope` 和松量 `figure.ease`。后者是 −10 到 10 的整数。省略和 0 都使用当前版型的标准布量。松量影响胸口和上臂的外轮廓，腰带、领口和骨骼位置固定。
+2. `DirectorFigure.Shoulder` 读取上臂相对于静止姿势的转角。躯干一侧从袖窿向肋部牵拉，拉力向身体中心和腰部减弱。袖子一侧先计算抬升和下垂，再把偏移转回骨骼的局部坐标。胸章以别针为支点随衣料平移，金属轮廓保持原形。抬臂和屈肘各有独立的原生形变轨道。以后改上臂关键帧，衣服会重新跟着动。
+3. 绑定时对照原画路径。改色保留联动，重画躯干就跳过肩部联动，只重画一边的袖子则保留另一边。手势从指根及末尾的笔画定位，避免新版袖子增减笔画导致旧手势失配。
+4. 运行 `ANIMUSE_KEY_ART_ONLY=1 ANIMUSE_KEY_ART_EXPORT="$PWD/art-check" bash FilmAgentTests/run.sh`。查看文件名带“肩线”和“松量”的 SVG。校样取自保存后重新打开的矢量工程，将各姿势的笔画排到同一页，便于比较。取景保留双手，远手仍会被衣摆自然遮挡。自动检查同时比较袖宽、胸宽、领肩连接、胸章形状、复位、手部控制点和抬臂中间帧。窄肩紧袖额外检查了手臂平举和举过肩头的姿势。
+
+对照图使用固定的文字人设，方便单独判断绘制变化。剧情测试另走应用的分镜、角色委托和预览流程。单人使用已保存的 [GLM-5.4 返回记录](../FilmAgentTests/sets/glm54-rain.json)，双人通过测试接口模拟回复，分别指定 −6 和 8，检查两个角色的松量信息如何传递。模型在线时能否稳定地从小说选对松量，需要另行验证。
+
+这里模拟的是衣服轮廓受力，锁骨与肩胛骨没有单独建骨。上臂绕原来的关节转动，以保留握手等接触动作的落点。模型的松量描述不会自动画出额外的毛衣层，也不处理任意布料的自碰撞。
+
 ## 从站姿到鞠躬
 
 把“检票员在旅客面前停住，俯身行礼，再抬头”分成站定、下俯、最低点、起身、站直五张原画。先遮住服装细节，比较五张剪影中鞋跟、腰带、肩头和手腕的相对位置。

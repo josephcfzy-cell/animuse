@@ -1930,6 +1930,39 @@ enum DirectorStage {
         layer=draft
     }
 
+    /// Only a matching torso and sleeve get the two halves of a pull.
+    /// The other arm is independent. Never infer seams on imported art.
+    private static func bindShoulders(_ head:DirectorPortrait?,elbows:[String:Vec2],
+                                      joints:[String:Int],in p:inout Project) {
+        guard let head,let spec=head.figure,!elbows.isEmpty,
+              let index=joints["躯干"],let coat=p.layers[index].art,
+              p.layers[index].smartShapes==nil,p.layers[index].pointAnimation==nil,
+              let registration=DirectorFigure.Shoulder.registration(head,p.layers[index]) else { return }
+        var torso=p.layers[index]
+        let unit=Double(min(416,500-head.size))/1664
+        for name in ["近臂","远臂"] {
+            guard let elbow=elbows[name],let i=joints[name],let ink=p.layers[i].art,
+                  let id=p.layers[i].boundBoneIDs.first,
+                  p.layers[i].tags.contains("director:hinge-correction") else { continue }
+            let seam=DirectorFigure.Shoulder(pivot:p.layers[i].pivot,elbow:elbow,
+                                              driver:id,cut:spec.cut,ease:Double(spec.ease ?? 0),unit:unit)
+            guard let cap=seam.track(ink),let pull=seam.track(coat,waist:torso.pivot,seam:registration) else { continue }
+            var arm=p.layers[i],body=torso
+            arm.smartShapes?.append(cap)
+            body.smartShapes=(torso.smartShapes ?? [])+[pull]
+            guard (try? arm.validateSmartShapes(bones:Set(arm.boundBoneIDs))) != nil,
+                  (try? body.validateSmartShapes(bones:Set(body.smartShapes?.map(\.driver) ?? []))) != nil
+            else { continue }
+            arm.tags.append(DirectorFigure.Shoulder.tag)
+            p.layers[i]=arm
+            torso=body
+        }
+        if torso.hasSmartShapes {
+            torso.tags.append(DirectorFigure.Shoulder.tag)
+            p.layers[index]=torso
+        }
+    }
+
     static func install(_ source:Source, name:String, index:Int, original:Project, into p:inout Project,
                         reusingShadow:Int? = nil,angle:DirectorBoard.ActorAngle? = nil) throws -> Rig {
         // Preflight before even adding the shadow: malformed cutouts must
@@ -1956,6 +1989,7 @@ enum DirectorStage {
             if measured { group.tags.append(DirectorFigure.Wave.tag) }
             p.layers.append(group)
             var joints:[String:Int] = [:],fills:[String:String] = [:]
+            var elbows=[String:Vec2]()
             for piece in DirectorPartLayout.stack(parts,angle:angle) {
                 let driver = piece.driver
                 let owner = piece.repair ? driver.joint : DirectorPartLayout.owners[piece.name]
@@ -1983,6 +2017,7 @@ enum DirectorStage {
                         })
                         if driver.trail == nil,["近臂","远臂","近腿","远腿"].contains(driver.joint) {
                             let sleeve=piece.name==driver.joint && !piece.repair ? DirectorFigure.Sleeve(driver,head:head) : nil
+                            if sleeve != nil { elbows[driver.joint]=limb.hinge }
                             bindHingeCorrection(limb,to:&layer,sourceBounds:driver.art.bounds,sleeve:sleeve)
                         }
                     }
@@ -1991,6 +2026,7 @@ enum DirectorStage {
                 p.layers[root].childIDs.append(layer.id)
                 p.layers.append(layer)
             }
+            bindShoulders(head,elbows:elbows,joints:joints,in:&p)
             var drawnLimbs:[String:[Int]] = [:]
             var drawnTrails:[String:Rig.Trail] = [:]
             if let bind {
@@ -5490,7 +5526,8 @@ enum DirectorStage {
         guard !cuts.isEmpty,p.layers[rig.base].tags.contains(DirectorFigure.Wave.tag),
               let torso=rig.joints["躯干"],let near=rig.joints["近腿"],let far=rig.joints["远腿"],
               let thigh=rig.drawnLimbs["近腿"]?.first,let art=p.layers[torso].art,
-              p.layers[torso].pointAnimation==nil,!p.layers[torso].hasSmartShapes else { return }
+              p.layers[torso].pointAnimation==nil,
+              !p.layers[torso].hasSmartShapes || p.layers[torso].tags.contains(DirectorFigure.Shoulder.tag) else { return }
         let hip=p.layers[near].pivot.lerp(p.layers[far].pivot,0.5)
         let base=PointEditing.points(in:art).map(\.position)
         guard let plan=Drape.sampling(cuts,points:base.count) else { return }
@@ -8182,9 +8219,10 @@ enum DirectorStage {
               art.shapes.count<=48 || (portrait && head && art.shapes.count<=128 &&
                   art.shapes.reduce(0,{ $0+$1.commands.count })<=1200),
               art.shapes.allSatisfy({ $0.opacity==1 && $0.liquidMode == .normal && $0.bucketRole==nil }),
-              surface.smartShapes==nil else { return nil }
+              surface.smartShapes==nil || surface.tags.contains(DirectorFigure.Shoulder.tag) else { return nil }
         let silhouettes=art.shapes.map { VectorShape(fillHex:"#FFFFFF",commands:$0.commands) }
         var matte=vector(surface.name+" · 轮廓光遮片",silhouettes,3)
+        matte.smartShapes=surface.smartShapes
         if let motion=surface.pointAnimation {
             guard let copy=matte.art,let count=motion.keys.first?.positions.count,count>0,
                   motion.keys.count<=30_000/count,(try? motion.validate(for:copy)) != nil else { return nil }
