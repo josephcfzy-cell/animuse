@@ -41,6 +41,7 @@ func contourAsWritten(_ value: String) -> String {
 /// Local cut-outs use stage units, relative to the contact between feet and ground.
 /// The third field of every path is an SVG contour, never markup from a provider.
 struct DirectorPart: Codable {
+    var portrait:DirectorPortrait? = nil
     // Optional clean plate from the same drawing request. Never insert it
     // into the indexed contours used by fingers, eyes or a paired turn.
     var hiddenInk:VectorArt? = nil
@@ -335,6 +336,7 @@ struct DirectorPart: Codable {
         copy.hiddenInk = hiddenInk
         if joint == "头",art.shapes.map(\.commands) == replacement.shapes.map(\.commands) {
             copy.frontMouths = frontMouths
+            copy.portrait = portrait
         }
         if let fingers,art.shapes.count == replacement.shapes.count,
            fingers.allSatisfy({ digit in
@@ -390,6 +392,9 @@ struct DirectorPart: Codable {
             .withHair(hair?.map { $0.transformed(.scale(-1,1)) })
             .withFingers(fingers?.map { $0.mirrored })
         copy.hiddenInk = hiddenInk?.transformed(by:.scale(-1,1))
+        copy.portrait = portrait
+        if portrait?.view == .left { copy.portrait?.view = .right }
+        if portrait?.view == .right { copy.portrait?.view = .left }
         copy.frontMouths = frontMouths?.map { VectorArt(shapes:$0).transformed(by:.scale(-1,1)).shapes }
         return profileEye == nil ? copy.withEyes(eyeGroups) : copy.withProfileEye(profileEye)
     }
@@ -687,6 +692,16 @@ enum DirectorPartLayout {
             }
         }
         if rear { add(["披风","后发","耳饰","头饰"]) }
+        // A high collar wraps over the portrait's neck. Move only the
+        // garment, and only if its upper edge remains below the chin.
+        if let head=map["头"],let face=head.portrait,let collar=map["衣领"],
+           collar.art.bounds.minY >= head.pivot.y-0.10*Double(face.size),
+           collar.art.bounds.minY < head.pivot.y+0.07*Double(face.size),
+           let c=output.firstIndex(where:{ $0.joint=="衣领" }),
+           let h=output.firstIndex(where:{ $0.joint=="头" }),c<h {
+            output.remove(at:c)
+            output.insert(collar,at:h)
+        }
         // A dress covers the top of both legs even when the artist put
         // the near leg above the torso. Keep its separate trousers with it.
         if let skirt = output.firstIndex(where:{ $0.joint == "裙摆" }) {
@@ -982,7 +997,8 @@ struct DirectorDrawing:Decodable {
         private(set) var declaresFingers = false
         private(set) var declaresEyeGroups = false
         var underpaint:[String]? = nil
-        private enum CodingKeys:String, CodingKey { case part, x, y, paths, limb, embrace, trail, cel, hair, fingers, eyeGroups, underpaint }
+        var portrait:DirectorPortrait? = nil
+        private enum CodingKeys:String, CodingKey { case part, x, y, paths, limb, embrace, trail, cel, hair, fingers, eyeGroups, underpaint, portrait }
         init(part:String, x:Int, y:Int, paths:[String], limb:[Int]? = nil, embrace:[Int]? = nil, trail:Trail? = nil, cel:[Int]? = nil, hair:[[Int]]? = nil, fingers:[[Int]]? = nil, eyeGroups:[[Int]]? = nil) {
             self.part = part; self.x = x; self.y = y; self.paths = paths
             self.limb = limb; self.embrace = embrace; self.trail = trail; self.cel = cel; self.hair = hair; self.fingers = fingers; self.eyeGroups = eyeGroups
@@ -996,7 +1012,15 @@ struct DirectorDrawing:Decodable {
             part = try box.decode(String.self, forKey: .part)
             x = try box.whole(.x)
             y = try box.whole(.y)
-            paths = try box.decode([String].self, forKey: .paths).map(DirectorPen.expand)
+            portrait = try box.decodeIfPresent(DirectorPortrait.self,forKey:.portrait)
+            if let portrait {
+                try portrait.check()
+                guard part=="头",try box.decodeIfPresent([String].self,forKey:.paths)?.isEmpty != false,
+                      !box.contains(.eyeGroups),!box.contains(.limb),!box.contains(.hair) else { throw DirectorPortrait.invalid }
+                paths=[]
+            } else {
+                paths = try box.decode([String].self, forKey: .paths).map(DirectorPen.expand)
+            }
             underpaint = try? box.decode([String].self,forKey:.underpaint)
             limb = box.whole(.limb)
             embrace = box.whole(.embrace)
@@ -1079,7 +1103,7 @@ struct DirectorDrawing:Decodable {
         init(from decoder: Decoder) throws {
             let box = try decoder.container(keyedBy:CodingKeys.self)
             pieces = try box.decode([Piece].self,forKey:.pieces)
-            mouths = try box.decode([[String]].self,forKey:.mouths)
+            mouths = try box.decodeIfPresent([[String]].self,forKey:.mouths) ?? []
             // A missing or malformed hint must not trigger another art
             // request or invalidate otherwise usable legacy artwork.
             faceInk = try? box.decode([Int].self,forKey:.faceInk)
@@ -1305,13 +1329,16 @@ struct DirectorDrawing:Decodable {
         // Stage padding is measured in world units. After neck alignment
         // recheck the clearances before splitting out moving eyes and brows.
         func fittedGuide(parts:[DirectorPart],poses:[[VectorShape]],transform:AffineTransform) -> Guide? {
+            if let head=parts.first(where:{ $0.joint=="头" }),head.portrait != nil,let eye=head.profileEye {
+                return Guide(eyes:eye.eye,brows:eye.brow,pupilInk:eye.pupil>0 ? eye.pupil : nil)
+            }
             guard let ink = parts.first(where:{ $0.joint == "头" })?.art else { return nil }
             let offset = DirectorDrawing.stageOffset(pieces.flatMap(\.paths).flatMap(contoursAsWritten))
             return guide(ink.shapes,mouths:VectorArt(shapes:poses.flatMap { $0 }).bounds,offset:offset)?.transformed(by:transform)
         }
 
         func checked() throws -> (parts:[DirectorPart],poses:[[VectorShape]],guide:Guide?) {
-            let parts = try DirectorDrawing(pieces:pieces).parts()
+            let parts = try DirectorDrawing(pieces:pieces).parts(speaking:true)
             // The mouth shapes belong to the head the model drew, so they move
             // with it when the drawing is moved onto the stage.
             let offset = DirectorDrawing.stageOffset(pieces.flatMap(\.paths).flatMap(contoursAsWritten))
@@ -1330,7 +1357,7 @@ struct DirectorDrawing:Decodable {
         """
 
         func checkedFrontAngleParts() throws -> [DirectorPart] {
-            var original = try DirectorDrawing(pieces:pieces).parts()
+            var original = try DirectorDrawing(pieces:pieces).parts(speaking:true)
             let offset = DirectorDrawing.stageOffset(pieces.flatMap { $0.paths }.flatMap(contoursAsWritten))
             let speech = try checkedFace(parts:original,offset:offset)
             guard let h = original.firstIndex(where:{ $0.joint == "头" }) else {
@@ -1377,6 +1404,11 @@ struct DirectorDrawing:Decodable {
         // A local retouch is already registered to the saved stage. Never
         // align a head-only response to the floor like a full-body drawing.
         func checkedFace(parts:[DirectorPart],offset:Int) throws -> (parts:[DirectorPart],poses:[[VectorShape]],guide:Guide?) {
+            if let head=parts.first(where:{ $0.joint=="头" }),let portrait=head.portrait {
+                let poses=try portrait.speech(at:head.pivot)
+                let guide=head.profileEye.map { Guide(eyes:$0.eye,brows:$0.brow,pupilInk:$0.pupil>0 ? $0.pupil : nil) }
+                return (parts,poses,guide)
+            }
             let shapes = mouths.map { $0.flatMap { contoursAsWritten($0).map { DirectorDrawing.moved($0, by: offset) } } }
             let bad = DirectionFailure("请绘制 4 个在头部范围内、位置一致且高度递增的口型。")
             guard shapes.count == 4, let ink = parts.first(where:{ $0.joint == "头" })?.art else { throw bad }
@@ -1709,6 +1741,11 @@ struct DirectorDrawing:Decodable {
         guard dy != 0 else { return pieces }
         return pieces.map { piece in
             let (next,overflow)=piece.y.addingReportingOverflow(dy)
+            if piece.portrait != nil {
+                var adjusted=piece
+                adjusted.y=overflow ? piece.y : next
+                return adjusted
+            }
             return Piece(part:piece.part, x:piece.x, y:overflow ? piece.y : next, paths:piece.paths.map { moved($0, by:dy) },
                   limb:moved(piece.limb, by:dy), embrace:moved(piece.embrace, by:dy),
                   trail:piece.trail.map { Piece.Trail(points:moved($0.points, by:dy) ?? [], flex:$0.flex) },cel:piece.cel,hair:piece.hair,fingers:piece.fingers,eyeGroups:piece.eyeGroups)
@@ -3869,7 +3906,7 @@ struct DirectorDrawing:Decodable {
     /// The actor as its usable pieces. What the model got wrong on a detail is
     /// dropped or eased here and the actor stands; only a drawing that lacks a
     /// head, a torso, its size or most of its contours is refused and redrawn.
-    func parts() throws -> [DirectorPart] {
+    func parts(speaking:Bool=false) throws -> [DirectorPart] {
         let bad = DirectionFailure("角色图形不完整。需要头、躯干和至少 14 条有效轮廓，请重绘或用本地素材。")
         // Reject a duplicate even when one copy would be dropped by contour cleanup.
         guard DirectorPartLayout.accepts(pieces.map(\.part)) else { throw bad }
@@ -3888,6 +3925,7 @@ struct DirectorDrawing:Decodable {
         // One contour outside the grammar is one detail of one piece: it goes,
         // and the piece it belonged to stays.
         let offered = standing.compactMap { piece -> Piece? in
+            if piece.portrait != nil { return piece }
             let paths = piece.paths.filter(Self.usableContour)
             guard !paths.isEmpty else { return nil }
             return paths.count == piece.paths.count ? piece
@@ -3899,11 +3937,17 @@ struct DirectorDrawing:Decodable {
                 throw DirectionFailure("新增服饰和发型层需要有效轮廓，不能另设骨链或面部标记。")
             }
         }
-        let n = offered.reduce(0) { $0 + $1.paths.count }
+        var portraitHead:DirectorPart?
+        if let piece=offered.first(where:{ $0.portrait != nil }),let portrait=piece.portrait {
+            guard piece.part=="头",piece.paths.isEmpty else { throw DirectorPortrait.invalid }
+            portraitHead=try portrait.head(at:Vec2(Double(piece.x),Double(piece.y)),speaking:speaking)
+        }
+        let n = offered.reduce(portraitHead?.art.shapes.count ?? 0) { $0 + $1.paths.count }
         guard (14...Self.mostContours).contains(n),
               DirectorPartLayout.accepts(offered.map(\.part)) else { throw bad }
         var result: [DirectorPart] = []
         for p in offered {
+            if p.portrait != nil,let portraitHead { result.append(portraitHead); continue }
             let paths = p.paths.joined(separator: "\n")
             let bounds = DirectorPart(p.part, 0, 0, paths).art.bounds
             guard !bounds.isEmpty else { throw bad }

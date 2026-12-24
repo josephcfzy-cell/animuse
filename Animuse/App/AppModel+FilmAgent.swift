@@ -2434,6 +2434,7 @@ extension AppModel {
                             let drawing = try await client.ask(DirectorDrawing.Speaking.self,
                                 system:specification + refined + "\n" + DirectorDrawing.Speaking.instructions + acting,
                                 input:description,groundFeet:groundFeet,
+                                portrait:DirectorPortrait.Request(board,actor:i),
                                 validate:{ drawing in
                                     let parts = try drawing.checked().parts
                                     if board.originalLook != nil {
@@ -2459,6 +2460,7 @@ extension AppModel {
                         } else {
                             let drawing = try await client.ask(DirectorDrawing.self,
                                 system:specification + refined,input:description,groundFeet:groundFeet,
+                                portrait:DirectorPortrait.Request(board,actor:i),
                                 validate:{ drawing in
                                     let parts = try drawing.parts()
                                     if board.originalLook != nil {

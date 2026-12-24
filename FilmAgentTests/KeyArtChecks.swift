@@ -24,11 +24,107 @@ enum TurnaroundFixture {
             return FilmFixture.amendedBoard(String(decoding:try JSONEncoder().encode(board),as:UTF8.self))
         }
         let front=text.contains("true front view"),back=text.contains("true rear view")
-        return try VectorCharacterFixture.drawing(front:front,back:back)
+        let drawing=try VectorCharacterFixture.drawing(front:front,back:back)
+        if text.contains("HUMAN PORTRAIT") || text.contains("approved portrait for this view") {
+            return try portraitReply(drawing,style:.anime,inherit:front || back)
+        }
+        return drawing
+    }
+
+    static func portraitReply(_ drawing:String,style:DirectorBoard.OriginalLook.Style,inherit:Bool) throws -> String {
+        let doc=try JSONSerialization.jsonObject(with:Data(drawing.utf8)) as? [String:Any]
+        guard var pieces=doc?["pieces"] as? [[String:Any]] else { throw DirectionFailure("no pieces") }
+        pieces.removeAll { $0["part"] as? String == "头饰" }
+        guard let i=pieces.firstIndex(where:{ $0["part"] as? String=="头" }) else { throw DirectionFailure("no head") }
+        var head:[String:Any]=["part":"头","x":0,"y":-359]
+        if inherit { head["paths"]=[String]() }
+        else {
+            let parameters:([String],[Int])
+            switch style {
+            case .anime: parameters=(["F9D3BD","273555","248EA9"],[-6,7,4,-1,5,-6,4])
+            case .comic: parameters=(["DDA081","36314A","87612A"],[7,0,5,-1,-8,5,-3])
+            case .ink: parameters=(["FFE3CD","182F3F","207475"],[-2,5,6,3,9,-4,1])
+            }
+            head["portrait"]=["skin":parameters.0[0],"hair":parameters.0[1],"iris":parameters.0[2],
+                              "features":parameters.1,"size":102] as [String:Any]
+        }
+        pieces[i]=head
+        return String(decoding:try JSONSerialization.data(withJSONObject:["pieces":pieces]),as:UTF8.self)
     }
 }
 
 extension FilmAgentTests {
+    static func portraitChecks() throws {
+        let manual=TurnaroundFixture.board
+        check(DirectorPortrait.Request(manual,actor:0)==nil,"a manual design never opts into the portrait constructor")
+        var design=DirectorPortrait(view:.front,style:.anime,size:96,skin:"F0C3B0",hair:"192047",iris:"4495A5",features:[0])
+        check((try? design.head(at:Vec2(0,-360),speaking:false))==nil,"reject incomplete measurements")
+        design.features=Array(repeating:0,count:7)
+        check((try? design.head(at:Vec2(0,-499),speaking:false))==nil,"reject a cropped crown")
+        for sign in [-1,1] {
+            design.features=Array(repeating:sign*10,count:7)
+            design.size=sign<0 ? 76 : 132
+            let face=try design.head(at:Vec2(0,-350),speaking:false)
+            check(face.eyeGroups?.map(\.pupil)==[3,3],"gaze survives the bounds of the design controls")
+        }
+        for style in DirectorBoard.OriginalLook.Style.allCases {
+            var board=TurnaroundFixture.board
+            board.originalLook?.style=style
+            var original:[DirectorPart]?
+            var plates=[[DirectorPart]]()
+            for angle in [nil,DirectorBoard.ActorAngle.front,.back] {
+                let drawing=try VectorCharacterFixture.drawing(front:angle == .front,back:angle == .back)
+                let wire=try TurnaroundFixture.portraitReply(drawing,style:style,inherit:angle != nil)
+                let data=Data(wire.utf8)
+                guard let request=DirectorPortrait.Request(board,actor:0,angle:angle,previous:original)
+                    else { throw DirectionFailure("portrait not configured") }
+                var actor=try JSONDecoder().decode(DirectorDrawing.self,from:data)
+                try request.apply(to:&actor.pieces)
+                let parts=try actor.parts()
+                guard let head=parts.first(where:{ $0.joint=="头" }) else { throw DirectionFailure("no portrait") }
+                let eyes=head.eyeGroups ?? []
+                check(eyes.count==(angle == .back ? 0 : angle == .front ? 2 : 1),"visible eyes in each view")
+                check(eyes.allSatisfy { $0.pupil==3 && head.art.shapes[$0.first+1].gradient != nil },"articulated, shaded eyes")
+                check(head.portrait?.style==style && head.portrait?.view==(angle == .back ? .back : angle == .front ? .front : .right),
+                      "the approved design drives each requested view")
+                let layers=DirectorPartLayout.stack(parts,angle:angle).map(\.name)
+                if let h=layers.firstIndex(of:"头"),let c=layers.firstIndex(of:"衣领") {
+                    check(c>h,"high collar covers the lower neck")
+                } else { throw DirectionFailure("missing head or collar") }
+                try DirectorDrawing.requireOriginalArtQuality(parts,angle:angle)
+                if let angle,let original {
+                    try DirectorDrawing.requireOriginalViewIdentity(parts,against:original,angle:angle)
+                } else {
+                    original=try JSONDecoder().decode([DirectorPart].self,from:JSONEncoder().encode(parts))
+                }
+                if angle != .back {
+                    var speech=try JSONDecoder().decode(DirectorDrawing.Speaking.self,from:data)
+                    try request.apply(to:&speech.pieces)
+                    if angle == .front {
+                        let front=try speech.checkedFrontAngleParts()
+                        check(front.first(where:{ $0.joint=="头" })?.frontMouths?.count==4,"front dialogue")
+                    } else {
+                        let talking=try speech.checked()
+                        check(talking.poses.count==4 && talking.guide?.pupilInk==3,"profile dialogue")
+                        var left=head.portrait
+                        left?.view = .left
+                        let mirrored=try left?.head(at:head.pivot,speaking:false)
+                        check(mirrored?.art==head.lookingLeft().art,"left-facing pupil, light and contours stay together")
+                    }
+                }
+                plates.append(parts)
+            }
+            guard let look=board.originalLook else { throw DirectionFailure("missing design") }
+            let p=try DirectorStage.turnaround(name:"检票员",primary:plates[0],front:plates[1],back:plates[2],look:look,allowOverlays:true)
+            let saved=try ProjectFile.decode(JSONEncoder().encode(p))
+            if let path=ProcessInfo.processInfo.environment["ANIMUSE_KEY_ART_EXPORT"] {
+                let dir=URL(fileURLWithPath:path,isDirectory:true)
+                try FileManager.default.createDirectory(at:dir,withIntermediateDirectories:true)
+                let url=dir.appendingPathComponent(style.rawValue+"人设.svg")
+                try StandaloneSVG.encode(saved,time:0).write(to:url)
+            }
+        }
+    }
     static func turnaroundFilmChecks() async throws {
         let vm=AppModel()
         vm.plannerKind = .cloud
@@ -58,6 +154,7 @@ extension FilmAgentTests {
     }
 
     static func turnaroundChecks() throws {
+        try portraitChecks()
         let style=FilmAgentStory.FilmStyle.anime
         let marker=FilmAgentStory.turnaroundMarker
         let story=TurnaroundFixture.story

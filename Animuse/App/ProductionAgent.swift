@@ -3201,6 +3201,7 @@ struct DirectorService {
     /// the second had no chance left (2026-12-19, a leg with two packed contours).
     func ask<T:Decodable>(_ type:T.Type, system:String, input:String, reviewPNGs:[Data] = [],
                          groundFeet:Bool = false,
+                         portrait:DirectorPortrait.Request? = nil,
                          amend: (@MainActor (DirectorBoard) -> (board:DirectorBoard, omitted:[Int]))? = nil,
                          validate:@MainActor (T)throws -> Void,
                          allButLastAttempt: (@MainActor (T)throws -> Void)? = nil) async throws -> T {
@@ -3224,7 +3225,7 @@ struct DirectorService {
             try Task.checkCancellation()
             if let authorize { try await authorize() }
             trace.step("\(T.self) · \(wire.rawValue) · \(ProductionTrace.token(model)) · 第 \(attempt) 次")
-            var request = CloudWire.ChatInput(provider:wire,baseURL:url,apiKey:key,model:model,system:system+hint,user:input)
+            var request = CloudWire.ChatInput(provider:wire,baseURL:url,apiKey:key,model:model,system:system+(portrait?.instructions ?? "")+hint,user:input)
             request.generation = generation
             request.drawingJSON = drawing
             // A drawing is judged by its validation, not by how long it was
@@ -3290,17 +3291,19 @@ struct DirectorService {
                 // edits and imported bindings must retain their exact marks.
                 if drawing {
                     var repairs=0
-                    func prepare(_ pieces:inout [DirectorDrawing.Piece]) {
+                    func prepare(_ pieces:inout [DirectorDrawing.Piece]) throws {
+                        if let portrait { try portrait.apply(to:&pieces) }
+                        else if pieces.contains(where:{ $0.portrait != nil }) { throw DirectorPortrait.invalid }
                         repairs=DirectorDrawing.repairBindingHints(&pieces,groundFeet:groundFeet)
                         if let amount=DirectorDrawing.alignSkirt(&pieces) {
                             trace.step("角色原画 · 裙腰向上对齐 \(amount) 单位，已复核腰部接缝")
                         }
                     }
                     if var actor=value as? DirectorDrawing {
-                        prepare(&actor.pieces)
+                        try prepare(&actor.pieces)
                         if let adjusted=actor as? T { value=adjusted }
                     } else if var actor=value as? DirectorDrawing.Speaking {
-                        prepare(&actor.pieces)
+                        try prepare(&actor.pieces)
                         if let adjusted=actor as? T { value=adjusted }
                     }
                     if repairs>0 { trace.step("角色原画 · 本机修正 \(repairs) 个部件的绑定标记，继续校验") }
@@ -4612,6 +4615,7 @@ extension DirectorService {
         let request = (patch == nil ? directions+pairing+legs+hands+eyeLine+(palm ? DirectorStage.anglePalmInstruction : "")
             : DirectorDrawing.Retouch.instructions+"\nCurrent view: "+viewText+eyeLine) + qualityRequest
         let reference = input+(patch.map { "\nOnly replace these pieces:\n"+$0.sheet } ?? "")
+        let portrait = patch == nil ? DirectorPortrait.Request(board,actor:view.actor,angle:view.angle,previous:original) : nil
         func validateAngleInk(_ parts:[DirectorPart]) throws {
             try DirectorWardrobe.requirePalette(wardrobe,in:parts)
             if view.angle == .front,let rejected { try DirectorPart.preserveEyes(rejected,in:parts) }
@@ -4643,11 +4647,13 @@ extension DirectorService {
             }
             let response = try await ask(DirectorDrawing.Speaking.self,
                 system:request+"\n"+DirectorDrawing.Speaking.frontAngleMouthInstructions+frontInstruction,input:reference,
+                portrait:portrait,
                 validate:{ try validateAngleInk(takeFront($0)) },
                 allButLastAttempt:{ try validateTurnLegInk(takeFront($0)) })
             return try takeFront(response)
         }
         let response = try await ask(DirectorDrawing.self,system:request+"\n"+scope.directions,input:reference,
+            portrait:portrait,
             validate:{ try validateAngleInk(take($0)) },allButLastAttempt:{ try validateTurnLegInk(take($0)) })
         return try take(response)
     }
@@ -4758,7 +4764,8 @@ extension DirectorService {
                 let guide = art.guide == nil ? nil : drawing.fittedGuide(parts:fitted.parts,poses:fitted.mouths,transform:fitted.transform)
                 return (fitted.parts,fitted.mouths,guide)
             }
-            let drawing = try await ask(DirectorDrawing.Speaking.self,system:specification+"\n"+DirectorDrawing.Speaking.instructions+"\n"+DirectorDrawing.Speaking.actingInstructions,input:description) {
+            let drawing = try await ask(DirectorDrawing.Speaking.self,system:specification+"\n"+DirectorDrawing.Speaking.instructions+"\n"+DirectorDrawing.Speaking.actingInstructions,input:description,
+                portrait:patch == nil ? DirectorPortrait.Request(board,actor:i,previous:parts) : nil) {
                 try validateParts(take($0).parts)
             }
             let art = try take(drawing)
@@ -4772,7 +4779,8 @@ extension DirectorService {
             if board.originalLook != nil { try DirectorDrawing.requireHandDeclarations(drawing.pieces,in:result) }
             return result
         }
-        let drawing = try await ask(DirectorDrawing.self,system:specification,input:description) {
+        let drawing = try await ask(DirectorDrawing.self,system:specification,input:description,
+            portrait:patch == nil ? DirectorPortrait.Request(board,actor:i,previous:parts) : nil) {
             try validateParts(takeInk($0))
         }
         return (try takeInk(drawing),speaking ? retainedMouths : nil,speaking ? retainedGuide : nil)

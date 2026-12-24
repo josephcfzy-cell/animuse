@@ -20,7 +20,7 @@ while IFS= read -r -d '' source; do sources+=("$source"); done < <(
   cat StudioChatTests/DirectorHostWire.swift
 } > "$scratch/DirectorWire.swift"
 sources+=(NativeTests/MannequinFixture.swift)
-sources+=("$scratch/DirectorWire.swift" Animuse/App/ProductionAgent.swift Animuse/App/DirectorArt.swift Animuse/App/DirectorStage.swift Animuse/App/FilmAgentStory.swift Animuse/App/FilmSceneContinuity.swift Animuse/App/FilmActionMatch.swift Animuse/App/FilmDialogueOverlap.swift)
+sources+=("$scratch/DirectorWire.swift" Animuse/App/ProductionAgent.swift Animuse/App/DirectorArt.swift Animuse/App/DirectorPortrait.swift Animuse/App/DirectorStage.swift Animuse/App/FilmAgentStory.swift Animuse/App/FilmSceneContinuity.swift Animuse/App/FilmActionMatch.swift Animuse/App/FilmDialogueOverlap.swift)
 # Platform-independent host: preserve the exact production controllers and
 # recipe declarations while recording requests instead of touching Apple APIs.
 awk 'BEGIN {print "import Foundation"} /^import / {next} /^    \/\/ MARK: Settings sheet/ {print "}"; exit} {print}'   Animuse/App/AppModel+Chat.swift > "$scratch/ChatMethods.swift"
