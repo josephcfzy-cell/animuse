@@ -4,12 +4,14 @@ import Foundation
 /// paths so saved takes do not depend on a seed, future brush changes or a model.
 enum DirectorSetDrawing {
     typealias Piece = DirectorScenery.Piece
+    // Stage units per unit of height for the parallel light on level paving.
+    static let groundSlope=Vec2(0.74,0.25)
     static let instructions = """
 
     OPTIONAL PERSPECTIVE PAINT for original sets. For architecture or landscapes prefer a shared layout and compose individual planes with paint. Keep bespoke story silhouettes in paths. Choose only elements actually in this location. Example top-level field:
     "layout":{"vanish":1350,"horizon":600,"shadow":"101A38","air":"568BC4","light":"FFF4D2","accent":"FF914C","seed":28}
     Match the palette to this beat. Vanish x 0..1920, horizon y 380..680, optional integer seed. Set layout.lightX (integer -100..2020) to the horizontal position of the distant light. If omitted, the largest far glow sets the light, otherwise the sky is lit from the centre. Set layout.wetness (0 matte to 100 rain-slick) to control paving reflections. The engine casts character shadows on paving in directional light and reflects boots on wet paving. Leave actors, their shadows and shoe reflections out of the background. Without it rain or a reflected arcade implies wet stone. For dry ground omit reflection and shimmer. On any named piece replace paths with e.g. "paint":{"kind":"arcade","x":2020,"y":800,"size":720}. May add paths over it (lights index your paths). Painter order, exact landmark and depths still apply. With layout use 3–16 pieces, max 40 contours per piece and 320 total after expansion. Approximate costs:
-    far: sky (21, clear costs 5), ridge (8, y crest baseline, size relief), town (35, y base, size tower height).
+    far: sky (21, clear costs 5), ridge (8, y crest baseline, size relief), town (35, y base, size building height, roofs "gables" for receding tiled streets or "towers" for a tall skyline).
     Choose paint.clouds on sky for the story, e.g. "paint":{"kind":"sky","clouds":"veil","rise":24}. Use "cumulus" for sunlit billows, "storm" for a dark ceiling, "veil" for high thin streaks or "clear" for open sky. Omit clouds to infer storm with rain or cumulus otherwise. Use layout.accent for the horizon hue. Optional size controls cloud height, rise for wind shear (negative drifts left, positive right, 0 holds still, omit to follow rain).
     Landscape brushes for any depth: pine (33, x,y root, size height, rise signed sideways lean), pagoda (up to 39, x,y base, size height, tiers 2..7), lake (35, y waterline, reflects the last ridge by default or name a previous ridge in source). A wash, sun or other custom shape can be its own paths piece. Set field:"vertical" on a light to span the exact contour height.
     mid: paving (37, horizon<y<840), arcade (36, x,y near outside foot, y>horizon, x at least 320 from vanish on either side, size height), rail (24, y base, size height), eave (26, y lower edge at left, rise signed change at right), clock (22, x,y centre, size radius, minute 0..719 since twelve), lamp (14, x,y lit centre, size half-width), glow (1, x,y centre, size radius, own layer opacity 20–65).
@@ -23,7 +25,7 @@ enum DirectorSetDrawing {
     PERSPECTIVE PAINT. 为当前地点设计原创动画背景。只返回一个短 JSON，用画笔参数交给本机作画。无需计算轮廓、节点数、采样格或阴影，勿输出 paths、人物、文字或解释。若主要物件无法用下列笔刷表达，只回 {"custom":true} 申请自由绘制。
     顶层字段 background（底色）、landmark（一件醒目的中景物件的准确名称）、layout、pieces。颜色均为六位十六进制无 #。layout 含 vanish（消失点 x 0–1920）、horizon（地平线 y 380–680）、shadow、air、light、accent（天际色）、lightX（远光 x）、seed（整数）。
     pieces 按远中近顺序，三种深度都要清楚可见，共约 6–10 件。每件格式 {"name":"独立名称","depth":"far","paint":{"kind":"笔刷名"}}。画面 1920×1080，向下为正，用整数。关键物件留足面积，避开演员头脸，站位 y=880 要有地面。按剧情选笔刷，省略无关参数。可用 paint.tint 指定局部色。
-    far 远景 sky（paint.clouds 选 cumulus 积云、storm 雨云、veil 薄云、clear 无云，rise 正数右漂负数左漂，size 云高 16–150），ridge 山脉、town 城镇（y 底线，size 高度）。
+    far 远景 sky（paint.clouds 选 cumulus 积云、storm 雨云、veil 薄云、clear 无云，rise 正数右漂负数左漂，size 云高 16–150），ridge 山脉、town 城镇（y 底线，size 高度，roofs 可选 gables 坡屋顶或 towers 楼群）。
     mid 中景 paving 地面（y 在地平线和 840 之间）、arcade 拱廊（x 靠边，距消失点至少 320，y 为近端地面，size 高）、rail 栏杆（y 底线，size 高）、clock 钟（x,y 中心，size 半径，minute 当日分钟数 0–719）、lamp 灯（x,y 中心，size 半宽）、lake 水面（y 水线）。
     near 近景 eave 屋檐（y 左下沿，rise 右侧高差）、rain 雨幕（rise 风向）、shimmer 碎光（x,y 起点）。pine 松树、pagoda 塔（x,y 根部，size 高）、glow 光晕（x,y 中心，size 半径）可选任意深度。雨幕、碎光和光晕可在该件用 opacity 25–60。
     """
@@ -47,6 +49,8 @@ enum DirectorSetDrawing {
         var x,y,size,rise,minute,tiers,opacity:Int?
         var tint,source:String?
         var clouds:Clouds?
+        enum Roofs:String,Decodable { case gables,towers }
+        var roofs:Roofs?
     }
     private struct Plane:Decodable {
         let piece:Piece
@@ -76,7 +80,18 @@ enum DirectorSetDrawing {
         var planes=[Plane]()
         while !rows.isAtEnd {
             guard planes.count<16 else { throw DirectionFailure("透视布景最多 16 层") }
-            planes.append(try rows.decode(Plane.self))
+            let plane=try rows.decode(Plane.self)
+            // Sky clearance and the valley floor depend on later pieces.
+            // Validate coordinates before using any of them in arithmetic.
+            if let b=plane.paint {
+                guard (-100...2020).contains(b.x ?? 0),(0...1080).contains(b.y ?? 0),
+                      (8...1100).contains(b.size ?? 80),(-500...500).contains(b.rise ?? 0),
+                      (0...719).contains(b.minute ?? 0),(2...7).contains(b.tiers ?? 4),
+                      pigment(b.tint ?? layout.air),b.roofs==nil || b.kind == .town else {
+                    throw DirectionFailure("布景 \(plane.piece.name) 的位置、大小、斜率、色值或屋顶类型有误")
+                }
+            }
+            planes.append(plane)
         }
         if layout.lightX==nil {
             let suns=planes.compactMap { row -> Brush? in
@@ -90,6 +105,7 @@ enum DirectorSetDrawing {
         }
         let rain=planes.first { $0.paint?.kind == .rain }?.paint
         let wind=rain.map { $0.rise ?? -28 }
+        let canopy=planes.last { $0.paint?.kind == .eave && $0.piece.depth != .far && ($0.piece.opacity ?? 100)>=90 }?.paint
         let paving=planes.first { $0.paint?.kind == .paving && $0.piece.foreground != true }?.paint
         if layout.wetness==nil {
             let water=planes.contains { $0.paint?.kind == .reflection }
@@ -98,6 +114,16 @@ enum DirectorSetDrawing {
         var result=[Piece](),sources=[String:Brush](),total=0
         var ridges=[String:MountainRange]()
         var distantShore:MountainRange?
+        // Layout comes from the full brush list. The ground commonly
+        // precedes its railing in painter order. Keep that order intact.
+        let rails=planes.compactMap { row -> Brush? in
+            guard row.piece.depth == .mid,row.piece.foreground != true,
+                  row.piece.paths.isEmpty,(row.piece.opacity ?? 100)==100,
+                  let b=row.paint,b.kind == .rail,(48...240).contains(b.size ?? 100) else { return nil }
+            return b
+        }
+        let ridgeCount=planes.filter { $0.paint?.kind == .ridge }.count
+        var ridgelineDetails=[(index:Int,paths:[String])]()
         var clockTrim:(index:Int,brush:Brush)?
         for row in planes {
             var piece=row.piece
@@ -106,11 +132,6 @@ enum DirectorSetDrawing {
                     if b.rise==nil { b.rise=wind }
                     if b.clouds==nil { b.clouds=rain==nil ? .cumulus : .storm }
                 }
-                guard (-100...2020).contains(b.x ?? 0),(0...1080).contains(b.y ?? 0),
-                      (8...1100).contains(b.size ?? 80),(-500...500).contains(b.rise ?? 0),
-                      (0...719).contains(b.minute ?? 0),
-                      (2...7).contains(b.tiers ?? 4),
-                      pigment(b.tint ?? layout.air) else { throw DirectionFailure("布景 \(piece.name) 的位置、大小、斜率或色值越界") }
                 if b.kind == .reflection || b.source != nil {
                     guard let name=b.source,let original=sources[name] else {
                         throw DirectionFailure("\(piece.name) 须引用前面已绘制的景物名称")
@@ -155,29 +176,42 @@ enum DirectorSetDrawing {
                 sources[piece.name]=b
                 let pen=Pen(layout,b)
                 pen.landmark=piece.depth == .mid && piece.name==landmark
+                pen.brushOnly=piece.paths.isEmpty
+                if b.kind == .sky,b.clouds == .cumulus { pen.canopy=canopy }
+                if b.kind == .paving,pen.wetness==0,piece.depth == .mid,piece.foreground != true,
+                   abs(pen.keyX-960)>=200 {
+                    let ground=b.y ?? layout.horizon+114
+                    pen.railing=rails.last { rail in
+                        let foot=(rail.y ?? layout.horizon+110)+14
+                        return (0...18).contains(foot-ground)
+                    }
+                }
                 // A stack of ridges with no elevation at one horizon must not
                 // retrace the same peaks. Explicit relief still wins.
+                if b.kind == .ridge {
+                    pen.distance=ridgeCount<=1 ? 25 : max(0,ridgeCount-1-ridges.count)*100/(ridgeCount-1)
+                }
                 if b.kind == .ridge,b.y==nil,!ridges.isEmpty {
                     pen.seed &+= UInt64(ridges.count) &* 0x9e3779b97f4a7c15
                     pen.defaultRelief=max(65,150-ridges.count*36)
                 }
-                if b.kind == .town,piece.depth == .far,let paving {
-                    pen.pavingEdge=paving.y ?? layout.horizon+114
+                if b.kind == .town {
+                    if piece.depth == .far,let paving { pen.pavingEdge=paving.y ?? layout.horizon+114 }
+                    pen.foothills=distantShore
+                    pen.lowRise=b.roofs == .gables || (piece.depth == .far && b.roofs==nil && (b.size ?? 100)<=96)
                 }
                 // GLM sometimes puts the translucent brush's opacity next
                 // to tint. The layer's explicit setting always wins.
                 if piece.opacity==nil,b.kind == .glow || b.kind == .rain || b.kind == .shimmer,
                    let opacity=b.opacity,(10...100).contains(opacity) { piece.opacity=opacity }
-                if b.kind == .sky || b.kind == .paving || b.kind == .reflection || b.kind == .arcade || b.kind == .clock || b.kind == .lamp {
-                    pen.lightBudget=8-(piece.lights?.count ?? 0)
-                }
+                pen.lightBudget=8-(piece.lights?.count ?? 0)
                 if b.kind == .lake {
                     pen.shore=b.source.flatMap { ridges[$0] } ?? distantShore
-                    pen.lightBudget=8-(piece.lights?.count ?? 0)
                 }
                 try pen.draw()
                 if b.kind == .ridge,let profile=pen.shore {
                     ridges[piece.name]=profile
+                    if piece.paths.isEmpty { ridgelineDetails.append((result.count,pen.accents)) }
                     if piece.foreground != true { distantShore=profile }
                 }
                 if b.kind == .clock,pen.landmark,piece.paths.isEmpty { clockTrim=(result.count,b) }
@@ -214,6 +248,19 @@ enum DirectorSetDrawing {
                                     lights:old.lights,cutouts:old.cutouts,opacity:old.opacity,depth:old.depth)
             }
         }
+        // First cover all four sunward faces on every range, then
+        // distribute paired folds and rims. Leave partial groups unused.
+        total=result.reduce(0) { $0+$1.paths.count }
+        let extra=320-total,count=ridgelineDetails.count
+        guard count>0,extra>=4*count else { return result }
+        let pairs=(extra-4*count)/2
+        for (index,item) in ridgelineDetails.enumerated() {
+            let old=result[item.index]
+            let quota=pairs/count+(index>=count-pairs%count ? 1 : 0)
+            let detail=item.paths.prefix(4+2*quota)
+            result[item.index]=Piece(name:old.name,paths:old.paths+detail,foreground:old.foreground,
+                lights:old.lights,cutouts:old.cutouts,opacity:old.opacity,depth:old.depth)
+        }
         return result
     }
 
@@ -237,7 +284,14 @@ enum DirectorSetDrawing {
         var lightBudget=8
         var landmark=false
         var defaultRelief=150
+        var distance=0
+        var accents=[String]()
         var pavingEdge:Int?
+        var foothills:MountainRange?
+        var lowRise=false
+        var brushOnly=false
+        var canopy:Brush?
+        var railing:Brush?
         let b:Brush
         let v,h,keyX,wetness:Int
         let dark,air,lit,fire:String
@@ -272,7 +326,14 @@ enum DirectorSetDrawing {
         func bar(_ c:String,_ x:Int,_ y:Int,_ w:Int,_ height:Int) {
             poly(c,x,y,x+w,y,x+w,y+height,x,y+height)
         }
-        func fade(_ c:String,_ angle:Int=90) { lights.append(.init(path:paths.count-1,to:c,angle:angle,field:angle==90 ? .vertical : nil)) }
+        func fade(_ c:String,_ angle:Int=90) {
+            var field:Piece.Light.Field? = angle==90 ? .vertical : nil
+            if brushOnly,lights.isEmpty,angle==90 {
+                if b.kind == .ridge { field = .mountain }
+                if lowRise { field = .terrace }
+            }
+            lights.append(.init(path:paths.count-1,to:c,angle:angle,field:field))
+        }
         func oval(_ c:String,_ x:Int,_ y:Int,_ a:Int,_ r:Int) {
             let dx=a*55/100,dy=r*55/100
             path(c,"\(point(x-a,y)) C \(point(x-a,y-dy)) \(point(x-dx,y-r)) \(point(x,y-r)) C \(point(x+dx,y-r)) \(point(x+a,y-dy)) \(point(x+a,y)) C \(point(x+a,y+dy)) \(point(x+dx,y+r)) \(point(x,y+r)) C \(point(x-dx,y+r)) \(point(x-a,y+dy)) \(point(x-a,y))")
@@ -312,8 +373,9 @@ enum DirectorSetDrawing {
                 bar(start,-280,y,2480,height)
                 if lights.count<lightBudget { fade(end) }
             }
-            wash(dark,top,-280,h+22)
-            wash(top,violet,h-260,99)
+            let zenith=canopy==nil ? top : mix(air,top,22)
+            wash(dark,zenith,-280,h+22)
+            wash(zenith,violet,h-260,99)
             wash(violet,mix(fire,lit,24),h-163,85)
             wash(mix(fire,lit,24),edge,h-80,84)
             bar(edge,-280,h+2,2480,660)
@@ -335,21 +397,49 @@ enum DirectorSetDrawing {
             let sizes=veil ? [61,94,164,245] : storm ? [93,161,316,699] : [94,167,364,528]
             for (i,bank) in CloudBank.banks(weather).enumerated() {
                 let dir=(i.isMultiple(of:2) ? 1 : -1)*mirror
-                let x=960-dir*(gaps[i]+pick(-123...123))
-                let w=widths[i]+pick(-117...117)
-                let z=h-(levels[i]+pick(-31...31))*h/1000
-                let amp=max(15,min(z+180,h*sizes[i]*scale/81000))
+                var x=960-dir*(gaps[i]+pick(-123...123))
+                var w=widths[i]+pick(-117...117)
+                var z=h-(levels[i]+pick(-31...31))*h/1000
+                var amp=max(15,min(z+180,h*sizes[i]*scale/81000))
                 // Alter relative spacing and height inside the silhouette.
                 // Both sides of a shared arc must call exactly this map.
                 let shift=Double(pick(-81...81)),tilt=Double(pick(-19...19))
                 let phase=Double(pick(0...628))/100
-                func project(_ u:Int,_ a:Int) -> String {
+                func warp(_ u:Int,_ a:Int) -> (Int,Double) {
                     let t=Double(u)/1000
                     let along=Double(u)+shift*sin(t * .pi)+23*sin(8*t+phase)
                     let up=Double(a)*(1+tilt*(t-0.5)/100+0.12*sin(10*t+phase))
-                    let dy=Int((Double(amp)*up/100).rounded())
-                    let dx=Int((Double(w)*(along-500)/1000).rounded())
-                    return point(x+dir*dx+dy*shear/100,z-dy)
+                    return (x+dir*Int((Double(w)*(along-500)/1000).rounded()),up/100)
+                }
+                // Frame billows inside the opening under the eave. The
+                // canopy is a line, so fitting the control hull keeps the
+                // complete curve inside it. Shear changes x as well as y.
+                if let canopy,i>=2 {
+                    let edge=canopy.y ?? 240,rise=canopy.rise ?? -130
+                    let opening=h-edge-rise*x/1920
+                    if opening>=130,z-amp<edge+rise*x/1920+24 {
+                        z=max(z,h-max(h/5,opening*(i==3 ? 39 : 47)/100))
+                        let ratio=max(54,min(100,(z-h+opening)*100/amp))
+                        w=w*ratio/100
+                        x=min(1920-w/3,max(w/3,x))
+                        let tilt=Double(rise)/1920
+                        var limit=Double(amp)
+                        for stroke in [bank.body,bank.front,bank.back,bank.trail] {
+                            stroke.visit { u,a in
+                                let (px,up)=warp(u,a)
+                                let slope=up*(1+tilt*Double(shear)/100)
+                                guard slope>0 else { return }
+                                let room=Double(z-edge-19)-tilt*Double(px)
+                                limit=min(limit,room/slope)
+                            }
+                        }
+                        amp=max(15,Int(limit.rounded(.down)))
+                    }
+                }
+                func project(_ u:Int,_ a:Int) -> String {
+                    let (px,up)=warp(u,a)
+                    let dy=Int((Double(amp)*up).rounded())
+                    return point(px+dy*shear/100,z-dy)
                 }
                 let heat=max(0,100-abs(keyX-x)/15)
                 let facing=min(100,max(0,50+(keyX-x)*dir/13))
@@ -381,102 +471,119 @@ enum DirectorSetDrawing {
         }
 
         func ridge(_ y:Int,_ relief:Int) {
-            let c=b.tint ?? mix(dark,air,60)
-            let floor=min(1320,y+212),mist=mix(air,lit,67)
-            let height=min(y+284,relief)
-            // One silhouette shared by all four washes. Vary the spacing
-            // between spurs, then break each shoulder into finer planes.
+            let tint=b.tint ?? mix(dark,air,60)
+            let floor=min(1320,y+212),height=min(y+284,relief)
             let count=MountainRange.span*MountainRange.panels
-            var ridge=[Int](repeating:y,count:count+1)
             let x=MountainRange.x
-            func breakSlope(_ l:Int,_ r:Int,_ amplitude:Int) {
-                guard r>l+1 else { return }
-                let m=(l+r)/2
-                let line=(ridge[l]*(r-m)+ridge[r]*(m-l))/(r-l)
-                let offset=pick(-amplitude...amplitude)
-                ridge[m]=min(y,max(y-height,line+offset))
-                let next=amplitude*2/3
-                breakSlope(l,m,next)
-                breakSlope(m,r,next)
+            var ridge=[Int](repeating:y,count:count+1)
+            // A summit divides two basins. Keep the broad slope under the
+            // smaller changes of direction, especially on a low ridge.
+            func shoulder(_ a:Int,_ z:Int,_ rough:Int) {
+                guard z>a+1 else { return }
+                let m=(a+z)/2
+                let line=(ridge[a]*(z-m)+ridge[z]*(m-a))/(z-a)
+                let chip=pick(-rough...rough)
+                ridge[m]=min(y,max(y-height,line+chip))
+                let next=rough*3/5
+                shoulder(a,m,next)
+                shoulder(m,z,next)
             }
-            var left=0
+            var peaks=[(left:Int,top:Int,right:Int)]()
+            var start=0
             ridge[0]=y-height/4
-            var summits=[Int]()
-            while left<count {
-                let next=min(count,left+pick(16...39))
-                ridge[next]=y-height*pick(7...32)/100
-                if next-left>=6 {
-                    let top=left+(next-left)*pick(28...76)/100
-                    summits.append(top)
-                    ridge[top]=y-height*pick(63...100)/100
-                    breakSlope(left,top,height/3)
-                    breakSlope(top,next,height/3)
-                } else { breakSlope(left,next,height/10) }
-                left=next
+            while start<count {
+                let end=min(count,start+pick(19...41))
+                ridge[end]=y-height*pick(5...34)/100
+                if end-start>=8 {
+                    let top=start+(end-start)*pick(25...72)/100
+                    ridge[top]=y-height*pick(62...100)/100
+                    shoulder(start,top,height/5)
+                    shoulder(top,end,height/5)
+                    peaks.append((start,top,end))
+                } else { shoulder(start,end,height/10) }
+                start=end
             }
-            // Match the stops at every join, even when one wash contains
-            // a much taller summit than its neighbour.
-            shore=MountainRange(crest:ridge,pigment:c,base:y)
+            // The lake sees the same silhouette. Lighting cannot move
+            // the crest or change the spacing of the spurs.
+            let pigment=mix(tint,air,distance*18/100)
+            shore=MountainRange(crest:ridge,pigment:pigment,base:y)
             let high=ridge.min() ?? y
+            let vapour=mix(air,mix(fire,lit,77),52+distance/4)
             func haze(_ z:Int) -> String {
-                mix(c,mist,(z-high)*100/(floor-high))
+                mix(pigment,vapour,max(0,min(100,(z-high)*100/(floor-high))))
             }
             for i in 0..<MountainRange.panels {
                 let indices=MountainRange.indices(i)
                 let a=indices.lowerBound,end=indices.upperBound
                 var line=point(x(a),floor)
-                for j in a...end { line+=" L "+point(x(j),ridge[j]) }
+                for j in indices { line+=" L "+point(x(j),ridge[j]) }
                 let top=ridge[a...end].min() ?? y
                 path(haze(top),line+" L "+point(x(end),floor))
-                fade(mist)
+                if lights.count<lightBudget { fade(vapour) }
             }
-            // Rank the visible summits, rather than darkening every peak
-            // uniformly. Trace the unlit slope, then return along the
-            // broken ends of narrow descending rock faces.
-            let ranked=summits.sorted { a,b in
-                func score(_ i:Int) -> Int {
-                    let margin=max(0,-x(i),x(i)-1920)
-                    return ridge[i]+margin
-                }
-                return score(a)<score(b)
-            }
-            for peak in ranked.prefix(4) {
-                let away=x(peak)<keyX ? -1 : 1
-                let n=min(pick(6...12),away<0 ? peak : count-peak)
-                var line=point(x(peak),ridge[peak])
-                var edges=[(Int,Int)]()
-                var wash=pick(46...84)
-                for step in 1...n {
-                    let k=peak+step*away
-                    let z=ridge[k]
-                    line+=" L "+point(x(k),z)
-                    wash=min(94,max(14,wash+pick(-32...27)))
-                    let reach=max(3,(y-z+height/5)*wash/100)
-                    edges.append((x(k),min(floor,z+reach)))
-                }
-                for j in edges.indices.reversed() {
-                    let (u,z)=edges[j]
-                    let top=ridge[peak+(j+1)*away]
-                    // Alternate broad, sloping planes with slender dry
-                    // brush marks. Anchor the splits within each slope.
-                    if j<n-1,j>0,z-top>=10 {
-                        let outer=ridge[peak+(j+2)*away]
-                        let inner=ridge[peak+j*away]
-                        let start=max(top,outer)+3
-                        if edges[j+1].1>start {
-                            line+=" L "+point(u+away*3,start)
-                        }
-                        let tip=max(z,top,max(inner,outer)+6)
-                        line+=" Q "+point(u+away*4,(tip+top)/2)+" "+point(u,tip)
-                        line+=" L "+point(u-away*5,max(top,inner)+(tip-max(top,inner))/3)
-                    } else {
-                        line+=" L "+point(u,z)
+            func score(_ i:Int) -> Int { ridge[i]+max(0,-x(i),x(i)-1920) }
+            let visible=peaks.sorted { score($0.top)<score($1.top) }.prefix(4)
+            var glints=[String](),folds=[String]()
+            for peak in visible {
+                let i=peak.top
+                let side=x(i)<keyX ? 1 : -1
+                let shade=min(18,side>0 ? i-peak.left : peak.right-i)
+                let sun=min(17,side>0 ? peak.right-i : i-peak.left)
+                let depth=y-ridge[i]
+                let cast=pick(48...79)
+                let heat=max(0,100-abs(x(i)-keyX)/14)
+                // Each facet is a ribbon between two height profiles.
+                // Both edges have the same x samples as the crest. Even a
+                // sharp reversal cannot draw over the sky or the next peak.
+                func facet(_ dir:Int,_ steps:Int,_ edges:(Int,Int)->(Int,Int)) -> (String,Int) {
+                    var outer=[String](),inner=[String]()
+                    var bottom=ridge[i]
+                    for j in 0...steps {
+                        let k=i+dir*j,z=ridge[k]
+                        let (lo,hi)=edges(j,steps)
+                        let a=min(floor-1,z+max(0,lo))
+                        let b=min(floor,max(a+1,z+hi))
+                        outer.append(point(x(k),a))
+                        inner.append(point(x(k),b))
+                        bottom=max(bottom,b)
                     }
+                    return ((outer+inner.reversed()).joined(separator:" L "),bottom)
                 }
-                let bottom=edges.map { $0.1 }.max() ?? y
-                path(mix(haze(ridge[peak]),dark,44),line)
-                fade(haze(bottom))
+                let ink=mix(haze(ridge[i]),dark,39-distance/5)
+                let (face,foot)=facet(-side,shade) { j,n in
+                    // An asymmetric buttress, widest near its head, runs
+                    // obliquely into the valley. Break it at a secondary spur.
+                    let t=j*100/n
+                    let flank=t<32 ? 3+t*3 : 100-(t-32)*7/5
+                    let breakAt=t>52 && t<74 ? 14 : 0
+                    return (0,max(2,depth*cast*(flank-breakAt)/10000))
+                }
+                path(ink,face)
+                if lights.count<lightBudget { fade(haze(foot)) }
+                let reflected=mix(fire,lit,42+heat/3)
+                let (plane,_)=facet(side,sun) { j,n in
+                    let t=j*100/n
+                    let thickness=max(1,depth*min(100-t,14+3*t)/144)
+                    return (0,thickness*pick(58...100)/100)
+                }
+                let wash=mix(haze(ridge[i]+depth/4),reflected,11+heat/6+distance/15)
+                glints.append("\(wash) M \(plane) Z")
+                let (fold,_)=facet(-side,shade) { j,n in
+                    let t=j*100/n
+                    let start=depth*t/240
+                    let width=depth*min(t,100-t)/305
+                    return (start,start+width)
+                }
+                let reflectedShade=mix(haze(ridge[i]+depth/2),dark,14)
+                folds.append("\(reflectedShade) M \(fold) Z")
+                let (rim,_)=facet(side,min(sun,7)) { j,n in
+                    let t=j*100/n
+                    return (0,max(1,(100-t)*depth/2150))
+                }
+                let light=mix(wash,lit,13+heat/4)
+                folds.append("\(light) M \(rim) Z")
             }
+            accents=glints+folds
         }
 
         func lake(_ y:Int) {
@@ -615,10 +722,147 @@ enum DirectorSetDrawing {
             foliage(crown,top+r/5,r,max(4,r/2))
         }
 
+        // Link independent facets along a retraced line. Exact reverse
+        // traversal leaves the streets between lit windows transparent.
+        func shapes(_ color:String,_ items:[[String]]) {
+            guard !items.isEmpty else { return }
+            var line=[String]()
+            for item in items { line+=item+[item[0]] }
+            for item in items.dropLast().reversed() { line.append(item[0]) }
+            path(color,line.joined(separator:" L "))
+        }
+
+        /// A distant roof line, a terrace of middle roofs and a row of
+        /// nearby houses. Wider plots and steeper apparent roof pitches
+        /// as we come forward. 7 + 6×2 + 5×3 + 1 = 35 contours.
+        func streets(_ y:Int,_ height:Int) {
+            let wall=b.tint ?? mix(dark,air,42)
+            let warm=mix(fire,lit,47)
+            let mist=mix(air,lit,37)
+            let floor=max(y+160,min(1080,pavingEdge ?? 0))
+            let depth=max(28,min(248,(pavingEdge ?? y+126)-y))
+            let phase=Double(pick(0...628))/100
+            let pitch=max(12,height)
+            // Put the settlement on the flank of the valley. Interpolate
+            // over a neighbourhood so a crag cannot lift a single house.
+            func seat(_ x:Int,_ rank:Int) -> Int {
+                let wave=Double(x-v)/277
+                let slope=sin(wave+phase-Double(rank))+0.36*sin(2.7*wave+phase)
+                var rise=Int(slope*Double(pitch)/5)
+                if let hill=foothills {
+                    let i=(x-MountainRange.x(0))/14
+                    if i>=4,i+4<hill.crest.count {
+                        let lower=hill.crest[(i-4)...(i+4)].reduce(0,+)/9
+                        rise+=max(0,min(pitch*2,hill.base-lower))/4
+                    }
+                }
+                let edge=min(1260,abs(x-v))
+                return y+depth*[2,20,47][rank]/100-rise-edge*depth/12000
+            }
+            for rank in 0..<3 {
+                let panels=7-rank
+                let count=[10,8,7][rank]
+                let base=mix(wall,rank==0 ? mist : dark,[42,4,27][rank])
+                for panel in 0..<panels {
+                    let start = -116+panel*2152/panels
+                    let end = -116+(panel+1)*2152/panels+2
+                    let widths=(0..<count).map { _ in pick(25...64) }
+                    let span=widths.reduce(0,+)
+                    var used=0,outline=[point(start,floor)]
+                    var roofs=[[String]](),windows=[[String]]()
+                    var features=rank==0 ? 1 : rank==1 ? 3 : 4
+                    for j in 0..<count {
+                        let x=start+used*(end-start)/span
+                        used+=widths[j]
+                        let right=start+used*(end-start)/span,w=right-x
+                        let mid=(x+right)/2
+                        let z=seat(mid,rank)-pitch*pick(4...44)/100
+                        let lift=max(2,min(pitch/2,w*pick(10...29)/100))
+                        let gable=max(2,w*pick(12...38)/100)
+                        let hip=max(2,min(w/3,w*pick(9...29)/100))
+                        let a=x+gable,b=right-hip
+                        let top=z-lift
+                        outline.append(point(x,z))
+                        outline.append(point(a,top))
+                        // Leave small roof gaps and occasional raised
+                        // skylights. Keep the cap inside the ridge.
+                        if features>0,b-a>10,pick(0...3)<2 {
+                            features-=1
+                            let stack=pick(3...(5+rank*4))
+                            let u=pick(a+1...b-8)
+                            let width=pick(3...min(17,b-u-1))
+                            outline += [point(u,top),point(u,top-stack),
+                                        point(u+width,top-stack),point(u+width,top)]
+                        }
+                        outline.append(point(b,top))
+                        outline.append(point(right,z))
+                        if rank==0 { continue }
+                        let sun=mid<keyX
+                        let above=pick(0...3) != 0
+                        if above {
+                            // The pitch facing the distant light is broad
+                            // or foreshortened according to the ridge line.
+                            let l=sun ? x+gable*3/2 : x
+                            let r=sun ? right : right-hip*3/2
+                            roofs.append([point(a,top),point(b,top),point(r,z),point(l,z)])
+                        } else {
+                            let e=sun ? right : x
+                            let direction=sun ? -1 : 1
+                            let run=max(4,w/3)
+                            let u=e+direction*run
+                            let base=z+min(depth/4,pitch*pick(22...61)/100)
+                            roofs.append([point(e,z),point(u,z),point(u,base-2),point(e,base)])
+                        }
+                        if rank==2,windows.count<8 {
+                            // Small groups of lit rooms with dark neighbours.
+                            // Leave clearance from either rake of the roof.
+                            let group=min(8-windows.count,pick(0...3))
+                            if group==0 && (j<count-1 || !windows.isEmpty) { continue }
+                            let panes=max(1,group)
+                            let width=max(2,min(9,(w-6)/(panes*2)))
+                            let left=x+pick(2...max(2,w-(panes*2-1)*width-2))
+                            let sill=z+pick(8...max(9,min(depth/4,pitch/2)))
+                            let size=pick(2...max(2,min(6,w/8)))
+                            for k in 0..<panes {
+                                let window=left+2*k*width
+                                windows.append([point(window,sill-size),point(window+width,sill-size),
+                                                point(window+width,sill),point(window,sill)])
+                            }
+                        }
+                    }
+                    outline.append(point(end,floor))
+                    path(base,outline.joined(separator:" L "))
+                    if rank==2 && lights.count<lightBudget { fade(mix(dark,air,26)) }
+                    let heat=max(0,100-abs((start+end)/2-keyX)/13)
+                    let light=mix(base,warm,(rank==2 ? 21 : 14)+heat/5)
+                    shapes(light,roofs)
+                    shapes(mix(base,warm,pick(41...72)+heat/6),windows)
+                }
+            }
+            // Let the near bank hide the feet of the houses, with gaps
+            // opening toward the vanishing point.
+            var bank=[point(-130,floor)]
+            for i in 0...43 {
+                let x = -130+i*51
+                let z=seat(x,2)+depth*pick(16...32)/100
+                if i==0 { bank.append("L "+point(x,z)) }
+                else {
+                    let r=pick(6...26)
+                    bank.append("Q "+point(x-pick(12...49),z-r)+" "+point(x,z))
+                }
+            }
+            path(mix(wall,dark,52),bank.joined(separator:" ")+" L "+point(2063,floor))
+            if lights.count<lightBudget { fade(mix(dark,air,55)) }
+        }
+
         /// Each district has a high point, lower neighbours and a shared
         /// street plane. Ink the roofline first. Facets and lit floors are
         /// inset from the very same parapets, including on short buildings.
         func town(_ y:Int,_ scale:Int) {
+            if lowRise {
+                streets(y,min(150,scale))
+                return
+            }
             let walls=b.tint ?? mix(dark,air,32)
             let glow=mix(fire,lit,32)
             let height=min(scale,y+220)
@@ -664,7 +908,7 @@ enum DirectorSetDrawing {
                 let wall=mix(walls,air,pick(1...14))
                 path(wall,line+" L "+point(start+307,floor))
                 let haze=floor>y+160 ? mix(air,lit,46) : air
-                fade(mix(walls,haze,76))
+                if lights.count<lightBudget { fade(mix(walls,haze,76)) }
 
                 let hero=blocks[tower]
                 let sign=hero.x+hero.width/2>keyX ? 1 : -1
@@ -711,26 +955,57 @@ enum DirectorSetDrawing {
             }
         }
 
+        // Keep the posts and their shadow on the same bearings.
+        var posts:[Int] { (0..<16).map { $0*144-100 } }
+
         func rail(_ y:Int,_ height:Int) {
             let c=b.tint ?? mix(dark,air,22),top=y-height
             let rim=mix(air,lit,48)
-            for n in 0..<16 {
-                let x=n*144-100
-                bar(c,x,top,10,height+14)
-                if n%4==0 { bar(rim,x+8,top,2,height) }
+            let steel=mix(c,rim,42)
+            for x in posts {
+                poly(c,x,top,x+10,top,x+10,y-4,x+15,y,x+15,y+14,
+                     x-5,y+14,x-5,y,x,y-4)
+            }
+            for i in stride(from:0,to:posts.count,by:4) {
+                var bevels=[[String]]()
+                for x in posts[i..<i+4] {
+                    let edge=x<keyX ? x+8 : x
+                    bevels.append([point(edge,top),point(edge+2,top),
+                                   point(edge+2,y),point(edge,y)])
+                }
+                shapes(steel,bevels)
             }
             bar(c,-200,top,2320,12)
-            fade(dark)
+            if lights.count<lightBudget { fade(dark) }
             bar(rim,-200,top,2320,3)
             bar(c,-200,top+height*3/5,2320,5)
             bar(dark,-200,y-9,2320,12)
+        }
+
+        func railShade(_ rail:Brush,_ floor:Int,_ tone:String) {
+            let ground=(rail.y ?? h+110)+14,height=rail.size ?? 100
+            let length=height+14
+            let dx=groundSlope.x*(keyX>960 ? -1 : 1)
+            func z(_ rise:Int) -> Int {
+                max(floor,ground+Int((Double(rise)*groundSlope.y).rounded()))
+            }
+            let far=z(length)
+            let offset=Int((Double(length)*dx).rounded())
+            for start in [0,8] {
+                let row=posts[start..<(start+8)].map { x in
+                    [point(x,ground),point(x+10,ground),point(x+offset+10,far),point(x+offset,far)]
+                }
+                shapes(tone,row)
+            }
+            bar(tone,-210,z(length-height*3/5-5),2340,2)
+            bar(tone,-210,z(length-12),2340,far-z(length-12)+1)
         }
 
         func paving(_ y:Int) throws {
             guard y>h else { throw DirectionFailure("铺装的远端必须低于地平线") }
             let c=b.tint ?? air
             let ink=mix(c,dark,85)
-            let horizon=mix(c,lit,wetness/5)
+            let horizon=railing==nil ? mix(c,lit,wetness/5) : mix(c,mix(fire,lit,28),31)
             let toe=mix(dark,c,4)
             let back=y+16,front=1190
             let spread=max(1,front-back)
@@ -753,7 +1028,8 @@ enum DirectorSetDrawing {
             }
             // Distribute uneven facets in depth. Avoid a screen full of
             // identical white dashes, in particular on a dry rooftop.
-            for i in paths.count..<13 {
+            let end=railing==nil ? 13 : 9
+            for i in paths.count..<end {
                 let z=back+spread*(i-3)*pick(69...93)/1000
                 let depth=max(0,z-back)
                 let x=pick(13...1900)
@@ -768,6 +1044,8 @@ enum DirectorSetDrawing {
                 path(paint,"\(a) L \(point(x-width/2,z-d/3)) L \(point(u-24,z-d)) Q \(point(u,z-d*2)) \(point(u+36,z-d)) L \(point(x+width/2,z-d/2)) L \(b) L \(point(x+width/3,z+1)) L \(point(u+29,z+d)) L \(point(u-16,z+d/2)) L \(point(x-width/3,z+d/3))")
                 if lights.count<lightBudget { fade(mix(base,paint,32)) }
             }
+
+            if let railing { railShade(railing,y,mix(ground(back),dark,62)) }
 
             // Equal intervals in reciprocal depth. A chipped highlight
             // follows only part of a bevel, never the entire width.
@@ -1271,6 +1549,60 @@ extension DirectorSetDrawing {
         layer.tags.append("film-weather:rainGlass")
     }
 
+    /// Only complete brush planes carry the wash marker. The four base
+    /// panels share a vertical colour ramp, including in ink and comics.
+    /// Grade corresponding stops identically so the joins stay invisible.
+    static func finishLandscape(_ art:inout VectorArt,tags:[String],look:DirectorBoard.OriginalLook) {
+        guard let style=look.style else { return }
+        let range=tags.contains("film-design-mountain")
+        let town=tags.contains("film-design-terrace")
+        let n=art.shapes.count
+        guard (range && (8...20).contains(n)) || (town && n==35) else { return }
+        let wash=HexColor.mix(look.air,look.light,0.62)
+        let ink=HexColor.darker(look.shadow,0.32)
+        for i in art.shapes.indices {
+            let edge=range && i>=12 && i%2==1
+            let window=town && (19..<34).contains(i) && (i-19)%3==2
+            let roof=town && ((7..<19).contains(i) && i%2==0 || (19..<34).contains(i) && (i-19)%3==1)
+            let lit=edge || window || roof || (range && (8..<12).contains(i))
+            let base=range && i<4
+            var shape=art.shapes[i]
+            let pigment=shape.fillHex
+            func fade(_ a:String,_ b:String) {
+                shape.fillHex=a
+                shape.gradient=Gradient(stops:[.init(offset:0,hex:a),.init(offset:1,hex:b)],
+                                        start:Vec2(0.5,0),end:Vec2(0.5,1))
+            }
+            switch style {
+            case .anime:
+                // Let the tiles catch the warm sky at their upper edges.
+                if roof { fade(HexColor.mix(pigment,look.light,0.19),pigment) }
+                if window { shape.fillHex=HexColor.mix(pigment,look.light,0.33) }
+            case .comic:
+                if base,let gradient=shape.gradient {
+                    fade(HexColor.mix(pigment,ink,0.28),HexColor.mix(gradient.toHex,ink,0.28))
+                } else {
+                    shape.gradient=nil
+                    let weight=lit ? (edge || window ? 0.50 : 0.15) : (town && i<7 ? 0.23 : 0.56)
+                    shape.fillHex=HexColor.mix(pigment,lit ? look.light : ink,weight)
+                }
+            case .ink:
+                if base,let gradient=shape.gradient {
+                    fade(HexColor.mix(pigment,wash,0.32),HexColor.mix(gradient.toHex,wash,0.32))
+                } else if lit {
+                    shape.fillHex=HexColor.mix(pigment,window ? look.light : wash,0.44)
+                    shape.gradient=nil
+                    shape.opacity *= window ? 0.87 : 0.69
+                } else {
+                    let start=HexColor.mix(pigment,look.shadow,0.23)
+                    fade(start,HexColor.mix(pigment,wash,0.72))
+                    shape.opacity *= 0.82
+                }
+            }
+            art.shapes[i]=shape
+        }
+    }
+
     /// Style only the four known banks. Older skies, freehand art, the
     /// backing gradient and any appended lights keep the usual set grade.
     static func finishClouds(_ art:inout VectorArt,look:DirectorBoard.OriginalLook) {
@@ -1562,8 +1894,9 @@ extension DirectorStage {
         // Factor [1 -dx; 0 -dy] into rotation, signed scale, rotation. Both
         // groups turn around the same world-space baseline. Deform first,
         // project last, even when the character is mirrored or leaning.
-        let dx=look.key == .upperLeft ? 0.74 : -0.74
-        let dy=0.25
+        let slope=DirectorSetDrawing.groundSlope
+        let dx=look.key == .upperLeft ? slope.x : -slope.x
+        let dy=slope.y
         let sum=atan2(dx,1-dy),difference=atan2(-dx,1+dy)
         let plus=hypot(1-dy,dx),minus=hypot(1+dy,dx)
         let density=look.style == .comic ? 0.76 : look.style == .ink ? 0.51 : 0.66
@@ -1798,6 +2131,16 @@ private extension DirectorSetDrawing {
         let x,y:Int
         let edges:[Edge]
         init(_ x:Int,_ y:Int,_ edges:Edge...) { self.x=x; self.y=y; self.edges=edges }
+        func visit(_ body:(Int,Int)->Void) {
+            body(x,y)
+            for edge in edges {
+                switch edge {
+                case let .l(a,b): body(a,b)
+                case let .q(a,b,c,d): body(a,b);body(c,d)
+                case let .c(a,b,c,d,e,f): body(a,b);body(c,d);body(e,f)
+                }
+            }
+        }
         func line(_ p:(Int,Int)->String) -> String {
             var d=p(x,y)
             for edge in edges {

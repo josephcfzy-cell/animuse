@@ -3906,6 +3906,46 @@ extension FilmAgentTests {
         }
     }
 
+    static func landscapeBrushChecks(_ scene:DirectorScenery,board:DirectorBoard,layers:[Layer]) throws {
+        guard let sky=layers.first(where:{ $0.name=="鎏金积云天" })?.art,
+              let town=layers.first(where:{ $0.name=="谷底小镇" })?.art,
+              let stone=layers.first(where:{ $0.name=="站台地面" })?.art,
+              var look=board.originalLook else { throw DirectorFigure.invalid }
+        let cloud=PointEditing.points(in:sky).filter { $0.ref.shape>=13 }
+        check(cloud.allSatisfy { $0.position.y>=200+$0.position.x*46/1920 } &&
+              cloud.contains { $0.ref.shape==19 && $0.position.y<275 },
+              "sunlit cumulus controls fit below the sloping eave and above the horizon")
+        let peaks=layers.filter { $0.tags.contains("film-design-mountain") }
+        check(peaks.count==2 && peaks.allSatisfy { $0.art?.shapes.count==20 } && town.shapes.count==35,
+              "the two ranges share the spare detail budget without dropping a street")
+        for layer in peaks {
+            guard let hill=layer.art else { throw DirectorFigure.invalid }
+            let inside=DirectorDrawing.Retouch.paintCoverage(VectorArt(shapes:Array(hill.shapes.prefix(4))),tolerance:0.1)
+            check(hill.shapes.dropFirst(4).allSatisfy { LiveCloth.polygon($0).allSatisfy(inside) },
+                  "each lit and shaded slope stays inside its own mountain silhouette")
+        }
+        for i in stride(from:19,to:34,by:3) {
+            let wall=DirectorDrawing.Retouch.paintCoverage(VectorArt(shapes:[town.shapes[i]]),tolerance:0.02)
+            check(LiveCloth.polygon(town.shapes[i+2]).allSatisfy(wall),
+                  "grouped window lights do not spill off their own row of houses")
+        }
+        guard stone.shapes.count==37 else { throw DirectorFigure.invalid }
+        let post=Array(LiveCloth.polygon(stone.shapes[9]).prefix(4))
+        check(post.count==4 && post[0].y==840 && post[3].y==867 && post[3].x-post[0].x == -78,
+              "a rail listed after the paving projects from its foot away from the right-hand sun")
+        var windows=Set<String>()
+        for style in DirectorBoard.OriginalLook.Style.allCases {
+            look.style=style
+            let styled=DirectorScenery.lightSet(layers,look:look,marks:[34])
+            _=try scene.measureProduction(styled,marks:[34])
+            guard let houses=styled.first(where:{ $0.name=="谷底小镇" })?.art else { throw DirectorFigure.invalid }
+            check(houses.pointTopology==town.pointTopology && (houses.shapes[20].gradient != nil)==(style == .anime),
+                  "style-specific tiled roofs retain the director's editable topology")
+            windows.insert(houses.shapes[21].fillHex)
+        }
+        check(windows.count==3,"window pigments respond to all three art directions")
+    }
+
     static func stationLandmarkChecks() throws {
         struct Summit:Decodable {
             let brief:String
@@ -3934,6 +3974,8 @@ extension FilmAgentTests {
         check(ridges.count==2 && ridges[0].paths[0].dropFirst(6) != ridges[1].paths[0].dropFirst(6),
               "two ranges with no hand-positioned baseline do not share a silhouette")
         let layers=try scene.layers()
+        check(take.scene.settled().report.isEmpty,"retain the complete summit brush reply")
+        try landscapeBrushChecks(scene,board:board,layers:layers)
         guard let town=layers.first(where:{ $0.name=="谷底小镇" })?.art else { throw DirectorFigure.invalid }
         check(town.bounds.maxY>=838,"the valley wash reaches the paving under the rail")
         let fixed=DirectorPropDrawing.fixedLandmark(prop,board:board,brief:take.brief,sets:sets)
@@ -4153,6 +4195,19 @@ extension FilmAgentTests {
         let sky="晚霞云隙"
         func paths(_ scene:DirectorScenery,_ name:String) -> [String] {
             scene.pieces.first { $0.name==name }?.paths ?? []
+        }
+        check(paths(original,"云岭").count==8 && paths(original,"江岸").count==8,
+              "never spend the last four slots on an incomplete set of lit faces")
+        let gables=try read(source.replacingOccurrences(of:#""kind":"town""#,with:#""kind":"town","roofs":"gables""#))
+        let towers=try read(source.replacingOccurrences(of:#""kind":"town""#,with:#""kind":"town","roofs":"towers""#))
+        check(paths(original,"城南灯火")==paths(gables,"城南灯火") &&
+              paths(gables,"城南灯火") != paths(towers,"城南灯火") && paths(towers,"城南灯火").count==35,
+              "choose gables at village scale but respect an explicit tower commission")
+        for (key,value) in [(#""rise":-116"#,#""rise":9223372036854775807"#),
+                            (#""y":652"#,#""y":-9223372036854775808"#),
+                            (#""kind":"sky""#,#""kind":"sky","roofs":"gables""#)] {
+            check((try? read(source.replacingOccurrences(of:key,with:value)))==nil,
+                  "validate later brushes before projecting earlier pieces")
         }
         let glow=try read(source.replacingOccurrences(of:#""x":925"#,with:#""x":1920"#))
         for name in [sky,"云岭","江岸","城南灯火"] {

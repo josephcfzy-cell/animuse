@@ -4295,7 +4295,7 @@ struct DirectorScenery: Codable, Sendable {
             let path: Int
             let to: String
             let angle: Int
-            enum Field: String, Codable, Sendable { case glow, vertical, pool, glass, reflection }
+            enum Field: String, Codable, Sendable { case glow, vertical, pool, glass, reflection, mountain, terrace }
             var field: Field? = nil
         }
         let name: String
@@ -4589,7 +4589,7 @@ struct DirectorScenery: Codable, Sendable {
                     let centre=Vec2(0.5,0.5)
                     shapes[light.path].gradient=Gradient(stops:[.init(offset:0,hex:source),
                         .init(offset:1,hex:"#"+light.to+"00")],start:centre,end:centre,radial:true,radius:0.5)
-                } else if light.field == .vertical {
+                } else if light.field == .vertical || light.field == .mountain || light.field == .terrace {
                     // A free-angle gradient spans the diagonal. These bands
                     // must meet exactly even on an extremely wide canvas.
                     shapes[light.path].gradient=Gradient(stops:[.init(offset:0,hex:source),
@@ -4609,6 +4609,11 @@ struct DirectorScenery: Codable, Sendable {
             layer.tags.append("film-original-set")
             if let depth=piece.depth { layer.tags.append("film-design-depth:"+depth.rawValue) }
             if piece.name==landmark { layer.tags.append("film-design-landmark") }
+            // The two washes identify brush planes after the compact
+            // layout has been expanded. Freehand plates need no inference
+            // from a location name, colour or number of contours.
+            if lights.first?.field == .mountain { layer.tags.append("film-design-mountain") }
+            if lights.first?.field == .terrace { layer.tags.append("film-design-terrace") }
             if let opacity = piece.opacity {
                 guard (10...100).contains(opacity) else { throw invalid("\(which)的 opacity 须是 10–100 的整数百分比") }
                 if opacity < 100 {
@@ -4770,7 +4775,10 @@ extension DirectorScenery {
                 }
                 art.shapes[j].gradient=fill
             }
-            if far { DirectorSetDrawing.finishClouds(&art,look:look) }
+            if far {
+                DirectorSetDrawing.finishLandscape(&art,tags:layer.tags,look:look)
+                DirectorSetDrawing.finishClouds(&art,look:look)
+            }
             result[i].art=art
         }
         return result
