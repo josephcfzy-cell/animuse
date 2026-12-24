@@ -187,6 +187,11 @@ final class FilmFixture: URLProtocol {
                 if body.contains("facing left") {
                     var stationMaster=pieces[0]["portrait"] as! [String:Any]
                     stationMaster["anatomy"]=["faceWidth":7,"browWeight":6,"legs":-5,"hips":4]
+                    if body.contains("年长") {
+                        var head=stationMaster["threeQuarter"] as! [String:Any]
+                        head["maturity"]=9
+                        stationMaster["threeQuarter"]=head
+                    }
                     var outfit=stationMaster["figure"] as! [String:Any]
                     outfit["longHair"]=["shape":"ponytail","length":4,"volume":2,"wave":5]
                     stationMaster["figure"]=outfit

@@ -172,13 +172,13 @@ extension FilmAgentTests {
         struct Storyboard:Decodable { let board:DirectorBoard }
         var board=try JSONDecoder().decode(Storyboard.self,from:data).board
         board.cast[0].design="成年检票员，长脸细眉，长腿平肩，深蓝制服长裤黑靴"
-        board.cast.append(.init(name:"站长",design:"成年站长，圆脸浓眉，束高马尾，身材紧凑，深蓝制服长裤黑靴"))
+        board.cast.append(.init(name:"站长",design:"年长的站长，圆脸浓眉，束高马尾，身材紧凑，深蓝制服长裤黑靴"))
         board.shots=[board.shots[0],board.shots[2],board.shots[4]]
         for i in board.shots.indices {
             board.shots[i].moves.append("静候")
             board.shots[i].end.append(72)
         }
-        guard let prompt=ChatStoryAction.styledMovie("6秒，【雨站】检票员和站长穿同款制服。长脸细眉的检票员向车窗挥别，圆脸浓眉、束高马尾的站长静静目送。无对白。",
+        guard let prompt=ChatStoryAction.styledMovie("6秒，【雨站】检票员和年长的站长穿同款制服。长脸细眉的检票员向车窗挥别，圆脸浓眉、束高马尾的站长静静目送。无对白。",
                                                      style:.anime) else { throw DirectorPortrait.invalid }
         FilmFixture.reset(boards:[board])
         let pair=AppModel()
@@ -190,11 +190,12 @@ extension FilmAgentTests {
         if let failure=pair.filmAgent.failure { throw DirectionFailure("styled cast: "+failure) }
         let figures=FilmFixture.calls.filter { $0.contains("ONE JSON measurement record") }
         guard figures.count==2 else { throw DirectionFailure("expected one drawing per actor, got \(figures.count)") }
-        check(FilmFixture.calls.contains { $0.contains("cast[].design") && $0.contains("body silhouette") },
+        check(FilmFixture.calls.contains { $0.contains("cast[].design") && $0.contains("body silhouette") && $0.contains("explicit age cues") },
               "storyboard request preserves body and face cues")
         check(figures[0].contains("长脸细眉") && !figures[0].contains("Earlier cast silhouettes") &&
               figures[1].contains("圆脸浓眉") && figures[1].contains("束高马尾") && figures[1].contains("longHair") &&
-              figures[1].contains("Earlier cast silhouettes") &&
+              figures[1].contains("Earlier cast silhouettes") && figures[1].contains("年长") &&
+              figures[1].contains("maturity=0") && figures[1].contains("threeQuarter.maturity") &&
               !figures[1].contains("长脸细眉"),"only the second artist gets the previous silhouette measurements")
         check(pair.commits==0 && pair.exportTask==nil,"cast review stops before delivery")
     }
@@ -1266,7 +1267,118 @@ extension FilmAgentTests {
         }
     }
 
+    // Isolate age from palette, hairstyle and facial acting. Check
+    // the actual outlines in addition to the measurement record.
+    static func maturityChecks() throws {
+        if ProcessInfo.processInfo.environment["ANIMUSE_PORTRAIT_MATRIX"]=="1" {
+            for age in [3,6,10] { try pairedGazeChecks(maturity:age) }
+        }
+        for style in DirectorBoard.OriginalLook.Style.allCases {
+            var board=TurnaroundFixture.board
+            board.originalLook?.style=style
+            board.cast[0].design="年长的检票员，深蓝制服"
+            board.shots=[board.shots[0]]
+            board.shots[0].moves=["鞠躬"]
+            guard let spec=DirectorPortrait.Request(board,actor:0),let look=board.originalLook else { throw DirectorPortrait.invalid }
+            check(spec.figureTrial && spec.instructions.contains("threeQuarter.maturity") &&
+                  DirectorPortrait.Request.figureDirections.contains("threeQuarter.maturity"),
+                  "an adult bow can take the measured route and both routes preserve age cues")
+            let source=try JSONDecoder().decode(DirectorDrawing.self,from:Data(TurnaroundFixture.quarterReply(style).utf8))
+            guard var model=source.pieces.first?.portrait else { throw DirectorPortrait.invalid }
+            model.view = .right
+            model.style=style
+            let pivot=Vec2(0,-416)
+            let original=try model.head(at:pivot,speaking:false)
+            for value in [-1,11] {
+                model.threeQuarter?.maturity=value
+                check((try? model.check())==nil && DirectorPortrait.Request.castGuide([model]).isEmpty,
+                      "an invalid maturity cannot enter the next cast prompt")
+            }
+            model.threeQuarter?.maturity=0
+            let baseline=try model.head(at:pivot,speaking:false)
+            check(baseline.art==original.art && baseline.eyeGroups==original.eyeGroups,
+                  "unspecified age and zero retain identical original ink")
+            model.threeQuarter?.maturity=9
+            var record=model
+            record.view=nil
+            record.style=nil
+            guard let json=try DirectorPortrait.Request.figureDocument(JSONEncoder().encode(record)) else {
+                throw DirectorPortrait.invalid
+            }
+            var drawing=try JSONDecoder().decode(DirectorDrawing.self,from:json)
+            try spec.apply(to:&drawing.pieces)
+            let primary=try drawing.parts()
+            let restored=try JSONDecoder().decode([DirectorPart].self,from:JSONEncoder().encode(primary))
+            guard let saved=restored.first(where:{ $0.joint=="头" }),let eyes=saved.eyeGroups,eyes.count==2,
+                  let first=original.eyeGroups?.first?.boxes(in:original.art),
+                  let near=eyes[0].boxes(in:saved.art),let far=eyes[1].boxes(in:saved.art) else { throw DirectorPortrait.invalid }
+            check(saved.portrait==model && near.eye.width<first.eye.width && near.eye.height<first.eye.height &&
+                  far.eye.width<near.eye.width,"a measured elder keeps two projected eyes after save and reopen")
+            check(DirectorPortrait.Request.castGuide([model]).contains("maturity=9"),"age follows cast continuity")
+            var mirror=model
+            mirror.view = .left
+            let left=try mirror.head(at:pivot,speaking:false)
+            check(left.art==saved.lookingLeft().art,"the cheek planes reverse together with the portrait")
+            let speech=try model.head(at:pivot,speaking:true)
+            guard let lit=try model.relit(speech,look:look),let jaw=model.jawRig(lit,look:look) else { throw DirectorPortrait.invalid }
+            check(!jaw.sites.isEmpty && lit.eyeGroups?.count==2,"mature cheek and chin remain available to dialogue")
+            var acting=TurnaroundFixture.board
+            acting.originalLook=look
+            acting.shots[0].faceBeat = .init(actor:0,mood:"惊讶",settle:"开心",blink:true)
+            var talk=try JSONDecoder().decode(DirectorDrawing.Speaking.self,from:json)
+            try spec.apply(to:&talk.pieces)
+            let cels=try talk.checked()
+            let fit=try DirectorIdentityAnchor.fittingSpeech(cels.parts,mouths:cels.poses,onto:restored)
+            let light=try DirectorDrawing.finishFaceVolume(fit.parts,look:look)
+            guard let active=light.parts.first(where:{ $0.joint=="头" }),active.portrait==model else { throw DirectorPortrait.invalid }
+            try pairedSpeechChecks(light.parts,head:active,mouths:fit.mouths,board:acting)
+            for angle in [DirectorBoard.ActorAngle.front,.back] {
+                guard let request=DirectorPortrait.Request(board,actor:0,angle:angle,previous:restored) else { throw DirectorPortrait.invalid }
+                var view=DirectorDrawing(pieces:[.init(part:"头",x:0,y:-416,paths:[])])
+                try request.apply(to:&view.pieces)
+                let parts=try view.parts()
+                _=try DirectorDrawing.requireOriginalArtQuality(parts,angle:angle)
+                let head=parts.first(where:{ $0.joint=="头" })
+                check(head?.portrait?.threeQuarter?.maturity==9 && (head?.eyeGroups?.count ?? 0) == (angle == .front ? 2 : 0),
+                      "age travels with approved measurements into each additional view")
+            }
+            if ProcessInfo.processInfo.environment["ANIMUSE_PORTRAIT_MATRIX"]=="1" {
+                for extreme in [-10,10] {
+                    model.size=76
+                    model.features=Array(repeating:extreme,count:12)
+                    model.anatomy = .init(faceWidth:-10,eyeWidth:extreme,browWeight:extreme,mouthWidth:10)
+                    for turn in [18,42] {
+                        for age in [3,6,10] {
+                            model.threeQuarter = .init(degrees:turn,bridge:extreme,chin:-10,fringe:.wisps,
+                                cheek:extreme,midface:extreme,volume:extreme,hairpin:extreme>0 ? "DB9957" : nil,
+                                hairWave:extreme,maturity:age)
+                            for view in [DirectorPortrait.View.right,.front] {
+                                model.view=view
+                                let part=try model.head(at:pivot,speaking:false)
+                                let mouths=try model.speech(at:pivot)
+                                let heights=mouths.map { VectorArt(shapes:$0).bounds.height }
+                                guard let skin=part.art.shapes.first(where:{
+                                    $0.fillHex.uppercased()=="#"+model.skin.uppercased() &&
+                                    VectorArt(shapes:[$0]).bounds.height>Double(model.size)*0.56
+                                }) else { throw DirectorPortrait.invalid }
+                                let inside=DirectorDrawing.Retouch.paintCoverage(VectorArt(shapes:[skin]),tolerance:0)
+                                let lips=VectorArt(shapes:mouths.flatMap { $0 })
+                                check(PointEditing.points(in:lips).allSatisfy { inside($0.position) },
+                                      "age \(age), \(style), \(turn), \(view), \(extreme) keeps the mouth inside the jaw")
+                                check(part.eyeGroups?.map(\.pupil)==[3,3] && part.art.shapes.count<=128 &&
+                                      PointEditing.points(in:part.art).count<=4096 && heights.count==4 &&
+                                      zip(heights,heights.dropFirst()).allSatisfy({ $0<$1 }),
+                                      "age \(age), \(style), \(turn), \(view), \(extreme) preserves mouth order and ink limits")
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+
     static func quarterChecks() throws {
+        try maturityChecks()
         for style in DirectorBoard.OriginalLook.Style.allCases {
             var board=TurnaroundFixture.board
             board.originalLook?.style=style
@@ -1436,7 +1548,7 @@ extension FilmAgentTests {
 
     /// Measure the white itself. Padded art bounds include the lash,
     /// which is wider on the temple side and differs by pen style.
-    static func pairedGazeChecks() throws {
+    static func pairedGazeChecks(maturity:Int?=nil) throws {
         func box(_ art:VectorArt,_ index:Int) -> Rect {
             let shape=VectorArt(shapes:[art.shapes[index]])
             return Rect.bounding(points:PointEditing.points(in:shape).map(\.position))
@@ -1450,6 +1562,7 @@ extension FilmAgentTests {
             let drawing=try JSONDecoder().decode(DirectorDrawing.self,from:Data(json.utf8))
             guard var model=drawing.pieces.first?.portrait else { throw DirectorPortrait.invalid }
             model.style=style
+            model.threeQuarter?.maturity=maturity
             model.features += [0,0,0]
             for view in [DirectorPortrait.View.right,.front,.left] {
                 model.view=view
@@ -1465,7 +1578,7 @@ extension FilmAgentTests {
                     narrow.features=[1,10,-10,1,0,1,0,0,0,10]
                     narrow.size=76
                     narrow.anatomy = .init(faceWidth:-10,eyeWidth:-10)
-                    narrow.threeQuarter = .init(degrees:42,fringe:.sweep)
+                    narrow.threeQuarter = .init(degrees:42,fringe:.sweep,maturity:maturity)
                     let raw=try figure.parts(narrow,speaking:false)
                     try DirectorDrawing.requireOriginalArtQuality(raw,angle:.front)
                     var look=TurnaroundFixture.look
