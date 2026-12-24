@@ -2828,16 +2828,24 @@ extension FilmAgentTests {
         var edited=p.layers[body]
         edited.art?.shapes[0].commands[0] = .move(edited.pivot)
         check(DirectorFigure.Shoulder.registration(spec,edited)==nil,"an edited bodice keeps its own pose")
-        if spec.view == .right,ink.shapes.count<=48 {
+        if spec.view == .right {
             var lit=p,look=TurnaroundFixture.look
             lit.fps=24
             lit.duration=1
             look.style=spec.style
+            look.key = .upperRight
+            lit.layers[rig.base].anim.scaleX.setKey(time:0,value:-1)
             try DirectorStage.installCharacterLight(look,rig:rig,actor:0,parts:parts,angles:[:],
                                                     cuts:[0..<24],allowOverlays:true,in:&lit)
             let saved=try ProjectFile.decode(JSONEncoder().encode(lit))
             let mask=saved.layers.first { $0.name==p.layers[body].name+" · 轮廓光遮片" }
             check(mask?.smartShapes==p.layers[body].smartShapes,"the displaced light stencil pulls with the shoulder")
+            if spec.style == .anime {
+                guard let glow=saved.layers.first(where:{ $0.parentID==p.layers[head].id && $0.tags.contains("director:edge-light") }),
+                      let center=glow.art?.shapes.first?.gradient?.start,let mask else { throw DirectorFigure.invalid }
+                check(center.x<0.5 && mask.anim.x.value(at:0)>0,
+                      "the local falloff and shoulder shift mirror together under a right-hand stage key")
+            }
         }
         for name in ["近臂","远臂"] {
             guard let index=rig.joints[name],let chain=rig.drawnLimbs[name],
@@ -4129,6 +4137,76 @@ extension FilmAgentTests {
         }
     }
 
+    static func edgeExposureChecks(_ name:String,in project:Project) throws {
+        for piece in ["头","躯干"] {
+            guard let surface=project.layers.first(where:{ $0.name==name+" · "+piece }),
+                  let rim=project.layers.first(where:{ $0.parentID==surface.id && $0.tags.contains("director:edge-light") }),
+                  let last=rim.maskStencils.last,let plate=project.layer(last.source) else {
+                throw DirectionFailure("missing contour on "+piece)
+            }
+            check(!plate.visible && plate.parentID==surface.id && plate.boundBoneIDs==surface.boundBoneIDs &&
+                  plate.art?.pointTopology==surface.art?.pointTopology && plate.smartShapes==surface.smartShapes &&
+                  rim.maskStencils.first==MaskStencil(source:surface.id,excludeStrokes:true) &&
+                  last==MaskStencil(source:plate.id,operation:.subtract),
+                  "the GLM portrait and tailored coat retain native animated silhouettes")
+            if piece=="躯干" {
+                let masks=rim.maskStencils
+                guard masks.count==4,let arm=project.layer(masks[1].source),let copy=project.layer(masks[2].source) else {
+                    throw DirectionFailure("missing shoulder stencils")
+                }
+                check(arm.name==name+" · 远臂" && masks[1]==MaskStencil(source:arm.id,excludeStrokes:true) &&
+                      masks[2]==MaskStencil(source:copy.id,operation:.subtract) && copy.parentID==arm.id &&
+                      !copy.visible && copy.bindingMode == .smooth && copy.boundBoneIDs==arm.boundBoneIDs &&
+                      copy.smartShapes==arm.smartShapes && copy.weightOverrides==arm.weightOverrides,
+                      "subtract both displaced shapes after joining the coat and rear sleeve")
+                for f in [0,35,36,71,72,89,107,108,130,143] {
+                    let pose=Pose.unprojected(project:project,time:project.frameClock.seconds(f))
+                    func offset(_ layer:Layer,_ matte:Layer) throws -> Vec2 {
+                        guard let a=VectorPointPose(layer:layer,pose:pose)?.canvas,
+                              let b=VectorPointPose(layer:matte,pose:pose)?.canvas else { throw DirectorFigure.invalid }
+                        let points=PointEditing.points(in:a),moved=PointEditing.points(in:b)
+                        guard points.count==moved.count,!points.isEmpty else { throw DirectorFigure.invalid }
+                        let ray=moved[0].position-points[0].position
+                        check(points.indices.allSatisfy {
+                            (moved[$0].position-points[$0].position).distance(to:ray)<1e-6
+                        },"every displaced handle follows the skinned shoulder")
+                        return ray
+                    }
+                    let a=try offset(arm,copy),b=try offset(surface,plate)
+                    check(a.distance(to:b)<1e-6 && a.x<0 && a.y>0,"no change of key direction at a cut or wave")
+                }
+                continue
+            }
+            check(rim.maskStencils.count==2,"the head keeps a separate key light")
+            guard let full=surface.pointAnimation,let reduced=plate.pointAnimation,
+                  let first=full.keys.first,let last=full.keys.last else { throw DirectorPortrait.invalid }
+            let slots=first.positions.count
+            check(full.keys.count*slots>30_000 && reduced.keys.count*slots<=30_000 &&
+                  plate.tags.contains(DirectorStage.compactEdgeTag) &&
+                  reduced.keys.first==first && reduced.keys.last==last && reduced.keys.allSatisfy(full.keys.contains),
+                  "only the hidden stencil takes a subset of the original acting keys")
+            var peak=0.0
+            for i in full.keys.indices.dropLast() {
+                let key=full.keys[i],next=full.keys[i+1]
+                if key.hold {
+                    check(reduced.key(at:key.time)==key && reduced.key(at:next.time)==next,"pin both sides of a cut")
+                }
+                for t in [key.time,(key.time+next.time)/2] {
+                    guard let a=full.positions(at:t),let b=reduced.positions(at:t),a.count==b.count else {
+                        throw DirectorPortrait.invalid
+                    }
+                    for j in a.indices { peak=max(peak,a[j].distance(to:b[j])) }
+                }
+            }
+            check(peak<=0.080001,"all moving locks, brows and lids stay registered through half exposures")
+            var curved=full
+            curved.keys[1].easing = .easeInOut
+            let unsupported=try DirectorStage.edgeMotion(curved,compact:true)
+            let freehand=try DirectorStage.edgeMotion(full,compact:false)
+            check(unsupported==nil && freehand==nil,"no linear shortcut on authored curves or imported drawings")
+        }
+    }
+
     static func stationLandmarkChecks() throws {
         struct Summit:Decodable {
             let brief:String
@@ -4179,6 +4257,7 @@ extension FilmAgentTests {
                     original:Project(),originalSets:sets,originalProps:[prop:fixed])
         let saved=try ProjectFile.decode(JSONEncoder().encode(film))
         try cloudLiftChecks(scene,in:saved)
+        try edgeExposureChecks(board.cast[0].name,in:saved)
         try timedPortraitChecks(board,brief:take.brief,in:saved)
         try waveRecoveryChecks(board,brief:take.brief,in:saved)
         guard let head=parts.first(where:{ $0.joint=="头" }),let portrait=head.portrait,
@@ -4869,6 +4948,28 @@ extension FilmAgentTests {
             let lit=try jaw.install(blink,head:h,tag:"test",in:&light)
             check(lit && light.layers[h].pointAnimation==light.layers[mask].pointAnimation,
                   "the edge light follows the mouth without a second clock")
+            var dense=p
+            var track=VectorPointAnimation(art:head.art)
+            let restPose=PointEditing.points(in:head.art).map(\.position)
+            for f in 0..<48 {
+                track.keys.append(.init(time:clock.seconds(f),positions:restPose,easing:.linear))
+            }
+            dense.layers[h].pointAnimation=track
+            try DirectorStage.installCharacterLight(look,rig:rig,actor:0,parts:parts,angles:[:],cuts:cuts,
+                                                    allowOverlays:true,in:&dense)
+            guard let compact=dense.layers.firstIndex(where:{ $0.parentID==dense.layers[h].id &&
+                $0.tags.contains(DirectorStage.compactEdgeTag) }) else { throw DirectorPortrait.invalid }
+            var altered=dense
+            altered.layers[compact].pointAnimation?.keys[0].positions[0].x+=1
+            let replaced=try jaw.install(blink,head:h,tag:"test",in:&altered)
+            check(!replaced && altered.layers[h].pointAnimation==track,"an edited compact stencil is protected")
+            let voiced=try jaw.install(blink,head:h,tag:"test",in:&dense)
+            guard let litChin=dense.layers[compact].pointAnimation,let acting=dense.layers[h].pointAnimation else {
+                throw DirectorPortrait.invalid
+            }
+            check(voiced && litChin.keys.count<acting.keys.count && acting.keys.allSatisfy {
+                litChin.positions(at:$0.time)?[chin.slot]==$0.positions[chin.slot]
+            },"late speech updates the compact silhouette in every style")
             var long=p.layers[h]
             var minute=[Int:Vec2]()
             for f in 0..<1440 {

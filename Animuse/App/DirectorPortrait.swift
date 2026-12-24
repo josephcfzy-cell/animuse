@@ -2546,12 +2546,29 @@ extension DirectorPortrait {
                 return m.parentID==head.id && !m.visible && m.tags.contains("director:local-light") &&
                     m.name.hasSuffix(" · 轮廓光遮片")
             }
+            var updates=[(Int,VectorPointAnimation)]()
             for i in mattes {
-                guard let copy=p.layers[i].art,copy.shapes.map(\.commands)==head.art?.shapes.map(\.commands),
-                      p.layers[i].pointAnimation==p.layers[index].pointAnimation else { return false }
-                try head.pointAnimation?.validate(for:copy)
+                let matte=p.layers[i]
+                guard let copy=matte.art,copy.shapes.map(\.commands)==head.art?.shapes.map(\.commands),
+                      let full=head.pointAnimation else { return false }
+                var next=full
+                if matte.tags.contains(DirectorStage.compactEdgeTag) {
+                    guard let old=p.layers[index].pointAnimation,
+                          let previous=try DirectorStage.edgeMotion(old,compact:true),
+                          previous==matte.pointAnimation else { return false }
+                    // An exceptionally fast line can require more keys. In that
+                    // case keep the existing exact jaw mirror, never lose speech.
+                    next=try DirectorStage.edgeMotion(full,compact:true) ?? full
+                } else if matte.pointAnimation != p.layers[index].pointAnimation { return false }
+                try next.validate(for:copy)
+                updates.append((i,next))
             }
-            for i in mattes { p.layers[i].pointAnimation=head.pointAnimation }
+            for (i,next) in updates {
+                p.layers[i].pointAnimation=next
+                if next.keys.count==head.pointAnimation?.keys.count {
+                    p.layers[i].tags.removeAll { $0==DirectorStage.compactEdgeTag }
+                }
+            }
             p.layers[index]=head
             return true
         }

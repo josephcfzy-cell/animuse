@@ -8353,18 +8353,75 @@ enum DirectorStage {
         return plate
     }
 
+    static let compactEdgeTag="director:compact-edge"
+
+    /// Thin only the duplicate white stencil, never the acting track. Between
+    /// linear keys the error vector interpolates linearly too. Bounding every
+    /// handle at every source key therefore bounds the whole Bézier in between.
+    static func edgeMotion(_ source:VectorPointAnimation,compact:Bool) throws -> VectorPointAnimation? {
+        let keys=source.keys
+        guard let count=keys.first?.positions.count,count>0 else { return nil }
+        let limit=30_000/count
+        if keys.count<=limit { return source }
+        guard compact,limit>=2,source.clothLayout==nil,
+              keys.allSatisfy({ $0.positions.count==count && $0.easing == .linear && $0.curveWindow==nil })
+        else { return nil }
+        var keep=Set([0,keys.count-1])
+        for i in keys.indices.dropLast() where keys[i].hold {
+            keep.insert(i)
+            keep.insert(i+1)
+        }
+        let marks=keep.sorted()
+        var work=Array(zip(marks,marks.dropFirst()))
+        var budget=12_000_000
+        while let (a,b)=work.popLast() {
+            try Task.checkCancellation()
+            guard keep.count<=limit else { return nil }
+            if b==a+1 { continue }
+            let start=keys[a],end=keys[b]
+            var worst=0.08*0.08,split:Int?
+            for i in (a+1)..<b {
+                budget-=count
+                guard budget>=0 else { return nil }
+                let key=keys[i],u=(key.time-start.time)/(end.time-start.time)
+                for n in key.positions.indices {
+                    let d=key.positions[n]-start.positions[n].lerp(end.positions[n],u)
+                    let error=d.dot(d)
+                    if error>worst { worst=error;split=i }
+                }
+            }
+            if let i=split {
+                keep.insert(i)
+                work.append((a,i))
+                work.append((i,b))
+            }
+        }
+        var result=source
+        result.keys=keep.sorted().map { keys[$0] }
+        return result
+    }
+
+    private struct EdgeLight {
+        let surface:Layer
+        let matte:Layer
+        let sleeve:(surface:Layer,matte:Layer)?
+        let paint:Layer
+        let strength:Double
+    }
+
     /// The difference between a silhouette and its displaced copy gives
     /// a strip *inside* the outline. The offset is in stage pixels. The
     /// stencil follows point animation as well as the parent's bone, so
     /// the light cannot float off the figure as it turns or nods.
     private static func edgeLight(_ style:DirectorBoard.OriginalLook.Style,look:DirectorBoard.OriginalLook,
-                                  surface:Layer,head:Bool,portrait:Bool,root:Layer,ray:Vec2,cuts:[Range<Int>],clock:FrameClock)
-        throws -> (matte:Layer,paint:Layer,strength:Double)? {
+                                  surface:Layer,head:Bool,portrait:Bool,backArm:Layer?,
+                                  root:Layer,ray:Vec2,cuts:[Range<Int>],clock:FrameClock)
+        throws -> EdgeLight? {
         let b=surface.bounds,short=min(b.width,b.height)
         // A portrait uses many short pressure strokes. Bound its stencil by
         // actual path work as well as shape count. Retain the motion cap.
         guard short>=36,let art=surface.art,
-              art.shapes.count<=48 || (portrait && head && art.shapes.count<=128 &&
+              art.shapes.count<=48 || (portrait && art.shapes.count<=128 &&
                   art.shapes.reduce(0,{ $0+$1.commands.count })<=1200),
               art.shapes.allSatisfy({ $0.opacity==1 && $0.liquidMode == .normal && $0.bucketRole==nil }),
               surface.smartShapes==nil || surface.tags.contains(DirectorFigure.Shoulder.tag) else { return nil }
@@ -8372,9 +8429,10 @@ enum DirectorStage {
         var matte=vector(surface.name+" · 轮廓光遮片",silhouettes,3)
         matte.smartShapes=surface.smartShapes
         if let motion=surface.pointAnimation {
-            guard let copy=matte.art,let count=motion.keys.first?.positions.count,count>0,
-                  motion.keys.count<=30_000/count,(try? motion.validate(for:copy)) != nil else { return nil }
-            matte.pointAnimation=motion
+            guard let copy=matte.art,(try? motion.validate(for:copy)) != nil,
+                  let shadow=try edgeMotion(motion,compact:portrait && head) else { return nil }
+            matte.pointAnimation=shadow
+            if shadow.keys.count<motion.keys.count { matte.tags.append(compactEdgeTag) }
         }
         matte.visible=false
         let distance:Double,strength:Double,tint:String,name:String
@@ -8382,7 +8440,7 @@ enum DirectorStage {
         switch style {
         case .anime:
             // Narrow warm edge on the key side, disappearing below the jaw.
-            distance=min(4,short*0.030)
+            distance=min(4,short*(portrait ? (head ? 0.024 : 0.019) : 0.030))
             strength=0.72
             name="赛璐璐亮边"
             tint=look.light
@@ -8403,8 +8461,47 @@ enum DirectorStage {
             stops=[(0,tint+"00"),(0.36,tint+"35"),(0.85,tint+"F0"),(1,tint+"B0")]
         }
         guard try projectLight(ray*distance,from:surface,on:root,cuts:cuts,clock:clock,layer:&matte) else { return nil }
-        let wash=Gradient.ramp(stops,from:Vec2(0.5,0),to:Vec2(0.5,1))
-        var shapes=[VectorShape(fillHex:tint,commands:Shapes.rect(b),gradient:wash)]
+        var area=b
+        var wash=Gradient.ramp(stops,from:Vec2(0.5,0),to:Vec2(0.5,1))
+        var sleeve:(surface:Layer,matte:Layer)?
+        if portrait && style == .anime {
+            // The wash is painted in local coordinates. If the actor flips
+            // during this view, let the moving stencil alone choose the side.
+            let xs=matte.anim.x.keys.map(\.value)
+            let side:Double
+            if xs.allSatisfy({ $0<0 }) { side=abs(ray.x) }
+            else if xs.allSatisfy({ $0>0 }) { side = -abs(ray.x) }
+            else { side=0 }
+            if head {
+                // Let the highlight taper on both sides of the lit temple.
+                // The displaced stencil still determines the illuminated side.
+                let focus=Vec2(0.5+side*0.43,0.12)
+                wash=Gradient.ramp(stops,from:focus,to:focus,radius:0.74)
+            } else if let arm=backArm,let ink=arm.art,arm.visible,arm.order<surface.order,
+                      arm.tags.contains(DirectorFigure.Shoulder.tag),arm.bindingMode == .smooth,
+                      arm.boundBoneIDs.count==3,arm.weightOverrides != nil,arm.pointAnimation==nil,
+                      arm.maskStencils.isEmpty,!arm.hasVisualEffects,!arm.hasPointRig,!arm.hasCurvers,
+                      ink.shapes.count<=64,ink.shapes.reduce(0,{ $0+$1.commands.count })<=900,
+                      ink.shapes.allSatisfy({ $0.opacity==1 && $0.liquidMode == .normal && $0.bucketRole==nil }) {
+                // The jacket and the sleeve behind it form one silhouette.
+                // Mirror the actual skin weights, including shoulder and elbow
+                // corrections. The foreground arm already covers the coat.
+                let white=ink.shapes.map { VectorShape(fillHex:"#FFFFFF",commands:$0.commands) }
+                var copy=vector(arm.name+" · 袖山遮片",white,3)
+                copy.visible=false
+                copy.bindingMode=arm.bindingMode
+                copy.weightOverrides=arm.weightOverrides
+                copy.smartShapes=arm.smartShapes
+                guard try projectLight(ray*distance,from:arm,on:root,cuts:cuts,clock:clock,layer:&copy) else { return nil }
+                sleeve=(arm,copy)
+                // Fade to zero before the edge of the brush throughout a lift.
+                let focus=Vec2(b.center.x+side*b.width*0.54,b.minY+b.height*0.09)
+                let radius=min(b.width*1.35,b.height*0.72)
+                area=Rect(center:focus,size:Vec2(2*radius,2*radius))
+                wash=Gradient.ramp(stops,from:Vec2(0.5,0.5),to:Vec2(0.5,0.5),radius:0.5)
+            }
+        }
+        var shapes=[VectorShape(fillHex:tint,commands:Shapes.rect(area),gradient:wash)]
         if style == .comic && !head {
             // Sparse tapered hatching, clipped twice to the cloth shadow.
             // Keep the entire drawing within the source box.
@@ -8419,7 +8516,7 @@ enum DirectorStage {
         }
         var paint=vector(surface.name+" · "+name,shapes,4)
         paint.tags.append("director:edge-light")
-        return (matte,paint,strength)
+        return EdgeLight(surface:surface,matte:matte,sleeve:sleeve,paint:paint,strength:strength)
     }
 
     /// Native child layers inherit the source pose and angle switches.
@@ -8452,7 +8549,7 @@ enum DirectorStage {
         case .diffuse: ray = .zero
         }
         var casts=0,bounces=0
-        var edges=[(parent:Layer,matte:Layer,paint:Layer,strength:Double)]()
+        var edges=[EdgeLight]()
         var modelling=[(parent:Layer,paint:Layer)]()
         func add(_ source:Layer,parent:Layer,masks:[MaskStencil],strength:Double) {
             guard let index=candidate.layers.firstIndex(where:{ $0.id==parent.id }) else { return }
@@ -8491,10 +8588,11 @@ enum DirectorStage {
             }?.value
             let portrait=drawing?.contains { $0.joint=="头" && $0.portrait != nil } == true
             if let style=look.style {
+                let rear=children.first { $0.parentID==root.id && $0.tags.contains("director:body:远臂") }
                 for target in [head,garment].compactMap({ $0 }) {
                     if let edge=try edgeLight(style,look:look,surface:target,head:target.id==head?.id,
-                                              portrait:portrait,root:root,ray:ray,cuts:cuts,clock:clock) {
-                        edges.append((target,edge.matte,edge.paint,edge.strength))
+                                              portrait:portrait,backArm:rear,root:root,ray:ray,cuts:cuts,clock:clock) {
+                        edges.append(edge)
                     }
                     // Model the large planes without baking a grade into
                     // editable colours. Leave the eyes and middle values
@@ -8551,11 +8649,15 @@ enum DirectorStage {
             add(wash.paint,parent:wash.parent,masks:[MaskStencil(source:wash.parent.id,excludeStrokes:true)],strength:1)
         }
         for edge in edges {
-            add(edge.matte,parent:edge.parent,masks:[],strength:1)
-            add(edge.paint,parent:edge.parent,masks:[
-                MaskStencil(source:edge.parent.id,excludeStrokes:true),
-                MaskStencil(source:edge.matte.id,operation:.subtract)
-            ],strength:edge.strength)
+            add(edge.matte,parent:edge.surface,masks:[],strength:1)
+            var masks=[MaskStencil(source:edge.surface.id,excludeStrokes:true)]
+            if let sleeve=edge.sleeve {
+                add(sleeve.matte,parent:sleeve.surface,masks:[],strength:1)
+                masks.append(MaskStencil(source:sleeve.surface.id,excludeStrokes:true))
+                masks.append(MaskStencil(source:sleeve.matte.id,operation:.subtract))
+            }
+            masks.append(MaskStencil(source:edge.matte.id,operation:.subtract))
+            add(edge.paint,parent:edge.surface,masks:masks,strength:edge.strength)
         }
         do { try ProjectFile.validate(candidate) }
         catch is CancellationError { throw CancellationError() }
