@@ -1096,6 +1096,99 @@ extension FilmAgentTests {
         }
     }
 
+    /// Measure the white itself. Padded art bounds include the lash,
+    /// which is wider on the temple side and differs by pen style.
+    static func pairedGazeChecks() throws {
+        func box(_ art:VectorArt,_ index:Int) -> Rect {
+            let shape=VectorArt(shapes:[art.shapes[index]])
+            return Rect.bounding(points:PointEditing.points(in:shape).map(\.position))
+        }
+        func aim(_ art:VectorArt,_ eye:DirectorPart.EyeGroup) -> Double {
+            let white=box(art,eye.first+1),iris=box(art,eye.first+2)
+            return (iris.center.x-white.center.x)/white.width
+        }
+        for style in DirectorBoard.OriginalLook.Style.allCases {
+            let json=TurnaroundFixture.quarterReply(style)
+            let drawing=try JSONDecoder().decode(DirectorDrawing.self,from:Data(json.utf8))
+            guard var model=drawing.pieces.first?.portrait else { throw DirectorPortrait.invalid }
+            model.style=style
+            model.features += [0,0,0]
+            for view in [DirectorPortrait.View.right,.front,.left] {
+                model.view=view
+                func face(_ direction:Int) throws -> DirectorPart {
+                    var pose=model
+                    pose.features[9]=direction
+                    return try pose.head(at:Vec2(0,-360),speaking:false)
+                }
+                if style == .comic,view == .front,let figure=model.figure {
+                    // A narrow graphic face can lose the connection between
+                    // the cheek and jaw as the lids open. Check actual paint.
+                    var narrow=model
+                    narrow.features=[1,10,-10,1,0,1,0,0,0,10]
+                    narrow.size=76
+                    narrow.anatomy = .init(faceWidth:-10,eyeWidth:-10)
+                    narrow.threeQuarter = .init(degrees:42,fringe:.sweep)
+                    let raw=try figure.parts(narrow,speaking:false)
+                    try DirectorDrawing.requireOriginalArtQuality(raw,angle:.front)
+                    var look=TurnaroundFixture.look
+                    look.style=style
+                    for key in [DirectorBoard.OriginalLook.Key.upperLeft,.upperRight,.overhead,.diffuse] {
+                        look.key=key
+                        let lit=try DirectorDrawing.finishFaceVolume(raw,look:look,angle:.front)
+                        check(lit.planes==1,"graphic jaw retains a connected plane with each lamp")
+                        try DirectorDrawing.requireOriginalArtQuality(lit.parts,angle:.front)
+                    }
+                }
+                let back=try face(-10),ahead=try face(10)
+                guard let eyes=back.eyeGroups,eyes.count==2,ahead.eyeGroups==eyes else { throw DirectorPortrait.invalid }
+                let delta=eyes.map { aim(ahead.art,$0)-aim(back.art,$0) }
+                check(delta[0]*(view == .left ? -1 : 1)>0.10 && abs(delta[1]-delta[0])<1e-6,
+                      "the two projected whites share a readable, signed gaze range")
+                for eye in eyes {
+                    let a=box(back.art,eye.first+2),b=box(ahead.art,eye.first+2)
+                    check(abs(a.width-b.width)+abs(a.height-b.height)<1e-6,
+                          "looking across the frame does not resize the iris")
+                }
+
+                // Put the listener across from the original gaze. Test the
+                // actor's own facing and an independently mirrored root.
+                for sign in [-1.0,1.0] {
+                    let head=sign>0 ? ahead : back
+                    let target=aim(head.art,eyes[0])>0 ? -1.0 : 1.0
+                    var board=TurnaroundFixture.board
+                    board.originalLook?.style=style
+                    board.shots[0].moves=["表情","静候"]
+                    board.shots[0].end=[50,50+Int(25*target*sign)]
+                    board.shots[0].faceBeat = .init(actor:0,mood:"惊讶",settle:"开心",toward:1,blink:true)
+                    var body=Layer(name:"角色",kind:.group)
+                    body.anim.scaleX=Track(defaultValue:sign)
+                    var layer=DirectorStage.vector("头",head.art.shapes,1)
+                    let clock=Project().frameClock,cuts=[0..<48,48..<96,96..<144]
+                    try DirectorStage.bakeEyes(head,body:body,head:&layer,actor:0,board:board,cuts:cuts,clock:clock)
+                    guard let phrase=FilmAgentStory.FacePhrase(actor:0,shot:board.shots[0],cut:cuts[0],cue:""),
+                          let blink=phrase.blinkFrame,let track=layer.pointAnimation else { throw DirectorPortrait.invalid }
+                    for frame in [phrase.peak,phrase.settle] {
+                        guard let art=layer.vectorArt(at:clock.seconds(frame)) else { throw DirectorPortrait.invalid }
+                        let offsets=eyes.map { aim(art,$0)-aim(head.art,$0) }
+                        check(abs(offsets[0]-offsets[1])<1e-6 && eyes.allSatisfy { aim(art,$0)*target>0.025 },
+                              "both eyes reacquire the partner before and after a blink")
+                    }
+                    for half in [-3,-1,1,3] {
+                        let time=clock.seconds(blink)+Double(half)*0.5*clock.seconds(1)
+                        guard let ink=track.positions(at:time),let art=head.art.replacingPositions(ink) else { throw DirectorPortrait.invalid }
+                        for eye in eyes {
+                            let white=VectorArt(shapes:[art.shapes[eye.first+1]])
+                            let visible=DirectorDrawing.Retouch.paintCoverage(white,tolerance:0)
+                            let pupils=VectorArt(shapes:Array(art.shapes[(eye.first+2)..<(eye.first+5)]))
+                            check(PointEditing.points(in:pupils).allSatisfy { visible($0.position) },
+                                  "all iris handles including catchlights stay inside an interpolated blink")
+                        }
+                    }
+                }
+            }
+        }
+    }
+
     static func pairedSpeechChecks(_ parts:[DirectorPart],head:DirectorPart,mouths:[[VectorShape]],board:DirectorBoard) throws {
         var p=Project(name:"双眼对白")
         p.duration=6
@@ -1682,6 +1775,7 @@ extension FilmAgentTests {
         try longHairChecks()
         try directedFingerChecks()
         try anatomyChecks()
+        try pairedGazeChecks()
         try quarterChecks()
         try stylePortraitChecks()
         try rainPortraitChecks()

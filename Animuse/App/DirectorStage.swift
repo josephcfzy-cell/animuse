@@ -1279,6 +1279,60 @@ enum DirectorStage {
                        lids:.init(closure:refined ? shut : 0))
     }
 
+    /// A projected pair uses the intersection of the two eyes' safe
+    /// travel ranges, expressed in fractions of each visible white. The
+    /// short axis of a narrowed eye shouldn't limit a sideways glance.
+    struct PairedGaze {
+        private var left:Double,right:Double
+        private var vertical=0.08
+        private var sizes=[Int:Vec2]()
+
+        init?(_ part:DirectorPart) {
+            guard part.portrait?.threeQuarter != nil,let groups=part.eyeGroups,
+                  groups.count==2 else { return nil }
+            typealias Opening=DirectorDrawing.Speaking.PupilTravel.Aperture
+            var windows=[Opening]()
+            for group in groups {
+                guard group.eye==5,group.pupil==3,let range=group.range(in:part.art) else { return nil }
+                let ink=VectorArt(shapes:Array(part.art.shapes[range].prefix(group.eye)))
+                guard let window=Opening(art:ink,count:group.pupil) else { return nil }
+                let size=Vec2(window.bounds.width,window.bounds.height)
+                guard size.x>0,size.y>0 else { return nil }
+                for edge in window.edges where abs(edge.inward.y)>1e-8 {
+                    let dy=(edge.room-0.5)/abs(edge.inward.y)
+                    vertical=min(vertical,0.8*dy/size.y)
+                }
+                sizes[group.first]=size
+                windows.append(window)
+            }
+            // Set the reach relative to the socket, not the initial gaze.
+            // A character already looking away needs more travel to turn
+            // back to a partner, without overdriving an eye looking ahead.
+            let aim=windows.reduce(0.0) { sum,eye in
+                sum+(eye.center.x-eye.bounds.center.x)/eye.bounds.width
+            }/Double(windows.count)
+            left=0.21+aim
+            right=0.21-aim
+            // Reserve vertical travel first. The remaining clearance on
+            // each chord must contain the whole horizontal interval. This
+            // also covers diagonal glances and interpolated blink frames.
+            for window in windows {
+                for edge in window.edges where abs(edge.inward.x)>1e-8 {
+                    let room=edge.room-0.5-vertical*window.bounds.height*abs(edge.inward.y)
+                    let width=room/(abs(edge.inward.x)*window.bounds.width)
+                    if edge.inward.x>0 { left=min(left,width) }
+                    else { right=min(right,width) }
+                }
+            }
+            guard min(left,right,vertical)>0 else { return nil }
+        }
+
+        func travel(_ group:DirectorPart.EyeGroup) -> (left:Double,right:Double,dy:Double)? {
+            guard let size=sizes[group.first] else { return nil }
+            return (left*size.x,right*size.x,vertical*size.y)
+        }
+    }
+
     /// Preserve painter order and combine disjoint hair and face deltas on
     /// the same editable head. Only subdivide linear native hair segments.
     static func bakeEyes(_ part:DirectorPart,body:Layer,head:inout Layer,actor:Int,
@@ -1319,6 +1373,7 @@ enum DirectorStage {
             }
             sockets.append((group,range,eye,brow,travel))
         }
+        let focus=board.originalLook == nil ? nil : PairedGaze(part)
         let centres=sockets.map { $0.eye.center.x }.sorted()
         for (group,range,eye,brow,travel) in sockets {
             let gap = eye.minY-brow.maxY
@@ -1330,6 +1385,7 @@ enum DirectorStage {
             let up = max(0,brow.minY-art.bounds.minY)
             // Only the paired portrait pen guarantees outline, white and
             // three iris fills in that order. Keep custom groups affine.
+            let direction=focus?.travel(group)
             let inkBlink = part.portrait?.threeQuarter != nil && groups.count==2 && group.eye==5 && group.pupil==3
             let socket = inkBlink ? VectorArt(shapes:[art.shapes[group.first+1]]).bounds : eye
             if inkBlink,group.first>=2 {
@@ -1357,7 +1413,9 @@ enum DirectorStage {
                 let local = points[j].ref.shape-group.first,point = rest[j]
                 if local < group.eye {
                     let radius = travel.map { local >= $0.firstShape ? $0.radius : 0 } ?? 0
-                    let dx=min(radius,share.x*eye.width),dy=min(radius,share.y*eye.height)
+                    let fallback=min(radius,share.x*eye.width)
+                    let sweep=radius>0 ? direction : nil
+                    let dy=sweep?.dy ?? min(radius,share.y*eye.height)
                     // Pull the corners up around a bowed closure line.
                     // Preserve brush weight in the lash as the lit part of
                     // the eye disappears. Use the foreshortened white's
@@ -1369,8 +1427,9 @@ enum DirectorStage {
                         let scale = max(0.08,min(limit,pose.height+paired*pose.lids.opening))
                         let shift=pose.lids.offset(scale:scale,height:eye.height)
                         // Compress vertical pupil travel with the socket.
-                        // The pre-blink displacement stays in the safe disc.
+                        // Iris, pigment and glint share a single translation.
                         let y=point.y+(point.y-eye.center.y)*(scale-1)+shift
+                        let dx=(pose.gaze<0 ? sweep?.left : sweep?.right) ?? fallback
                         let openY=y+dy*pose.gazeY*scale
                         let closure=inkBlink ? pose.lids.closure : 0
                         let blend=closure*closure*closure

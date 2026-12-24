@@ -1287,60 +1287,86 @@ struct DirectorDrawing:Decodable {
             let firstShape:Int
             let radius:Double
 
+            /// Half planes of the visible white. Keep support distances
+            /// for every handle, so straight and curved edges use one
+            /// containment test even on a reflected, foreshortened eye.
+            struct Aperture {
+                struct Edge {
+                    let inward:Vec2
+                    let room:Double
+                    let reach:Double
+                }
+                let bounds:Rect
+                let center:Vec2
+                let edges:[Edge]
+
+                init?(art:VectorArt, count:Int) {
+                    guard (1...3).contains(count), count < art.shapes.count else { return nil }
+                    let first = art.shapes.count-count
+                    let moving = PointEditing.points(in:VectorArt(shapes:Array(art.shapes.suffix(count))))
+                    guard !moving.isEmpty, !Rect.bounding(points:moving.map(\.position)).isEmpty else { return nil }
+                    let socket = art.shapes[first-1].commands
+                    guard case .move(let origin)? = socket.first, case .close? = socket.last else { return nil }
+                    var arcs = [[Vec2]](), cursor = origin
+                    func split(_ points:[Vec2],_ depth:Int) {
+                        if depth == 0 { arcs.append(points); return }
+                        var left = [points[0]], right = [points[points.count-1]], level = points
+                        while level.count > 1 {
+                            level = zip(level,level.dropFirst()).map { ($0.0+$0.1)*0.5 }
+                            left.append(level[0])
+                            right.append(level[level.count-1])
+                        }
+                        split(left,depth-1)
+                        split(Array(right.reversed()),depth-1)
+                    }
+                    for command in socket.dropFirst().dropLast() {
+                        switch command {
+                        case .line(let p): arcs.append([cursor,p]); cursor = p
+                        case .quad(let c,let p): split([cursor,c,p],2); cursor = p
+                        case .cubic(let a,let b,let p): split([cursor,a,b,p],2); cursor = p
+                        default: return nil
+                        }
+                    }
+                    if cursor != origin { arcs.append([cursor,origin]) }
+                    let ring = arcs.map { $0[0] }
+                    guard ring.count >= 3, Set(ring).count == ring.count else { return nil }
+                    let centre = ring.reduce(Vec2.zero,+)/Double(ring.count)
+                    bounds = Rect.bounding(points:ring)
+                    center=Rect.bounding(points:moving.filter { $0.ref.shape==0 }.map(\.position)).center
+                    var sides=[Edge]()
+                    var orientation:Double?
+                    for arc in arcs {
+                        let a = arc[0], normal = (arc[arc.count-1]-a).perpendicular.normalized
+                        let side = (centre-a).dot(normal)
+                        let sign = side > 0 ? 1.0 : -1.0
+                        guard abs(side) > 1e-6, orientation == nil || orientation == sign else { return nil }
+                        orientation = sign
+                        let inward = normal*sign
+                        guard ring.allSatisfy({ ($0-a).dot(inward) >= -1e-8 }),
+                              arc.dropFirst().dropLast().allSatisfy({ ($0-a).dot(inward) <= 1e-8 }) else { return nil }
+                        var gap=Double.infinity
+                        for point in moving {
+                            let shape=art.shapes[first+point.ref.shape]
+                            guard shape.strokeHex == nil || shape.strokeWidth == 0 else { return nil }
+                            gap=min(gap,(point.position-a).dot(inward))
+                        }
+                        let reach=(center-a).dot(inward)-gap
+                        sides.append(Edge(inward:inward,room:gap,reach:reach))
+                    }
+                    edges=sides
+                }
+            }
+
             init?(art:VectorArt, count:Int) {
-                guard (1...3).contains(count), count < art.shapes.count else { return nil }
-                let first = art.shapes.count-count
-                let moving = PointEditing.points(in:VectorArt(shapes:Array(art.shapes.suffix(count))))
-                guard !moving.isEmpty, !Rect.bounding(points:moving.map(\.position)).isEmpty else { return nil }
-                let socket = art.shapes[first-1].commands
-                guard case .move(let origin)? = socket.first, case .close? = socket.last else { return nil }
-                var arcs = [[Vec2]](), cursor = origin
-                func split(_ points:[Vec2],_ depth:Int) {
-                    if depth == 0 { arcs.append(points); return }
-                    var left = [points[0]], right = [points[points.count-1]], level = points
-                    while level.count > 1 {
-                        level = zip(level,level.dropFirst()).map { ($0.0+$0.1)*0.5 }
-                        left.append(level[0])
-                        right.append(level[level.count-1])
-                    }
-                    split(left,depth-1)
-                    split(Array(right.reversed()),depth-1)
-                }
-                for command in socket.dropFirst().dropLast() {
-                    switch command {
-                    case .line(let p): arcs.append([cursor,p]); cursor = p
-                    case .quad(let c,let p): split([cursor,c,p],2); cursor = p
-                    case .cubic(let a,let b,let p): split([cursor,a,b,p],2); cursor = p
-                    default: return nil
-                    }
-                }
-                if cursor != origin { arcs.append([cursor,origin]) }
-                let ring = arcs.map { $0[0] }
-                guard ring.count >= 3, Set(ring).count == ring.count else { return nil }
-                let centre = ring.reduce(Vec2.zero,+)/Double(ring.count)
-                let bounds = Rect.bounding(points:ring)
+                guard let aperture=Aperture(art:art,count:count) else { return nil }
+                let bounds=aperture.bounds
                 var travel = min(6,bounds.width*0.14,bounds.height*0.18)
-                var orientation:Double?
-                for arc in arcs {
-                    let a = arc[0], normal = (arc[arc.count-1]-a).perpendicular.normalized
-                    let side = (centre-a).dot(normal)
-                    let sign = side > 0 ? 1.0 : -1.0
-                    guard abs(side) > 1e-6, orientation == nil || orientation == sign else { return nil }
-                    orientation = sign
-                    let inward = normal*sign
-                    guard ring.allSatisfy({ ($0-a).dot(inward) >= -1e-8 }),
-                          arc.dropFirst().dropLast().allSatisfy({ ($0-a).dot(inward) <= 1e-8 }) else { return nil }
-                    for point in moving {
-                        // Keep the authored outline inside too, not just
-                        // the pupil/highlight's fill and control points.
-                        let shape = art.shapes[first+point.ref.shape]
-                        guard shape.strokeHex == nil || shape.strokeWidth == 0 else { return nil }
-                        travel = min(travel,(point.position-a).dot(inward)-0.5)
-                    }
+                for edge in aperture.edges {
+                    travel=min(travel,edge.room-0.5)
                     guard travel >= 0.5 else { return nil }
                 }
-                firstShape = first
-                radius = travel
+                firstShape=art.shapes.count-count
+                radius=travel
             }
         }
 
@@ -1944,7 +1970,7 @@ struct DirectorDrawing:Decodable {
         case cheek(base:Pigment,shade:Pigment,center:Vec2,radius:Double)
         case glint(base:Pigment,light:Pigment,center:Vec2,radius:Double)
         case iris([(offset:Double,paint:Pigment)])
-        case lid(white:Pigment,shadow:Pigment,ink:Pigment,center:Vec2,radius:Double)
+        case lid(white:Pigment,shadow:Pigment,ink:Pigment,center:Vec2,radius:Double,bands:[Double])
         case band(base:Pigment,light:Pigment,start:Vec2,axis:Vec2,range:ClosedRange<Double>)
         case cel(light:Pigment,shadow:Pigment,start:Vec2,axis:Vec2,edge:Double)
 
@@ -1970,10 +1996,10 @@ struct DirectorDrawing:Decodable {
             }
             if g.isRadial,let c=g.start,c==Vec2(0.5,0.94),g.end==c,
                let r=g.radius,r==0.76 || r==0.82,let stops=g.stops,
-               stops.map(\.offset)==[0,0.71,0.73,0.88,0.896,1],
+               [DirectorPortrait.classicLid,DirectorPortrait.projectedLid].contains(stops.map(\.offset)),
                stops[0].hex==stops[1].hex,stops[2].hex==stops[3].hex,stops[4].hex==stops[5].hex,
                Pigment(stops[0].hex)==paint,let shadow=Pigment(stops[2].hex),let ink=Pigment(stops[4].hex) {
-                self = .lid(white:paint,shadow:shadow,ink:ink,center:c,radius:r)
+                self = .lid(white:paint,shadow:shadow,ink:ink,center:c,radius:r,bands:stops.map(\.offset))
                 return
             }
             if g.isRadial,let c=g.start,g.end==c,let r=g.radius,(0.42...0.75).contains(r),
@@ -2028,10 +2054,11 @@ struct DirectorDrawing:Decodable {
                 guard let i=stops.firstIndex(where:{ $0.offset>t }) else { return stops[stops.count-1].paint }
                 let a=stops[i-1],b=stops[i]
                 return a.paint.blended(to:b.paint,amount:(t-a.offset)/(b.offset-a.offset))
-            case .lid(let white,let shadow,let ink,let center,let radius):
+            case .lid(let white,let shadow,let ink,let center,let radius,let bands):
                 let q=Vec2((p.x-box.minX)/box.width,(p.y-box.minY)/box.height)
                 let d=q.distance(to:center)/radius
-                return d<0.72 ? white : d<0.888 ? shadow : ink
+                let shadeAt=(bands[1]+bands[2])/2,inkAt=(bands[3]+bands[4])/2
+                return d<shadeAt ? white : d<inkAt ? shadow : ink
             case .cheek(let base,let shade,let center,let radius):
                 let q=Vec2((p.x-box.minX)/box.width,(p.y-box.minY)/box.height)
                 return q.distance(to:center)<0.888*radius ? base : shade
