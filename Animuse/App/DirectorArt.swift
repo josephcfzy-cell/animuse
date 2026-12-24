@@ -1943,6 +1943,7 @@ struct DirectorDrawing:Decodable {
         case wash(shadow:Pigment,warm:Pigment)
         case cheek(base:Pigment,shade:Pigment,center:Vec2,radius:Double)
         case glint(base:Pigment,light:Pigment,center:Vec2,radius:Double)
+        case iris([(offset:Double,paint:Pigment)])
         case lid(white:Pigment,shadow:Pigment,ink:Pigment,center:Vec2,radius:Double)
         case band(base:Pigment,light:Pigment,start:Vec2,axis:Vec2,range:ClosedRange<Double>)
         case cel(light:Pigment,shadow:Pigment,start:Vec2,axis:Vec2,edge:Double)
@@ -1957,6 +1958,14 @@ struct DirectorDrawing:Decodable {
             if let stops=g.stops,stops.count==5,let warm=Pigment(stops[2].hex),
                g==DirectorPortrait.cheekWash(shadow:shape.fillHex,warm:stops[2].hex) {
                 self = .wash(shadow:paint,warm:warm)
+                return
+            }
+            if g.isRadial,g.start==DirectorPortrait.irisCenter,let stops=g.stops,stops.count==8,
+               g==DirectorPortrait.irisLight(shape.fillHex,graphic:false) ||
+               g==DirectorPortrait.irisLight(shape.fillHex,graphic:true) {
+                let colors=stops.compactMap { Pigment($0.hex) }
+                guard colors.count==stops.count else { return nil }
+                self = .iris(Array(zip(stops.map(\.offset),colors)))
                 return
             }
             if g.isRadial,let c=g.start,c==Vec2(0.5,0.94),g.end==c,
@@ -2013,6 +2022,12 @@ struct DirectorDrawing:Decodable {
                 let up=(t-band.start)/(band.peak-band.start)
                 let down=(band.end-t)/(band.end-band.peak)
                 return shadow.blended(to:warm,amount:min(up,down))
+            case .iris(let stops):
+                let q=Vec2((p.x-box.minX)/box.width,(p.y-box.minY)/box.height)
+                let t=q.distance(to:DirectorPortrait.irisCenter)/DirectorPortrait.irisRadius
+                guard let i=stops.firstIndex(where:{ $0.offset>t }) else { return stops[stops.count-1].paint }
+                let a=stops[i-1],b=stops[i]
+                return a.paint.blended(to:b.paint,amount:(t-a.offset)/(b.offset-a.offset))
             case .lid(let white,let shadow,let ink,let center,let radius):
                 let q=Vec2((p.x-box.minX)/box.width,(p.y-box.minY)/box.height)
                 let d=q.distance(to:center)/radius

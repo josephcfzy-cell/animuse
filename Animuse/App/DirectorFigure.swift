@@ -338,27 +338,68 @@ private struct FigureDraft {
     /// Start from a relaxed hand. A common palm lies behind the knuckles.
     /// Finger geometry and rig intervals follow the same wrist pose.
     func hand(_ panel:FigurePanel,near:Bool) -> [DirectorPart.Finger] {
-        panel.fill(skinLine,"-30 646 L 28 647 Q 22 680 33 706 L 39 746 Q 31 772 -22 766 L -37 744 L -36 712")
-        panel.fill(skin,"-27 651 L 25 653 Q 17 681 30 709 L 36 746 Q 26 765 -20 762 L -34 744 L -33 711")
-        panel.fill(skinShade,"-26 659 L 23 656 L 27 696 L -13 688 Q -24 711 -11 742 L -21 762 L -34 740 L -32 701")
-        panel.line(skinLight,19,696,27,717,26,740,6)
-        panel.line(skinLine,-24,721,-19,722,-14,739,2)
+        // The metacarpals fan away from the narrow wrist. Terminate
+        // the palm just behind the staggered roots so the fingers mask
+        // the edge when closed, without a bar across the open webbing.
+        panel.fill(skinLine,"-30 646 L 28 647 C 23 689 38 703 36 727 L 32 749 Q 15 759 -14 756 L -34 750 Q -40 727 -35 701 Q -27 676 -30 646")
+        panel.fill(skin,"-27 651 L 25 653 C 20 687 36 708 33 728 L 29 747 Q 12 755 -13 753 L -31 747 Q -36 726 -32 702 Q -25 675 -27 651")
+        panel.fill(skinShade,"-26 656 L 23 655 Q 23 666 25 681 L -13 694 Q -24 704 -18 725 L -10 743 L -29 747 Q -35 729 -32 704 Q -25 677 -26 656")
+        let dorsal=near != back
+        if dorsal {
+            panel.fill(skinLight,"18 691 Q 28 711 24 734 L 18 721 L 16 736 Q 11 715 18 691")
+            panel.line(skinShade,-7,695,-1,710,-5,735,comic ? 5 : 3)
+        } else {
+            panel.line(skinLine,-25,706,-10,708,-10,730,comic ? 4 : 2)
+            panel.fill(skinShade,"-9 724 Q 9 733 25 720 L 21 733 Q 9 727 -4 733 L 3 730")
+        }
         var digits=[DirectorPart.Finger]()
         let start=panel.rows.count
-        panel.fill(skinLine,"-23 711 Q -35 703 -42 727 L -55 761 Q -54 778 -45 776 L -29 751 L -16 738")
-        panel.fill(skinShade,"-25 711 Q -35 712 -40 727 L -52 763 Q -52 776 -46 774 L -27 744 L -18 733")
-        panel.line(skin,-21,716,-35,730,-47,769,9)
+        panel.fill(skinLine,"-20 711 Q -34 701 -42 725 Q -44 737 -51 749 L -56 764 C -57 774 -49 780 -43 772 L -34 758 Q -28 747 -17 740")
+        panel.fill(skinShade,"-19 710 Q -34 706 -39 726 Q -41 739 -49 751 L -53 765 Q -53 776 -46 771 Q -33 748 -16 736")
+        panel.fill(skin,"-15 708 Q -33 709 -37 729 L -35 728 L -40 741 Q -33 732 -27 736 L -19 743 L -14 735")
         digits.append(.init(first:start,count:3,base:panel.at(-27,721),tip:panel.at(-47,770)))
         let relaxed=near && spec.cut == .tailored
         let lengths=relaxed ? [56,67,60,46] : spec.cut == .flight ? [47,53,45,37] : [56,62,51,36]
         for (i,length) in lengths.enumerated() {
             let first=panel.rows.count,x=i*16-24
-            let y=[747,751,750,746][i],u=x+(relaxed ? [-9,-3,4,10] : [-7,-4,0,4])[i]
-            let m=x+(u-x)/2+(relaxed ? 2 : 5),t=y+length
-            panel.fill(skinLine,"\(x-8) \(y-6) Q \(x) \(y-13) \(x+8) \(y-5) L \(m+8) \(y+24) L \(u+6) \(t-7) Q \(u+6) \(t+5) \(u-2) \(t+4) Q \(u-8) \(t+1) \(u-6) \(t-11) L \(m-7) \(y+23)")
-            panel.fill(i==0 ? skinShade : skin,"\(x-6) \(y-9) L \(x+7) \(y-9) L \(m+6) \(y+23) L \(u+4) \(t-5) Q \(u) \(t+8) \(u-4) \(t-5) L \(m-5) \(y+26)")
-            panel.line(skinLight,x+4,y+2,m+6,y+16,u+3,t-11,3)
+            let y=[746,750,749,743][i]
+            let u=x+(relaxed ? [-8,-3,4,11] : [-7,-3,2,7])[i],t=y+length
+            // Place the knuckles at the same fractions as fingerPoint.
+            // The inner line tapers at the pad, leaving the nail clear.
+            let m=x+(u-x)*46/100+(relaxed ? 1 : 2)
+            let d=x+(u-x)*78/100+1
+            let a=y+length*46/100,b=y+length*78/100
+            let w=i==3 ? 6 : 7
+            let r=w-(ink ? 1 : 2)
+            let h=i==3 ? 4 : 5
+            let edge="\(x-8) \(y-3) Q \(x) \(y-10) \(x+8) \(y-4) " +
+                "Q \(m+w-1) \(a-8) \(m+w) \(a) L \(d+h+1) \(b) " +
+                "C \(u+h+1) \(t-7) \(u+h) \(t+3) \(u) \(t+3) " +
+                "Q \(u-h) \(t+3) \(u-h-1) \(t-5) L \(d-h-1) \(b) " +
+                "Q \(m-w) \(a+3) \(m-w) \(a-2) L \(x-8) \(y-3)"
+            panel.fill(skinLine,edge)
+            let pad="\(x-7) \(y-6) Q \(x) \(y-11) \(x+7) \(y-7) " +
+                "Q \(m+r-1) \(a-7) \(m+r) \(a) L \(d+h-1) \(b-1) " +
+                "Q \(u+h) \(t) \(u) \(t+1) Q \(u-h+2) \(t+1) \(u-h+1) \(t-6) " +
+                "L \(d-h+1) \(b) Q \(m-r) \(a+4) \(m-r) \(a-1)"
+            panel.fill(i==0 && !back ? skinShade : skin,pad)
+            if dorsal {
+                panel.fill(i==0 ? skin : skinLight,"\(d-3) \(t-10) Q \(d) \(t-13) \(d+2) \(t-10) L \(u+2) \(t-4) Q \(u) \(t-2) \(u-2) \(t-4)")
+            } else {
+                panel.line(skinShade,m-r+1,a,m,a-3,m+r-1,a-1,2)
+            }
             digits.append(.init(first:first,count:3,base:panel.at(x,y),tip:panel.at(u,t-3)))
+        }
+        if !dorsal {
+            // On the palm side the thumb wraps in front of the other
+            // fingers. Drawing order changes, anatomical order does not.
+            let thumb=Array(panel.rows[start..<(start+3)])
+            panel.rows.removeSubrange(start..<(start+3))
+            let slot=panel.rows.count
+            panel.rows+=thumb
+            digits=digits.enumerated().map { i,d in
+                .init(first:i==0 ? slot : d.first-3,count:d.count,base:d.base,tip:d.tip)
+            }
         }
         return digits
     }

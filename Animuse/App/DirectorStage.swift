@@ -672,7 +672,48 @@ enum DirectorStage {
         var curl = 0.0
         var spread = 0.0
         var pressure = 0.0
+        var bends:[Double]? = nil
         static let grip = Self(curl:0.82,pressure:0.75)
+    }
+
+    /// Each hand follows its own wrist clock, including a timing repair.
+    /// Unspecified interior wrist keys only steer the arm. A repeated
+    /// hand pose is a hold; neutral endpoints keep cut boundaries clean.
+    struct FingerScript {
+        struct Stop {
+            let frame:Int
+            let values:[Int]
+        }
+        let stops:[Stop]
+
+        init(_ curve:DirectorBoard.OriginalPerformance.Curve,cut:Range<Int>) throws {
+            let frames=try curve.frames(cut)
+            let neutral=Array(repeating:0,count:6)
+            stops=zip(curve.keys,frames).compactMap { key,sample in
+                if let hand=key.fingers { return Stop(frame:sample.frame,values:hand) }
+                if key.at==0 || key.at==100 { return Stop(frame:sample.frame,values:neutral) }
+                return nil
+            }
+        }
+
+        func pose(at frame:Int) -> HandPose {
+            guard let i=stops.firstIndex(where:{ $0.frame>=frame }),i>0 else { return .init() }
+            let a=stops[i-1],b=stops[i]
+            let phase=Double(frame-a.frame)/Double(b.frame-a.frame)
+            // Follow-through stays inside the authored interval. The
+            // little finger leads a close; the thumb leads an opening.
+            let stagger=min(0.16,2/Double(b.frame-a.frame))
+            let values=(0..<6).map { j -> Double in
+                let from=Double(a.values[j]),to=Double(b.values[j])
+                if from==to { return from*0.01 }
+                let order=j==5 ? 0.0 : (from<to ? Double(4-j) : Double(j))/4
+                let delay=order*stagger
+                let t=max(0,min(1,(phase-delay)/(1-delay)))
+                return (from+(to-from)*t*t*(3-2*t))*0.01
+            }
+            if !values.contains(where:{ $0>0 }) { return .init() }
+            return HandPose(spread:values[5],bends:Array(values.prefix(5)))
+        }
     }
 
     /// One flight clock for the hand, the prop and the catch marker.
@@ -782,7 +823,8 @@ enum DirectorStage {
     /// length, not the nail width. The thumb opposes the four moving digits.
     static func fingerPoint(_ point:Vec2,index:Int,digits:[DirectorPart.Finger],
                             palm:Vec2,pose:HandPose) -> Vec2 {
-        guard digits.count == 5,digits.indices.contains(index),pose != HandPose() else { return point }
+        guard digits.count == 5,digits.indices.contains(index),pose != HandPose(),
+              pose.bends == nil || pose.bends?.count == 5 else { return point }
         let digit = digits[index],axis = digit.tip-digit.base,length = axis.length
         guard length > 0 else { return point }
         let u = axis.normalized,v = Vec2(-u.y,u.x)
@@ -794,21 +836,28 @@ enum DirectorStage {
         // over them last and leads the release.
         let delay = [0.18,0.11,0.06,0.03,0.0][index]
         let flex = max(0,(pose.curl-delay)/(1-delay))
-        let curl = flex * [0.96,0.88,0.96,1.0,1.05][index]
+        let authored=pose.bends?[index]
+        let curl=authored ?? (flex * [0.96,0.88,0.96,1.0,1.05][index])
         let aim = thumb ? digits[2].base : palm
         let inward = min(1,max(-1,(aim-digit.base).dot(v)/(0.5*length)))
         let outward = min(1,max(-1,(digit.base-digits[2].base).dot(v)/(0.45*length)))
-        let fan = outward*pose.spread*0.22
-        let turn = inward*curl*(thumb ? 0.94 : 0.42)
+        let fan=outward*pose.spread*(authored == nil ? 0.22 : 0.32*(1-curl))
+        if curl==0 && fan==0 && pose.pressure==0 { return point }
+        let rotation = authored == nil ? (thumb ? 0.94 : 0.42) : (thumb ? 1.32 : 0.21)
+        let turn = inward*curl*rotation
         let lengths = thumb ? [0.57,0.43] : [0.46,0.32,0.22]
-        let angles = thumb ? [0.43,1.04] : [0.54,1.17,1.45]
+        // Fold the distal pads out of sight in a full authored fist.
+        // A loaded grip still uses the shallower contact projection.
+        let angles:[Double]
+        if authored != nil { angles=thumb ? [0.77,1.22] : [1.12,1.45,1.54] }
+        else { angles=thumb ? [0.43,1.04] : [0.54,1.17,1.45] }
         var centre = digit.base,spent = 0.0,heading = 0.0
         for k in lengths.indices {
             let extent = k == lengths.count-1 ? along-spent : min(lengths[k],along-spent)
             guard extent > 0 else { break }
             let t = Double(k+1)/Double(lengths.count)
             let angle = fan+turn*t
-            let projection = max(0.20,cos(angles[k]*curl))
+            let projection = max(authored == nil ? 0.20 : 0.30,cos(angles[k]*curl))
             centre = centre+u.rotated(by:angle)*(extent*length*projection)
             let blend = min(1,extent/lengths[k])
             heading += (angle-heading)*blend
@@ -843,6 +892,34 @@ enum DirectorStage {
         return .init(phase:Double(frame-span.lowerBound)/Double(max(1,span.count-1)),gain:1)
     }
 
+    /// Estimate the acceleration of a free gesture from one dominant
+    /// control point. A subrange of the native cubic gives a monotone
+    /// speed curve from linear to full ease, with no new file format.
+    /// The caller still checks the error on every point and exposure.
+    private static func fingerEase(_ start:[Vec2],_ middle:[Vec2],_ end:[Vec2],
+                                   fraction:Double) -> (Easing,Vec2)? {
+        var longest=0.0,observed=0.0
+        for i in start.indices {
+            let delta=end[i]-start[i],length2=delta.dot(delta)
+            if length2>longest {
+                longest=length2
+                observed=(middle[i]-start[i]).dot(delta)/length2
+            }
+        }
+        guard longest>0.000001,abs(observed-fraction)>0.001 else { return nil }
+        let accelerating=observed<fraction
+        let u=accelerating ? fraction : 1-fraction
+        let target=accelerating ? observed : 1-observed
+        var lo=0.0,hi=0.999
+        for _ in 0..<10 {
+            let start=(lo+hi)/2
+            let phase=Easing.easeIn.phase(u,within:Vec2(start,1))
+            if phase<target { lo=start } else { hi=start }
+        }
+        let start=(lo+hi)/2
+        return accelerating ? (.easeIn,Vec2(start,1)) : (.easeOut,Vec2(0,1-start))
+    }
+
     /// Keep the original arm, elbow corrective, mesh bounds and three-bone
     /// palette. Only declared digit contours are pinned to the palm slot.
     static func bakeFingers(_ part:DirectorPart,layer:inout Layer,board:DirectorBoard,actor:Int,
@@ -868,15 +945,30 @@ enum DirectorStage {
             }
         }
         let near = part.joint == "近臂"
-        var track = VectorPointAnimation(art:ink)
-        var moved = false
+        struct Sample {
+            let frame:Int
+            let pose:HandPose
+            let hold:Bool
+            let locked:Bool
+            var easing:Easing = .linear
+            var window:Vec2? = nil
+        }
+        var samples=[Sample]()
+        var directed=false
         for (i,cut) in cuts.enumerated() where !cut.isEmpty {
             try Task.checkCancellation()
             let holding = owners[i].values.contains(actor)
-            let span=waveSpan(board.shots[i],index:i,actor:actor,cut:cut,matches:matches,walks:walks)
+            let shot=board.shots[i]
+            let motion=shot.originalPerformance?.first { $0.actor==actor }
+            let curve=motion?.curves.first { $0.joint.part==part.joint && $0.directsFingers }
+            let script=try curve.map { try FingerScript($0,cut:cut) }
+            if script != nil { directed=true }
+            let stops=Set(script?.stops.map(\.frame) ?? [])
+            let span=waveSpan(shot,index:i,actor:actor,cut:cut,matches:matches,walks:walks)
             let measured=near && !holding && layer.tags.contains(DirectorFigure.Wave.tag)
             let poses = cut.map { frame -> HandPose in
-                if measured,let wave=waveBeat(board.shots[i],actor:actor,span:span,frame:frame) {
+                if let script { return script.pose(at:frame) }
+                if measured,let wave=waveBeat(shot,actor:actor,span:span,frame:frame) {
                     return .init(curl:wave.curl,spread:wave.spread)
                 }
                 var phase:Double?
@@ -884,23 +976,97 @@ enum DirectorStage {
                     phase = sharedCarryPhase(clock.seconds(frame),first:clock.seconds(cuts[run.lowerBound].lowerBound),
                         last:clock.seconds(cuts[run.lowerBound+1].upperBound-1),seam:clock.seconds(cuts[run.lowerBound+1].lowerBound))
                 }
-                return handPose(board.shots[i],actor:actor,near:near,cut:span,frame:frame,holding:holding,carryPhase:phase)
+                return handPose(shot,actor:actor,near:near,cut:span,frame:frame,holding:holding,carryPhase:phase)
             }
+            let contact=holding || poses.contains { $0.pressure>0 }
             for j in poses.indices {
-                let end = j == poses.count-1
-                if j > 0 && !end && poses[j-1] == poses[j] && poses[j+1] == poses[j] { continue }
-                guard track.keys.count < 240_000/points.count else { return }
-                var positions = rest
-                if poses[j] != HandPose() {
-                    for item in moving {
-                        let q = fingerPoint(rest[item.slot],index:item.digit,digits:digits,palm:palm,pose:poses[j])
-                        positions[item.slot] = q
-                        if q.distance(to:rest[item.slot]) > 0.05 { moved = true }
+                let end=j==poses.count-1,frame=cut.lowerBound+j
+                let sameBefore=j>0 && poses[j-1]==poses[j]
+                let sameAfter = !end && poses[j+1]==poses[j]
+                if sameBefore && sameAfter && !stops.contains(frame) { continue }
+                // Contact and ownership changes always keep their original
+                // samples. Only interpolate inside a continuous gesture.
+                let fixed=j==0 || end || sameBefore || sameAfter || stops.contains(frame) ||
+                    contact
+                samples.append(Sample(frame:frame,pose:poses[j],hold:end,locked:fixed))
+            }
+        }
+        guard samples.contains(where:{ $0.pose != HandPose() }) else { return }
+        let capacity=240_000/points.count
+        func fingers(_ index:Int) -> [Vec2] {
+            let pose=samples[index].pose
+            return moving.map { item in
+                fingerPoint(rest[item.slot],index:item.digit,digits:digits,palm:palm,pose:pose)
+            }
+        }
+        // Long performances used to lose the entire track at the point
+        // limit. Simplify the *drawn* trajectory with a bounded window,
+        // measuring every anchor and control point in stage units.
+        var selected=Array(samples.indices)
+        if samples.count>capacity {
+            var kept=[Int]()
+            var left=0
+            var window=[[Vec2]]()
+            while left<samples.count {
+                try Task.checkCancellation()
+                kept.append(left)
+                guard left+1<samples.count else { break }
+                var right=left+1
+                while right+1<samples.count && !samples[right].locked && right-left<24 { right+=1 }
+                if right>left+1 {
+                    // Reuse overlapping projections and only retain a
+                    // second of geometry, independent of project length.
+                    while window.count<=right-left { window.append(fingers(left+window.count)) }
+                    func fraction(_ k:Int,_ end:Int) -> Double {
+                        Double(samples[k].frame-samples[left].frame)/Double(samples[end].frame-samples[left].frame)
+                    }
+                    func fits(_ end:Int,_ easing:Easing,_ range:Vec2?) -> Bool {
+                        for k in (left+1)..<end {
+                            let u=easing.phase(fraction(k,end),within:range)
+                            for m in moving.indices {
+                                let q=window[0][m].lerp(window[end-left][m],u)
+                                if q.distance(to:window[k-left][m])>0.08 { return false }
+                            }
+                        }
+                        return true
+                    }
+                    while right>left+1 {
+                        if fits(right,.linear,nil) { break }
+                        let mid=(left+right)/2
+                        if let (ease,range)=fingerEase(window[0],window[mid-left],window[right-left],
+                                                       fraction:fraction(mid,right)),fits(right,ease,range) {
+                            samples[left].easing=ease
+                            samples[left].window=range
+                            break
+                        }
+                        right-=1
                     }
                 }
-                track.keys.append(VectorPointKey(time:clock.seconds(cut.lowerBound+j),positions:positions,
-                                                 easing:.linear,hold:end))
+                window.removeFirst(min(window.count,right-left))
+                left=right
             }
+            selected=kept
+        }
+        guard selected.count<=capacity else {
+            if directed { throw DirectionFailure("五指动作超出节点预算，请简化手臂轮廓或减少手势变化。") }
+            return
+        }
+        var track=VectorPointAnimation(art:ink)
+        var moved=false
+        for index in selected {
+            try Task.checkCancellation()
+            let sample=samples[index]
+            var positions=rest
+            if sample.pose != HandPose() {
+                for (item,q) in zip(moving,fingers(index)) {
+                    positions[item.slot]=q
+                    if q.distance(to:rest[item.slot])>0.05 { moved=true }
+                }
+            }
+            var key=VectorPointKey(time:clock.seconds(sample.frame),positions:positions,
+                                   easing:sample.easing,hold:sample.hold)
+            key.curveWindow=sample.window
+            track.keys.append(key)
         }
         guard moved else { return }
         try track.validate(for:ink)
@@ -912,6 +1078,8 @@ enum DirectorStage {
     private static func applyFingers(_ parts:[DirectorPart],rig:Rig,actor:Int,board:DirectorBoard,
                                      cuts:[Range<Int>],carryRun:Range<Int>?,walks:[FilmWalkMatch.Run],matches:[Int:FilmActionMatch.Pair] = [:],
                                      in p:inout Project) throws {
+        let required=board.fingerJoints(actor)
+        try DirectorPart.preserveFingers(required,in:parts)
         guard parts.contains(where:{ $0.fingers != nil }) else { return }
         let owners = try board.propHolders(),clock = p.frameClock
         for part in parts where part.fingers != nil {
@@ -919,6 +1087,11 @@ enum DirectorStage {
                   p.bones[chain[2]].tags.contains("director:hand") else { continue }
             try bakeFingers(part,layer:&p.layers[slot],board:board,actor:actor,cuts:cuts,
                             owners:owners,carryRun:carryRun,matches:matches,walks:walks,clock:clock)
+        }
+        for label in required {
+            guard let index=rig.joints[label],p.layers[index].tags.contains(fingerTag) else {
+                throw DirectionFailure("原创手势缺少有效的"+label+"五指绑定或没有可见的动作。")
+            }
         }
     }
 
@@ -6209,6 +6382,47 @@ enum DirectorStage {
         }
     }
 
+    /// Inspect the native editable keys themselves after save/load. A
+    /// hand-motion tag on a different shot is insufficient evidence.
+    private static func fingerNotes(_ performance:DirectorBoard.OriginalPerformance,root:Layer,
+                                    shot:Int,cut:Range<Int>,in p:Project) throws -> [String] {
+        var motion=performance
+        for gain in [DirectorShotRepair.Gain.earlier,.later] {
+            if root.tags.contains("director:visual-original-performance-repair:\(shot+1):\(gain.rawValue)") {
+                motion=try performance.revised(gain,moderated:root.tags.contains("director:moderated-timing:\(shot+1)"))
+            }
+        }
+        var notes=[String]()
+        for curve in motion.curves where curve.directsFingers {
+            let label=curve.joint.part
+            let issue=DirectionFailure("镜 \(shot+1) 的\(label)缺少五指动作、停顿或还原姿势。")
+            guard let arm=p.layers.first(where:{ $0.parentID==root.id && $0.tags.contains(LiveCloth.anatomy+label) }),
+                  arm.tags.contains(fingerTag),let track=arm.pointAnimation,let art=arm.art else { throw issue }
+            let points=PointEditing.points(in:art)
+            let rest=points.map(\.position)
+            let pinned=Set(art.shapes.indices.filter { index in
+                guard let pins=art.shapes[index].pointRig else { return false }
+                return !pins.isEmpty && pins.allSatisfy { $0==2 }
+            })
+            guard pinned.count>=5 else { throw issue }
+            let script=try FingerScript(curve,cut:cut)
+            var previous:([Int],[Vec2])?
+            for stop in script.stops {
+                guard let key=track.key(at:p.frameClock.seconds(stop.frame)),key.positions.count==rest.count,
+                      key.hold == (stop.frame==cut.upperBound-1) else { throw issue }
+                let active=stop.values.contains { $0>0 }
+                guard (key.positions != rest)==active else { throw issue }
+                for i in points.indices where !pinned.contains(points[i].ref.shape) {
+                    guard key.positions[i]==rest[i] else { throw issue }
+                }
+                if let previous,previous.0==stop.values,previous.1 != key.positions { throw issue }
+                previous=(stop.values,key.positions)
+            }
+            notes.append("镜 \(shot+1) · \(root.name) · \(label)五指表演 · \(script.stops.count) 个关键姿势")
+        }
+        return notes
+    }
+
     static func originalPerformanceNotes(_ board:DirectorBoard,in p:Project) throws -> [String] {
         var notes=[String]()
         for (shot,item) in board.shots.enumerated() {
@@ -6245,6 +6459,11 @@ enum DirectorStage {
                         }
                     }
                     notes.append("镜 \(shot+1) · \(root.name) · AI 原创 \(perf.curves.count) 条关节曲线 · \(count) 个时间采样"+detail)
+                }
+                if perf.curves.contains(where:\.directsFingers) {
+                    let cuts=board.cuts(Int(p.duration.rounded()))
+                    guard cuts.indices.contains(shot) else { throw DirectionFailure("五指动作时钟无效。") }
+                    notes+=try fingerNotes(perf,root:root,shot:shot,cut:cuts[shot],in:p)
                 }
                 let adjustment="director:native-arm-avoidance:\(shot+1):"
                 if let tag=root.tags.first(where:{$0.hasPrefix(adjustment)}) {
@@ -6540,9 +6759,19 @@ enum DirectorStage {
                 throw DirectionFailure("搬运接切要求同场地连续两镜、每镜至少两秒，不能与其他动作接切或场景召回混用。")
             }
         }
+        // Resolve just once. Fingers and skeleton share the repaired clock.
+        var performanceBoard=board
+        if let repair=shotRepair {
+            for (i,shot) in board.shots.enumerated() {
+                performanceBoard.shots[i].originalPerformance=try shot.originalPerformance?.map { performance in
+                    guard let gain=repair.gestures[i]?[performance.actor] else { return performance }
+                    return try performance.revised(gain,moderated:repair.moderated==true)
+                }
+            }
+        }
         for (actor,rig) in rigs.enumerated() {
             guard case .drawing(let parts) = sources[actor] else { continue }
-            try applyFingers(parts,rig:rig,actor:actor,board:board,cuts:cuts,carryRun:carryRun,walks:walks,matches:matched,in:&p)
+            try applyFingers(parts,rig:rig,actor:actor,board:performanceBoard,cuts:cuts,carryRun:carryRun,walks:walks,matches:matched,in:&p)
         }
         let walkExchanges = try FilmWalkMatch.exchanges(board,brief:brief,seconds:seconds)
         let retreatBeats=handoffRetreatBeats(brief)
@@ -7003,9 +7232,8 @@ enum DirectorStage {
                     contactProps[k] = p.layers[index].id
                 }
             }
-            for original in shot.originalPerformance ?? [] {
-                let gain=shotRepair?.gestures[k]?[original.actor]
-                let performance=try gain.map { try original.revised($0,moderated:shotRepair?.moderated==true) } ?? original
+            for performance in performanceBoard.shots[k].originalPerformance ?? [] {
+                let gain=shotRepair?.gestures[k]?[performance.actor]
                 let rig=rigs[performance.actor]
                 // Bake from the same untouched pre-performance project each
                 // time. Rejected attempts do not leak keys or proof tags.
@@ -7085,7 +7313,12 @@ enum DirectorStage {
                 if let distance=performance.travel {
                     p.layers[rig.base].tags.append("director:original-travel:\(k+1):\(distance)")
                 }
-                if let gain { p.layers[rigs[performance.actor].base].tags.append("director:visual-original-performance-repair:\(k+1):\(gain.rawValue)") }
+                if let gain {
+                    p.layers[rig.base].tags.append("director:visual-original-performance-repair:\(k+1):\(gain.rawValue)")
+                    if shotRepair?.moderated==true && (gain == .earlier || gain == .later) {
+                        p.layers[rig.base].tags.append("director:moderated-timing:\(k+1)")
+                    }
+                }
             }
             if k + 1 < board.shots.count {
                 // A cut marker limits shutter rays to their shot, but the
@@ -9546,7 +9779,11 @@ enum DirectorStage {
                 }
                 var rig = try install(.drawing(drawing),name:board.cast[actor].name+" · "+view.angle.label,
                                       index:actor,original:original,into:&p,reusingShadow:rigs[actor].shadow,angle:view.angle)
-                try applyFingers(drawing,rig:rig,actor:actor,board:board,cuts:cuts,carryRun:nil,walks:walks,in:&p)
+                // Alternate views can own contact poses, never the primary
+                // rig's authored performance from a different shot.
+                var angleBoard=board
+                for i in angleBoard.shots.indices { angleBoard.shots[i].originalPerformance=nil }
+                try applyFingers(drawing,rig:rig,actor:actor,board:angleBoard,cuts:cuts,carryRun:nil,walks:walks,in:&p)
                 let root = rig.base
                 let box = p.layers[root].bounds
                 rig.scale = primaryLayer.bounds.height/box.height

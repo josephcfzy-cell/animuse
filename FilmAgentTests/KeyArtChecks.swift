@@ -362,6 +362,212 @@ extension FilmAgentTests {
         }
     }
 
+    static func fingerBoard() throws -> DirectorBoard {
+        let response="""
+        {"actor":0,"curves":[
+          {"joint":"nearShoulder","phrasing":"fluid","keys":[
+            {"at":0,"degrees":0},{"at":36,"degrees":-60},{"at":64,"degrees":-54},{"at":100,"degrees":0}]},
+          {"joint":"nearWrist","keys":[
+            {"at":0,"degrees":0},{"at":30,"degrees":-14,"fingers":[68,0,95,98,100,0]},
+            {"at":46,"degrees":-10},{"at":58,"degrees":-9,"fingers":[68,0,95,98,100,0]},
+            {"at":78,"degrees":18,"fingers":[78,0,0,95,98,88]},{"at":100,"degrees":0}]},
+          {"joint":"farWrist","keys":[
+            {"at":0,"degrees":0},{"at":50,"degrees":0,"fingers":[88,90,95,96,100,0]},{"at":100,"degrees":0}]}]}
+        """
+        let gesture=try JSONDecoder().decode(DirectorBoard.OriginalPerformance.self,from:Data(response.utf8))
+        var board=TurnaroundFixture.board
+        board.originalLook?.style = .anime
+        board.artDirection="黄昏雨站，冷蓝雨衣和暖金檐灯，雨丝从侧后方落下。"
+        board.shots[0].location=board.setting
+        board.cast[0].design="成年检票员，长脸细眉，深蓝制服长裤黑靴"
+        board.shots[1].moves=["表情"]
+        board.shots[1].beat="检票员先伸出食指指向站台，再竖起两根手指，另一只手握拳"
+        board.shots[1].originalPerformance=[gesture]
+        return board
+    }
+
+    static func directedStoryChecks() async throws {
+        let board=try fingerBoard()
+        let text="6秒，【雨站】检票员在檐下等车。"+board.shots[1].beat+"。检票员放下手。"
+        guard let prompt=ChatStoryAction.styledMovie(text,style:.anime) else { throw DirectorFigure.invalid }
+        FilmFixture.reset(boards:[board])
+        defer { FilmFixture.reset() }
+        let vm=AppModel()
+        vm.plannerKind = .cloud
+        vm.cloudProvider = .anthropic
+        vm.cloudBaseURL=CloudWire.GLM54Messages.address
+        vm.cloudModel=CloudWire.GLM54Messages.model
+        await vm.runConversationFilm(.init(brief:prompt),assets:.init(previewOnly:true),protocolClass:FilmFixture.self)
+        if let error=vm.filmAgent.failure { throw DirectionFailure("gesture story: "+error) }
+        let notes=vm.filmAgent.steps
+        check(FilmFixture.calls.filter { $0.contains("FULL HUMAN FIGURE") }.count==1 &&
+              notes.contains { $0.contains("近臂五指表演 · 5") } && notes.contains { $0.contains("远臂五指表演 · 3") },
+              "the story route keeps both gestures through the text-only drawing pass")
+        check(vm.previews.count>6 && vm.commits==0 && vm.exportTask==nil,"gesture check never delivers media")
+    }
+
+    static func directedFingerChecks() throws {
+        typealias Perf=DirectorBoard.OriginalPerformance
+        let board=try fingerBoard()
+        guard let gesture=board.shots[1].originalPerformance?.first else { throw DirectorFigure.invalid }
+        let brief=TurnaroundFixture.story.replacingOccurrences(of:"6秒，",with:"")
+            .replacingOccurrences(of:"检票员挥手",with:board.shots[1].beat)
+        let data=Data(TurnaroundFixture.quarterReply(.anime).utf8)
+        var actor=try JSONDecoder().decode(DirectorDrawing.self,from:data)
+        guard let request=DirectorPortrait.Request(board,actor:0) else { throw DirectorFigure.invalid }
+        try request.apply(to:&actor.pieces)
+        let source=try actor.parts()
+        let roundTrip=try JSONDecoder().decode(Perf.self,from:JSONEncoder().encode(gesture))
+        check(roundTrip==gesture && gesture.valid && !gesture.curves[0].directsFingers &&
+              gesture.curves[2].keys.allSatisfy({ $0.degrees==0 }),"legacy shoulder and finger-only wrist coexist")
+        check(board.fingerJoints(0)==Set(["近臂","远臂"]) && board.performanceArtInstruction(0).contains("five-digit")
+              && DirectorBoard.instructions.contains("fingers"),"director and original artist agree on fingers")
+        let earlier=try gesture.revised(.earlier)
+        let stronger=try gesture.revised(.armsStronger)
+        for changed in [earlier,stronger] {
+            check(zip(changed.curves,gesture.curves).allSatisfy { $0.keys.map(\.fingers)==$1.keys.map(\.fingers) },
+                  "timing and amplitude repairs preserve all hand shapes")
+        }
+        let far=gesture.curves[2]
+        for invalid in [[0,1,2],[-1,0,0,0,0,0],[0,0,0,0,0,101],[1,2,3,4,5,6,7],[0,0,0,0,0,0]] {
+            var keys=far.keys
+            keys[1].fingers=invalid
+            check(!far.replacingKeys(keys).valid,"invalid or empty finger-only motion rejected")
+        }
+        var keys=far.keys
+        keys[0].fingers=keys[1].fingers
+        check(!far.replacingKeys(keys).valid && !Perf.Curve(joint:.head,keys:far.keys).valid,
+              "finger keys require a wrist and neutral seams")
+        try board.requirePerformanceArt(0,parts:source)
+        do {
+            try board.requirePerformanceArt(0,parts:source.map { $0.joint=="远臂" ? $0.withFingers(nil) : $0 })
+            check(false,"missing far hand slipped through the drawing check")
+        } catch is DirectionFailure { check(true,"require every directed hand") }
+        try longFingerChecks(board,parts:source)
+        let repair=DirectorShotRepair(gestures:[1:[0:.earlier]])
+        let film=try DirectorStage.compile(board,brief:brief,seconds:6,sources:[.drawing(source)],original:Project(),
+                                           includeScenery:false,shotRepair:repair)
+        let saved=try ProjectFile.decode(JSONEncoder().encode(film))
+        let notes=try DirectorStage.originalPerformanceNotes(board,in:saved)
+        check(notes.filter { $0.contains("五指表演") }.count==2,"both hands accounted for after reopening")
+        let cut=board.cuts(6)[1]
+        for curve in earlier.curves where curve.directsFingers {
+            let label=curve.joint.part
+            guard let slot=saved.layers.firstIndex(where:{ $0.tags.contains(LiveCloth.anatomy+label) }),
+                  let arm=source.first(where:{ $0.joint==label }),let digits=arm.fingers,
+                  let track=saved.layers[slot].pointAnimation,let art=saved.layers[slot].art else { throw DirectorFigure.invalid }
+            let points=PointEditing.points(in:art),rest=points.map(\.position)
+            let frames=try curve.frames(cut)
+            let time=saved.frameClock.seconds(frames[1].frame)
+            guard let pose=track.key(at:time) else { throw DirectorFigure.invalid }
+            func moved(_ digit:Int,_ key:VectorPointKey) -> Bool {
+                guard let slots=digits[digit].slots(in:art) else { return false }
+                return points.indices.contains { slots.contains(points[$0].ref.shape) && key.positions[$0].distance(to:rest[$0])>0.05 }
+            }
+            let live=VectorPointPose(layer:saved.layers[slot],pose:Pose(project:saved,time:time))?.canvas
+            check(live?.isEmpty==false && moved(0,pose) && moved(4,pose),"visible thumb and little finger articulation")
+            if curve.joint == .farWrist {
+                check(moved(1,pose) && moved(2,pose) && moved(3,pose),"independent far fist at zero wrist rotation")
+                continue
+            }
+            check(!moved(1,pose) && moved(2,pose),"only index stays extended when pointing")
+            for f in frames[1].frame...frames[3].frame {
+                check(track.positions(at:saved.frameClock.seconds(f))==pose.positions,"pointing holds while the wrist turns")
+            }
+            guard let pair=track.key(at:saved.frameClock.seconds(frames[4].frame)) else { throw DirectorFigure.invalid }
+            check(moved(1,pair) && !moved(2,pair) && moved(3,pair),"spread index, extend middle and fold ring")
+            var broken=saved
+            broken.layers[slot].pointAnimation?.keys.removeAll { $0.id==pose.id }
+            do {
+                _=try DirectorStage.originalPerformanceNotes(board,in:broken)
+                check(false,"a missing authored pose needs to fail readback")
+            } catch is DirectionFailure { check(true,"a surviving layer tag cannot replace a hand pose") }
+        }
+    }
+
+    static func longFingerChecks(_ board:DirectorBoard,parts:[DirectorPart]) throws {
+        var long=board
+        long.shots=[board.shots[1]]
+        let cut=0..<1440
+        var film=Project(name:"手势")
+        film.fps=24
+        film.duration=60
+        let rig=try DirectorStage.install(.drawing(parts),name:"演员",index:0,original:Project(),into:&film)
+        guard let curve=long.shots[0].originalPerformance?.first?.curves.first(where:{ $0.joint == .nearWrist }),
+              let index=rig.joints["近臂"],let arm=parts.first(where:{ $0.joint=="近臂" }),
+              let digits=arm.fingers,let palm=arm.limb?.end,let reflected=arm.lookingLeft().fingers else {
+            throw DirectorFigure.invalid
+        }
+        let clock=film.frameClock,unposed=film.layers[index]
+        try DirectorStage.bakeFingers(arm,layer:&film.layers[index],board:long,actor:0,cuts:[cut],owners:[[:]],
+                                      carryRun:nil,matches:[:],walks:[],clock:clock)
+        guard let track=film.layers[index].pointAnimation else { throw DirectorFigure.invalid }
+        let script=try DirectorStage.FingerScript(curve,cut:cut)
+        let points=PointEditing.points(in:arm.art)
+        check(track.keys.count*points.count<=240_000 && track.keys.last?.hold==true,"one minute fits the hand budget")
+        check(script.stops.allSatisfy { track.key(at:clock.seconds($0.frame)) != nil },"exact keys survive simplification")
+        let ranges=digits.compactMap { $0.slots(in:arm.art) }
+        guard ranges.count==5 else { throw DirectorFigure.invalid }
+        let slots=points.map { point in ranges.firstIndex { $0.contains(point.ref.shape) } }
+        var error=0.0
+        for frame in cut {
+            let hand=script.pose(at:frame)
+            guard let baked=track.positions(at:clock.seconds(frame)) else { throw DirectorFigure.invalid }
+            for i in slots.indices {
+                let point=points[i].position
+                guard let digit=slots[i] else {
+                    if point != baked[i] { throw DirectorFigure.invalid }
+                    continue
+                }
+                let expected=DirectorStage.fingerPoint(point,index:digit,digits:digits,palm:palm,pose:hand)
+                error=max(error,expected.distance(to:baked[i]))
+                if frame==script.stops[3].frame {
+                    let mirror=DirectorStage.fingerPoint(Vec2(-point.x,point.y),index:digit,digits:reflected,
+                                                       palm:Vec2(-palm.x,palm.y),pose:hand)
+                    check(mirror.distance(to:Vec2(-expected.x,expected.y))<1e-6,"the mirrored hand retains its anatomy")
+                }
+            }
+        }
+        check(error<=0.080001,"bounded finger error at every exposure and every control point")
+
+        // A minute of short cuts used to exceed the arm budget, even
+        // when one in three shots was a rest. Exercise the file reader
+        // and native playback clock as well as the simplifier.
+        let cuts=(0..<24).map { ($0*60)..<(($0+1)*60) }
+        let sequence=[board.shots[0],board.shots[1],TurnaroundFixture.board.shots[1]]
+        long.shots=cuts.indices.map { sequence[$0%3] }
+        film.layers[index]=unposed
+        try DirectorStage.bakeFingers(arm,layer:&film.layers[index],board:long,actor:0,cuts:cuts,
+                                      owners:try long.propHolders(),carryRun:nil,matches:[:],walks:[],clock:clock)
+        let saved=try ProjectFile.decode(JSONEncoder().encode(film))
+        guard let mixed=saved.layers[index].pointAnimation else { throw DirectorFigure.invalid }
+        check(mixed.keys.count*points.count<=240_000 && mixed.keys.contains { $0.curveWindow != nil },
+              "mixed gestures fit using editable portions of the native easing curves")
+        let rest=points.map(\.position)
+        var mixedError=0.0
+        for (i,span) in cuts.enumerated() {
+            let last=mixed.key(at:clock.seconds(span.upperBound-1))
+            check(mixed.key(at:clock.seconds(span.lowerBound))?.positions==rest && last?.positions==rest && last?.hold==true,
+                  "hand settles at both sides of every cut")
+            let short=try DirectorStage.FingerScript(curve,cut:span)
+            for f in span {
+                let pose:DirectorStage.HandPose
+                if i%3==1 { pose=short.pose(at:f) }
+                else if i%3==2 {
+                    let wave=DirectorFigure.Wave(phase:Double(f-span.lowerBound)/Double(span.count-1),gain:1)
+                    pose = .init(curl:wave.curl,spread:wave.spread)
+                } else { pose = .init() }
+                guard let baked=mixed.positions(at:clock.seconds(f)) else { throw DirectorFigure.invalid }
+                for j in slots.indices {
+                    guard let digit=slots[j] else { continue }
+                    let q=DirectorStage.fingerPoint(rest[j],index:digit,digits:digits,palm:palm,pose:pose)
+                    mixedError=max(mixedError,q.distance(to:baked[j]))
+                }
+            }
+        }
+        check(mixedError<=0.080001,"reopened 24-cut hand tracks retain the same point tolerance")
+    }
+
     static func longHairChecks() throws {
         let matrix=ProcessInfo.processInfo.environment["ANIMUSE_PORTRAIT_MATRIX"]=="1"
         hairContactChecks()
@@ -659,6 +865,17 @@ extension FilmAgentTests {
                   let near=eyes[0].boxes(in:face.art),let far=eyes[1].boxes(in:face.art) else { throw DirectorPortrait.invalid }
             check(request.instructions.contains("threeQuarter") && far.eye.width<near.eye.width &&
                   far.eye.minX>near.eye.maxX && eyes.map(\.pupil)==[3,3],"two projected eyes with independent moving pupils")
+            for eye in eyes {
+                let slot=eye.first+eye.eye-eye.pupil
+                let iris=face.art.shapes[slot+1],glint=face.art.shapes[slot+2]
+                guard let ramp=iris.gradient,let stops=ramp.stops,stops.count==8 else { throw DirectorPortrait.invalid }
+                check(ramp.isRadial && ramp.start==ramp.end && ramp.start==DirectorPortrait.irisCenter &&
+                      stops[2].hex==iris.fillHex && stops[0].hex != stops[2].hex && stops[4].hex != stops[2].hex,
+                      "lower reflection follows the curved iris while retaining its base pigment")
+                let transition=stops[4].offset-stops[3].offset
+                check((transition<0.02)==(style == .comic) && !glint.commands.isEmpty,
+                      "hard graphic edge or a soft painted transition and a separate glint")
+            }
             try cheekChecks(face)
             var reversed=model
             reversed.view = .left
@@ -1279,6 +1496,7 @@ extension FilmAgentTests {
     }
     static func turnaroundFilmChecks() async throws {
         try await styledFilmChecks()
+        try await directedStoryChecks()
         try await turnaroundFilmChecks(fullFigure:true)
         try await turnaroundFilmChecks(fullFigure:false)
     }
@@ -1320,6 +1538,7 @@ extension FilmAgentTests {
     static func turnaroundChecks() throws {
         try pressureChecks()
         try longHairChecks()
+        try directedFingerChecks()
         try anatomyChecks()
         try quarterChecks()
         try stylePortraitChecks()

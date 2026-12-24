@@ -613,11 +613,22 @@ private final class PortraitPen {
         let t=r-3,u=max(4,r/3)
         put(iris,"\(cx-t) \(mid-1) Q \(cx-t) \(a+4) \(cx-u+1) \(a+3) C \(cx-u-5) \(mid) \(cx-u) \(mid+5) \(cx) \(mid+5) C \(cx+u) \(mid+5) \(cx+u+4) \(mid) \(cx+u-1) \(a+3) Q \(cx+t) \(a+4) \(cx+t) \(mid-1) C \(cx+t) \(b-6) \(cx+u) \(b-2) \(cx) \(b-2) C \(cx-u) \(b-2) \(cx-t) \(b-6) \(cx-t) \(mid-1)")
         if projected {
-            let base="#"+iris,light="#"+glow
-            lights[rows.count-1]=Gradient.ramp([(0,base),(0.702,base),(0.718,light),
-                (0.922,light),(0.938,base),(1,base)],from:Vec2(0.5,0),to:Vec2(0.5,1))
-        } else { cel(glow,0.8) }
-        oval("FFFEF9",cx-r/2,mid-3,comic ? 3 : washStyle ? 4 : 5,comic ? 2 : washStyle ? 3 : 4)
+            lights[rows.count-1]=DirectorPortrait.irisLight("#"+iris,graphic:comic)
+            // Keep the catchlight inside the moving group. A clipped
+            // window, a brush taper and a hard facet read differently
+            // even when there are only a few pixels left in the eye.
+            let gx=cx-r/2,gy=mid-3
+            if comic {
+                put("FFFEF9","\(gx-3) \(gy-1) L \(gx+2) \(gy-3) L \(gx+3) \(gy+1) L \(gx-1) \(gy+3)")
+            } else if washStyle {
+                put("FFFEF9","\(gx-5) \(gy-1) Q \(gx+1) \(gy-6) \(gx+4) \(gy) Q \(gx+1) \(gy+5) \(gx-2) \(gy+2)")
+            } else {
+                put("FFFEF9","\(gx-5) \(gy) Q \(gx-4) \(gy-5) \(gx+3) \(gy-5) L \(gx+5) \(gy-2) L \(gx+3) \(gy-1) L \(gx+5) \(gy) Q \(gx+2) \(gy+6) \(gx-4) \(gy+3)")
+            }
+        } else {
+            cel(glow,0.8)
+            oval("FFFEF9",cx-r/2,mid-3,comic ? 3 : 5,comic ? 2 : 4)
+        }
         let lidTop=washStyle ? min(top-15,outer-18) : min(weight-1,outer-19)
         let by=lidTop-(projected ? 25 : 22)-max(0,brow-4)
         let bridge=by+brow,tail=by-brow/2
@@ -1121,6 +1132,23 @@ extension DirectorPortrait {
     static let bounce=(start:0.43,peak:0.59,end:0.71)
     static func cheekWash(shadow:String,warm:String) -> Gradient {
         .ramp([(0,shadow),(bounce.start,shadow),(bounce.peak,warm),(bounce.end,shadow),(1,shadow)])
+    }
+
+    // The light follows the curvature of the iris. Anchor the reflection
+    // to its own box so the far eye and the blink retain the same colour.
+    static let irisCenter=Vec2(0.5,0.18)
+    static let irisRadius=0.82
+    static func irisLight(_ base:String,graphic:Bool) -> Gradient? {
+        guard let rgb=DirectorCelPaint.rgb(base) else { return nil }
+        func mix(_ target:[Int],_ weight:Int) -> String {
+            DirectorCelPaint.colour(zip(rgb,target).map { ($0*(100-weight)+$1*weight+50)/100 })
+        }
+        let dark=mix([20,17,44],graphic ? 57 : 62)
+        let light=mix([255,244,183],graphic ? 68 : 64)
+        let offsets:[Double]=graphic ? [0,0.342,0.358,0.69,0.706,0.881,0.897,1] :
+                                        [0,0.28,0.56,0.66,0.78,0.825,0.99,1]
+        let colors=[dark,dark,base,base,light,light,base,base]
+        return .ramp(Array(zip(offsets,colors)),from:irisCenter,to:irisCenter,radius:irisRadius)
     }
 
     private func placement(_ pivot:Vec2) -> AffineTransform {
