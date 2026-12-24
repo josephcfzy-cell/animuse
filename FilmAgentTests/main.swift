@@ -75,7 +75,10 @@ final class FilmFixture: URLProtocol {
         Self.recorded.append(body)
         let boardRoute = anthropic || url.absoluteString == "https://example.invalid/board-fixture/v1/chat/completions"
         let reviewTurn = body.contains("You are a continuity editor")
-        let scripted = boardRoute && !reviewTurn && !body.contains("pieces") && !body.contains("Location: ") &&
+        // The GLM story route can ask for sentence edits before the
+        // storyboard. This request must not consume the queued board.
+        let beats = measurements && body.contains("Adapt these ordered events into screen beats")
+        let scripted = boardRoute && !reviewTurn && !beats && !body.contains("pieces") && !body.contains("Location: ") &&
             !body.contains("Object: ") && !Self.boards.isEmpty ? Self.boards.removeFirst() : nil
         Self.lock.unlock()
         let board = """
@@ -169,6 +172,8 @@ final class FilmFixture: URLProtocol {
         // fixture routes because their instruction text also contains "pieces".
         if reviewTurn {
             content = "{\"issues\":[]}"
+        } else if beats {
+            content = #"{"edits":[]}"#
         } else if measurements {
             precondition(!body.contains("image_url") && !body.contains("base64"))
             let text=try! TurnaroundFixture.setReply("glm54-rain")
@@ -179,7 +184,13 @@ final class FilmFixture: URLProtocol {
             } else if body.contains("FULL HUMAN FIGURE") {
                 let actor=fixture["actor"] as! [String:Any]
                 let pieces=actor["pieces"] as! [[String:Any]]
-                reply=pieces[0]["portrait"]!
+                if body.contains("facing left") {
+                    var stationMaster=pieces[0]["portrait"] as! [String:Any]
+                    stationMaster["anatomy"]=["faceWidth":7,"browWeight":6,"legs":-5,"hips":4]
+                    reply=stationMaster
+                } else { reply=pieces[0]["portrait"]! }
+            } else if let scripted {
+                reply=try! JSONSerialization.jsonObject(with:Data(scripted.utf8))
             } else { reply=fixture["board"]! }
             content=String(decoding:try! JSONSerialization.data(withJSONObject:reply),as:UTF8.self)
         } else if url.path.contains("vector-turnaround") {

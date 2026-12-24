@@ -224,6 +224,13 @@ ordered(asked, "let compact = attempt==1 && drawing && !groundFeet", "portrait?.
 ordered(read("App/DirectorPortrait.swift"), "static func figureDocument", 'raw["pieces"]==nil',
         'raw.count==1,raw["custom"] as? Bool==true', "return nil", "Set(raw.keys).isSubset(of:allowed)",
         "record.figure != nil", "try record.check()", 'withJSONObject:["pieces":[head]]')
+# Only fresh text designs in this pass inform the next actor's silhouette.
+cast = between(movie, "var silhouettes=[DirectorPortrait]()", "if let quality {")
+ordered(cast, "if assets.actorIDs.indices.contains(i)", "else if let reused", 'phase = "绘制角色',
+        "DirectorPortrait.Request.castGuide(silhouettes)", "portrait?.measuredInput?.append(guide)",
+        "board.figureBrief(i) + guide", "client.ask(DirectorDrawing.Speaking.self",
+        "client.ask(DirectorDrawing.self", "if case .drawing(let parts)=sources[i]", "silhouettes.append(spec)")
+assert movie.count("silhouettes.append(") == 1
 # A crown above the top of the stage moves the whole drawing down; it is not cut off.
 ordered(art, "static func stageOffset(_ contours:[String]) -> Int", "high-low <= 520", "return max(0,-520-low)-max(0,high)",
         "static func moved(_ path:String, by dy:Int) -> String")

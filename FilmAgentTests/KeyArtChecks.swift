@@ -163,9 +163,39 @@ extension FilmAgentTests {
         let calls=FilmFixture.calls
         check(calls.filter { $0.contains("FULL HUMAN FIGURE") }.count==1 &&
               calls.filter { $0.contains("PERSPECTIVE PAINT") }.count==1,"single model pass each for character and set")
-        check(calls.contains { $0.contains("ONE JSON measurement record") && !$0.contains("HUMAN PORTRAIT") &&
+        check(calls.contains { $0.contains("ONE JSON measurement record") && $0.contains("anatomy") && !$0.contains("HUMAN PORTRAIT") &&
                                 !$0.contains("arch the upper lid") },"measurement route never asks for path construction")
         check(vm.previews.count>6 && vm.commits==0 && vm.exportTask==nil,"software generates distinct poses before delivery")
+
+        // Give two actors the same uniform. The second request gets only
+        // the first silhouette alongside its own role and shared direction.
+        struct Storyboard:Decodable { let board:DirectorBoard }
+        var board=try JSONDecoder().decode(Storyboard.self,from:data).board
+        board.cast[0].design="成年检票员，长脸细眉，长腿平肩，深蓝制服长裤黑靴"
+        board.cast.append(.init(name:"站长",design:"成年站长，圆脸浓眉，身材紧凑，深蓝制服长裤黑靴"))
+        board.shots=[board.shots[0],board.shots[2],board.shots[4]]
+        for i in board.shots.indices {
+            board.shots[i].moves.append("静候")
+            board.shots[i].end.append(72)
+        }
+        guard let prompt=ChatStoryAction.styledMovie("6秒，【雨站】检票员和站长穿同款制服。长脸细眉的检票员向车窗挥别，圆脸浓眉的站长静静目送。无对白。",
+                                                     style:.anime) else { throw DirectorPortrait.invalid }
+        FilmFixture.reset(boards:[board])
+        let pair=AppModel()
+        pair.plannerKind = .cloud
+        pair.cloudProvider = .anthropic
+        pair.cloudBaseURL=CloudWire.GLM54Messages.address
+        pair.cloudModel=CloudWire.GLM54Messages.model
+        await pair.runConversationFilm(.init(brief:prompt),assets:.init(previewOnly:true),protocolClass:FilmFixture.self)
+        if let failure=pair.filmAgent.failure { throw DirectionFailure("styled cast: "+failure) }
+        let figures=FilmFixture.calls.filter { $0.contains("ONE JSON measurement record") }
+        guard figures.count==2 else { throw DirectionFailure("expected one drawing per actor, got \(figures.count)") }
+        check(FilmFixture.calls.contains { $0.contains("cast[].design") && $0.contains("body silhouette") },
+              "storyboard request preserves body and face cues")
+        check(figures[0].contains("长脸细眉") && !figures[0].contains("Earlier cast silhouettes") &&
+              figures[1].contains("圆脸浓眉") && figures[1].contains("Earlier cast silhouettes") &&
+              !figures[1].contains("长脸细眉"),"only the second artist gets the previous silhouette measurements")
+        check(pair.commits==0 && pair.exportTask==nil,"cast review stops before delivery")
     }
 
     // Replay only the model's JSON. The board and set came from one
@@ -331,6 +361,79 @@ extension FilmAgentTests {
         }
     }
 
+    static func anatomyChecks() throws {
+        for style in DirectorBoard.OriginalLook.Style.allCases {
+            var board=TurnaroundFixture.board
+            board.originalLook?.style=style
+            let data=Data(TurnaroundFixture.quarterReply(style).utf8)
+            let source=try JSONDecoder().decode(DirectorDrawing.self,from:data)
+            guard var model=source.pieces.first?.portrait,let request=DirectorPortrait.Request(board,actor:0) else {
+                throw DirectorPortrait.invalid
+            }
+            check(request.instructions.contains("anatomy") && DirectorPortrait.Request.castGuide([]).isEmpty,
+                  "custom drawing prompts also offer facial proportions, without inventing a cast")
+            model.anatomy = .init(legs:11)
+            do {
+                _=try DirectorPortrait.Request.figureDocument(JSONEncoder().encode(model))
+                check(false,"reject unsafe proportions in the short request")
+            } catch is DirectionFailure { check(DirectorPortrait.Request.castGuide([model]).isEmpty,"ignore invalid references") }
+
+            // Change construction alone. Hold the costume, palette, pose,
+            // head size and facial performance constant for both actors.
+            func draw(_ k:Int) throws -> (face:Double,eye:Double,mouth:Double,hip:Vec2,shoulder:Double,reach:Double,ankle:Vec2) {
+                model.anatomy = .init(faceWidth:k,eyeWidth:k,browWeight:k,mouthWidth:k,legs:k,reach:k,hips:k,shoulderSlope:k)
+                guard let reply=try DirectorPortrait.Request.figureDocument(JSONEncoder().encode(model)) else { throw DirectorFigure.invalid }
+                var actor=try JSONDecoder().decode(DirectorDrawing.self,from:reply)
+                try request.apply(to:&actor.pieces)
+                let parts=try actor.parts()
+                try DirectorDrawing.requireOriginalArtQuality(parts)
+                try DirectorBoard.requirePairLegs(parts)
+                try DirectorStage.requireHandshakeArm(true,in:parts)
+                try figureWaveChecks(parts,actor:0)
+                let reopened=try JSONDecoder().decode([DirectorPart].self,from:JSONEncoder().encode(parts))
+                guard let face=reopened.first(where:{ $0.joint=="头" }),let spec=face.portrait,
+                      let eye=face.eyeGroups?.first?.boxes(in:face.art)?.eye,
+                      let arm=reopened.first(where:{ $0.joint=="近臂" }),let wrist=arm.limb?.tip,
+                      let leg=reopened.first(where:{ $0.joint=="近腿" }),let foot=leg.limb,
+                      let toe=foot.end else { throw DirectorFigure.invalid }
+                let guide=DirectorPortrait.Request.castGuide([spec])
+                check(guide.contains("[\(spec.size), \(spec.features[0]), \(k), \(k),") && !guide.contains(spec.skin) &&
+                      !guide.contains(spec.hair),"cast guide carries measurements alone")
+                check(spec.anatomy==model.anatomy && abs(toe.y)<0.001 && DirectorPart.fingerArms(reopened)==["近臂","远臂"],
+                      "saved body retains construction, planted shoe and both registered hands")
+                let anchor=try DirectorIdentityAnchor(parts:parts)
+                for angle in [DirectorBoard.ActorAngle.front,.back] {
+                    guard let next=DirectorPortrait.Request(board,actor:0,angle:angle,previous:reopened) else { throw DirectorFigure.invalid }
+                    var view=DirectorDrawing(pieces:[.init(part:"头",x:0,y:-416,paths:[])])
+                    try next.apply(to:&view.pieces)
+                    let turned=try view.parts()
+                    try anchor.validateAngle(turned,against:parts)
+                    try DirectorDrawing.requireOriginalViewIdentity(turned,against:parts,angle:angle)
+                    check(turned.first { $0.joint=="头" }?.portrait?.anatomy==model.anatomy,"turn keeps the approved proportions")
+                }
+                if ProcessInfo.processInfo.environment["ANIMUSE_PORTRAIT_MATRIX"]=="1" {
+                    var dialogue=try JSONDecoder().decode(DirectorDrawing.Speaking.self,from:reply)
+                    try request.apply(to:&dialogue.pieces)
+                    let talk=try dialogue.checked()
+                    let fit=try DirectorIdentityAnchor.fittingSpeech(talk.parts,mouths:talk.poses,onto:reopened)
+                    guard let head=fit.parts.first(where:{ $0.joint=="头" }),head.portrait?.anatomy==model.anatomy else {
+                        throw DirectorPortrait.invalid
+                    }
+                    var acting=board
+                    acting.shots[0].faceBeat = .init(actor:0,mood:"惊讶",settle:"开心",blink:true)
+                    try pairedSpeechChecks(fit.parts,head:head,mouths:fit.mouths,board:acting)
+                }
+                let poses=try spec.speech(at:face.pivot)
+                return (face.art.bounds.width,eye.width,VectorArt(shapes:poses[0]).bounds.width,
+                        leg.pivot,arm.pivot.y,wrist.y-arm.pivot.y,foot.tip)
+            }
+            let a=try draw(-10),b=try draw(10)
+            check(b.face>1.2*a.face && b.eye>1.35*a.eye && b.mouth>1.5*a.mouth,"distinct skull, eye and lip silhouettes")
+            check(a.hip.y-b.hip.y>39 && b.hip.x-a.hip.x>3 && b.shoulder-a.shoulder>14 &&
+                  b.reach-a.reach>29 && a.ankle==b.ankle,"independent torso, leg and arm lengths leave the boot fixed")
+        }
+    }
+
     static func quarterChecks() throws {
         for style in DirectorBoard.OriginalLook.Style.allCases {
             var board=TurnaroundFixture.board
@@ -455,6 +558,28 @@ extension FilmAgentTests {
                     check(head.art.shapes.count<=128 && head.eyeGroups?.map(\.pupil)==[3,3] &&
                           heights.count==4 && zip(heights,heights.dropFirst()).allSatisfy({ $0<$1 }),
                           "paired gaze and ordered mouths at size \(model.size), turn \(degrees), sample \(k), view \(view)")
+                }
+            }
+        }
+        // Short heads leave the least room for a far iris. Include
+        // the single-eye profile as well as paired projected eyes.
+        for i in 0..<16 {
+            var model=source
+            let a=i&1==0 ? -10:10,b=i&2==0 ? -10:10,c=i&4==0 ? -10:10,d=i&8==0 ? -10:10
+            model.anatomy = .init(faceWidth:a,eyeWidth:b,browWeight:c,mouthWidth:d)
+            model.size=76
+            model.features=[d,c,b,a,d,d,b,a,c,a]
+            for degrees in [0,18,30,42] {
+                model.threeQuarter = degrees==0 ? nil : .init(degrees:degrees,bridge:a,chin:b,fringe:.sweep,
+                                                              cheek:a,midface:b,volume:c)
+                for view in [DirectorPortrait.View.right,.front] {
+                    model.view=view
+                    let head=try model.head(at:pivot,speaking:false)
+                    let heights=try model.speech(at:pivot).map { VectorArt(shapes:$0).bounds.height }
+                    let pupils=(degrees==0 && view == .right) ? [3] : [3,3]
+                    check(head.eyeGroups?.map(\.pupil)==pupils && heights.count==4 &&
+                          zip(heights,heights.dropFirst()).allSatisfy({ $0<$1 }),
+                          "movable irises and distinct speech cels at face sample \(i), turn \(degrees), view \(view)")
                 }
             }
         }
@@ -984,6 +1109,7 @@ extension FilmAgentTests {
 
     static func turnaroundChecks() throws {
         try pressureChecks()
+        try anatomyChecks()
         try quarterChecks()
         try stylePortraitChecks()
         try rainPortraitChecks()

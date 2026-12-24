@@ -15,6 +15,23 @@ struct DirectorPortrait: Codable, Equatable {
     // and a shared direction of gaze. Seven-value saved designs stay valid.
     var features:[Int]
     var figure:DirectorFigure? = nil
+    // Stable construction measurements. These belong to the actor, never
+    // to a particular angle, facial expression, garment or motion track.
+    struct Anatomy:Codable,Equatable {
+        var faceWidth,eyeWidth,browWeight,mouthWidth:Int?
+        var legs,reach,hips,shoulderSlope:Int?
+
+        static let directions="""
+
+        Inside the portrait measurement record design an "anatomy" object for this individual. Optional integers -10..10, 0 neutral. faceWidth (long/narrow to broad), eyeWidth (short to wide lids), browWeight (fine to heavy), mouthWidth (small to wide). With figure also choose legs (short legs / long trunk to long legs / short trunk), reach (short to long arms), hips (narrow to broad pelvis), shoulderSlope (square to sloping). Draw from the occupation, posture, age and description. Keep identity separate from emotion and acting.
+        """
+        func check() throws {
+            guard [faceWidth,eyeWidth,browWeight,mouthWidth,legs,reach,hips,shoulderSlope].allSatisfy({
+                (-10...10).contains($0 ?? 0)
+            }) else { throw DirectionFailure("角色比例 anatomy 各项需为 -10 到 10 的整数。") }
+        }
+    }
+    var anatomy:Anatomy? = nil
     /// Unsigned turn from the camera. Blocking, not the provider, owns
     /// left/right. Front and rear drawings inherit the same construction.
     struct ThreeQuarter:Codable,Equatable {
@@ -48,6 +65,7 @@ struct DirectorPortrait: Codable, Equatable {
                 }
             }
         }
+        try anatomy?.check()
         try figure?.check()
     }
 
@@ -55,8 +73,29 @@ struct DirectorPortrait: Codable, Equatable {
         let style:DirectorBoard.OriginalLook.Style
         let view:View
         let source:DirectorPortrait?
-        let measuredInput:String?
+        var measuredInput:String?
         var figureTrial:Bool { measuredInput != nil }
+
+        /// Share only silhouette measurements from the current drawing
+        /// pass. Leave expressions, colours and private source art out.
+        static func castGuide(_ drawn:[DirectorPortrait]) -> String {
+            let lines=drawn.prefix(4).compactMap { other -> String? in
+                guard (try? other.check()) != nil else { return nil }
+                let a=other.anatomy
+                let face=[other.size,other.features[0],a?.faceWidth ?? 0,a?.eyeWidth ?? 0,
+                          a?.browWeight ?? 0,a?.mouthWidth ?? 0,other.features[4]]
+                guard let figure=other.figure else { return String(describing:face) }
+                let body=[figure.build,a?.legs ?? 0,a?.reach ?? 0,a?.hips ?? 0,a?.shoulderSlope ?? 0]
+                return String(describing:face)+" "+String(describing:body)
+            }
+            guard !lines.isEmpty else { return "" }
+            return """
+
+            Earlier cast silhouettes in this drawing pass [size,jaw,faceWidth,eyeWidth,browWeight,mouthWidth,hairLength] then optional [build,legs,reach,hips,shoulderSlope].
+            \(lines.joined(separator:" / "))
+            Respect the story first, including intentional doubles or family resemblance. For unrelated actors vary both a facial proportion and the overall silhouette. They should read distinctly even in matching uniforms. Keep anatomy consistent across their shots.
+            """
+        }
 
         // Limit the short first pass to standing characters in supported
         // clothing. A custom design still has the full drawing route.
@@ -77,9 +116,9 @@ struct DirectorPortrait: Codable, Equatable {
 
         static let figureDirections="""
         FULL HUMAN FIGURE. Design this standing adult for the approved shots. Reply with ONE JSON measurement record. The engine draws the complete actor, hands, face and speech. Omit paths, rig, view and style. Shot text is reference only. If visible face, human anatomy, hair, trousers, boots or one of the cuts below conflicts with the design, or special equipment is required, reply {"custom":true}.
-        {"size":80,"skin":"F6CCB2","hair":"273556","iris":"288E94","features":[-4,3,2,-4,5,1,2,-3,1,0],"threeQuarter":{"degrees":28,"bridge":-4,"chin":-3,"fringe":"wisps","cheek":1,"midface":3,"volume":-2},"figure":{"cut":"tailored","coat":"294668","trousers":"26304A","accent":"BA4036","metal":"E6BA69","build":-4,"stance":3,"hem":-1,"emblem":"leaf"}}
+        {"size":80,"skin":"F6CCB2","hair":"273556","iris":"288E94","features":[-4,3,2,-4,5,1,2,-3,1,0],"threeQuarter":{"degrees":28,"bridge":-4,"chin":-3,"fringe":"wisps","cheek":1,"midface":3,"volume":-2},"anatomy":{"faceWidth":-5,"eyeWidth":4,"browWeight":-3,"mouthWidth":2,"legs":5,"reach":1,"hips":-3,"shoulderSlope":4},"figure":{"cut":"tailored","coat":"294668","trousers":"26304A","accent":"BA4036","metal":"E6BA69","build":-4,"stance":3,"hem":-1,"emblem":"leaf"}}
         Choose unique measurements from the character. Size 76–88, colours six hex digits. Other measurements are integers -10..10 except degrees 18..42. Ten features in order: jaw width, eye opening, eye tilt, hair part, length (-10..-6 cropped, -5..7 bob, 8..10 knot), wind, smile, brow determination, eye spacing, gaze. Express the first emotional beat with brows and mouth. Use threeQuarter for both eyes, omit for strict profile. Fringe sweep, curtain or wisps. Optional hairpin RGB only with knot. Figure cut tailored (uniform/coat), flight (jacket) or wrap (crossed tunic). Build slim to broad, stance braced to narrow, hem short to long. Omit emblem unless star, leaf or crescent is appropriate.
-        """
+        """ + Anatomy.directions
 
         /// Only the initial measurement request has this shorthand. Route the
         /// result through the ordinary drawing decoder and rig quality checks.
@@ -88,7 +127,7 @@ struct DirectorPortrait: Codable, Equatable {
             guard let raw=try? JSONSerialization.jsonObject(with:data) as? [String:Any],
                   raw["pieces"]==nil else { return data }
             if raw.count==1,raw["custom"] as? Bool==true { return nil }
-            let allowed:Set<String>=["size","skin","hair","iris","features","threeQuarter","figure"]
+            let allowed:Set<String>=["size","skin","hair","iris","features","threeQuarter","figure","anatomy"]
             guard Set(raw.keys).isSubset(of:allowed) else { throw DirectorFigure.invalid }
             let record=try JSONDecoder().decode(DirectorPortrait.self,from:data)
             guard record.figure != nil,(76...88).contains(record.size) else { throw DirectorFigure.invalid }
@@ -134,7 +173,7 @@ struct DirectorPortrait: Codable, Equatable {
             Design the RGB colours and ten integers from the role and its first readable acting beat. Each runs from -10 to 10 in this order: narrow to square jaw, narrowed to open eyes, lowered to raised outer corners, left to right hair parting, cut (-10 to -6 cropped, -5 to 7 progressively longer bob, 8 to 10 gathered with a knot), wind left to right, frown to smile, worried raised inner brow to determined lowered inner brow, close to wide eye spacing, gaze back to forward (0 centred). Let brows and mouth tell different parts of the emotion. Keep gaze near 0 for animated dialogue. Do not copy the example.
             Size 76–132 is neck to crown in stage units. For an adult use 76–88 at 455–495 units tall unless the story specifies other proportions. Keep the shoulders relaxed, offset rib cage and pelvis, wrap folds around the supporting leg. Give the hands a palm, opposing thumb and unequal curled fingers. Put the neck pivot inside torso paint, 8–14 units below shoulder top. Allow another 15 units above the crown for a knot. Keep the top of a high collar within 8 units of the pivot.
             The engine draws facial planes, ears, hair, lashes, moving irises, brows, and any requested dialogue mouths. For this head omit paths, eye groups, faceInk, mouth cels and separate bangs. Keep hats and earrings on their own layers. For creatures, masks, baldness, facial hair or other hairstyles draw the full head manually with the normal path and speech instructions.
-            """ + DirectorFigure.instructions
+            """ + DirectorFigure.instructions + Anatomy.directions
         }
         func apply(to pieces:inout [DirectorDrawing.Piece]) throws {
             guard let i=pieces.firstIndex(where:{ $0.part=="头" }),
@@ -168,6 +207,15 @@ private final class PortraitPen {
     var lights=[Int:Gradient]()
     var locks=[DirectorPart.HairLock]()
     let construction:DirectorPortrait.ThreeQuarter?
+    let anatomy:DirectorPortrait.Anatomy?
+    // Local socket and mouth widths must apply before foreshortening.
+    var widths=[(Range<Int>,AffineTransform)]()
+    func width(_ value:Int?,around x:Int,from first:Int,step:Double) {
+        guard let value,value != 0 else { return }
+        let anchor=Vec2(Double(x),0)
+        let scale=AffineTransform.scale(1+Double(value)*step,1)
+        widths.append((first..<rows.count,.translation(anchor)*scale*AffineTransform.translation(-anchor)))
+    }
     let turn:Double
     var across:Double { sin(turn) }
     var farEye:(Range<Int>,AffineTransform)?
@@ -186,6 +234,7 @@ private final class PortraitPen {
         self.ink=ink
         side=p.view == .right || p.view == .left
         back=p.view == .back
+        anatomy=p.anatomy
         construction=p.threeQuarter
         turn=side ? Double(p.threeQuarter?.degrees ?? 0)*Angle.deg2rad : 0
         let f=p.features
@@ -435,8 +484,10 @@ private final class PortraitPen {
         stroke(lip,x-12,235,x-6,210,x+12,234,3)
     }
     func mouth(_ openness:Int) {
+        let first=rows.count
+        let x=construction != nil ? 200+Int(98*across) : side ? 308 : 200
+        defer { width(anatomy?.mouthWidth,around:x,from:first,step:0.022) }
         if construction != nil {
-            let x=200+Int(98*across)
             let a=x-(comic ? 35 : 29),b=x+Int(28*cos(turn))-Int(7*across)
             let left=289-smile*5/4+lengthening,right=289-smile+lengthening
             let mid=288+smile/2+lengthening
@@ -456,8 +507,9 @@ private final class PortraitPen {
             }
             return
         }
-        let x=side ? 308 : 200
-        let y=290,h=openness*6,lipY=y-smile*3/2
+        // Keep the resting arc inside the first open vowel, even at
+        // maximum smile. The corners stay pinned across all four cels.
+        let y=290,h=openness*6,lipY=y-smile*3/5
         let a=x-(side ? 21 : 28),b=x+(side ? 22 : 28),other=side ? 289 : lipY
         if h>0 {
             put(lip,"\(a) \(lipY) Q \(x) \(y-h) \(b) \(other) Q \(x) \(y+6+h) \(a) \(lipY)")
@@ -475,6 +527,7 @@ private final class PortraitPen {
     // Exactly five eye contours and one brow. Pressure line and sclera
     // blink together. The last three remain a movable iris, arc and glint.
     func eye(_ x:Int,_ sign:Int) {
+        let socket=rows.count
         func X(_ offset:Int) -> Int { x+offset*sign }
         let projected=construction != nil
         let normalWidth=side ? 36 : (ink ? 40 : 39)
@@ -529,13 +582,17 @@ private final class PortraitPen {
         let lidTop=washStyle ? min(top-15,outer-18) : min(weight-1,outer-19)
         let by=lidTop-(projected ? 25 : 22)-max(0,brow-4)
         let bridge=by+brow,tail=by-brow/2
+        // The lower edge still follows the expression. Vary the weight
+        // at the medial end, letting the outer tail return to a fine point.
+        let pressure=(anatomy?.browWeight ?? 0)*(comic ? 7 : 5)/10
         if washStyle {
-            put(line,"\(X(-34)) \(bridge+4) Q \(X(-31)) \(bridge-4) \(X(-18)) \(bridge-4) C \(X(4)) \(bridge-5) \(X(22)) \(tail-22) \(X(55)) \(tail+2) Q \(X(35)) \(tail-7) \(X(20)) \(tail-2) Q \(X(-10)) \(bridge+6) \(X(-34)) \(bridge+4)")
+            put(line,"\(X(-34)) \(bridge+4) Q \(X(-31)) \(bridge-4-pressure) \(X(-18)) \(bridge-4-pressure) C \(X(4)) \(bridge-5-pressure) \(X(22)) \(tail-22) \(X(55)) \(tail+2) Q \(X(35)) \(tail-7) \(X(20)) \(tail-2) Q \(X(-10)) \(bridge+6) \(X(-34)) \(bridge+4)")
         } else if comic {
-            put(edge,"\(X(-38)) \(bridge+4) L \(X(-43)) \(bridge-8) L \(X(10)) \(tail-12) L \(X(45)) \(tail) L \(X(14)) \(tail-3) L \(X(-29)) \(bridge+4)")
+            put(edge,"\(X(-38)) \(bridge+4) L \(X(-43)) \(bridge-8-pressure) L \(X(10)) \(tail-12-pressure) L \(X(45)) \(tail) L \(X(14)) \(tail-3) L \(X(-29)) \(bridge+4)")
         } else {
-            put(line,"\(X(-35)) \(bridge) C \(X(-17)) \(bridge-2) \(X(9)) \(tail-20) \(X(47)) \(tail+3) C \(X(11)) \(tail-10) \(X(-12)) \(bridge+7) \(X(-29)) \(bridge+7) Q \(X(-35)) \(bridge+6) \(X(-35)) \(bridge)")
+            put(line,"\(X(-35)) \(bridge) C \(X(-17)) \(bridge-2-pressure) \(X(9)) \(tail-20-pressure) \(X(47)) \(tail+3) C \(X(11)) \(tail-10) \(X(-12)) \(bridge+7) \(X(-29)) \(bridge+7) Q \(X(-35)) \(bridge+6) \(X(-35)) \(bridge)")
         }
+        width(anatomy?.eyeWidth,around:x,from:socket,step:0.014)
         eyes.append(.init(first:start,eye:5,brow:1,pupil:3))
     }
 
@@ -964,7 +1021,8 @@ private final class PortraitPen {
             let mid=200+Int(84*across)
             // Reserve the combined inner corners plus the stage-space
             // clearance of both eyes, even on a 76-unit head at 42°.
-            let distance=max(ink ? 39 : 37,Int(Double(57+spacing)*cos(turn)))
+            let clearance=max(0,anatomy?.eyeWidth ?? 0)/2 + ((anatomy?.faceWidth ?? 0)<0 ? 1 : 0)
+            let distance=max((ink ? 39 : 37)+clearance,Int(Double(57+spacing)*cos(turn)))
             let far=mid+distance
             eye(mid-distance,-1)
             let start=rows.count
@@ -975,7 +1033,14 @@ private final class PortraitPen {
             let projection=AffineTransform.scale(1-0.61*across,1-0.15*across)
             farEye=(start..<rows.count,.translation(centre-Vec2(0,2))*projection*AffineTransform.translation(-centre))
         } else if side { eye(268+spacing/2,-1) }
-        else { eye(143-spacing,-1); eye(257+spacing,1) }
+        else {
+            // The lash can extend past the tear duct. Reserve one unit
+            // of ink padding per eye at the smallest supported face size.
+            let clearance=max(0,anatomy?.eyeWidth ?? 0)*7/10
+            let distance=max(57+spacing,(ink ? 50 : 48)+clearance)
+            eye(200-distance,-1)
+            eye(200+distance,1)
+        }
     }
 
     func paint(speaking:Bool) {
@@ -1000,19 +1065,27 @@ private final class PortraitPen {
 extension DirectorPortrait {
     private func placement(_ pivot:Vec2) -> AffineTransform {
         let s=Double(size)/400
-        let scale=AffineTransform.scale(view == .left ? -s : s,s)
+        let lateral=s*(1+Double(anatomy?.faceWidth ?? 0)*0.011)
+        let scale=AffineTransform.scale(view == .left ? -lateral : lateral,s)
         return AffineTransform.translation(Vec2(-200,-400)).concatenated(scale)
             .concatenated(.translation(pivot))
     }
 
     private func contours(_ pen:PortraitPen,at pivot:Vec2) throws -> VectorArt {
         var draft=DirectorPart("头",0,0,pen.rows.joined(separator:"\n")).art
-        if let map=pen.hairTransform,draft.shapes.count==pen.rows.count {
+        guard draft.shapes.count==pen.rows.count else { throw Self.invalid }
+        for (indices,map) in pen.widths {
+            // A closed dialogue cel keeps only the first two lip shapes.
+            for i in indices where draft.shapes.indices.contains(i) {
+                draft.shapes[i].commands=VectorArt.transformed(draft.shapes[i].commands,by:map)
+            }
+        }
+        if let map=pen.hairTransform {
             for range in pen.hairRanges {
                 for i in range { draft.shapes[i].commands=VectorArt.transformed(draft.shapes[i].commands,by:map) }
             }
         }
-        if let (indices,map)=pen.farEye, draft.shapes.count==pen.rows.count {
+        if let (indices,map)=pen.farEye {
             for i in indices {
                 draft.shapes[i].commands=VectorArt.transformed(draft.shapes[i].commands,by:map)
             }
@@ -1036,7 +1109,7 @@ extension DirectorPortrait {
         // Reserve close-up clearance in stage units, after projection.
         // A low inner brow on a small far eye can otherwise fail the
         // same detail check even when redrawn from identical measurements.
-        if threeQuarter != nil {
+        if threeQuarter != nil || anatomy != nil {
             for group in pen.eyes {
                 guard let (eye,brow)=group.boxes(in:art) else { throw Self.invalid }
                 let lift=1.6-(eye.minY-brow.maxY)
@@ -1058,12 +1131,16 @@ extension DirectorPortrait {
                 for group in groups {
                     let start=group.first+group.eye-group.pupil
                     let center=VectorArt(shapes:[art.shapes[start]]).bounds.center
+                    let white=VectorArt(shapes:[art.shapes[start-1]]).bounds.center
                     let slots=start..<(start+group.pupil)
                     for factor in [0.94,0.88,0.80,0.72,0.64] {
                         let ink=VectorArt(shapes:Array(fitted.shapes[group.first..<(start+group.pupil)]))
                         if DirectorDrawing.Speaking.PupilTravel(art:ink,count:group.pupil) != nil { break }
+                        // In a foreshortened socket, allow the eye to look
+                        // closer to centre before shrinking the catchlight.
+                        let target=center+(white-center)*min(1,(1-factor)*3)
                         let scale=AffineTransform.translation(center * -1).concatenated(.scale(factor,factor))
-                            .concatenated(.translation(center))
+                            .concatenated(.translation(target))
                         for i in slots { fitted.shapes[i].commands=VectorArt.transformed(art.shapes[i].commands,by:scale) }
                     }
                 }

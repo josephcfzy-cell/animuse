@@ -25,7 +25,7 @@ struct DirectorFigure: Codable, Equatable {
     static let instructions="""
 
     FULL HUMAN FIGURE. For an upright adult in trousers and boots, prefer this option when the design calls for a tailored uniform or coat, short flight jacket or crossed wrap tunic. In this case the ENTIRE pieces array has just the portrait head. Add "figure" INSIDE portrait. This replaces the manual body/limb, hand, layered garment and mouth instructions. Use x=0 y=-416, head size 76–88. Example complete response:
-    {"pieces":[{"part":"头","x":0,"y":-416,"portrait":{"size":80,"skin":"F6CCB2","hair":"273556","iris":"288E94","features":[-4,3,2,-4,5,1,2,-3,1,0],"threeQuarter":{"degrees":28,"bridge":-4,"chin":-3,"fringe":"wisps"},"figure":{"cut":"tailored","coat":"294668","trousers":"26304A","accent":"BA4036","metal":"E6BA69","build":-4,"stance":3,"hem":-1,"emblem":"leaf"}}}]}
+    {"pieces":[{"part":"头","x":0,"y":-416,"portrait":{"size":80,"skin":"F6CCB2","hair":"273556","iris":"288E94","features":[-4,3,2,-4,5,1,2,-3,1,0],"threeQuarter":{"degrees":28,"bridge":-4,"chin":-3,"fringe":"wisps"},"anatomy":{"faceWidth":-5,"eyeWidth":4,"browWeight":-3,"mouthWidth":2,"legs":5,"reach":1,"hips":-3,"shoulderSlope":4},"figure":{"cut":"tailored","coat":"294668","trousers":"26304A","accent":"BA4036","metal":"E6BA69","build":-4,"stance":3,"hem":-1,"emblem":"leaf"}}}]}
     Choose cut ("tailored", "flight", "wrap"), four six-digit RGB colours, build (slender to broad shoulders), stance (-10 braced wide with weight back, 0 balanced, +10 narrow with weight forward) and hem (short to long within that cut). The three measurements are integers from -10 to 10. Optional emblem is star, leaf or crescent, only if appropriate. Use the story, palette, era and occupation. No extra pieces. The engine constructs both fully articulated arms with five independent fingers, legs, boots, cuffs and the whole outfit in every view. For other silhouettes, custom props worn on the body, complex outfits, concealed hands or nonhuman anatomy, omit figure and draw separate pieces as instructed.
     """
 
@@ -151,6 +151,7 @@ private struct FigureDraft {
     let coat,shade,light,glint,edge,deep,cloth,clothLight,boot,leather:String
     let metal,gold,bronze,accent,accentDark,accentLight,skin,skinShade,skinLight,skinLine:String
     let shift,build:Int
+    let hipLift,reach,hipScale,shoulderDrop:Double
 
     init(_ spec:DirectorFigure,_ head:DirectorPortrait) {
         self.spec=spec
@@ -161,6 +162,10 @@ private struct FigureDraft {
         ink=head.style == .ink
         shift=spec.stance*(back ? -3 : 3)
         build=spec.build*3
+        hipLift=Double(head.anatomy?.legs ?? 0)*8
+        reach=Double(head.anatomy?.reach ?? 0)*6
+        hipScale=Double(head.anatomy?.hips ?? 0)*0.013
+        shoulderDrop=Double(head.anatomy?.shoulderSlope ?? 0)*3
         func mix(_ a:String,_ b:String,_ weight:Int) -> String {
             let u=Int(a,radix:16) ?? 0,v=Int(b,radix:16) ?? 0
             var result=0
@@ -201,15 +206,30 @@ private struct FigureDraft {
     func stage(_ x:Double,_ y:Double) -> Vec2 {
         Vec2(x,y-1664)*(height/1664)
     }
+    // Move the pelvis between two fixed landmarks. The lower leg takes
+    // its share of the change above the ankle, leaving the boot and toe
+    // contact intact. Seams, hinges and paint go through this same map.
+    func stature(_ y:Double) -> Double {
+        let span=y<634 ? (y-72)/562 : (1562-y)/928
+        return y-hipLift*max(0,span)
+    }
+    func pelvis(_ y:Double) -> Double {
+        let t=min(1,max(0,(y-225)/385))
+        return 1+hipScale*t*t*(3-2*t)
+    }
     func spine(_ v:Vec2) -> Vec2 {
         let s=min(1,max(0,v.y/610))
-        let x=v.x*(side ? 0.79 : 1)+Double(shift)*s
-        let y=v.y+Double(shift)*v.x*(1-2*s)/500
+        let x=v.x*(side ? 0.79 : 1)*pelvis(v.y)+Double(shift)*s
+        // The collar occupies the first 113 drafting units on either side.
+        // Slope begins at its outside edge, never under the chin.
+        let shoulder=min(1,max(0,(abs(v.x)-113)/Double(59+build)))
+        let drop=shoulderDrop*shoulder*min(1,max(0,(318-v.y)/220))
+        let y=stature(v.y)+drop+Double(shift)*v.x*(1-2*s)/500
         return stage(x,y)
     }
     func leg(_ near:Bool) throws -> DirectorPart {
         let sign:Double=near != back ? 1 : -1
-        let hip=Double(shift)+sign*(side ? 52 : 77)
+        let hip=Double(shift)+sign*(side ? 52 : 77)*pelvis(634)
         // Open the free leg as the weight goes back. Keep a shoe's
         // length of clearance in profile, including at the narrowest step.
         let spread=Double(10-spec.stance)
@@ -219,7 +239,8 @@ private struct FigureDraft {
             let y=v.y
             let center=y<1100 ? hip+(knee-hip)*max(0,(y-634)/466)
                 : knee+(ankle-knee)*min(1,(y-1100)/462)
-            return stage(center+v.x*(side ? 1 : sign),y)
+            let thigh=1+hipScale*min(1,max(0,(1100-y)/466))
+            return stage(center+v.x*(side ? 1 : sign)*thigh,stature(y))
         }
         let wide=83+build/4+(spec.cut == .flight ? 8 : 0)
         let fill=side && !near ? deep : cloth
@@ -331,14 +352,18 @@ private struct FigureDraft {
         let clearance=spec.cut == .wrap ? 234.0 : 201.0
         let wrist=side ? (near ? -139.0+brace*3 : clearance+brace*8)+Double(shift)
             : sign*(Double(225+build)+brace*3)+Double(shift)*1.3
-        let tilt=Double(shift)*shoulder/500
+        let tilt=Double(shift)*shoulder/500+shoulderDrop
         let panel=FigurePanel(nib) { v in
             let y=v.y
             let center=y<371 ? shoulder+(elbow-shoulder)*max(0,(y-72)/299)
                 : elbow+(wrist-elbow)*min(1,(y-371)/310)
             let handTilt=max(0,y-681)*(side ? (near ? 0.09 : 0.21) : -sign*0.08)
             let width=1+Double(build)*0.004*min(1,max(0,(670-y)/128))
-            return stage(center+v.x*(side ? -1 : sign)*width+handTilt,y+tilt)
+            // Arm length is independent of trunk length. Stop stretching
+            // at the wrist so the palm and all five finger lengths agree.
+            let extensionY=reach*min(1,max(0,(y-72)/609))
+            let room=side && near ? 0 : (pelvis(y)-1)*(side ? 150 : sign*176)
+            return stage(center+v.x*(side ? -1 : sign)*width+handTilt+room,y+tilt+extensionY)
         }
         let wrap=spec.cut == .wrap
         let far=side && !near
@@ -453,11 +478,14 @@ private struct FigureDraft {
             let tip=wrap ? 84 : 25
             c.fill(edge,"-\(waist+2) 438 Q -\(hip+8) 586 -\(flare) \(stop-31) Q -118 \(stop+18) \(seam-tip) \(stop) L \(seam+7) \(stop-76) L \(seam+tip) \(stop-8) Q 148 \(stop-12) \(flare) \(stop-55) L \(waist+4) 433")
             c.fill(coat,"-\(waist-3) 433 Q -\(hip) 589 -\(flare-7) \(stop-34) Q -99 \(stop+9) \(seam-tip-4) \(stop-7) L \(seam+7) \(stop-88) L \(seam+tip+4) \(stop-15) Q 135 \(stop-15) \(flare-6) \(stop-57) L \(waist-2) 434")
-            // A single pleat opens from the belt to the lower edge. Keep
-            // the embroidery on the outer fold, off the terminator.
-            let fold=side ? 22 : -14
+            // Let the pleat start under the sleeve. On a cropped coat
+            // bring the fold forward as the hem rises, so the shadow
+            // still wraps around the hip below the belt.
+            let tailored=side && !wrap
+            let fold=tailored ? -20+max(0,-spec.hem)*2 : side ? 22 : -14
+            let rim=tailored ? 19 : 0
             c.fill(shade,"-\(waist-3) 434 L \(fold-20) 450 Q \(fold+9) 495 \(fold) 554 L \(fold+18) 523 Q \(fold) 625 \(fold-34) \(stop-10) Q -116 \(stop-10) -\(flare-7) \(stop-34) Q -\(hip) 589 -\(waist-3) 434")
-            c.fill(light,"\(waist-33) 475 L \(waist+2) 480 L \(flare-24) \(stop-59) L \(flare-64) \(stop-49) L \(waist-12) 560 L \(waist-37) 603")
+            c.fill(light,"\(waist-33+rim) 475 L \(waist+2) 480 L \(flare-24) \(stop-59) L \(flare-64+rim) \(stop-49) L \(waist-12+rim/2) 560 L \(waist-37+rim) 603")
             c.line(deep,-91,497,-107,610,49-flare,stop-35,9)
             c.line(shade,67,475,98,543,66,stop-58,8)
             c.line(metal,-flare+5,stop-50,-109,stop-18,seam-tip-4,stop-26,6)

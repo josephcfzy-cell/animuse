@@ -2360,6 +2360,9 @@ extension AppModel {
                 // artwork that came back: a curve for an arm the drawing never
                 // articulated leaves its shot, and the shot keeps its moves.
                 let trial = DirectorStage.SupportTrial(cuts:voicePlan.paced(board).cuts(seconds),brief:brief)
+                // Only newly drawn actors in this run contribute to later
+                // design prompts. No imported or saved project data.
+                var silhouettes=[DirectorPortrait]()
                 var staged = board
                 for (i, role) in board.cast.enumerated() {
                     try check()
@@ -2420,7 +2423,10 @@ extension AppModel {
                             refined += "\nThis actor carries a close facial performance. Where visible, reserve separate contours for brow, eye white and moving iris with clearance inside the white. Mark the existing eye rig using faceInk and pupilInk for a mouth bank, or eyeGroups for a silent drawing. Keep the rest pose relaxed and the brow clear of the eye. Never invent eyes on a concealed face."
                         }
                         var quality:DirectorDrawing.OriginalArtQuality?
-                        let description = role.name + " · " + role.design + " facing " + direction + "\nShared art direction: " + board.sharedAssetDirection + board.figureBrief(i)
+                        var portrait=DirectorPortrait.Request(board,actor:i)
+                        let guide=portrait==nil ? "" : DirectorPortrait.Request.castGuide(silhouettes)
+                        portrait?.measuredInput?.append(guide)
+                        let description = role.name + " · " + role.design + " facing " + direction + "\nShared art direction: " + board.sharedAssetDirection + board.figureBrief(i) + guide
                         // A silent listener can use a closed switch and optional eye guides.
                         // Never request an extra redraw of a pinned actor for this.
                         let reacts = paragraph && board.shots.contains {
@@ -2434,7 +2440,7 @@ extension AppModel {
                             let drawing = try await client.ask(DirectorDrawing.Speaking.self,
                                 system:specification + refined + "\n" + DirectorDrawing.Speaking.instructions + acting,
                                 input:description,groundFeet:groundFeet,
-                                portrait:DirectorPortrait.Request(board,actor:i),
+                                portrait:portrait,
                                 validate:{ drawing in
                                     let parts = try drawing.checked().parts
                                     if board.originalLook != nil {
@@ -2460,7 +2466,7 @@ extension AppModel {
                         } else {
                             let drawing = try await client.ask(DirectorDrawing.self,
                                 system:specification + refined,input:description,groundFeet:groundFeet,
-                                portrait:DirectorPortrait.Request(board,actor:i),
+                                portrait:portrait,
                                 validate:{ drawing in
                                     let parts = try drawing.parts()
                                     if board.originalLook != nil {
@@ -2477,6 +2483,9 @@ extension AppModel {
                             let parts = try drawing.parts()
                             hold?.drawings[i] = parts
                             sources.append(.drawing(parts))
+                        }
+                        if case .drawing(let parts)=sources[i],let spec=parts.first(where:{ $0.joint=="头" })?.portrait {
+                            silhouettes.append(spec)
                         }
                         if let quality {
                             filmAgent.steps.append(role.name+" · 原画精制：已核对头部和躯干的可见宽色面、肩颈衔接及 "+String(quality.articulatedSites)+" 个已声明肢体点（矢量抽样）")
