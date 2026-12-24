@@ -2845,7 +2845,7 @@ extension AppModel {
             }
             // Recheck earlier composites after correcting fill-only paths
             // and adding style-dependent ink and lighting.
-            let reviewVersion = 10
+            let reviewVersion = 11
             let cachedVisualApproved = !rebuiltProductionSet && !finish.changed && reusableSceneDraft &&
                 (reusablePropDraft || (script.originalProps ?? [:]).isEmpty) && saved?.visualPassed == true &&
                 (board.originalLook == nil || saved?.faceReviewVersion == reviewVersion)

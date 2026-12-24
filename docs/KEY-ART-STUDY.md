@@ -16,6 +16,8 @@
 | [Animation Mentor 的面部表演课](https://www.animationmentor.com/blog/tutorial-organic-facial-animation/)与[表情分解课](https://www.animationmentor.com/blog/facial-animation-101/) | 先确定角色心里的变化，再安排眉眼、下眼睑和脸颊的呼应。 | 对比认出朋友前后的眼神，确认眨眼时眼白和高光都收住，说话不会挪动整张脸。 |
 | [Proko 的挤压褶课程介绍](https://www.proko.com/course-lesson/intro-to-compression-half-lock-folds)、[CLIP STUDIO 的关节衣褶教程](https://www.clipstudio.net/oekaki/archives/151672)和[漫画家 Miyuli 的面料与褶皱示范](https://www.clipstudio.net/how-to-draw/archives/157926) | 先找支撑点和多出的布。弯肘时内侧受挤压，外侧沿肘尖拉紧。袖宽和面料会改变折痕的形状。 | 对比垂手、抬手中途和完全抬起的袖子。检查弯曲方向反转后，折痕与受拉的轮廓能否交换位置。 |
 | [Animator Island 的视线校准](https://www.animatorisland.com/making-eyes-that-see/)、[CLIP STUDIO 的眼球与透视](https://www.clipstudio.net/oekaki/archives/156114)和[Animation Mentor 的转眼与眨眼课](https://www.animationmentor.com/blog/tutorial-animate-blinks-eye-movement/) | 两只眼睛要看向同一目标。脸部转向会改变远眼的投影，视线通常先于头部移动。 | 固定头部角度，让对方换到画面另一边。分别观察近眼、远眼，再检查眨眼前后能否看出同一个注视目标。 |
+| [Proko 的 Loomis 多角度头部结构课](https://www.proko.com/course-lesson/how-to-draw-the-head-from-any-angle)与[角色面部结构及表情](https://www.clipstudio.net/how-to-draw/archives/157239) | 把颅骨和下颌分开构造。先找眉线、鼻底和下巴，再沿侧面找下颌的转折。 | 固定头部大小和眼睛，只改变下颌宽度。转面时观察远眼能否留在轮廓内，下颌角是否有突然的凹陷。 |
+| [CLIP STUDIO 鼻部结构和简化示范](https://www.clipstudio.net/how-to-draw/archives/160376) | 先把鼻梁、鼻尖和鼻翼看成立体的形，再根据角色和画风取舍线条。 | 在同一光源下对照正面与斜侧面。鼻尖的投影应比鼻翼移动得远，正面保留鼻底的宽度。 |
 | [Proko 眼睛结构课](https://www.proko.com/course-lesson/how-to-draw-eyes-anatomy-and-structure)和[CLIP STUDIO 动漫眼睛教程](https://www.clipstudio.net/how-to-draw/archives/162395) | 上下眼睑绕眼球转折，最高和最低处可以错开。眼睑在虹膜上部投下阴影，下半部可接反光。 | 先看眼形和暗部，再开眼神光。把画面缩到实际景别，确认亮缝或白点没有改变视线。 |
 | [CLIP STUDIO 官方指南的眼睛和头发上色示范](https://www.clipstudio.net/oekaki/archives/153050)与[虹膜分层上色课](https://www.clipstudio.net/how-to-draw/archives/159611) | 区分虹膜本色、反射光和最后的高光，调整边缘硬度。 | 固定色样和灯位，比较斜侧脸的近眼和远眼。上睫线加重时应保留虹膜颜色。 |
 | [Miyuli 的手足作画教程](https://www.clipstudio.net/how-to-draw/archives/156318)、[Proko 的手骨结构课](https://www.proko.com/course-lesson/how-to-draw-hand-bones-anatomy-for-artists/)和[手部构思示范](https://www.proko.com/course-lesson/how-to-draw-hands-from-imagination-step-by-step/) | 四指的根部和指节错落成弧。拇指沿独立方向转动，掌侧指腹和手背骨点的轮廓各有软硬。先确定能看到哪一面，再决定哪里要留出指缝。 | 同一个人张手、指向、伸出两指和握拳时，检查指缝、拇指的前后遮挡和手腕连接。替换服装后再比较指长。 |
@@ -33,6 +35,25 @@
 再看人物和环境的光向。对照灯、鼻影和眼神光，检查转头后灯有没有跟着脸一起翻转。颜色很接近时，可以单看亮面和暗面的轮廓，确认投影交代了脸颊和下颌的体积。
 
 最后放大关节。垂手、抬手中途、挥手停顿、放回原位各看一次。肘部要保留厚度，外侧的受力线要连贯，内侧的褶皱不能挤穿袖筒。把袖口和指尖一起放在画面里，能看出局部修形有没有误伤手势。
+
+## 相同发型下怎样区分脸型
+
+试写一场戏。检票员和站长穿着相同的制服，头发都在耳后挽起。检票员脸颊饱满、下巴小巧，站长面中偏长、鼻梁高、下颌方正。两人先看向列车，再面向对方说话。
+
+第一遍检查正面。保持眼睛、发型、头部宽度和肤色一致，比较颧骨下方的轮廓。第二遍检查斜侧面，留意远侧的眼白、鼻翼和脸缘。最后让角色笑着说话，检查嘴角与下颌间的距离。
+
+| 剧情给出的线索 | 模型提供的测量 | 软件的画法 |
+| --- | --- | --- |
+| 窄下颌或方下颌 | `features[0]` | 眼眶宽度随转面计算。下颌角在颧骨到下巴之间定位，方脸的转折更靠外。 |
+| 脸颊饱满、下巴较窄 | `threeQuarter.cheek` 与 `chin` | 分开决定颧骨以下的宽度和下巴的收束。远侧下巴按转角缩短，皮肤和明暗交界共用轮廓。 |
+| 面中偏长、鼻梁高 | `threeQuarter.midface` 与 `bridge` | 面中长度影响鼻底、嘴和下巴的高度。鼻梁控制鼻尖的前伸，转向时远侧鼻翼变窄。 |
+| 主光方向改变 | `originalLook.key` | 鼻底投影朝背光一侧偏移。正面保留鼻翼，斜侧面用鼻尖的转折线交代体积。 |
+
+**下颌投影**　先沿颈部横向选七个位置，按灯的方向反推到下颌轮廓，取各处最低的交点。由这些点画出颈部投影，下方留一段半调子再接亮部。转头会改变投影的形状，顶光下的投影比柔光下长。说话时两块颈部笔触随下颌轨道移动。这是二维近似，未模拟光线在曲面上的真实投射。
+
+脸部比例参数继承已有的 −10 到 10 区间。多人同场时，文字模型还会看到本轮已绘角色的脸颊、下巴、面中长度和鼻梁数值，便于保留亲缘相似性或突出差异。实际转面沿用已确认的人设。上述投影用于带 `threeQuarter` 的双眼人像。严格侧面和手工路径保留原有绘制方式。
+
+`facialStructureChecks` 在三种画风下取正面和左右 18、30、42 度，检查眼白、肤色、主阴影和张嘴轮廓。正面与 18 度转面另换顶光和柔光，核对颈部投影的范围。用经过投影的曲线作比较，避免头发和脖子的外接矩形掩盖越界。参数组合和采样位置是 Animuse 的测试选择。
 
 ## 视线怎样从剧情落到原画
 

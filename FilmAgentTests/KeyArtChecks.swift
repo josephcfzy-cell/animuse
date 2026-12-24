@@ -1796,6 +1796,7 @@ extension FilmAgentTests {
         try directedFingerChecks()
         try knuckleChecks()
         try anatomyChecks()
+        try facialStructureChecks()
         try pairedGazeChecks()
         try portraitEyeChecks()
         try lipActingChecks()
@@ -2221,6 +2222,102 @@ extension FilmAgentTests {
         else { throw DirectorFigure.invalid }
         check(b[near].x-a[near].x>b[far].x-a[far].x && b[far].x>a[far].x,"the nearer bank moves faster downwind")
         check(original.pieces.reduce(0){ $0+$1.paths.count }==316,"the busy platform scene keeps its existing contour budget")
+    }
+
+    /// Inspect the final curves, including the reflected far side. Hair,
+    /// eyes and the mouth use separate inks, so a head bounding box alone
+    /// would also accept an eye painted in empty space over the hair.
+    static func facialStructureChecks() throws {
+        let pivot=Vec2(0,-350)
+        for style in DirectorBoard.OriginalLook.Style.allCases {
+            let json=Data(TurnaroundFixture.quarterReply(style).utf8)
+            let source=try JSONDecoder().decode(DirectorDrawing.self,from:json)
+            guard var model=source.pieces.first?.portrait else { throw DirectorPortrait.invalid }
+            model.style=style
+            model.size=80
+            model.features=[-10,9,10,2,4,1,0,3,10,2,9,-4]
+            model.anatomy = .init(faceWidth:-10,eyeWidth:10,mouthWidth:10)
+            model.threeQuarter = .init(degrees:42,bridge:6,chin:-7,cheek:2,midface:9)
+            let guide=DirectorPortrait.Request.castGuide([model])
+            check(guide.contains("cheek,chin,midface,bridge") && guide.contains(", 2, -7, 9, 6]"),
+                  "cast planning retains bone structure independently of expressions")
+            func plate(_ face:DirectorPart) throws -> Int {
+                guard let i=face.art.shapes.firstIndex(where:{
+                    $0.fillHex=="#"+model.skin && VectorArt(shapes:[$0]).bounds.height>45
+                }) else { throw DirectorPortrait.invalid }
+                return i
+            }
+            func width(_ head:DirectorPart,at height:Double) throws -> Double {
+                let skin=try plate(head)
+                let contour=head.art.shapes[skin].commands
+                guard let ring=HTMExport.flatten(contour).first else { throw DirectorPortrait.invalid }
+                let y=pivot.y+0.2*(height-400)
+                var hits=[Double]()
+                for (a,b) in zip(ring,ring.dropFirst()) where (a.y<=y) != (b.y<=y) {
+                    hits.append(a.x+(b.x-a.x)*(y-a.y)/(b.y-a.y))
+                }
+                guard hits.count==2 else { throw DirectorPortrait.invalid }
+                return abs(hits[1]-hits[0])
+            }
+            for view in [DirectorPortrait.View.front,.right,.left] {
+                model.view=view
+                for degrees in [18,30,42] where degrees==42 || view != .front {
+                    for k in [-10,10] {
+                        model.threeQuarter = .init(degrees:degrees,bridge:10,chin:k,cheek:-10,midface:k)
+                        let slim=try model.head(at:pivot,speaking:true)
+                        let i=try plate(slim)
+                        let art=slim.art
+                        func contains(_ index:Int) -> (Vec2)->Bool {
+                            DirectorDrawing.Retouch.paintCoverage(VectorArt(shapes:[art.shapes[index]]),tolerance:0)
+                        }
+                        let skin=contains(i),line=contains(i-1)
+                        func contour(_ index:Int) -> [Vec2] {
+                            HTMExport.flatten(art.shapes[index].commands).flatMap { $0 }
+                        }
+                        guard let eyes=slim.eyeGroups,eyes.count==2 else { throw DirectorPortrait.invalid }
+                        check(eyes.allSatisfy { contour($0.first+1).allSatisfy(skin) },
+                              "the cheek turn leaves room for both wide eyes on a fine jaw")
+                        check(contour(i).allSatisfy(line) && contour(i+1).allSatisfy(line),
+                              "skin and the shaded plane stay inside the outline")
+                        if degrees==18 || view == .front {
+                            var lamp=TurnaroundFixture.look
+                            lamp.style=style
+                            var depth=[Double]()
+                            for key in [DirectorBoard.OriginalLook.Key.overhead,.diffuse] {
+                                lamp.key=key
+                                guard let head=try model.relit(slim,look:lamp) else { throw DirectorPortrait.invalid }
+                                func curve(_ index:Int) -> [Vec2] {
+                                    HTMExport.flatten(head.art.shapes[index].commands).flatMap { $0 }
+                                }
+                                let neck=contains(i-5)
+                                let cast=curve(i-3)
+                                check(curve(i+1).allSatisfy(line) && cast.allSatisfy(neck) && curve(i-2).allSatisfy(neck),
+                                      "the high-key graphic bevel and both neck fills stay on the actor")
+                                depth.append(Rect.bounding(points:cast).maxY)
+                            }
+                            check(depth[0]>depth[1],"a high key casts the jaw farther down the neck than diffuse light")
+                        }
+                        let lip=try model.speech(at:pivot,mood:.happy,silent:false,levels:3...3)
+                        check(lip[0].allSatisfy { HTMExport.flatten($0.commands).joined().allSatisfy(skin) },
+                              "the widest laughing vowel clears the turned chin")
+                        var square=model
+                        square.features[0]=10
+                        let wide=try square.head(at:pivot,speaking:true)
+                        let a=try width(slim,at:292),b=try width(wide,at:292)
+                        check(b>a+1 && eyes.allSatisfy { art.shapes[$0.first+1]==wide.art.shapes[$0.first+1] },
+                              "jaw angle changes the lower silhouette independently of the eyes")
+                        var flat=model
+                        flat.threeQuarter?.bridge = -10
+                        let low=try flat.head(at:pivot,speaking:true)
+                        let short=Rect.bounding(points:HTMExport.flatten(low.art.shapes[i+2].commands).flatMap { $0 })
+                        let tall=Rect.bounding(points:contour(i+2))
+                        check(art.shapes[i]==low.art.shapes[i] && tall.height>short.height &&
+                              (view == .front || tall.width>short.width),
+                              "bridge depth projects the tip without reshaping the entire skull")
+                    }
+                }
+            }
+        }
     }
 
     static func portraitEyeChecks() throws {

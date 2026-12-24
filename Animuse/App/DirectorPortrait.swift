@@ -87,9 +87,11 @@ struct DirectorPortrait: Codable, Equatable {
         static func castGuide(_ drawn:[DirectorPortrait]) -> String {
             let lines=drawn.prefix(4).compactMap { other -> String? in
                 guard (try? other.check()) != nil else { return nil }
-                let a=other.anatomy
-                let face=[other.size,other.features[0],a?.faceWidth ?? 0,a?.eyeWidth ?? 0,
+                let a=other.anatomy,q=other.threeQuarter
+                var face:[Int]=[other.size,other.features[0],a?.faceWidth ?? 0,a?.eyeWidth ?? 0,
                           a?.browWeight ?? 0,a?.mouthWidth ?? 0,other.features[4],other.irisSize,other.lashWeight]
+                let structure:[Int]=[q?.cheek ?? 0,q?.chin ?? 0,q?.midface ?? 0,q?.bridge ?? 0]
+                face.append(contentsOf:structure)
                 guard let figure=other.figure else { return String(describing:face) }
                 let body=[figure.build,a?.legs ?? 0,a?.reach ?? 0,a?.hips ?? 0,a?.shoulderSlope ?? 0,a?.fingerLength ?? 0]
                 var row=String(describing:face)+" "+String(describing:body)
@@ -102,9 +104,9 @@ struct DirectorPortrait: Codable, Equatable {
             guard !lines.isEmpty else { return "" }
             return """
 
-            Earlier cast silhouettes in this drawing pass [size,jaw,faceWidth,eyeWidth,browWeight,mouthWidth,hairLength,irisSize,lashWeight] then optional [build,legs,reach,hips,shoulderSlope,fingerLength] and [longHair 1 loose/2 ponytail/3 braid,length,volume,wave].
+            Earlier cast silhouettes in this drawing pass [size,jaw,faceWidth,eyeWidth,browWeight,mouthWidth,hairLength,irisSize,lashWeight,cheek,chin,midface,bridge] then optional [build,legs,reach,hips,shoulderSlope,fingerLength] and [longHair 1 loose/2 ponytail/3 braid,length,volume,wave].
             \(lines.joined(separator:" / "))
-            Respect the story first, including intentional doubles or family resemblance. For unrelated actors vary both a facial proportion and the overall silhouette. They should read distinctly even in matching uniforms. Keep anatomy consistent across their shots.
+            Respect the story first, including intentional doubles or family resemblance. For unrelated actors vary both a facial proportion and the overall silhouette. They should read distinctly even in matching uniforms. Keep anatomy consistent across their shots. Compare cheek, chin, midface and bridge separately. Do not copy every face from the example.
             """
         }
 
@@ -128,7 +130,7 @@ struct DirectorPortrait: Codable, Equatable {
         static let figureDirections="""
         FULL HUMAN FIGURE. Design this standing adult for the approved shots. Reply with ONE JSON measurement record. The engine draws the complete actor, hands, face and speech. Omit paths, rig, view and style. Shot text is reference only. If visible face, human anatomy, hair, trousers, boots or one of the cuts below conflicts with the design, or special equipment is required, reply {"custom":true}.
         {"size":80,"skin":"F6CCB2","hair":"273556","iris":"288E94","features":[-4,3,2,-4,5,1,2,-3,1,0,4,-2],"threeQuarter":{"degrees":28,"bridge":-4,"chin":-3,"fringe":"wisps","cheek":1,"midface":3,"volume":-2},"anatomy":{"faceWidth":-5,"eyeWidth":4,"browWeight":-3,"mouthWidth":2,"legs":5,"reach":1,"hips":-3,"shoulderSlope":4,"fingerLength":2},"figure":{"cut":"tailored","coat":"294668","trousers":"26304A","accent":"BA4036","metal":"E6BA69","build":-4,"stance":3,"hem":-1,"emblem":"leaf"}}
-        Choose unique measurements from the character. Size 76–88, colours six hex digits. Other measurements are integers -10..10 except degrees 18..42. Twelve features in order: jaw width, eye opening, eye tilt, hair part, length (-10..-6 cropped, -5..7 bob, 8..10 knot), wind, smile, brow determination, eye spacing, gaze (-10 looking back, 0 centred, 10 looking forward), irisSize (-10 small to 10 large), lashWeight (-10 fine upper lash to 10 heavy ink). Keep the last two stable across expressions and views. For a faceBeat, design relaxed eyes, brows and lips at rest. Keep gaze near 0 when looking at a partner. The engine animates the emotional change from that resting drawing. Use threeQuarter for both eyes, omit for strict profile. Fringe sweep, curtain or wisps. Optional hairpin RGB only with knot. Figure cut tailored (uniform/coat), flight (jacket) or wrap (crossed tunic). Build slim to broad, stance braced to narrow, hem short to long. Omit emblem unless star, leaf or crescent is appropriate.
+        Choose unique measurements from the character. Size 76–88, colours six hex digits. Other measurements are integers -10..10 except degrees 18..42. Twelve features in order: jaw width, eye opening, eye tilt, hair part, length (-10..-6 cropped, -5..7 bob, 8..10 knot), wind, smile, brow determination, eye spacing, gaze (-10 looking back, 0 centred, 10 looking forward), irisSize (-10 small to 10 large), lashWeight (-10 fine upper lash to 10 heavy ink). Keep the last two stable across expressions and views. For a faceBeat, design relaxed eyes, brows and lips at rest. Keep gaze near 0 when looking at a partner. The engine animates the emotional change from that resting drawing. Use threeQuarter for both eyes, omit for strict profile. For threeQuarter choose cheek (lean to full), chin (tapered to broad), midface (compact to long) and bridge (low to projecting) independently. A full cheek can lead to a narrow chin. Fringe sweep, curtain or wisps. Optional hairpin RGB only with knot. Figure cut tailored (uniform/coat), flight (jacket) or wrap (crossed tunic). Build slim to broad, stance braced to narrow, hem short to long. Omit emblem unless star, leaf or crescent is appropriate.
         """ + Anatomy.directions + DirectorFigure.LongHair.directions
 
         /// Only the initial measurement request has this shorthand. Route the
@@ -217,6 +219,7 @@ private final class PortraitPen {
     var rows=[String]()
     var cheekRange:Range<Int>?
     private var jawPath:String?
+    private var throat:Int?
     var jawBoundary:[Vec2] {
         guard let jawPath,let shape=DirectorPart("头",0,0,jawPath).art.shapes.first else { return [] }
         return HTMExport.flatten(shape.commands).first ?? []
@@ -249,7 +252,7 @@ private final class PortraitPen {
     // The board describes a lamp in screen space. Convert only the
     // direction to drawing space, before the left-facing projection.
     let lamp:DirectorBoard.OriginalLook.Key?
-    let shadowInk,bounceInk,catchInk:String
+    let shadowInk,bounceInk,catchInk,castInk:String
 
     init(_ p:DirectorPortrait,light:DirectorBoard.OriginalLook? = nil) {
         switch (light?.key,p.view) {
@@ -319,6 +322,7 @@ private final class PortraitPen {
             bounceInk=wash
             catchInk="FFFEF9"
         }
+        castInk=tint(shadowInk,lip,lamp == .diffuse ? 18 : comic ? 57 : 46)
     }
 
     func put(_ color:String,_ d:String) { rows.append(color+" M "+d+" Z") }
@@ -381,9 +385,80 @@ private final class PortraitPen {
         put(edge,"145 287 L 256 287 Q 241 375 266 420 Q 201 451 128 420 Q 157 372 145 287")
         put(shade,"149 294 L 251 289 Q 239 373 261 419 Q 200 448 133 418 Q 161 371 149 294")
         if !back {
+            if construction != nil { throat=rows.count }
             put(lip,side ? "149 301 L 249 312 L 247 364 L 226 371 L 157 340" :
                 "149 307 L 248 307 L 247 347 L 200 379 L 155 349")
             put(skin,"166 364 Q 205 391 247 365 L 259 417 L 231 425 Q 209 394 166 364")
+        }
+    }
+
+    /// Project the lower edge of the painted jaw onto the neck. Keep
+    /// the same two editable neck fills that the dialogue rig follows.
+    private func neckLight() {
+        guard let throat else { return }
+        let jaw=jawBoundary
+        guard !jaw.isEmpty else { return }
+        let side=lamp == .upperLeft ? -1 : lamp == .upperRight || lamp == nil ? 1 : 0
+        let depth=lamp == .diffuse ? 13 : lamp == .overhead ? 32 : 23
+        func shadow(_ x:Int) -> Int {
+            let u=Double(x+side*14)
+            var edge=295.0
+            for (a,b) in zip(jaw,jaw.dropFirst()) where (a.x<u) != (b.x<u) {
+                edge=max(edge,a.y+(u-a.x)*(b.y-a.y)/(b.x-a.x))
+            }
+            return min(396,Int(edge.rounded())+depth)
+        }
+        let samples=[244,229,214,199,184,169,154]
+        var path="154 301 L 244 301"
+        for x in samples { path+=" L \(x) \(shadow(x))" }
+        rows[throat]=castInk+" M "+path+" Z"
+        // Leave a band of half-tone between the cast and the lit tendon.
+        // The lamp is already in facing space, including a reflected head.
+        let key=side==0 ? 1 : side
+        let flank=200+key*42,inner=200+key*19
+        let y=min(405,max(357,shadow(flank)+13))
+        let start=min(413,max(y+4,shadow(inner)+13))
+        let edge=200+key*49
+        let base=200+key*5
+        let arc="\(flank) \(y) Q \(flank) 403 \(edge) 418 L \(base) 425 C \(inner) 414 \(flank-key*9) \(start+5) \(flank) \(y)"
+        rows[throat+1]=skin+" M "+arc+" Z"
+    }
+
+    /// A bridge rises off the face plane. At a turn the tip crosses the
+    /// far wing, while the near nostril stays attached to the nose base.
+    /// Put the cast on the side away from the screen-space lamp.
+    private func nose(_ x:Int,bridge:Int,cheek:Int,limit:Int) {
+        let base=254+bridge*4/5+lengthening*2/3
+        let rootY=219-bridge
+        let breadth=(comic ? 17 : ink ? 12 : 11)+jaw/4+cheek/5
+        let projection=Int((across*Double(25+bridge)).rounded())
+        let tip=min(limit-5,x+projection)
+        let wing=x-breadth
+        let far=x+Int((Double(breadth)*(1-0.83*across)).rounded())
+        let septum=x+(tip-x)/3
+        let key=lamp == .upperLeft ? -1 : lamp == .overhead || lamp == .diffuse ? 0 : 1
+        let reach=lamp == .overhead ? 11 : lamp == .diffuse ? 4 : 7
+        let cast=min(limit-2,septum-key*(comic ? 9 : 6))
+        let ridge=x+key*2
+        let bevel=tip+key*2
+        if comic {
+            put(wash,"\(x-4) \(rootY-7) L \(tip+3) \(base-5) L \(septum) \(base+5) L \(wing) \(base) L \(x-7) \(base-9)")
+            put(shadowInk,"\(wing-3) \(base-1) L \(septum-3) \(base+1) L \(max(far,tip+2)) \(base-4) L \(cast) \(base+reach) L \(wing+5) \(base+3)")
+        } else {
+            put(wash,"\(ridge) \(rootY) Q \(ridge) \(base-18) \(tip) \(base-9) Q \(tip+7) \(base-5) \(septum+4) \(base+2) Q \(septum) \(base+6) \(wing) \(base-1) Q \(x-2) \(base-5) \(ridge) \(rootY)")
+            put(shadowInk,"\(wing-1) \(base-1) Q \(septum) \(base+2) \(max(far,tip+1)) \(base-3) Q \(cast+4) \(base+reach) \(cast) \(base+reach) Q \(wing+2) \(base+3) \(wing-1) \(base-1)")
+        }
+        stroke(line,wing-1,base+2,wing+3,base-2,septum-3,base+3,comic ? 4 : 2)
+        stroke(pearl,ridge,base-(comic ? 28 : 18),bevel-3,base-8,bevel,base-6,comic ? 4 : 3)
+        if comic || ink || bridge>=5 {
+            // A broken edge on the bridge leaves a light interval above
+            // the wing. The far nostril only reads on the frontal plane.
+            stroke(lip,x-4,rootY-9,x-4,base-20,wing+3,base-5,comic ? 4 : 2)
+            if side {
+                stroke(line,tip-4,base-12,tip+8,base-6,septum+1,base+5,comic ? 5 : 3)
+            } else {
+                stroke(line,x+3,base+3,far-3,base-2,far+1,base+2,comic ? 4 : 2)
+            }
         }
     }
 
@@ -394,43 +469,72 @@ private final class PortraitPen {
         let chin=design.chin ?? 0,bridge=design.bridge ?? 0
         let centre=200+Int(across*88)
         let fullness=design.cheek ?? 0
-        let fillet=max(8,(comic ? 33 : ink ? 14 : 18)+chin)
-        let shelf=355+chin/3+lengthening
-        let l=92-jaw+Int(across*22)-fullness+(ink ? 4 : 0)
-        let r=309+jaw/2+Int(across*14)+fullness/2
-        let cheek=(comic ? 274 : ink ? 252 : 257)+jaw/2+fullness/2
-        let temple=69+Int(across*46)
+        // The orbit turns with the cranium, while the jaw starts below
+        // the cheekbone. A fine jaw must not narrow the far eye socket.
+        let temple=70+Int(across*41)
+        let farTemple=330+Int(across*17)
         let width=comic ? 5 : ink ? 2 : 3
+        let cheek=(comic ? 258 : ink ? 249 : 252)+fullness/3
+        let radius=(comic ? 119 : ink ? 112 : 115)+fullness*3/5+jaw/6
+        let l=200-radius+Int(across*32)
+        let r=min(farTemple-2,200+radius+Int(across*21))
         let lift=fullness+lengthening/3
-        // Start both the inner contour and the cheek plane at the same
-        // tangent. Changing the chin shouldn't leave a sliver along the jaw.
+        let shelf=355+chin/3+lengthening
+        let corner=(comic ? 290 : 293)+lift/2+jaw/3
+        let fillet=(comic ? 33 : ink ? 21 : 24)+chin
+        // Project the far half of the chin towards the centreline.
+        let receding=Int((Double(fillet)*(1-0.46*across)).rounded())
+        let depth=10+max(0,-chin)/4
+        let rounding=ink ? 5 : 8
+        // Locate the jaw angle along the cheek-to-chin slope. An absolute
+        // width at mouth height can cut a notch under a high cheekbone.
+        let progress=Double(corner-cheek)/Double(shelf-depth-cheek)
+        let taper=Double(67-2*jaw-fullness)/100
+        func run(_ span:Int) -> Int { max(3,Int((Double(span)*progress*taper).rounded())) }
+        let nearAngle=l+run(centre-fillet-l)
+        let farAngle=r-run(r-centre-receding)
+        let reach=12
+        // Draw the two sides with opposite winding. The light terminator
+        // reuses these paths verbatim, including their curve handles.
         func nearJaw(_ inset:Int) -> String {
             let a=centre-fillet+inset,z=shelf-inset,near=l+inset
-            if comic {
-                return "L \(near+9) \(cheek+23+lift) L \(near) \(cheek) Q \(temple+inset) 233 \(temple+inset) 178"
-            }
-            let slope=ink ? 11 : 20
-            return "C \(a-slope) \(z-23+lift) \(near+8) \(cheek+31+lift) \(near) \(cheek) Q \(temple+inset) 233 \(temple+inset) 178"
+            let angle=nearAngle+inset,x=temple+inset
+            let cheekArc="C \(near-5) \(cheek-14) \(x) 222 \(x) 178"
+            if comic { return "L \(angle) \(corner) L \(near) \(cheek) "+cheekArc }
+            let tangent=min((angle-near)*2/3,(a-near)*reach/(shelf-depth-cheek))
+            let sweep=min((a-angle)/2,(shelf-depth-corner)/2)
+            return "C \(a-sweep) \(z-depth-sweep*2/3) \(angle+tangent) \(corner+reach) \(angle) \(corner) " +
+                "C \(angle-tangent) \(corner-reach) \(near+5) \(cheek+14) \(near) \(cheek) "+cheekArc
+        }
+        func farCheek(_ inset:Int) -> String {
+            let far=r-inset
+            return "C \(farTemple-inset) 222 \(far+5) \(cheek-14) \(far) \(cheek) "
         }
         func graphicChin(_ inset:Int) -> String {
-            let a=centre-fillet+inset,b=centre+fillet-inset,z=shelf-inset
-            return "L \(b+13) \(z-23) L \(b) \(z-10) L \(centre+3) \(z-5) L \(a) \(z-10) "
+            let a=centre-fillet+inset,b=centre+receding-inset,z=shelf-inset
+            return "L \(b) \(z-depth) L \(centre) \(z-5) L \(a) \(z-depth) "
         }
         func farJaw(_ inset:Int) -> String {
-            let b=centre+fillet-inset,z=shelf-inset,far=r-inset
-            let slope=ink ? 12 : 19
-            return "Q \(far+7) 244 \(far) \(cheek) C \(far-9) \(cheek+23+lift) \(b+slope) \(z-25+lift) \(b) \(z-10) "
+            let b=centre+receding-inset,z=shelf-inset,far=r-inset,angle=farAngle-inset
+            if comic { return "L \(angle) \(corner) " }
+            let tangent=min((far-angle)*2/3,(far-b)*reach/(shelf-depth-cheek))
+            let sweep=min((angle-b)/2,(shelf-depth-corner)/2)
+            return "C \(far-5) \(cheek+14) \(angle+tangent) \(corner-reach) \(angle) \(corner) " +
+                "C \(angle-tangent) \(corner+reach) \(b+sweep) \(z-depth-sweep*2/3) \(b) \(z-depth) "
         }
         func jawline(_ inset:Int) -> String {
-            let a=centre-fillet+inset,b=centre+fillet-inset,z=shelf-inset
-            if comic { return "L \(r-inset) \(cheek) "+graphicChin(inset) }
-            return farJaw(inset)+"C \(b-6) \(z-5) \(centre+5) \(z-4) \(centre) \(z-4) C \(centre-5) \(z-4) \(a+6) \(z-5) \(a) \(z-10) "
+            let a=centre-fillet+inset,b=centre+receding-inset,z=shelf-inset
+            if comic { return farJaw(inset)+graphicChin(inset) }
+            let ca=min(rounding,(centre-a)/2),cb=min(rounding,(b-centre)/2)
+            return farJaw(inset)+"C \(b-cb) \(z-depth+cb*2/3) \(centre+cb) \(z-4) \(centre) \(z-4) " +
+                "C \(centre-ca) \(z-4) \(a+ca) \(z-depth+ca*2/3) \(a) \(z-depth) "
         }
         for inset in [0,width] {
-            let x=temple+inset
-            put(inset==0 ? line : skin,"\(x) 178 C \(x) 36 \(325-inset) 24 \(333-inset) 164 Q \(334-inset) 197 \(r+9-inset) 224 "+jawline(inset)+nearJaw(inset))
+            let x=temple+inset,y=34+inset,far=farTemple-inset
+            put(inset==0 ? line : skin,"\(x) 178 C \(x) \(y) \(far) \(y) \(far) 178 "+farCheek(inset)+jawline(inset)+nearJaw(inset))
         }
         jawPath=rows.last
+        neckLight()
         let d=width,a=centre-fillet+d,z=shelf-d
         // The terminator curves into the eye socket, clears the cheekbone
         // and rejoins the interior jaw contour. Lay it out in the projected
@@ -439,8 +543,8 @@ private final class PortraitPen {
         let socket=centre+(comic ? (side ? -4 : 19) : -25-Int(across*12))
         let ridge=l+span*(ink ? 35 : 31)/100
         let high=237+fullness/3
-        let hollow=l+span*(ink ? 46 : 42)/100
-        let low=cheek+lift+18
+        let hollow=l+span*(ink ? 46 : 51)/100
+        let low=corner-8+lift/3
         let shadow="\(temple+d) 178 Q 128 81 233 99 Q 302 94 322 166 Q 287 153 \(centre) 134 "
         let planeEdge:String
         if comic {
@@ -454,9 +558,9 @@ private final class PortraitPen {
             // view. Keep the mouth opening clear at its widest vowel.
             // Enter at the midpoint of the bevel, then follow the
             // same anchors as the skin without doubling back up the jaw.
-            let bevelX=(r-d+centre+fillet-d+13)/2
-            let bevelY=(cheek+z-23)/2
-            let chinPlane=side ? "L \(centre-27) 309 L \(a) \(z-10) " :
+            let bevelX=(farAngle-d+centre+receding-d)/2
+            let bevelY=(corner+z-depth)/2
+            let chinPlane=side ? "L \(centre-27) 309 L \(a) \(z-depth) " :
                 "L \(centre-35) \(z-43) L \(centre+4) \(z-36) L \(bevelX) \(bevelY) "+graphicChin(d)
             planeEdge="L \(centre-16) 143 L \(socket-52) 156 L \(socket+3) 179 L \(socket-8) 221 " +
                 "L \(cheekEdge) 238 L \(bridgeEdge) 245 L \(bridgeEdge+4) 251 L \(bridgeEdge-7) 265 " +
@@ -464,28 +568,28 @@ private final class PortraitPen {
         } else if ink {
             planeEdge="Q \(centre-71) 134 \(socket-24) 160 Q \(socket+21) 172 \(socket) 204 " +
                 "C \(socket-11) 221 \(ridge+8) 218 \(ridge) \(high) " +
-                "C \(ridge-7) \(high+22) \(hollow) \(low) \(a) \(z-10) "
+                "C \(ridge-7) \(high+22) \(hollow) \(low) \(a) \(z-depth) "
         } else {
             planeEdge="L \(centre-18) 158 L \(centre-15) 136 Q \(socket-12) 175 \(socket-35) 164 " +
                 "Q \(socket+13) 178 \(socket) 204 Q \(socket-8) 221 \(ridge) \(high) " +
                 "L \(ridge+14) \(high-1) Q \(ridge+6) \(high+16) \(hollow) \(low) " +
-                "Q \(a-14) \(z-34+lift/2) \(a) \(z-10) "
+                "Q \(a-8) \(z-34+lift/2) \(a) \(z-depth) "
         }
         // On the narrow side of a turned face the cheek, socket and
         // jaw occupy a different width. Draw that side in its own span,
         // reusing the exact far jaw rather than flipping the near plane.
-        let far=r-d,b=centre+fillet-d
+        let far=r-d,b=centre+receding-d
         let farWidth=far-centre
         let rim=far-max(6,farWidth*(comic ? 50 : ink ? 32 : 28)/100)
         let arch=centre+farWidth*(comic ? 17 : 32)/100
-        let templeArc="\(temple+d) 178 Q 126 88 208 101 Q 297 87 \(333-d) 164 "
+        let templeArc="\(temple+d) 178 Q 126 88 208 101 Q 297 87 \(farTemple-d) 178 "
         // A graphic jaw holds one connected mass from the ear down
         // to the underside of the chin. Keep it below the mouth cels.
-        let underJaw=jawline(d)+"L \(l+d+9) \(cheek+23+lift) L \(l+d) \(cheek) "
+        let underJaw=jawline(d)+"L \(nearAngle+d) \(corner) L \(l+d) \(cheek) "
         let turnUnder="L \(centre-62) 292 L \(centre-33) \(z-41) L \(centre+6) \(z-37) "
         switch lamp {
         case .upperLeft:
-            let outside="Q \(334-d) 197 \(r+9-d) 224 "+(comic ? underJaw+turnUnder : farJaw(d))
+            let outside=farCheek(d)+(comic ? underJaw+turnUnder : farJaw(d))
             let inner:String
             if comic {
                 inner="L \(centre+farWidth/2) 302 L \(rim-6) 269 L \(centre-6) 254 " +
@@ -506,13 +610,14 @@ private final class PortraitPen {
                 "L \(split+18) \(152+drop) Q 154 \(122+drop) \(temple+d) 178"
             if comic {
                 let slope=centre-45
+                let cut=min(far-24,farAngle-d-6)
                 let cheekPlane=side ?
                     "L \(l+d+3) 239 L \(slope-35) 255 L \(slope-53) 262 L \(slope-22) 282 " +
-                    "L \(centre-28) \(z-47) L \(centre+7) \(z-41) L \(far-24) 290 L \(far-33) 271" :
+                    "L \(centre-28) \(z-47) L \(centre+7) \(z-41) L \(cut) \(min(corner,290)) L \(cut-9) 271" :
                     "L \(l+d+3) 234 L \(centre-51) 249 L \(centre-66) 262 L \(centre-46) 276 " +
                     "L \(centre-29) \(z-45) L \(centre+8) \(z-38) L \(centre+39) \(z-47) " +
                     "L \(far-53) 276 L \(far-65) 263 L \(far-12) 237"
-                let plane="\(r+9-d) 224 "+underJaw+cheekPlane
+                let plane="\(r-d) \(cheek) "+underJaw+cheekPlane
                 put(shadowInk,plane)
             } else { put(shadowInk,templeArc+fringe) }
         case .upperRight,nil:
@@ -524,32 +629,15 @@ private final class PortraitPen {
             let dark="#"+shadowInk
             lights[rows.count-1] = DirectorPortrait.cheekWash(shadow:dark,warm:"#"+bounceInk)
         }
-        let x=centre+Int(across*16)
-        let nose=254+bridge+lengthening*2/3
-        let tip=x+Int(across*Double(20+bridge))+3
-        let plane=x-11+bridge/2
-        let rootY=219-bridge
-        put(wash,"\(x-4) \(rootY) Q \(x) \(nose-12) \(tip) \(nose-2) L \(x+2) \(nose+7) L \(plane) \(nose) Q \(x) \(nose-4) \(x-4) \(rootY)")
-        let leftKey=lamp == .upperLeft
-        let drop=lamp == .overhead ? 4 : lamp == .diffuse ? -2 : 0
-        let cast=leftKey ? min(far-1,tip+6) : tip
-        let farBase=leftKey ? x+10 : x+2
-        let extensionEdge=cast==tip ? "" : "L \(cast) \(nose-2) "
-        put(shadowInk,"\(plane-4) \(nose-1) Q \(x+1) \(nose+3) \(tip) \(nose-2) "+extensionEdge+"L \(farBase) \(nose+8+drop)")
-        stroke(line,plane-4,nose+3,plane,nose+1,x-4,nose+5,2)
-        let bevel=leftKey ? -4 : 0
-        stroke(pearl,x+1+bevel,nose-21,x+3+bevel,nose-8,tip-1+bevel,nose-4,3)
-        if comic || bridge>=5 || ink {
-            stroke(lip,x-5,rootY-10,x-8,nose-12,plane-1,nose-1,comic ? 4 : 2)
-            put(line,"\(tip) \(nose-4) L \(tip-1) \(nose+1) L \(x+1) \(nose+9) L \(x-1) \(nose+5)")
-        }
+        let x=centre+Int(across*10)
+        nose(x,bridge:bridge,cheek:fullness,limit:far)
         let near=centre-68,cheekStart=rows.count
         if comic && side {
-            if lamp != nil {
-                // A single lower plane links the chops of contour ink.
-                put(shadowInk,"\(l+d+3) 249 L \(near+4) 282 L \(near+22) 317 L \(l+d+9) \(cheek+21+lift)")
-            } else { put(lip,"\(l+d+3) 250 L \(near-6) 282 L \(near+10) 306 L \(l+d+11) \(cheek+9)") }
-            put(lamp==nil ? shade : shadowInk,"\(near-12) 249 L \(near+49) 242 L \(near+20) 261 L \(near+30) 249")
+            // The lower plane follows the actual hinge, inside the ink.
+            let start=nearAngle+d+5
+            let end=(start+a)/2
+            put(shadowInk,"\(l+d+5) 250 L \(near+4) 282 L \(end) \((corner+z-depth)/2-6) L \(start) \(corner-3)")
+            put(shadowInk,"\(near-12) 249 L \(near+49) 242 L \(near+20) 261 L \(near+30) 249")
             for i in 0..<4 { stroke(line,near-12+i*5,286+i*4,near-8+i*5,280+i*4,near-3+i*5,275+i*4,2) }
         } else if comic {
             for i in 0..<4 { stroke(edge,near-20+i*5,274+i*3,near-17+i*5,269+i*3,near-13+i*5,264+i*3,2) }
