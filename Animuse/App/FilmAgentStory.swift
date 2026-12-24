@@ -2790,8 +2790,14 @@ enum FilmAgentStory {
               let face = p.layerIndex(parent), p.layers[face].childIDs.count == 2,
               p.layers[face].childIDs.last == target, let headID = p.layers[face].childIDs.first,
               let h = p.layerIndex(headID), let ink = p.layers[h].art,
-              p.layers[h].pointAnimation == nil || p.layers[h].tags.contains(DirectorStage.hairTag),
               p.layers[owner].kind == .switchLayer, p.layers[owner].childIDs.count == 4 else { throw invalid }
+        if let track=p.layers[h].pointAnimation {
+            // Both eyes of a three-quarter drawing are already animated on
+            // the head. A profile overlay would detach only its last eye.
+            let paired=p.layers[h].tags.contains(DirectorStage.eyeTag) && p.layers[h].tags.contains("director:eyes:2")
+            guard paired ? guide == nil : p.layers[h].tags.contains(DirectorStage.hairTag) else { throw invalid }
+            try track.validate(for:ink)
+        }
         var cues = Array(repeating:"",count:cuts.count)
         var spoken=Set<Int>()
         for i in slots.indices where roles[i] == actor {

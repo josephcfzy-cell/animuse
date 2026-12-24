@@ -30,7 +30,9 @@ enum TurnaroundFixture {
         if !text.contains("pieces") {
             return FilmFixture.amendedBoard(String(decoding:try JSONEncoder().encode(board),as:UTF8.self))
         }
-        if fullFigure && text.contains("FULL HUMAN FIGURE") { return figureReply(.anime) }
+        if fullFigure && text.contains("FULL HUMAN FIGURE") {
+            return text.contains("threeQuarter") ? quarterReply(.anime) : figureReply(.anime)
+        }
         let front=text.contains("true front view"),back=text.contains("true rear view")
         let drawing=try VectorCharacterFixture.drawing(front:front,back:back)
         if text.contains("HUMAN PORTRAIT") || text.contains("approved portrait for this view") {
@@ -50,6 +52,16 @@ enum TurnaroundFixture {
             portrait = #"{"size":81,"skin":"FFE3CD","hair":"182F3F","iris":"207475","features":[-2,5,6,3,9,-4,1],"figure":{"cut":"wrap","coat":"307075","trousers":"283449","accent":"8D2735","metal":"D6AA5F","build":-6,"stance":4,"hem":7,"emblem":"crescent"}}"#
         }
         return #"{"pieces":[{"part":"头","x":0,"y":-416,"portrait":\#(portrait)}]}"#
+    }
+
+    static func quarterReply(_ style:DirectorBoard.OriginalLook.Style) -> String {
+        let construction:String
+        switch style {
+        case .anime: construction = #"{"degrees":30,"bridge":-5,"chin":-4,"fringe":"curtain"}"#
+        case .comic: construction = #"{"degrees":34,"bridge":8,"chin":9,"fringe":"sweep"}"#
+        case .ink: construction = #"{"degrees":24,"bridge":2,"chin":-1,"fringe":"wisps"}"#
+        }
+        return figureReply(style).replacingOccurrences(of:#""figure":"#,with:#""threeQuarter":\#(construction),"figure":"#)
     }
 
     static func portraitReply(_ drawing:String,style:DirectorBoard.OriginalLook.Style,inherit:Bool) throws -> String {
@@ -75,6 +87,160 @@ enum TurnaroundFixture {
 }
 
 extension FilmAgentTests {
+    static func quarterChecks() throws {
+        for style in DirectorBoard.OriginalLook.Style.allCases {
+            var board=TurnaroundFixture.board
+            board.originalLook?.style=style
+            let reply=TurnaroundFixture.quarterReply(style)
+            let data=Data(reply.utf8)
+            var actor=try JSONDecoder().decode(DirectorDrawing.self,from:data)
+            guard let request=DirectorPortrait.Request(board,actor:0),let look=board.originalLook else {
+                throw DirectorPortrait.invalid
+            }
+            try request.apply(to:&actor.pieces)
+            let primary=try actor.parts()
+            guard let face=primary.first(where:{ $0.joint=="头" }),var model=face.portrait,
+                  let q=model.threeQuarter,let eyes=face.eyeGroups,eyes.count==2,
+                  let near=eyes[0].boxes(in:face.art),let far=eyes[1].boxes(in:face.art) else { throw DirectorPortrait.invalid }
+            check(request.instructions.contains("threeQuarter") && far.eye.width<near.eye.width &&
+                  far.eye.minX>near.eye.maxX && eyes.map(\.pupil)==[3,3],"two projected eyes with independent moving pupils")
+            var reversed=model
+            reversed.view = .left
+            let mirrored=try reversed.head(at:face.pivot,speaking:false)
+            check(mirrored.art==face.lookingLeft().art && mirrored.eyeGroups==eyes,"turn retains lights and eyelids in reverse")
+            let reopened=try JSONDecoder().decode([DirectorPart].self,from:JSONEncoder().encode(primary))
+            var views=[[DirectorPart]]()
+            for angle in [DirectorBoard.ActorAngle.front,.back] {
+                guard let inherit=DirectorPortrait.Request(board,actor:0,angle:angle,previous:reopened) else {
+                    throw DirectorPortrait.invalid
+                }
+                var view=DirectorDrawing(pieces:[.init(part:"头",x:0,y:-416,paths:[])])
+                try inherit.apply(to:&view.pieces)
+                let parts=try view.parts()
+                let head=parts.first { $0.joint=="头" }
+                check(head?.portrait?.threeQuarter==q && (head?.eyeGroups?.count ?? 0)==(angle == .front ? 2 : 0),
+                      "the saved head controls front and back views")
+                views.append(parts)
+            }
+            let sheet=try DirectorStage.turnaround(name:"检票员",primary:primary,front:views[0],
+                                                    back:views[1],look:look,allowOverlays:true)
+            let saved=try ProjectFile.decode(JSONEncoder().encode(sheet))
+            if let path=ProcessInfo.processInfo.environment["ANIMUSE_KEY_ART_EXPORT"] {
+                let dir=URL(fileURLWithPath:path,isDirectory:true)
+                try FileManager.default.createDirectory(at:dir,withIntermediateDirectories:true)
+                let file=dir.appendingPathComponent(style.rawValue+"斜侧.svg")
+                try StandaloneSVG.encode(saved,time:0).write(to:file)
+            }
+            if style == .anime,let path=ProcessInfo.processInfo.environment["ANIMUSE_SET_EXPORT"] {
+                let dir=URL(fileURLWithPath:path,isDirectory:true).appendingPathComponent("主角")
+                var close=board
+                close.shots[1].lens="主角"
+                let platform=try TurnaroundFixture.setReply("platform")
+                var profile=try JSONDecoder().decode(DirectorDrawing.self,from:Data(TurnaroundFixture.figureReply(style).utf8))
+                try request.apply(to:&profile.pieces)
+                for (name,parts) in [("侧脸",try profile.parts()),("斜侧",primary)] {
+                    try exportFigureWave(parts,board:close,into:dir.appendingPathComponent(name),
+                                         setting:platform,frames:68..<69)
+                }
+            }
+            var speech=try JSONDecoder().decode(DirectorDrawing.Speaking.self,from:data)
+            try request.apply(to:&speech.pieces)
+            let talk=try speech.checked()
+            check(talk.guide==nil && talk.poses.count==4,"paired eyes stay on the head during speech")
+            let fitted=try DirectorIdentityAnchor.fittingSpeech(talk.parts,mouths:talk.poses,onto:primary)
+            guard let speaking=fitted.parts.first(where:{ $0.joint=="头" }),speaking.eyeGroups?.count==2,
+                  speaking.portrait==model else { throw DirectorPortrait.invalid }
+            try pairedSpeechChecks(fitted.parts,head:speaking,mouths:fitted.mouths,board:board)
+            if ProcessInfo.processInfo.environment["ANIMUSE_PORTRAIT_MATRIX"]=="1" {
+                try quarterMatrix(model)
+            }
+
+            for (i,degrees) in [18,30,42].enumerated() {
+                model.threeQuarter = .init(degrees:degrees,bridge:i*10-10,chin:10-i*10,fringe:[.wisps,.curtain,.sweep][i])
+                for extreme in [-10,10] {
+                    model.features=Array(repeating:extreme,count:10)
+                    model.size=76
+                    let head=try model.head(at:Vec2(0,-416),speaking:false)
+                    check(head.eyeGroups?.map(\.pupil)==[3,3] && head.art.shapes.count<=128,
+                          "small heads preserve clearance at both limits of the brow and eye controls")
+                }
+            }
+            for invalid in [DirectorPortrait.ThreeQuarter(degrees:17),.init(degrees:43),
+                            .init(degrees:30,bridge:11),.init(degrees:30,chin:-11)] {
+                model.threeQuarter=invalid
+                check((try? model.check())==nil,"reject unbounded turn or facial measurements")
+            }
+        }
+    }
+
+    static func quarterMatrix(_ source:DirectorPortrait) throws {
+        guard let q=source.threeQuarter,let figure=source.figure else { throw DirectorPortrait.invalid }
+        let poses:[(DirectorBoard.ActorAngle?,Bool)]=[(nil,false),(nil,true),(.front,false),(.front,true),(.back,false)]
+        for degrees in [18,24,30,34,42] {
+            // Front and rear views don't depend on the angle of the primary drawing.
+            for (angle,talk) in poses where angle==nil || degrees==18 {
+                var model=source
+                model.threeQuarter = .init(degrees:degrees,bridge:q.bridge,chin:q.chin,fringe:q.fringe)
+                if angle == .front { model.view = .front }
+                if angle == .back { model.view = .back }
+                let parts=try figure.parts(model,speaking:talk)
+                _=try DirectorDrawing.requireOriginalArtQuality(parts,angle:angle)
+                check(!parts.isEmpty,"full figure passes the original shading and silhouette checks")
+            }
+        }
+        // Cover both endpoints, then vary facial measurements independently of the turn.
+        let pivot=Vec2(0,-350)
+        for k in 0..<21 {
+            var model=source
+            let f=(0..<10).map { j in k==0 ? 10 : k==1 ? -10 : (j*3+k*(j+2)*5)%21-10 }
+            model.features=f
+            model.size=[76,132,80][k%3]
+            for (i,degrees) in [18,30,42].enumerated() {
+                model.threeQuarter = .init(degrees:degrees,bridge:f[1],chin:f[2],fringe:[.sweep,.wisps,.curtain][(k+i)%3])
+                for view in [DirectorPortrait.View.right,.front] {
+                    model.view=view
+                    let head=try model.head(at:pivot,speaking:false)
+                    let heights=try model.speech(at:pivot).map { VectorArt(shapes:$0).bounds.height }
+                    check(head.art.shapes.count<=128 && head.eyeGroups?.map(\.pupil)==[3,3] &&
+                          heights.count==4 && zip(heights,heights.dropFirst()).allSatisfy({ $0<$1 }),
+                          "paired gaze and ordered mouths at size \(model.size), turn \(degrees), sample \(k), view \(view)")
+                }
+            }
+        }
+    }
+
+    static func pairedSpeechChecks(_ parts:[DirectorPart],head:DirectorPart,mouths:[[VectorShape]],board:DirectorBoard) throws {
+        var p=Project(name:"双眼对白")
+        p.duration=6
+        p.fps=24
+        let rig=try DirectorStage.install(.drawing(parts),name:"检票员",index:0,original:Project(),into:&p)
+        guard let index=rig.joints["头"] else { throw DirectorPortrait.invalid }
+        let body=p.layers[rig.base],cuts=[0..<48,48..<96,96..<144],clock=p.frameClock
+        try DirectorStage.bakeHair(head,body:body,head:&p.layers[index],cuts:cuts,clock:clock)
+        try DirectorStage.bakeEyes(head,body:body,head:&p.layers[index],actor:0,board:board,cuts:cuts,clock:clock)
+        let drawn=p.layers[index]
+        guard let track=drawn.pointAnimation,drawn.tags.contains("director:eyes:2") else { throw DirectorPortrait.invalid }
+        let target=try FilmAgentStory.prepareSpeaker("检票员",drawnMouths:mouths,in:&p)
+        _=try FilmAgentStory.performDrawing(target,for:0,name:"检票员",guide:nil,cuts:cuts,
+            slots:[.init(frames:48..<96,actor:"检票员",text:"再见。")],roles:[0:0],shots:board.shots,refined:true,in:&p)
+        try FilmAgentStory.applySpeech([0,1,2,3,2,1,0],target:target,startFrame:55,to:&p)
+        let film=try ProjectFile.decode(JSONEncoder().encode(p))
+        guard let saved=film.layer(drawn.id),let mouth=film.layer(target),let groups=head.eyeGroups,
+              let keys=saved.pointAnimation?.keys else { throw DirectorPortrait.invalid }
+        check(keys.map(\.positions)==track.keys.map(\.positions) && saved.art==head.art,
+              "dialogue switch leaves both eyelid tracks and hair intact")
+        let points=PointEditing.points(in:head.art)
+        for eye in groups {
+            let pupil=eye.first+eye.eye-eye.pupil
+            let moved=points.indices.filter { points[$0].ref.shape==pupil }.contains { i in
+                keys.contains { ($0.positions[i]-points[i].position).length>0.001 }
+            }
+            check(moved,"each projected iris participates in the shot")
+        }
+        let pose=Pose(project:film,time:clock.seconds(58))
+        check(pose.activeSwitchChild(mouth)?.id==mouth.childIDs[3],"open mouth survives paired-eye performance")
+    }
+
     static func setDrawingChecks() throws {
         let source=try TurnaroundFixture.setReply("platform")
         func read(_ text:String) throws -> DirectorScenery {
@@ -511,7 +677,7 @@ extension FilmAgentTests {
         let calls=FilmFixture.calls
         if fullFigure {
             check(calls.filter { $0.contains("PERSPECTIVE PAINT") }.count==1,"one layout reply stages the full figure")
-            check(calls.filter { $0.contains("FULL HUMAN FIGURE") }.count==1 &&
+            check(calls.filter { $0.contains("FULL HUMAN FIGURE") && $0.contains("threeQuarter") }.count==1 &&
                   !calls.contains { $0.contains("true front view") || $0.contains("true rear view") },
                   "one text design supplies the entire measured turnaround")
         } else {
@@ -530,6 +696,7 @@ extension FilmAgentTests {
     }
 
     static func turnaroundChecks() throws {
+        try quarterChecks()
         try setDrawingChecks()
         try figureChecks()
         try portraitChecks()

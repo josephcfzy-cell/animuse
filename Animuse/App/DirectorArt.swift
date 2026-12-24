@@ -157,8 +157,8 @@ struct DirectorPart: Codable {
         copy.hair = locks
         return copy
     }
-    /// Explicit eye / brow groups on a non-speaking head, in paint order.
-    /// The profile mouth contract owns its own faceInk suffix instead.
+    /// Explicit eye / brow groups in paint order. Paired eyes stay on the
+    /// head during speech. Speaking profiles use the faceInk suffix.
     struct EyeGroup:Codable,Equatable {
         let first:Int
         let eye:Int
@@ -1329,6 +1329,7 @@ struct DirectorDrawing:Decodable {
         // Stage padding is measured in world units. After neck alignment
         // recheck the clearances before splitting out moving eyes and brows.
         func fittedGuide(parts:[DirectorPart],poses:[[VectorShape]],transform:AffineTransform) -> Guide? {
+            if parts.contains(where:{ $0.joint=="头" && $0.eyeGroups?.count==2 }) { return nil }
             if let head=parts.first(where:{ $0.joint=="头" }),head.portrait != nil,let eye=head.profileEye {
                 return Guide(eyes:eye.eye,brows:eye.brow,pupilInk:eye.pupil>0 ? eye.pupil : nil)
             }
@@ -5060,7 +5061,14 @@ struct DirectorIdentityAnchor {
                   box.contains(Vec2(lip.maxX,lip.maxY)) else { throw bad }
             return ink.shapes
         }
-        let fitted = head.withArt(replacement).withHair(face.hair?.map { $0.transformed(transform) }).withProfileEye(face.profileEye)
+        var fitted = head.withArt(replacement).withHair(face.hair?.map { $0.transformed(transform) })
+        if let groups=face.eyeGroups,groups.count==2 {
+            fitted=fitted.withEyes(groups)
+            guard fitted.eyeGroups==groups else { throw bad }
+        } else {
+            fitted=fitted.withProfileEye(face.profileEye)
+        }
+        fitted.portrait=face.portrait
         return (original.map { $0.joint == "头" ? fitted : $0 },poses,transform)
     }
 
