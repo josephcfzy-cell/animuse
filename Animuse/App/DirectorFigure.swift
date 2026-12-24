@@ -1,0 +1,525 @@
+import Foundation
+
+/// Measurements for an optional standing human figure. Stored with the
+/// portrait so that changing view never resamples a costume or a skeleton.
+struct DirectorFigure: Codable, Equatable {
+    enum Cut: String, Codable { case tailored, flight, wrap }
+    enum Emblem: String, Codable { case star, leaf, crescent }
+    let cut:Cut
+    let coat:String
+    let trousers:String
+    let accent:String
+    let metal:String
+    let build:Int
+    let stance:Int
+    let hem:Int
+    let emblem:Emblem?
+
+    static let invalid=DirectionFailure("全身绘制需单独交回带 portrait.figure 的头部。cut 为 tailored、flight 或 wrap，四色为六位 RGB，build、stance、hem 各取 -10 到 10。")
+    func check() throws {
+        guard [build,stance,hem].allSatisfy({ (-10...10).contains($0) }),
+              [coat,trousers,accent,metal].allSatisfy({ $0.utf8.count==6 && $0.allSatisfy { $0.isASCII && $0.isHexDigit } })
+        else { throw Self.invalid }
+    }
+
+    static let instructions="""
+
+    FULL HUMAN FIGURE. For an upright adult in trousers and boots, prefer this option when the design calls for a tailored uniform or coat, short flight jacket or crossed wrap tunic. In this case the ENTIRE pieces array has just the portrait head. Add "figure" INSIDE portrait. This replaces the manual body/limb, hand, layered garment and mouth instructions. Use x=0 y=-416, head size 76–88. Example complete response:
+    {"pieces":[{"part":"头","x":0,"y":-416,"portrait":{"size":80,"skin":"F6CCB2","hair":"273556","iris":"288E94","features":[-4,3,2,-4,5,1,2,-3,1,0],"figure":{"cut":"tailored","coat":"294668","trousers":"26304A","accent":"BA4036","metal":"E6BA69","build":-4,"stance":3,"hem":-1,"emblem":"leaf"}}}]}
+    Choose cut ("tailored", "flight", "wrap"), four six-digit RGB colours, build (slender to broad shoulders), stance (-10 braced wide with weight back, 0 balanced, +10 narrow with weight forward) and hem (short to long within that cut). The three measurements are integers from -10 to 10. Optional emblem is star, leaf or crescent, only if appropriate. Use the story, palette, era and occupation. No extra pieces. The engine constructs both fully articulated arms with five independent fingers, legs, boots, cuffs and the whole outfit in every view. For other silhouettes, custom props worn on the body, complex outfits, concealed hands or nonhuman anatomy, omit figure and draw separate pieces as instructed.
+    """
+
+    func parts(_ portrait:DirectorPortrait,speaking:Bool) throws -> [DirectorPart] {
+        try portrait.check()
+        guard portrait.figure==self,portrait.view != nil,portrait.style != nil else { throw Self.invalid }
+        let draft=FigureDraft(self,portrait)
+        let head=try portrait.head(at:Vec2(0,-draft.height),speaking:speaking)
+        var body=try [draft.leg(false),draft.leg(true)]
+        body += try draft.arm(false)
+        body += try draft.costume()
+        body += try draft.arm(true)
+        if portrait.view == .left { body=body.map { $0.lookingLeft() } }
+        let parts=body+[head]
+        try DirectorPartLayout.check(parts)
+        guard parts.reduce(0,{ $0+$1.art.shapes.count })<=DirectorDrawing.contourLimit(parts),
+              parts.allSatisfy({ part in
+                  let box=part.art.bounds
+                  return !box.isEmpty && box.contains(part.pivot) &&
+                      box.minX >= -241 && box.maxX <= 241 && box.minY >= -521 && box.maxY <= 1
+              }) else { throw Self.invalid }
+        return parts
+    }
+}
+
+/// Draft garment patterns at four times stage resolution. A panel and all
+/// of its seams, joints and digit landmarks use exactly the same mapping.
+private final class FigurePanel {
+    let project:(Vec2)->Vec2
+    var rows=[String]()
+    init(_ project:@escaping (Vec2)->Vec2) { self.project=project }
+    func at(_ x:Int,_ y:Int) -> Vec2 { project(Vec2(Double(x),Double(y))) }
+    func fill(_ hex:String,_ path:String) {
+        rows.append(hex+" M "+path+" Z")
+    }
+    func line(_ hex:String,_ x:Int,_ y:Int,_ a:Int,_ b:Int,_ u:Int,_ v:Int,_ width:Int) {
+        let dx=Double(u-x),dy=Double(v-y)
+        let k=Double(width)/max(1,hypot(dx,dy))
+        let h=Int((-dy*k).rounded()),w=Int((dx*k).rounded())
+        fill(hex,"\(x) \(y) Q \(a+h) \(b+w) \(u) \(v) Q \(a-h) \(b-w) \(x) \(y)")
+    }
+    func dot(_ hex:String,_ x:Int,_ y:Int,_ r:Int) {
+        let h=r*5/9
+        fill(hex,"\(x-r) \(y) C \(x-r) \(y-h) \(x-h) \(y-r) \(x) \(y-r) C \(x+h) \(y-r) \(x+r) \(y-h) \(x+r) \(y) C \(x+r) \(y+h) \(x+h) \(y+r) \(x) \(y+r) C \(x-h) \(y+r) \(x-r) \(y+h) \(x-r) \(y)")
+    }
+    func part(_ name:String,_ x:Int,_ y:Int,limb:DirectorPart.Limb?=nil) throws -> DirectorPart {
+        let art=DirectorPart(name,0,0,rows.joined(separator:"\n")).art
+        guard !rows.isEmpty,art.shapes.count==rows.count else { throw DirectorFigure.invalid }
+        let projected=VectorArt(shapes:art.shapes.map { shape in
+            var copy=shape
+            copy.commands=shape.commands.map { command in
+                switch command {
+                case .move(let p): return .move(project(p))
+                case .line(let p): return .line(project(p))
+                case .quad(let a,let p): return .quad(control:project(a),to:project(p))
+                case .cubic(let a,let b,let p): return .cubic(c1:project(a),c2:project(b),to:project(p))
+                case .close: return .close
+                }
+            }
+            return copy
+        })
+        let pivot=at(x,y)
+        let result=DirectorPart(name,pivot.x,pivot.y,"").withArt(projected)
+        guard let limb else { return result }
+        guard limb.valid(from:pivot,in:projected.bounds) else {
+            throw DirectionFailure("全身原画 · \(name)弯折或端点超出绑定范围。")
+        }
+        return result.withLimb(limb)
+    }
+}
+
+private struct FigureDraft {
+    let spec:DirectorFigure
+    let height:Double
+    let side,back,comic,ink:Bool
+    let coat,shade,light,glint,edge,deep,cloth,clothLight,boot,leather:String
+    let metal,gold,bronze,accent,accentDark,accentLight,skin,skinShade,skinLight,skinLine:String
+    let shift,build:Int
+
+    init(_ spec:DirectorFigure,_ head:DirectorPortrait) {
+        self.spec=spec
+        height=Double(min(416,500-head.size))
+        side=head.view == .left || head.view == .right
+        back=head.view == .back
+        comic=head.style == .comic
+        ink=head.style == .ink
+        shift=spec.stance*(back ? -3 : 3)
+        build=spec.build*3
+        func mix(_ a:String,_ b:String,_ weight:Int) -> String {
+            let u=Int(a,radix:16) ?? 0,v=Int(b,radix:16) ?? 0
+            var result=0
+            for shift in [16,8,0] {
+                let x=(u>>shift)&255,y=(v>>shift)&255
+                result=result*256+(x*(100-weight)+y*weight+50)/100
+            }
+            return String(format:"%06X",result)
+        }
+        // On a near-black coat preserve the requested dye on the unlit
+        // side, lifting the broad lit plane with cool reflected skylight.
+        let rgb=Int(spec.coat,radix:16) ?? 0
+        let dark=21*(rgb>>16)+72*((rgb>>8)&255)+7*(rgb&255)<4800
+        coat=dark ? mix(spec.coat,"9DB4D2",20) : spec.coat
+        edge=mix(coat,"0C091D",comic ? 96 : 80)
+        shade=dark ? spec.coat : mix(coat,edge,comic ? 72 : ink ? 48 : 55)
+        light=mix(coat,"ABC9E5",ink ? 20 : 24)
+        glint=mix(coat,"FFF1CF",ink ? 45 : 62)
+        cloth=spec.trousers
+        deep=mix(cloth,"0C0B22",comic ? 88 : 64)
+        clothLight=mix(cloth,"9FBED2",25)
+        boot=mix(deep,"231828",41)
+        leather=mix(boot,"BC9690",30)
+        metal=spec.metal
+        bronze=mix(metal,"471D2E",50)
+        gold=mix(metal,"FFFADE",70)
+        accent=spec.accent
+        accentLight=mix(accent,"FFCE92",42)
+        accentDark=mix(accent,edge,45)
+        skin=head.skin
+        skinShade=mix(skin,"AF4950",33)
+        skinLight=mix(skin,"FFF1DA",60)
+        skinLine=mix(skin,"48202C",65)
+    }
+
+    // The neck stays centred. A weight shift turns the shoulder line
+    // against the pelvis, tapering back to zero at each planted sole.
+    func stage(_ x:Double,_ y:Double) -> Vec2 {
+        Vec2(x,y-1664)*(height/1664)
+    }
+    func spine(_ v:Vec2) -> Vec2 {
+        let s=min(1,max(0,v.y/610))
+        let x=v.x*(side ? 0.79 : 1)+Double(shift)*s
+        let y=v.y+Double(shift)*v.x*(1-2*s)/500
+        return stage(x,y)
+    }
+    func leg(_ near:Bool) throws -> DirectorPart {
+        let sign:Double=near != back ? 1 : -1
+        let hip=Double(shift)+sign*(side ? 52 : 77)
+        // Open the free leg as the weight goes back. Keep a shoe's
+        // length of clearance in profile, including at the narrowest step.
+        let spread=Double(10-spec.stance)
+        let knee=sign*((side ? 59 : 68)+spread*1.45)+Double(shift)*0.38+(side ? 14+spread : 0)
+        let ankle=sign*((side ? 111 : 83)+spread*3.5)-Double(shift)*0.55
+        let panel=FigurePanel { v in
+            let y=v.y
+            let center=y<1100 ? hip+(knee-hip)*max(0,(y-634)/466)
+                : knee+(ankle-knee)*min(1,(y-1100)/462)
+            return stage(center+v.x*(side ? 1 : sign),y)
+        }
+        let wide=83+build/4+(spec.cut == .flight ? 8 : 0)
+        let fill=side && !near ? deep : cloth
+        panel.fill(edge,"-\(wide) 610 Q -77 555 18 579 Q \(wide) 576 \(wide+4) 682 C \(wide+14) 825 59 982 51 1040 L 64 1078 L 56 1116 C 67 1215 50 1250 39 1338 L 35 1579 L -41 1576 L -45 1348 Q -76 1190 -54 1102 L -61 1062 Q -81 934 -\(wide) 610")
+        panel.fill(fill,"-\(wide-6) 623 Q -53 571 18 586 Q \(wide) 584 \(wide-2) 693 Q \(wide+7) 831 45 1041 L 57 1077 L 49 1116 Q 67 1172 30 1350 L -40 1364 Q -68 1188 -46 1102 L -55 1061 Q -73 887 -\(wide-6) 623")
+        panel.fill(deep,"-\(wide-6) 644 L 43 735 L -27 723 L -3 800 L -38 758 Q -58 907 -18 1026 L -37 1076 L 33 1051 L -29 1106 Q -58 1191 -8 1284 L -27 1333 L -46 1311 L -58 1190 L -45 1104 L -53 1071")
+        if near || !side {
+            panel.fill(clothLight,"\(wide-14) 698 Q \(wide+8) 824 38 1012 L 21 1039 L 0 1003 L 16 1014 Q 41 884 20 778 L 53 815")
+            panel.line(light,wide-9,737,wide+12,819,45,982,5)
+            panel.fill(clothLight,"43 1094 Q 56 1147 39 1271 L 14 1238 L 18 1190 L -4 1153 L 25 1170")
+        }
+        panel.fill(deep,"-47 1030 L 17 1056 L 42 1039 L 22 1065 L -43 1086 L 17 1086 L -6 1109 L -38 1114 L 18 1147 L -53 1123")
+        panel.line(clothLight,-41,1086,-13,1071,34,1071,7)
+        panel.line(edge,45,1100,26,1117,-34,1114,4)
+        panel.line(deep,-48,1246,-16,1293,40,1304,8)
+        // A side shoe has a heel, toe and arch. In a rear view the ankle
+        // hides the toe, leaving only the heel counter and sole visible.
+        if side {
+            panel.fill(edge,"-51 1290 Q -13 1303 52 1281 L 47 1333 L 43 1501 L 36 1544 L 66 1580 Q 99 1605 143 1617 Q 162 1626 151 1664 L 39 1664 L 1 1645 L -4 1664 L -54 1664 L -58 1613 L -47 1560 L -42 1493")
+            panel.fill(boot,"-43 1296 L 44 1292 L 29 1549 Q 69 1602 136 1623 L 146 1638 L 81 1644 Q 21 1643 -2 1629 L -51 1635 L -45 1570")
+            panel.fill(leather,"18 1319 L 42 1308 L 26 1531 L 4 1549 L 16 1470")
+            panel.line(leather,30,1572,80,1617,141,1628,12)
+            panel.line(glint,103,1618,119,1622,132,1626,4)
+            panel.line(leather,-50,1640,18,1634,64,1657,6)
+        } else {
+            let toe=back ? 58 : 100
+            panel.fill(edge,"-53 1284 Q 0 1303 53 1282 L 47 1354 L 36 1519 L 45 1569 L \(toe) 1622 Q \(toe+9) 1638 \(toe-1) 1664 L -38 1664 Q -53 1640 -46 1609 L -38 1549 L -52 1495")
+            panel.fill(boot,"-46 1294 Q 0 1307 46 1292 L 31 1522 L 39 1573 L \(toe-3) 1628 L \(toe-6) 1645 Q 20 1658 -41 1641 L -33 1556")
+            panel.fill(leather,"19 1310 L 43 1300 L 25 1516 L 33 1556 L 6 1574 Q 23 1436 19 1310")
+            panel.line(leather,-38,1638,5,back ? 1580 : 1600,toe-6,1635,14)
+            panel.line(clothLight,0,1618,19,1602,toe-18,1624,4)
+            panel.line(edge,-38,1642,0,1656,toe-4,1642,7)
+        }
+        switch spec.cut {
+        case .tailored:
+            panel.fill(bronze,"-51 1292 Q -8 1301 52 1286 L 50 1301 Q -8 1314 -51 1306")
+            panel.line(metal,-35,1298,9,1303,48,1291,5)
+            panel.fill(leather,"-42 1526 L -15 1544 L 36 1528 L 37 1547 L -13 1561 L -42 1543")
+            panel.fill(metal,"15 1536 L 33 1530 L 36 1547 L 16 1553")
+            panel.fill(boot,"20 1538 L 30 1535 L 32 1544 L 20 1548")
+        case .flight:
+            // Bloused trouser leg gathered into a short, reinforced boot.
+            panel.fill(edge,"-63 1176 Q -92 1281 -58 1365 L -69 1390 L -47 1447 L 47 1444 L 66 1394 L 57 1353 Q 80 1286 54 1152")
+            panel.fill(fill,"-58 1160 Q -82 1296 -51 1367 L -62 1388 L -42 1437 L 44 1436 L 59 1394 L 51 1352 Q 78 1289 50 1150")
+            panel.fill(deep,"-60 1197 L -39 1329 L -11 1301 L -32 1360 L 35 1337 L -32 1389 L 41 1378 L -39 1420 L -56 1386 L -48 1357")
+            panel.fill(clothLight,"26 1185 Q 72 1256 42 1341 L 40 1308 L 17 1343 L 31 1286")
+            panel.fill(leather,"-47 1436 L 44 1424 L 42 1459 L -47 1467")
+            panel.fill(edge,"-47 1489 L 40 1504 L 37 1539 L -46 1521")
+            panel.fill(metal,"18 1431 L 41 1428 L 39 1455 L 17 1458")
+            panel.fill(boot,"23 1436 L 36 1434 L 35 1450 L 22 1452")
+            panel.line(leather,-40,1503,7,1509,33,1523,11)
+        case .wrap:
+            panel.fill(accentDark,"-53 1281 Q -29 1299 53 1280 L 50 1334 L -21 1359 L -52 1341")
+            panel.line(metal,-51,1290,4,1310,51,1285,6)
+            for y in [1348,1413,1478] {
+                panel.line(leather,-43,y+49,7,y+26,42,y,21)
+                panel.line(accentDark,-43,y,8,y+31,37,y+49,17)
+            }
+            panel.line(metal,-40,1534,-8,1554,38,1526,5)
+        }
+        let chain=DirectorPart.Limb(hinge:panel.at(0,1100),tip:panel.at(0,1562),
+                                    end:panel.at(side ? 114 : back ? 19 : 63,1664))
+        return try panel.part(near ? "近腿" : "远腿",0,634,limb:chain)
+    }
+
+    /// Start from a relaxed hand. A common palm lies behind the knuckles.
+    /// Finger geometry and rig intervals follow the same wrist pose.
+    func hand(_ panel:FigurePanel,near:Bool) -> [DirectorPart.Finger] {
+        panel.fill(skinLine,"-30 646 L 28 647 Q 22 680 33 706 L 39 746 Q 31 772 -22 766 L -37 744 L -36 712")
+        panel.fill(skin,"-27 651 L 25 653 Q 17 681 30 709 L 36 746 Q 26 765 -20 762 L -34 744 L -33 711")
+        panel.fill(skinShade,"-26 659 L 23 656 L 27 696 L -13 688 Q -24 711 -11 742 L -21 762 L -34 740 L -32 701")
+        panel.line(skinLight,19,696,27,717,26,740,6)
+        panel.line(skinLine,-24,721,-19,722,-14,739,2)
+        var digits=[DirectorPart.Finger]()
+        let start=panel.rows.count
+        panel.fill(skinLine,"-23 711 Q -35 703 -42 727 L -55 761 Q -54 778 -45 776 L -29 751 L -16 738")
+        panel.fill(skinShade,"-25 711 Q -35 712 -40 727 L -52 763 Q -52 776 -46 774 L -27 744 L -18 733")
+        panel.line(skin,-21,716,-35,730,-47,769,9)
+        digits.append(.init(first:start,count:3,base:panel.at(-27,721),tip:panel.at(-47,770)))
+        let relaxed=near && spec.cut == .tailored
+        let lengths=relaxed ? [56,67,60,46] : spec.cut == .flight ? [47,53,45,37] : [56,62,51,36]
+        for (i,length) in lengths.enumerated() {
+            let first=panel.rows.count,x=i*16-24
+            let y=[747,751,750,746][i],u=x+(relaxed ? [-9,-3,4,10] : [-7,-4,0,4])[i]
+            let m=x+(u-x)/2+(relaxed ? 2 : 5),t=y+length
+            panel.fill(skinLine,"\(x-8) \(y-6) Q \(x) \(y-13) \(x+8) \(y-5) L \(m+8) \(y+24) L \(u+6) \(t-7) Q \(u+6) \(t+5) \(u-2) \(t+4) Q \(u-8) \(t+1) \(u-6) \(t-11) L \(m-7) \(y+23)")
+            panel.fill(i==0 ? skinShade : skin,"\(x-6) \(y-9) L \(x+7) \(y-9) L \(m+6) \(y+23) L \(u+4) \(t-5) Q \(u) \(t+8) \(u-4) \(t-5) L \(m-5) \(y+26)")
+            panel.line(skinLight,x+4,y+2,m+6,y+16,u+3,t-11,3)
+            digits.append(.init(first:first,count:3,base:panel.at(x,y),tip:panel.at(u,t-3)))
+        }
+        return digits
+    }
+
+    func arm(_ near:Bool) throws -> [DirectorPart] {
+        let sign:Double=near != back ? 1 : -1
+        let shoulder=side ? (near ? -106.0 : 117.0) : sign*Double(172+build)
+        let brace=Double(max(0,-spec.stance))
+        let elbow=side ? (near ? -163.0 : 163.0+brace*3)+Double(shift)/2 : sign*Double(210+build)+Double(shift)/2
+        let clearance=spec.cut == .wrap ? 234.0 : 201.0
+        let wrist=side ? (near ? -139.0+brace*3 : clearance+brace*8)+Double(shift)
+            : sign*(Double(225+build)+brace*3)+Double(shift)*1.3
+        let tilt=Double(shift)*shoulder/500
+        let panel=FigurePanel { v in
+            let y=v.y
+            let center=y<371 ? shoulder+(elbow-shoulder)*max(0,(y-72)/299)
+                : elbow+(wrist-elbow)*min(1,(y-371)/310)
+            let handTilt=max(0,y-681)*(side ? (near ? 0.09 : 0.21) : -sign*0.08)
+            let width=1+Double(build)*0.004*min(1,max(0,(670-y)/128))
+            return stage(center+v.x*(side ? -1 : sign)*width+handTilt,y+tilt)
+        }
+        let wrap=spec.cut == .wrap
+        let far=side && !near
+        let tone=far ? shade : coat
+        let hem=wrap ? 87 : 44
+        panel.fill(edge,"-56 94 Q -45 14 -2 17 Q 53 19 62 104 L 57 230 L 64 309 L 52 343 L 65 358 L 54 395 Q \(hem+12) 543 \(hem) 656 L 34 683 L -30 688 L -\(hem) 643 Q -\(hem+16) 525 -49 406 L -63 378 L -50 341 L -58 281")
+        panel.fill(tone,"-51 91 Q -44 22 -2 22 Q 48 24 57 106 L 52 229 L 60 308 L 44 346 L 60 361 L 49 395 Q \(hem+7) 532 \(hem-4) 649 L 29 676 L -26 681 L -\(hem-5) 638 Q -\(hem+9) 525 -43 403 L -58 378 L -43 342 L -52 280")
+        panel.fill(far ? edge : shade,"-48 90 Q -23 40 -3 45 Q -35 132 -1 243 L -19 226 L 4 323 L -33 301 L -8 361 L 26 399 Q -19 420 -17 482 L -3 455 L -30 650 L -\(hem-6) 637 Q -\(hem+7) 538 -45 403 L -57 380 L -43 340")
+        panel.fill(far ? shade : light,"6 30 Q 48 41 50 108 L 40 221 L 52 300 L 28 345 L 31 309 L 11 324 L 23 293 L 15 130 L 1 167 L 11 104 L -8 126")
+        panel.fill(far ? shade : light,"41 403 Q \(hem+1) 476 \(hem-9) 596 L \(hem-20) 626 L 9 550 L 24 567 L 13 448")
+        panel.line(glint,5,30,48,43,53,121,6)
+        panel.line(edge,58,319,23,375,-54,377,6)
+        panel.fill(shade,"-48 309 L 32 350 L -14 341 L 18 366 L -52 344")
+        panel.fill(edge,"-54 395 L 31 377 L -8 403 L 19 432 L -29 414")
+        panel.line(light,-34,385,26,389,52,364,8)
+        panel.line(light,-29,425,-1,431,14,451,6)
+        panel.line(edge,53,435,40,455,26,511,3)
+        panel.line(light,-31,538,-39,597,3,610,6)
+        if !wrap {
+            panel.fill(shade,"-48 88 Q 2 113 57 86 L 57 103 Q 4 130 -49 107")
+            panel.line(metal,-44,92,0,114,55,88,4)
+            panel.line(glint,27,176,55,203,42,249,3)
+        } else {
+            panel.fill(shade,"-58 556 Q -28 581 51 542 L 17 573 L 74 550 Q 35 609 -53 608")
+            panel.line(metal,-77,579,-22,625,80,569,6)
+        }
+        if spec.cut == .flight {
+            panel.fill(edge,"3 133 L 54 117 L 56 207 L 4 231")
+            panel.fill(shade,"8 141 L 49 123 L 51 202 L 7 223")
+            panel.line(metal,10,159,35,152,49,142,6)
+            panel.fill(metal,"12 158 L 18 155 L 19 179 L 11 182")
+        }
+        let fingers=hand(panel,near:near)
+        let chain=DirectorPart.Limb(hinge:panel.at(0,371),tip:panel.at(0,681),end:panel.at(0,742))
+        let prefix=near ? "近" : "远"
+        let arm=try panel.part(prefix+"臂",0,72,limb:chain).withFingers(fingers)
+        guard arm.fingers?.count==5 else { throw DirectionFailure("全身原画 · 指根与掌面未对齐。") }
+        let cuff=FigurePanel(panel.project)
+        let w=hem+5
+        cuff.fill(edge,"-\(w) 598 Q 3 612 \(w) 594 L \(w-4) 678 Q -3 707 -\(w-4) 675")
+        cuff.fill(wrap ? accentDark : deep,"-\(w-5) 603 Q 0 617 \(w-4) 599 L \(w-8) 673 Q -2 700 -\(w-8) 670")
+        cuff.fill(wrap ? accent : cloth,"-13 610 Q 8 615 \(w-9) 607 L \(w-11) 667 Q 22 677 -4 680")
+        cuff.line(metal,-w+2,610,0,630,w-1,607,9)
+        cuff.line(metal,-w+5,665,0,690,w-7,663,8)
+        cuff.line(gold,-6,677,19,677,w-14,667,4)
+        cuff.dot(bronze,w-20,638,10)
+        cuff.dot(metal,w-21,636,8)
+        cuff.dot(gold,w-19,633,3)
+        return [arm,try cuff.part(prefix+"袖口",0,640)]
+    }
+
+    func badge(_ c:FigurePanel,_ x:Int,_ y:Int) {
+        guard let motif=spec.emblem else { return }
+        c.dot(edge,x,y+3,26)
+        c.dot(bronze,x,y,23)
+        c.dot(metal,x,y-1,21)
+        c.dot(deep,x,y,18)
+        switch motif {
+        case .star:
+            c.fill(gold,"\(x) \(y-16) L \(x+4) \(y-5) L \(x+16) \(y-5) L \(x+6) \(y+2) L \(x+10) \(y+14) L \(x) \(y+6) L \(x-10) \(y+14) L \(x-6) \(y+2) L \(x-16) \(y-5) L \(x-4) \(y-5)")
+        case .crescent:
+            c.dot(gold,x-2,y,14)
+            c.dot(deep,x+4,y-4,13)
+            c.dot(metal,x+6,y,4)
+        case .leaf:
+            c.fill(gold,"\(x-8) \(y+13) C \(x-19) \(y-8) \(x) \(y-5) \(x+11) \(y-14) Q \(x+13) \(y+12) \(x-8) \(y+13)")
+            c.line(deep,x-9,y+15,x+1,y-4,x+6,y-5,3)
+        }
+        c.line(gold,x-21,y-7,x-16,y-21,x+4,y-22,3)
+    }
+
+    func costume() throws -> [DirectorPart] {
+        let c=FigurePanel(spine)
+        let wrap=spec.cut == .wrap,flight=spec.cut == .flight
+        let shoulder=189+build,waist=123+build/2,hip=170+build/3
+        let stop=(flight ? 586 : wrap ? 901 : 727)+spec.hem*(wrap ? 16 : 6)
+        let flare=(wrap ? 255 : flight ? 165 : 197)+build/3
+        let seam=side ? 80 : 0
+        // Continuous shoulder-to-pelvis underdrawing. The lower section
+        // remains present under a long coat or a bloused flight jacket.
+        c.fill(edge,"-57 -30 Q -111 -6 -\(shoulder) 29 L -\(shoulder+8) 184 L -\(waist) 415 Q -\(waist+21) 491 -\(hip) 602 L -\(hip) 683 Q 0 735 \(hip) 680 L \(hip) 592 L \(waist) 421 L \(shoulder+10) 169 L \(shoulder) 38 Q 135 16 55 -30")
+        c.fill(coat,"-57 -23 Q -107 -2 -\(shoulder-3) 35 L -\(shoulder+1) 172 L -\(waist-6) 422 Q -\(waist) 446 -\(hip-6) 599 L -\(hip-6) 680 Q 0 727 \(hip-5) 675 L \(hip-4) 597 L \(waist-6) 417 L \(shoulder+2) 168 L \(shoulder-4) 40 Q 145 26 54 -23")
+        c.fill(shade,"-56 -22 Q -140 128 -96 267 L -78 208 Q -99 324 3 407 L -46 397 L -5 427 L -39 540 L -36 642 L -\(hip-4) 649 L -\(waist-4) 418 L -\(shoulder+4) 152 L -\(shoulder-2) 32")
+        c.fill(light,"55 -22 Q 137 22 \(shoulder-8) 42 L \(shoulder-27) 165 Q 161 227 111 288 L 132 227 Q 87 279 50 263 L 73 195 L -24 114")
+        c.fill(shade,"\(shoulder) 150 Q 161 257 86 291 L 123 284 L 80 357 L 105 351 L 61 436 L \(waist-3) 415")
+        c.fill(shade,"-117 275 Q -37 322 46 282 Q -9 326 -50 322 L -20 347")
+        c.line(edge,-114,288,-53,334,-3,319,4)
+        c.line(light,-32,395,49,392,110,313,8)
+        c.line(glint,80,359,99,339,116,311,4)
+        c.line(light,-85,348,-72,371,-63,384,5)
+        c.line(edge,91,411,111,376,113,354,5)
+        // Keep the turned-away rib cage in one contiguous plane, even
+        // with the near sleeve overlapping the side of the jacket.
+        if side {
+            c.fill(shade,"-\(shoulder-4) 75 L -48 88 Q -73 224 37 298 L 8 292 Q 48 341 35 372 L 3 361 L 49 445 L -\(waist-6) 447 L -\(waist-4) 403")
+            c.line(edge,-109,293,-47,322,-6,321,5)
+            c.line(coat,-94,312,-31,348,2,350,6)
+        }
+        // Flared hem breaks at the fastening instead of flattening to a
+        // rectangle. The opening follows the direction of the camera.
+        if !flight {
+            let tip=wrap ? 84 : 25
+            c.fill(edge,"-\(waist+2) 438 Q -\(hip+8) 586 -\(flare) \(stop-31) Q -118 \(stop+18) \(seam-tip) \(stop) L \(seam+7) \(stop-76) L \(seam+tip) \(stop-8) Q 148 \(stop-12) \(flare) \(stop-55) L \(waist+4) 433")
+            c.fill(coat,"-\(waist-3) 433 Q -\(hip) 589 -\(flare-7) \(stop-34) Q -99 \(stop+9) \(seam-tip-4) \(stop-7) L \(seam+7) \(stop-88) L \(seam+tip+4) \(stop-15) Q 135 \(stop-15) \(flare-6) \(stop-57) L \(waist-2) 434")
+            // A single pleat opens from the belt to the lower edge. Keep
+            // the embroidery on the outer fold, off the terminator.
+            let fold=side ? 22 : -14
+            c.fill(shade,"-\(waist-3) 434 L \(fold-20) 450 Q \(fold+9) 495 \(fold) 554 L \(fold+18) 523 Q \(fold) 625 \(fold-34) \(stop-10) Q -116 \(stop-10) -\(flare-7) \(stop-34) Q -\(hip) 589 -\(waist-3) 434")
+            c.fill(light,"\(waist-33) 475 L \(waist+2) 480 L \(flare-24) \(stop-59) L \(flare-64) \(stop-49) L \(waist-12) 560 L \(waist-37) 603")
+            c.line(deep,-91,497,-107,610,49-flare,stop-35,9)
+            c.line(shade,67,475,98,543,66,stop-58,8)
+            c.line(metal,-flare+5,stop-50,-109,stop-18,seam-tip-4,stop-26,6)
+            c.line(metal,seam+tip+6,stop-34,150,stop-40,flare-5,stop-73,5)
+            if wrap && !back {
+                c.fill(accentDark,"-73 472 Q -133 614 -\(flare-29) \(stop-31) L -\(flare-56) \(stop-20) Q -100 604 -51 471")
+                c.line(metal,-55,471,-109,604,-flare+49,stop-26,5)
+            }
+        } else {
+            c.fill(deep,"-\(hip) 570 L \(hip) 565 L \(hip+2) 674 Q 13 721 -\(hip) 676")
+            c.fill(cloth,"-83 573 L 117 578 L 148 667 L 17 646 L -8 688 L -115 675")
+            c.fill(edge,"-\(waist+2) 427 L -\(hip+14) 492 L -\(hip-5) \(stop) Q 0 \(stop+32) \(hip-6) \(stop) L \(hip+15) 502 L \(waist) 414")
+            c.fill(coat,"-\(waist) 412 L -\(hip+6) 498 L -\(hip-19) \(stop-26) L \(hip-15) \(stop-25) L \(hip+9) 502 L \(waist) 409")
+            c.fill(shade,"-\(waist-2) 409 L -32 361 L -12 438 L -24 472 L 49 445 L 9 486 L 136 472 Q 67 538 -\(hip-18) \(stop-29) L -\(hip+6) 498")
+            c.line(light,-130,506,-56,507,38,478,10)
+        }
+        if back {
+            c.fill(shade,"-\(shoulder) 47 Q 4 112 \(shoulder) 45 L 144 186 L 0 227 L -143 180")
+            c.fill(coat,"-\(shoulder-12) 46 Q 4 109 \(shoulder-12) 45 L 135 154 L 4 197 L -135 154")
+            c.line(metal,-151,147,0,243,150,144,8)
+            c.line(edge,1,221,0,324,0,406,5)
+            c.line(light,6,222,4,324,6,400,4)
+            badge(c,0,133)
+        } else if wrap {
+            c.fill(shade,"-125 21 Q -78 129 \(seam+123) 373 L \(seam+131) 283 L 37 81")
+            c.fill(deep,"-112 8 Q -43 164 \(seam+94) 330 L \(seam+119) 254 L 60 43")
+            c.fill(accent,"-98 11 Q -31 168 \(seam+116) 286 L \(seam+119) 271 L 53 34")
+            c.fill(shade,"114 17 Q 54 185 -139 350 L -124 424 Q 100 244 138 80")
+            c.fill(deep,"104 12 Q 48 178 -145 339 L -133 394 Q 56 248 142 60")
+            c.line(metal,126,42,64,206,-133,371,7)
+            c.line(light,-100,401,25,319,88,238,8)
+            badge(c,seam-106,319)
+        } else {
+            let lapel=flight ? 175 : 291
+            c.fill(shade,"-113 13 L \(seam) \(lapel+47) L 158 75 L 96 5")
+            c.fill(gold,"-70 12 L \(seam) \(lapel-56) L 96 12")
+            c.fill(deep,"-91 14 L -137 92 L -88 99 L -122 126 L \(seam) \(lapel+30) L 150 122 L 119 104 L 156 90 L 91 10 L \(seam) \(lapel-42)")
+            c.fill(coat,"-93 24 L -125 82 L -76 96 L -108 124 L \(seam-5) \(lapel+11)")
+            c.fill(light,"92 18 L 142 85 L 106 100 L 136 124 L \(seam+5) \(lapel+12)")
+            c.line(metal,-110,123,-53,lapel-64,seam,lapel+19,5)
+            c.line(metal,136,122,129,lapel-86,seam,lapel+20,5)
+            c.line(edge,seam,lapel,seam+3,401,seam,flight ? stop-27 : stop-82,6)
+            if flight {
+                c.line(metal,seam+4,lapel,seam+7,382,seam+4,stop-29,5)
+                c.fill(metal,"\(seam-5) 178 L \(seam+8) 178 L \(seam+11) 214 L \(seam-11) 211")
+                c.fill(deep,"-127 197 L -25 213 L -31 254 L -121 243")
+                c.line(accentLight,-124,203,-82,216,-27,219,8)
+            } else {
+                for y in [348,409,545,615] where y<stop-79 {
+                    c.dot(edge,seam-19,y+4,12)
+                    c.dot(bronze,seam-19,y,10)
+                    c.dot(metal,seam-20,y-2,8)
+                    c.dot(gold,seam-22,y-5,3)
+                }
+            }
+            badge(c,seam-109,flight ? 163 : 207)
+        }
+        if flight && !side {
+            c.fill(shade,"-\(waist+18) 265 Q -27 285 -10 320 L -53 311 Q -19 362 -22 411 L -66 452 L -\(waist-4) 423")
+            c.line(deep,-waist,310,-87,335,-62,333,6)
+        }
+        var result=[try c.part("躯干",0,402)]
+        result.append(try collar(seam))
+        result.append(try belt(seam,flight ? stop-22 : 456,waist:flight ? hip-10 : waist+9))
+        return result
+    }
+    func collar(_ seam:Int) throws -> DirectorPart {
+        let p=FigurePanel(spine)
+        let u=seam/2
+        if spec.cut == .flight {
+            // A padded standing collar with a split above the zip.
+            p.fill(edge,"-102 -18 Q 0 3 91 -19 L 112 43 L \(u+4) 85 L -113 51")
+            p.fill(accentDark,"-97 -13 Q -5 8 86 -14 L 105 39 L \(u) 76 L -106 46")
+            p.fill(accent,"-98 -13 Q -10 7 86 -14 L 98 26 Q 17 60 -99 22")
+            p.line(accentLight,-95,-7,8,15,88,-8,9)
+            p.line(metal,-103,35,-8,73,99,30,5)
+            if !back {
+                p.fill(edge,"\(u-18) 0 L \(u+12) -1 L \(u+6) 78 L \(u-11) 74")
+                p.fill(metal,"\(u-4) 37 L \(u+4) 35 L \(u+2) 69 L \(u-5) 69")
+                p.fill(gold,"\(u-9) 32 L \(u+9) 31 L \(u+10) 47 L \(u-10) 49")
+            }
+            return try p.part("衣领",0,7)
+        }
+        if spec.cut == .wrap {
+            // Two overlapping bindings turn into a continuous nape band.
+            p.fill(edge,"-95 -17 Q 3 -8 89 -18 L 112 33 L \(u-10) 126 L -108 31")
+            p.fill(accentDark,"-89 -13 L 85 -13 L 105 28 L \(u-9) 117 L -102 27")
+            p.fill(accent,"-89 -13 Q -2 28 85 -13 L 102 22 Q 23 57 -97 19")
+            p.line(gold,-85,-9,3,37,85,-9,8)
+            if !back {
+                p.fill(gold,"-81 -8 Q -23 15 \(u+30) 72 L \(u-6) 95 Q -4 66 -85 3")
+                p.fill(accent,"84 -12 Q 73 27 \(u-35) 90 L \(u-10) 121 Q 64 78 104 23")
+                p.fill(gold,"84 -11 Q 79 17 \(u-38) 87 L \(u-22) 99 Q 85 31 89 -1")
+                p.line(metal,95,20,75,57,u-5,115,5)
+            }
+            return try p.part("衣领",0,7)
+        }
+        p.fill(edge,"-94 -18 Q -57 -23 5 -15 L 89 -22 L 113 41 L \(u) 113 L -111 45")
+        p.fill(accentDark,"-88 -13 Q -54 -22 4 -10 L 86 -17 L 105 38 L \(u) 105 L -105 41")
+        p.fill(accent,"-89 -14 Q 0 30 86 -17 L 96 30 Q \(u+21) 107 \(u-35) 73 L -92 29")
+        p.fill(accentLight,"-91 -12 Q -29 20 84 -10 Q 48 14 15 19 L 51 17 Q -7 45 -91 1")
+        p.line(gold,-87,-9,-28,27,69,-6,5)
+        p.line(accentDark,-76,23,u,65,94,9,8)
+        p.line(metal,-83,42,u,99,97,17,5)
+        if !back {
+            p.fill(accentDark,"\(u-15) 57 L \(u+27) 49 L \(u+38) 104 L \(seam) 165 L \(u-27) 109")
+            p.fill(accent,"\(u-11) 57 L \(u+20) 58 L \(seam+9) 110 L \(seam) 153 L \(u-8) 104")
+            p.line(accentLight,u+10,67,seam+17,92,seam,132,7)
+            p.dot(bronze,u,64,14)
+            p.dot(metal,u-1,62,11)
+            p.dot(gold,u-3,57,5)
+        }
+        return try p.part("衣领",0,7)
+    }
+
+    func belt(_ seam:Int,_ y:Int,waist w:Int) throws -> DirectorPart {
+        let p=FigurePanel { v in spine(v+Vec2(0,Double(y))) }
+        p.fill(edge,"-\(w) -27 Q 0 -11 \(w) -27 L \(w+4) 20 Q 0 49 -\(w+5) 21")
+        p.fill(spec.cut == .wrap ? accentDark : boot,"-\(w-3) -22 Q 0 -7 \(w-3) -22 L \(w) 16 Q 0 41 -\(w) 17")
+        p.line(spec.cut == .wrap ? accent : leather,-w+2,-16,-13,16,w-4,-14,14)
+        p.line(metal,-w+1,11,12,35,w,12,4)
+        if !back {
+            let x=seam
+            p.fill(bronze,"\(x-31) -18 L \(x+30) -17 L \(x+29) 31 L \(x-29) 36")
+            p.fill(metal,"\(x-27) -16 L \(x+29) -16 L \(x+27) 25 L \(x-26) 31")
+            p.fill(boot,"\(x-20) -8 L \(x+23) -8 L \(x+20) 20 L \(x-20) 23")
+            p.line(gold,x-27,-11,x-7,-17,x+25,-12,5)
+            p.fill(metal,"\(x-18) 3 L \(x+10) 0 L \(x+9) 10 L \(x-17) 11")
+        }
+        return try p.part("腰封",0,0)
+    }
+}

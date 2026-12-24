@@ -4634,6 +4634,26 @@ extension DirectorService {
                 try board.requireTurnLegArt(view.actor,view:view,parts:parts)
             }
         }
+        // A measured actor already contains the complete design for all
+        // plates. Project the approved measurements locally and run the
+        // same identity, attachment, performance and speech checks.
+        if let portrait,portrait.source?.figure != nil,patch==nil,rejected==nil,
+           wardrobe.isEmpty,modelParts==nil,!paired {
+            try Task.checkCancellation()
+            var pieces=[DirectorDrawing.Piece(part:"头",x:0,y:-416,paths:[])]
+            try portrait.apply(to:&pieces)
+            var result=try DirectorDrawing(pieces:pieces).parts(speaking:speaking)
+            if speaking {
+                guard view.angle == .front,let i=result.firstIndex(where:{ $0.joint=="头" }),
+                      let face=result[i].portrait else { throw DirectorFigure.invalid }
+                result[i].frontMouths=try face.speech(at:result[i].pivot)
+                try DirectorDrawing.Speaking.requireFrontMouths(true,in:result)
+            }
+            try validateAngleInk(result)
+            try validateTurnLegInk(result)
+            trace.step(role.name+" · 本机按已确认的体型和服装绘制"+view.angle.label)
+            return result
+        }
         if speaking {
             guard view.angle == .front,patch == nil,rejected == nil else {
                 throw DirectionFailure("定时递出者对白只使用已绑定的正面原画口型，不自动重画已定稿的正面头部。")

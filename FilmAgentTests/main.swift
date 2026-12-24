@@ -170,7 +170,7 @@ final class FilmFixture: URLProtocol {
             content = "{\"issues\":[]}"
         } else if url.path.contains("vector-turnaround") {
             precondition(url.path.hasSuffix("/chat/completions") && !body.contains("image_url"))
-            content = try! TurnaroundFixture.reply(body)
+            content = try! TurnaroundFixture.reply(body,fullFigure:url.path.contains("vector-turnaround-figure"))
         } else if let range = body.range(of:"Location: ") {
             let name = String(body[range.upperBound...].prefix(while:{ !$0.isNewline }))
             content = String(decoding:try! JSONEncoder().encode(StockStory.scenery(name.isEmpty ? "场地" : name)),as:UTF8.self)

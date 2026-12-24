@@ -14,12 +14,14 @@ struct DirectorPortrait: Codable, Equatable {
     // lip curvature. Optional acting controls add brow angle, eye spacing
     // and a shared direction of gaze. Seven-value saved designs stay valid.
     var features:[Int]
+    var figure:DirectorFigure? = nil
 
     static let invalid=DirectionFailure("人像参数无效。size 取 76–132，skin、hair、iris 为六位 RGB，features 为七个或十个 -10 至 10 的整数。头部仅填 portrait 或手绘 paths 其中一项。")
     func check() throws {
         guard (76...132).contains(size),[7,10].contains(features.count),features.allSatisfy({ (-10...10).contains($0) }),
               [skin,hair,iris].allSatisfy({ $0.utf8.count==6 && $0.allSatisfy { $0.isASCII && $0.isHexDigit } })
         else { throw Self.invalid }
+        try figure?.check()
     }
 
     struct Request {
@@ -38,6 +40,12 @@ struct DirectorPortrait: Codable, Equatable {
         }
 
         var instructions:String {
+            if source?.figure != nil {
+                return """
+
+                Use the approved full figure. Return {"pieces":[{"part":"头","x":0,"y":-416,"paths":[]}]} only. The engine uses its approved measurements and palette to draw this view, including the complete body, fingers and any requested speech.
+                """
+            }
             if source != nil {
                 return """
 
@@ -51,15 +59,19 @@ struct DirectorPortrait: Codable, Equatable {
             Design the RGB colours and ten integers from the role and its first readable acting beat. Each runs from -10 to 10 in this order: narrow to square jaw, narrowed to open eyes, lowered to raised outer corners, left to right hair parting, cut (-10 to -6 cropped, -5 to 7 progressively longer bob, 8 to 10 gathered with a knot), wind left to right, frown to smile, worried raised inner brow to determined lowered inner brow, close to wide eye spacing, gaze back to forward (0 centred). Let brows and mouth tell different parts of the emotion. Keep gaze near 0 for animated dialogue. Do not copy the example.
             Size 76–132 is neck to crown in stage units. For an adult use 76–88 at 455–495 units tall unless the story specifies other proportions. Keep the shoulders relaxed, offset rib cage and pelvis, wrap folds around the supporting leg. Give the hands a palm, opposing thumb and unequal curled fingers. Put the neck pivot inside torso paint, 8–14 units below shoulder top. Allow another 15 units above the crown for a knot. Keep the top of a high collar within 8 units of the pivot.
             The engine draws facial planes, ears, hair, lashes, moving irises, brows, and any requested dialogue mouths. For this head omit paths, eye groups, faceInk, mouth cels and separate bangs. Keep hats and earrings on their own layers. For creatures, masks, baldness, facial hair or other hairstyles draw the full head manually with the normal path and speech instructions.
-            """
+            """ + DirectorFigure.instructions
         }
         func apply(to pieces:inout [DirectorDrawing.Piece]) throws {
             guard let i=pieces.firstIndex(where:{ $0.part=="头" }),
                   var spec=source ?? pieces[i].portrait else { return }
             try spec.check()
+            if spec.figure != nil {
+                guard pieces.count==1 else { throw DirectorFigure.invalid }
+                pieces[i] = .init(part:"头",x:0,y:-min(416,500-spec.size),paths:[])
+            }
             spec.style=style
             spec.view=view
-            if source != nil {
+            if source != nil && spec.figure==nil {
                 // A view request owns the body projection. It cannot silently
                 // change the identity of the approved portrait.
                 pieces[i] = .init(part:"头",x:pieces[i].x,y:pieces[i].y,paths:[])
@@ -396,6 +408,11 @@ private final class PortraitPen {
         stroke(shine,263,75,282,79,296,93,5)
         stroke(shine,293,95,301,101,303,107,3)
         stroke(root,171,109,201,59,225,54,3)
+        if !side && !comic {
+            // Carry the dark fringe under the broken line of reflected light.
+            put(hair,"115 139 Q 148 89 182 83 L 167 99 Q 211 56 249 74 Q 287 84 312 129 L 282 108 L 295 130 Q 261 118 231 96 L 201 118 L 209 102 Q 153 124 115 139")
+            stroke(sheen,160,100,204,56,236,71,4)
+        }
     }
 
     func hairMass() {

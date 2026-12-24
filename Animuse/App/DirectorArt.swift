@@ -1623,7 +1623,8 @@ struct DirectorDrawing:Decodable {
             }
             let kept = original.filter { !targets.contains($0.joint) }
             let total = pieces.reduce(kept.reduce(0) { $0+$1.art.shapes.count }) { $0+$1.paths.count }
-            guard (14...DirectorDrawing.contourLimit(kept)).contains(total) else {
+            guard (14...DirectorDrawing.contourLimit(kept)).contains(total),
+                  pieces.reduce(0,{ $0+$1.paths.count })<=DirectorDrawing.mostContours else {
                 throw DirectionFailure("局部返修后的角色轮廓总数超出范围。")
             }
             let merged = try original.map { part -> DirectorPart in
@@ -1755,9 +1756,11 @@ struct DirectorDrawing:Decodable {
     /// The most contours one actor is drawn with. The instruction asks for
     /// up to 96 on richly dressed actors, allowing room for extra detail.
     static let mostContours = 144
-    /// Reserve an extra 48 fills only for locally constructed hair and face
-    /// detail. They cannot be spent on provider paths or a manual head repair.
+    /// A locally constructed head may add 48 fills to the path budget.
+    /// A measured figure has up to 128 head and 224 body fills. The extra
+    /// capacity cannot be used for provider paths or a manual head repair.
     static func contourLimit(_ parts:[DirectorPart]) -> Int {
+        if parts.contains(where:{ $0.joint=="头" && $0.portrait?.figure != nil }) { return 352 }
         let count=parts.first(where:{ $0.joint=="头" && $0.portrait != nil })?.art.shapes.count ?? 0
         return mostContours+min(48,max(0,count-80))
     }
@@ -3926,6 +3929,10 @@ struct DirectorDrawing:Decodable {
     /// dropped or eased here and the actor stands; only a drawing that lacks a
     /// head, a torso, its size or most of its contours is refused and redrawn.
     func parts(speaking:Bool=false) throws -> [DirectorPart] {
+        if let head=pieces.first(where:{ $0.portrait?.figure != nil }),let spec=head.portrait,let figure=spec.figure {
+            guard pieces.count==1,head.part=="头",head.paths.isEmpty else { throw DirectorFigure.invalid }
+            return try figure.parts(spec,speaking:speaking)
+        }
         let bad = DirectionFailure("角色图形不完整。需要头、躯干和至少 14 条有效轮廓，请重绘或用本地素材。")
         // Reject a duplicate even when one copy would be dropped by contour cleanup.
         guard DirectorPartLayout.accepts(pieces.map(\.part)) else { throw bad }

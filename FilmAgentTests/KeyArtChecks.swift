@@ -18,17 +18,31 @@ enum TurnaroundFixture {
         return b
     }
 
-    static func reply(_ text:String) throws -> String {
+    static func reply(_ text:String,fullFigure:Bool=false) throws -> String {
         if text.contains("Location: ") { return OriginalArtAcceptanceFixture.scenery }
         if !text.contains("pieces") {
             return FilmFixture.amendedBoard(String(decoding:try JSONEncoder().encode(board),as:UTF8.self))
         }
+        if fullFigure && text.contains("FULL HUMAN FIGURE") { return figureReply(.anime) }
         let front=text.contains("true front view"),back=text.contains("true rear view")
         let drawing=try VectorCharacterFixture.drawing(front:front,back:back)
         if text.contains("HUMAN PORTRAIT") || text.contains("approved portrait for this view") {
             return try portraitReply(drawing,style:.anime,inherit:front || back)
         }
         return drawing
+    }
+
+    static func figureReply(_ style:DirectorBoard.OriginalLook.Style) -> String {
+        let portrait:String
+        switch style {
+        case .anime:
+            portrait = #"{"size":79,"skin":"F9D3BD","hair":"273555","iris":"248EA9","features":[-6,7,4,-1,5,-6,4],"figure":{"cut":"tailored","coat":"324D70","trousers":"263551","accent":"AC3037","metal":"DCA451","build":-4,"stance":6,"hem":-1,"emblem":"star"}}"#
+        case .comic:
+            portrait = #"{"size":80,"skin":"DDA081","hair":"36314A","iris":"87612A","features":[7,0,5,-1,-8,5,-3],"figure":{"cut":"flight","coat":"803A35","trousers":"2E344A","accent":"24586E","metal":"ECC573","build":7,"stance":-7,"hem":1,"emblem":"leaf"}}"#
+        case .ink:
+            portrait = #"{"size":81,"skin":"FFE3CD","hair":"182F3F","iris":"207475","features":[-2,5,6,3,9,-4,1],"figure":{"cut":"wrap","coat":"307075","trousers":"283449","accent":"8D2735","metal":"D6AA5F","build":-6,"stance":4,"hem":7,"emblem":"crescent"}}"#
+        }
+        return #"{"pieces":[{"part":"头","x":0,"y":-416,"portrait":\#(portrait)}]}"#
     }
 
     static func portraitReply(_ drawing:String,style:DirectorBoard.OriginalLook.Style,inherit:Bool) throws -> String {
@@ -54,6 +68,114 @@ enum TurnaroundFixture {
 }
 
 extension FilmAgentTests {
+    // Opt-in sweep through real artwork validators, including partial
+    // occlusion of sleeves and the two extremes of cloth brightness.
+    static func figureMatrix(_ styles:[DirectorBoard.OriginalLook.Style]) throws {
+        let samples=[(-10,-10,-10,76),(10,10,10,88),(0,0,0,86),(7,-7,-2,81),(-6,8,7,84),(-8,-3,-4,78)]
+        var count=0
+        for style in styles {
+            let data=Data(TurnaroundFixture.figureReply(style).utf8)
+            let drawing=try JSONDecoder().decode(DirectorDrawing.self,from:data)
+            guard var head=drawing.pieces.first?.portrait,let base=head.figure else { throw DirectorFigure.invalid }
+            head.style=style
+            func measure(_ sample:(Int,Int,Int,Int),_ cut:DirectorFigure.Cut,_ colour:String) throws {
+                let (build,stance,hem,size)=sample
+                let figure=DirectorFigure(cut:cut,coat:colour,trousers:base.trousers,accent:base.accent,
+                    metal:base.metal,build:build,stance:stance,hem:hem,emblem:base.emblem)
+                head.figure=figure
+                head.size=size
+                head.view = .right
+                do {
+                    let primary=try figure.parts(head,speaking:false)
+                    try DirectorBoard.requirePairLegs(primary)
+                    try DirectorDrawing.requireOriginalArtQuality(primary)
+                    let anchor=try DirectorIdentityAnchor(parts:primary)
+                    for angle in [DirectorBoard.ActorAngle.front,.back] {
+                        head.view=angle == .front ? .front : .back
+                        let parts=try figure.parts(head,speaking:false)
+                        try anchor.validateAngle(parts,against:primary)
+                        try DirectorDrawing.requireOriginalViewIdentity(parts,against:primary,angle:angle)
+                    }
+                    count += 3
+                } catch {
+                    print("Figure failure",style,cut,colour,sample,head.view as Any)
+                    throw error
+                }
+            }
+            for sample in samples { try measure(sample,base.cut,base.coat) }
+            for cut in [DirectorFigure.Cut.tailored,.flight,.wrap] {
+                for (sample,colour) in zip(samples,["080818","F1EBE1",base.coat]) {
+                    try measure(sample,cut,colour)
+                }
+            }
+        }
+        print("PASS full figure matrix: \(count) views")
+    }
+
+    static func figureChecks() throws {
+        if ProcessInfo.processInfo.environment["ANIMUSE_FIGURE_MATRIX"]=="1" {
+            try figureMatrix(DirectorBoard.OriginalLook.Style.allCases)
+        }
+        for style in DirectorBoard.OriginalLook.Style.allCases {
+            var board=TurnaroundFixture.board
+            board.originalLook?.style=style
+            let data=Data(TurnaroundFixture.figureReply(style).utf8)
+            var partsByAngle=[[DirectorPart]]()
+            for angle in [nil,DirectorBoard.ActorAngle.front,.back] {
+                guard let request=DirectorPortrait.Request(board,actor:0,angle:angle,previous:partsByAngle.first)
+                    else { throw DirectorFigure.invalid }
+                var actor=try JSONDecoder().decode(DirectorDrawing.self,from:data)
+                if angle != nil { actor.pieces=[.init(part:"头",x:0,y:-416,paths:[])] }
+                try request.apply(to:&actor.pieces)
+                let drawn=try actor.parts()
+                let saved=try JSONDecoder().decode([DirectorPart].self,from:JSONEncoder().encode(drawn))
+                check(DirectorPart.fingerArms(saved)==["近臂","远臂"],"five registered fingers on each hand survive saving")
+                try DirectorStage.requireHandshakeArm(true,in:saved)
+                try DirectorDrawing.requireArm(true,in:saved)
+                try DirectorBoard.requirePairLegs(saved)
+                try DirectorDrawing.requireOriginalArtQuality(saved,angle:angle)
+                guard var head=saved.first(where:{ $0.joint=="头" })?.portrait,let figure=head.figure else { throw DirectorFigure.invalid }
+                if let angle,let primary=partsByAngle.first {
+                    check(figure==request.source?.figure,"approved costume and measurements drive each angle")
+                    try DirectorDrawing.requireOriginalViewIdentity(saved,against:primary,angle:angle)
+                } else {
+                    head.view = .left
+                    let left=try figure.parts(head,speaking:false)
+                    let arm=saved.first { $0.joint=="近臂" }
+                    check(left.first { $0.joint=="近臂" }?.art==arm?.lookingLeft().art &&
+                          DirectorPart.fingerArms(left)==["近臂","远臂"],"left-facing arm and knuckle registration")
+                    var mixed=actor.pieces+[DirectorDrawing.Piece(part:"躯干",x:0,y:-300,paths:[])]
+                    check((try? request.apply(to:&mixed))==nil,"reject an ambiguous second torso")
+                }
+                if angle != .back {
+                    var speech=try JSONDecoder().decode(DirectorDrawing.Speaking.self,from:data)
+                    speech.pieces=actor.pieces
+                    if angle == .front {
+                        let front=try speech.checkedFrontAngleParts()
+                        check(front.first(where:{ $0.joint=="头" })?.frontMouths?.count==4,"full figure front dialogue")
+                    } else {
+                        let talking=try speech.checked()
+                        check(talking.poses.count==4 && talking.guide?.pupilInk==3,"full figure profile dialogue")
+                    }
+                }
+                partsByAngle.append(saved)
+            }
+            guard let look=board.originalLook else { throw DirectorFigure.invalid }
+            let project=try DirectorStage.turnaround(name:"检票员",primary:partsByAngle[0],front:partsByAngle[1],
+                back:partsByAngle[2],look:look,allowOverlays:true)
+            let reopened=try ProjectFile.decode(JSONEncoder().encode(project))
+            if let path=ProcessInfo.processInfo.environment["ANIMUSE_KEY_ART_EXPORT"] {
+                let dir=URL(fileURLWithPath:path,isDirectory:true)
+                try FileManager.default.createDirectory(at:dir,withIntermediateDirectories:true)
+                try StandaloneSVG.encode(reopened,time:0).write(to:dir.appendingPathComponent(style.rawValue+"全身.svg"))
+            }
+        }
+        let reply=TurnaroundFixture.figureReply(.anime)
+        for wire in [reply.replacingOccurrences(of:"324D70",with:"12GG00"),reply.replacingOccurrences(of:"-4,",with:"-11,")] {
+            check((try? JSONDecoder().decode(DirectorDrawing.self,from:Data(wire.utf8)))==nil,"invalid garment controls")
+        }
+    }
+
     static func portraitChecks() throws {
         let manual=TurnaroundFixture.board
         check(DirectorPortrait.Request(manual,actor:0)==nil,"a manual design never opts into the portrait constructor")
@@ -167,9 +289,13 @@ extension FilmAgentTests {
         }
     }
     static func turnaroundFilmChecks() async throws {
+        try await turnaroundFilmChecks(fullFigure:true)
+        try await turnaroundFilmChecks(fullFigure:false)
+    }
+    static func turnaroundFilmChecks(fullFigure:Bool) async throws {
         let vm=AppModel()
         vm.plannerKind = .cloud
-        vm.cloudBaseURL = "https://example.invalid/vector-turnaround/v1"
+        vm.cloudBaseURL = fullFigure ? "https://example.invalid/vector-turnaround-figure/v1" : "https://example.invalid/vector-turnaround/v1"
         let draft=[TurnaroundFixture.story,FilmAgentStory.FilmStyle.anime.marker,
                    FilmAgentStory.turnaroundMarker].joined(separator:"\n")
         FilmFixture.reset()
@@ -181,8 +307,14 @@ extension FilmAgentTests {
             throw DirectionFailure("turnaround film: "+error)
         }
         let calls=FilmFixture.calls
-        check(calls.filter { $0.contains("true front view") }.count==1 &&
-              calls.filter { $0.contains("true rear view") }.count==1,"one additional text request per missing view")
+        if fullFigure {
+            check(calls.filter { $0.contains("FULL HUMAN FIGURE") }.count==1 &&
+                  !calls.contains { $0.contains("true front view") || $0.contains("true rear view") },
+                  "one text design supplies the entire measured turnaround")
+        } else {
+            check(calls.filter { $0.contains("true front view") }.count==1 &&
+                  calls.filter { $0.contains("true rear view") }.count==1,"one additional text request per missing view")
+        }
         check(vm.project==previous && vm.commits==0,"three-view preview leaves the document intact")
         check(vm.filmAgent.turnarounds.count==1 && vm.filmAgent.turnarounds.first?.name=="检票员","one sheet per actor")
         let sheet=vm.filmAgent.turnarounds[0]
@@ -190,11 +322,12 @@ extension FilmAgentTests {
         if let path=ProcessInfo.processInfo.environment["ANIMUSE_KEY_ART_EXPORT"] {
             let dir=URL(fileURLWithPath:path,isDirectory:true)
             try FileManager.default.createDirectory(at:dir,withIntermediateDirectories:true)
-            try sheet.svg.write(to:dir.appendingPathComponent("三视图.svg"))
+            try sheet.svg.write(to:dir.appendingPathComponent(fullFigure ? "全身三视图.svg" : "三视图.svg"))
         }
     }
 
     static func turnaroundChecks() throws {
+        try figureChecks()
         try portraitChecks()
         let style=FilmAgentStory.FilmStyle.anime
         let marker=FilmAgentStory.turnaroundMarker
