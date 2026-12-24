@@ -1094,7 +1094,10 @@ private final class PortraitPen {
         let profile=side && construction==nil
         let rx=profile ? half*(comic ? 0.51 : ink ? 0.54 : 0.58) :
             Double(radius+opening/3+(side && sign>0 ? 1 : 0)-maturity/3)
-        let ry=half*(comic ? 0.80 : ink ? 0.88 : 0.92)
+        // Start with the full vertical section. fitGaze inscribes it in
+        // the white, including the margin for the actor's eye movement.
+        // A profile already has its own narrow corneal projection.
+        let ry=half*(profile ? (comic ? 0.80 : ink ? 0.88 : 0.92) : (comic ? 0.84 : ink ? 0.94 : 1.03))
         func point(_ u:Double,_ v:Double) -> String {
             let a=((Double(x)+rx*u)*100).rounded()/100
             let b=((centre+ry*v)*100).rounded()/100
@@ -1955,16 +1958,32 @@ extension DirectorPortrait {
         // A smile pushes up the lower lid from the cheek. Use the
         // unpadded, foreshortened white for both eyes. Lift the middle
         // of its lower edge, keeping the canthi and upper lid anchored.
-        // The same vertical map moves every iris and glint handle inside
-        // the opening. A blink takes over as the lids meet.
-        func cheekLift(_ point:Vec2,lids:FilmAgentStory.LidMotion) -> Double {
+        func cheekLift(_ point:Vec2,lids:FilmAgentStory.LidMotion,pigment:Bool=false) -> Double {
             guard lids.smile>0,lids.closure<1 else { return 0 }
             let box=opening.bounds
             let x=2*(point.x-box.center.x)/box.width
             let y=max(0,min(1,(point.y-box.minY)/box.height))
-            let amount=min(1,lids.smile)
-            let arch=max(0,1-x*x)
-            return 0.24*box.height*arch*y*y*amount*(1-lids.closure)
+            let peak=0.24*box.height*min(1,lids.smile)*(1-lids.closure)
+            let lift=peak*max(0,1-x*x)*y*y
+            guard pigment,lift>0 else { return lift }
+
+            // The cheek pushes the skin, not the eyeball. Each lower
+            // chord bounds the white from inside. Even if every control
+            // rose by peak, the part above that translated chord would
+            // still be safe. Measure at the current gaze, including turns.
+            var depth=Double.infinity
+            for edge in opening.edges where edge.inward.y < -1e-8 {
+                let gap=edge.room+edge.reach+(point-opening.center).dot(edge.inward)
+                depth=min(depth,gap / -edge.inward.y)
+            }
+            // Returning the entire gap would pin both the pigment and
+            // the dark rim to the same chord. Spend at most 55% so they
+            // stay distinct. Fade to the shutter as the lids close.
+            let room=0.55*(depth+lift-peak-0.08)
+            guard room.isFinite,room>0 else { return lift }
+            // Share the recovery with the entire socket. Taking all
+            // the pressure off the sides flattens the lower arc.
+            return lift-(1-lids.closure)*room*tanh(lift/(3*room))
         }
 
         func exposed(_ point:Vec2,layer:Int,iris:Rect,travel:Vec2,closure:Double) -> Vec2 {

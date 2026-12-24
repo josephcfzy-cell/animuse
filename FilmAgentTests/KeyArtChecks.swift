@@ -4171,6 +4171,31 @@ extension FilmAgentTests {
             }
         }
         let rest=try sample(36),onset=try sample(46),peak=try sample(50),held=try sample(63)
+        // Measure the actual ring, without paint padding. The smile
+        // must leave the circular section readable in both projections.
+        func disk(_ frame:Int,_ group:DirectorPart.EyeGroup) throws -> Rect {
+            guard let art=layer.vectorArt(at:p.frameClock.seconds(frame)) else { throw DirectorFigure.invalid }
+            let i=group.first+2
+            let ring=VectorArt(shapes:[art.shapes[i]])
+            let box=Rect.bounding(points:PointEditing.points(in:ring).map(\.position))
+            // Bound the dark rim on the actual curves. Control handles
+            // can extend below the point where the two arcs turn back.
+            func bottom(_ index:Int) throws -> Double {
+                guard let y=art.shapes[index].commands.compactMap({ $0.endPoint?.y }).max() else {
+                    throw DirectorFigure.invalid
+                }
+                return y
+            }
+            let thickness=try bottom(i)-bottom(i+1)
+            check(thickness>box.height*0.012,"the lower rim remains visible at frame \(frame)")
+            return box
+        }
+        for eye in eyes {
+            let before=try disk(36,eye),atPeak=try disk(50,eye),after=try disk(63,eye)
+            check(abs(before.width-atPeak.width)<1e-6 && atPeak.height>before.height*0.75 &&
+                  after.height>atPeak.height && after.height<before.height,
+                  "the iris holds its width and most of its depth while the cheek rises")
+        }
         for i in eyes.indices {
             check(rest[i]>onset[i] && onset[i]>peak[i] && peak[i]>0 &&
                   peak[i]<held[i] && held[i]<rest[i]*0.75,
@@ -4865,6 +4890,13 @@ extension FilmAgentTests {
                 try DirectorStage.bakeEyes(side,body:Layer(name:"演员",kind:.group),head:&second,
                                            actor:0,board:alternate,cuts:[0..<32],clock:clock)
                 try containsEyePaint(second,frames:0..<32,eyes:narrowEyes)
+                // Cross a raised lower lid with the shutter at the
+                // opposite end of the gaze range on both head turns.
+                alternate.shots[0].faceBeat = .init(actor:0,mood:"开心",settle:"开心",toward:1,blink:true)
+                var smiling=DirectorStage.vector("笑眼",bold.art.shapes,1)
+                try DirectorStage.bakeEyes(bold,body:Layer(name:"演员",kind:.group),head:&smiling,
+                                           actor:0,board:alternate,cuts:[cut],clock:clock)
+                try containsEyePaint(smiling,frames:cut,eyes:eyes)
                 check(layer.vectorArt(at:clock.seconds(47))==bold.art,
                       "the blink and the displaced reflection return to their exact rest ink")
             }

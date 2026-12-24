@@ -1729,10 +1729,10 @@ enum DirectorStage {
                         }
                         let horizontal=point.x+glance.x
                         let angle=(horizontal-socket.center.x)*slope(pose)*scale
-                        // Apply the cheek to the moving pigment at its
-                        // current position, before the common lid scale.
+                        // Test the travelling iris against the raised lid in
+                        // socket space, before applying roll and compression.
                         let contact=Vec2(horizontal,point.y+glance.y+lift/scale)
-                        let cheek=shutter?.cheekLift(contact,lids:pose.lids) ?? 0
+                        let cheek=shutter?.cheekLift(contact,lids:pose.lids,pigment:sweep != nil) ?? 0
                         let openY=y+glance.y*scale+angle+lift-cheek*scale
                         let blend=closure*closure*closure
                         return Vec2(horizontal,openY+(eye.center.y+shift+closedY-openY)*blend)
@@ -1789,7 +1789,10 @@ enum DirectorStage {
                         let remaining=1-pose.lids.closure
                         let squeeze=max(0,remaining+0.08*pose.lids.closure-height)
                         let smile=min(1,max(0,pose.lids.smile))
-                        height += squeeze*(0.27+0.21*smile)
+                        // Cheek contact already narrows the lower half.
+                        // Ease off the whole-eye squeeze as it takes over,
+                        // leaving the independently timed blink intact.
+                        height += squeeze*(0.27+0.43*smile)
                     }
                     // Keep the settled lower lids and let the pupils
                     // follow the outgoing hand, even during a held smile.
