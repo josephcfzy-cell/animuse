@@ -575,11 +575,16 @@ ordered(art,"struct Finger:", "first <= art.shapes.count-count", "func withFinge
         "piece.paths.filter(Self.usableContour)", "withFingers(p.digits(offset:offset))")
 ordered(stage,"func flightFrames(", "func handPose(", "handoff == .withdraw", "floor(span/2)",
         "let flight = flightFrames(cut)", "if holding", "shot.duelBeats(cut)", "func fingerPoint(",
-        "guard along > 0", "let delay =", "let projection =", "let pad =", "func bakeFingers(",
+        "guard along > 0", "let delay =", "let projection =", "let pad =", "func waveSpan(",
+        "matches[index]", "match.gesture == .wave", "match.start..<(match.last+1)",
+        "run.times.first", "run.times.last", "func waveBeat(", "cue.phase(frame,in:window)", "func bakeFingers(",
         "layer.boundBoneIDs.count == 3", "layer.pointAnimation == nil", "pointRig = Array(repeating:2",
-        "matches[i]", "run.times.first", "sharedCarryPhase(", "hold:end", "track.validate(for:ink)", "layer.tags.append(fingerTag)",
+        "let span=waveSpan(", "matches:matches,walks:walks", "waveBeat(", "sharedCarryPhase(",
+        "hold:end", "track.validate(for:ink)", "layer.tags.append(fingerTag)",
         "let owners = try board.propHolders()", "try applyFingers(parts,", "matches:matched",
         "let (release,catchFrame) = flightFrames(cut)", "try applyFingers(drawing,", "layer.tags.contains(fingerTag)")
+ordered(stage,"func bakeEyes(", "let span=waveSpan(", "matches:matches,walks:walks",
+        "waveBeat(", "wave.watch", "try applyEyes(parts,", "matches:matched,walks:walks")
 ordered(service,"DirectorStage.flightFrames(cuts[i])", "Check readable grips", "func drawActorAngle(",
         "DirectorPart.preserveFingers(", "func redrawOriginalActor(", "DirectorPart.preserveFingers(")
 assert "tags.contains(DirectorStage.fingerTag)" in movie

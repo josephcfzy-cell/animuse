@@ -18,6 +18,12 @@
 
 对于露出面部、穿长裤和靴子的站立成年人，LLM 可以在 `portrait.figure` 中指定剪裁、衣裤颜色、饰边、金属色、身形、重心、衣长和徽记。引擎依据这些参数绘制脸、躯干、袖口、腰封、四肢和双手，把十指分别绑定到掌面。制服、飞行夹克和交领长袍可搭配任一具体画风。特殊服饰、非人角色和需要连续转身的镜头保留自由路径绘制方式。
 
+**把同一张原画放进镜头**。下图是雨站检票员挥手的两秒片段。左右使用同一份文本设定、布景与取景范围，各有 48 帧。左侧取自[上版引擎](https://github.com/josephcfzy-cell/animuse/tree/ed05c045071224d79dc798c153652f3e18f0c519)，右侧是保存再打开工程后逐帧导出的结果。
+
+![雨站检票员在同一镜头中的挥手动作对比](docs/figure-wave.webp)
+
+全身参数生成的主视角角色会先看向前方，再抬臂屈肘，手腕稍晚摆动，放下手时手指逐渐收拢。手臂经过胸前时遮住领巾。分镜可通过 `gestureTiming` 的起止位置和强度控制挥手，动作接切沿用同一个表演区间。自由路径人物和导入角色保留原动作规则。
+
 **同一人设的前后对比**。每一行使用相同的[文本回复](FilmAgentTests/KeyArtChecks.swift)、七项人像参数、服装和主光。前两列比较[上版](https://github.com/josephcfzy-cell/animuse/tree/e93611da6f24d87717dc0bf1a450cc53972405a3)与新版的主视角，后两列比较正面。三行分别是不同人设。图片来自本机 Swift 引擎导出的 SVG 截图，能对比绘制结果，不能衡量在线模型从小说提取人设的稳定性。
 
 ![上一版与日漫、美漫、国漫人像的主视角和正面对比](docs/portrait-comparison.png)
@@ -73,9 +79,12 @@
 
 ```bash
 export ANIMUSE_KEY_ART_EXPORT="$(mktemp -d)"
+export ANIMUSE_WAVE_EXPORT="$ANIMUSE_KEY_ART_EXPORT/挥手"
 ANIMUSE_FIGURE_MATRIX=1 ANIMUSE_KEY_ART_ONLY=1 bash FilmAgentTests/run.sh
 echo "$ANIMUSE_KEY_ART_EXPORT"
 ```
+
+设置 `ANIMUSE_WAVE_EXPORT` 会导出第二镜的 48 张 SVG，帧号为 48 到 95，帧率为 24 fps。测试会先核对重开后的动作时间、眼神和手指绑定。
 
 `ANIMUSE_FIGURE_MATRIX=1` 另检查 135 张全身图，覆盖三种画风、剪裁、深浅衣料以及不同体型和重心。检查项目包括轮廓、亮暗面、落脚点和跨视角一致性。
 

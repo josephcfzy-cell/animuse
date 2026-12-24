@@ -818,6 +818,29 @@ enum DirectorStage {
         return centre-tangent*(0.045*length*pad)+v.rotated(by:heading)*(across*(1+0.09*pad))
     }
 
+    // Reuse the actual match cut or walk interval instead of restarting
+    // the performance each time the camera changes.
+    private static func waveSpan(_ shot:DirectorBoard.Shot,index:Int,actor:Int,cut:Range<Int>,
+                                 matches:[Int:FilmActionMatch.Pair],walks:[FilmWalkMatch.Run]) -> Range<Int> {
+        guard shot.moves.indices.contains(actor) else { return cut }
+        if let match=matches[index],match.gesture == .wave,match.actor==actor {
+            return match.start..<(match.last+1)
+        }
+        if shot.moves[actor]=="前行挥手",
+           let run=walks.first(where:{ $0.actor==actor && $0.shots.contains(index) }),
+           let first=run.times.first,let last=run.times.last { return first..<(last+1) }
+        return cut
+    }
+
+    private static func waveBeat(_ shot:DirectorBoard.Shot,actor:Int,span:Range<Int>,frame:Int) -> DirectorFigure.Wave? {
+        guard span.contains(frame),shot.moves.indices.contains(actor),
+              ["挥手","前行挥手"].contains(shot.moves[actor]) else { return nil }
+        if let cue=shot.gestureTiming?.first(where:{ $0.actor == actor }),let window=cue.window(span) {
+            return .init(phase:cue.phase(frame,in:window),gain:cue.gain)
+        }
+        return .init(phase:Double(frame-span.lowerBound)/Double(max(1,span.count-1)),gain:1)
+    }
+
     /// Keep the original arm, elbow corrective, mesh bounds and three-bone
     /// palette. Only declared digit contours are pinned to the palm slot.
     static func bakeFingers(_ part:DirectorPart,layer:inout Layer,board:DirectorBoard,actor:Int,
@@ -848,15 +871,12 @@ enum DirectorStage {
         for (i,cut) in cuts.enumerated() where !cut.isEmpty {
             try Task.checkCancellation()
             let holding = owners[i].values.contains(actor)
-            var span = cut
-            if let match = matches[i],match.gesture == .wave,match.actor == actor {
-                span = match.start..<(match.last+1)
-            } else if board.shots[i].moves[actor] == "前行挥手",
-                      let run = walks.first(where:{ $0.actor == actor && $0.shots.contains(i) }),
-                      let first = run.times.first,let last = run.times.last {
-                span = first..<(last+1)
-            }
+            let span=waveSpan(board.shots[i],index:i,actor:actor,cut:cut,matches:matches,walks:walks)
+            let measured=near && !holding && layer.tags.contains(DirectorFigure.Wave.tag)
             let poses = cut.map { frame -> HandPose in
+                if measured,let wave=waveBeat(board.shots[i],actor:actor,span:span,frame:frame) {
+                    return .init(curl:wave.curl,spread:wave.spread)
+                }
                 var phase:Double?
                 if let run = carryRun,run.contains(i),run.count == 2 {
                     phase = sharedCarryPhase(clock.seconds(frame),first:clock.seconds(cuts[run.lowerBound].lowerBound),
@@ -1089,6 +1109,12 @@ enum DirectorStage {
     static func bakeEyes(_ part:DirectorPart,body:Layer,head:inout Layer,actor:Int,
                          board:DirectorBoard,cuts:[Range<Int>],clock:FrameClock,
                          repair:DirectorShotRepair? = nil) throws {
+        try bakeEyes(part,body:body,head:&head,actor:actor,board:board,cuts:cuts,clock:clock,
+                     repair:repair,matches:[:],walks:[])
+    }
+    private static func bakeEyes(_ part:DirectorPart,body:Layer,head:inout Layer,actor:Int,
+                                board:DirectorBoard,cuts:[Range<Int>],clock:FrameClock,repair:DirectorShotRepair?,
+                                matches:[Int:FilmActionMatch.Pair],walks:[FilmWalkMatch.Run]) throws {
         guard let groups = part.eyeGroups,part.withEyes(groups).eyeGroups == groups,
               let art = head.art,art == part.art,head.smartShapes == nil,
               board.shots.count == cuts.count,clock.rate > 0 else { return }
@@ -1166,12 +1192,21 @@ enum DirectorStage {
             let phrase=board.originalLook == nil ? nil :
                 FilmAgentStory.FacePhrase(actor:actor,shot:board.shots[i],cut:cut,cue:"",
                                           frontDrawing:board.shots[i].actorView?.angle == .front)
+            let span=waveSpan(board.shots[i],index:i,actor:actor,cut:cut,matches:matches,walks:walks)
             let poses = cut.map { frame -> EyePose in
                 if let phrase {
                     let reflected=body.anim.scaleX.value(at:clock.seconds(frame))<0
                     let pose=phrase.sample(frame,facing:actor==0 ? 1 : -1,mirrored:reflected)
                     return EyePose(height:pose.height,lift:pose.lift,tilt:pose.tilt,
                                    gaze:pose.gaze.x,gazeY:pose.gaze.y,lids:pose.lids)
+                }
+                if body.tags.contains(DirectorFigure.Wave.tag),board.shots[i].listenerReaction?.actor != actor,
+                   let wave=waveBeat(board.shots[i],actor:actor,span:span,frame:frame) {
+                    // The gaze leads the lift. Stay in authored face space:
+                    // the camera-facing root already reflects the entire eye.
+                    let focus=wave.watch
+                    return EyePose(height:1+0.09*focus,lift:0.12*focus,tilt:2.8*focus,
+                                   gaze:(actor==0 ? 0.64 : -0.64)*focus,gazeY:-0.32*focus)
                 }
                 return eyePose(board.shots[i],actor:actor,index:i,cut:cut,frame:frame,
                         mirrored:body.anim.scaleX.value(at:clock.seconds(frame)) < 0,gain:gain,refined:board.originalLook != nil)
@@ -1203,11 +1238,14 @@ enum DirectorStage {
     }
 
     private static func applyEyes(_ parts:[DirectorPart],rig:Rig,actor:Int,board:DirectorBoard,
-                                  cuts:[Range<Int>],repair:DirectorShotRepair? = nil,in p:inout Project) throws {
+                                  cuts:[Range<Int>],repair:DirectorShotRepair? = nil,
+                                  matches:[Int:FilmActionMatch.Pair] = [:],walks:[FilmWalkMatch.Run] = [],
+                                  in p:inout Project) throws {
         guard let index = rig.joints["头"],let part = parts.first(where:{ $0.joint == "头" }),
               part.eyeGroups != nil else { return }
         let body = p.layers[rig.base],clock = p.frameClock
-        try bakeEyes(part,body:body,head:&p.layers[index],actor:actor,board:board,cuts:cuts,clock:clock,repair:repair)
+        try bakeEyes(part,body:body,head:&p.layers[index],actor:actor,board:board,cuts:cuts,clock:clock,
+                     repair:repair,matches:matches,walks:walks)
     }
 
     /// The original drawing's face overlays can share its exact head bind.
@@ -1299,6 +1337,9 @@ enum DirectorStage {
             let order = 30+index*50
             var group = Layer(name:name,kind:.group,order:order,pivot:.zero,bounds:bounds,tags:["animuse:branch-transform",LinkedScene.stackTag])
             if bind != nil { group.tags.append("director:drawn-rig") }
+            let measured=angle==nil && bind?.ids["近臂"]?.count==3 &&
+                parts.contains { $0.joint=="头" && $0.portrait?.figure != nil }
+            if measured { group.tags.append(DirectorFigure.Wave.tag) }
             p.layers.append(group)
             var joints:[String:Int] = [:],fills:[String:String] = [:]
             for piece in DirectorPartLayout.stack(parts,angle:angle) {
@@ -1311,6 +1352,7 @@ enum DirectorStage {
                 }
                 layer.parentID = group.id
                 layer.pivot = driver.pivot
+                if measured && piece.name=="近臂" { layer.tags.append(DirectorFigure.Wave.tag) }
                 if let owner { layer.tags.append("director:detail-of:"+owner) }
                 else { layer.tags.append(LiveCloth.anatomy+piece.name) }
                 if let ids = bind?.ids[driver.joint] {
@@ -4784,6 +4826,8 @@ enum DirectorStage {
         let hit = jumpClock.map { pow(sin(Double.pi*$0.progress(jumpTime)),2) } ?? max(0,1-abs(u-0.58)/0.32)
         let run = DirectorBoard.isWalk(action) && abs(travel) > 1
         let waving = action == "挥手" || action == "前行挥手"
+        let greeting = waving && p.layers[rig.base].tags.contains(DirectorFigure.Wave.tag)
+            ? DirectorFigure.Wave(phase:u,gain:gestureGain) : nil
         let leap = action == "扑跃"
         let evade = action == "闪避"
         let strike = action == "反击"
@@ -4850,6 +4894,7 @@ enum DirectorStage {
             switch label {
             case "头":
                 rotation = side*((action == "回望" ? -14 : -3)*pulse-lean*0.6+nod+shake+bow*0.8)
+                if let greeting { rotation=side*greeting.nod }
                 if action == "摇头" { p.layers[i].anim.x.setKey(time:t,value:shake*0.8,easing:.linear) }
             case "尾","飘带","衣带": rotation = (label == "尾" ? 19 : 10)*sin(t*5+u)+13*hit
             case "近臂": rotation = (exchangeSide ?? side)*(waving ? 9*pulse-wave : run ? -21*armSwing : strike ? -89*hit : leap ? -41*hit : 9*pulse-wave)
@@ -4858,6 +4903,7 @@ enum DirectorStage {
             case "远腿": rotation = run ? -stride : leap ? -17*hit : 0
             default: continue
             }
+            if label=="远臂",!run,let greeting { rotation=side*greeting.balance }
             let sprintSide=(travel<0 ? -1.0 : 1.0)*reflection
             let sprintArm=sprint.map { label=="近臂" ? $0.nearArm : $0.farArm }
             if let sprint,let sprintFoot,let sprintArm {
@@ -4886,6 +4932,13 @@ enum DirectorStage {
                 continue
             }
             if let chain = rig.drawnLimbs[label],chain.count >= 2 {
+                if label=="近臂",chain.count==3,let greeting {
+                    let angles=greeting.rotations(chain.map { p.bones[$0] },actor:actor)
+                    for (bone,angle) in zip(chain,angles) {
+                        p.bones[bone].anim.rotation.setKey(time:t,value:angle,easing:.linear)
+                    }
+                    continue
+                }
                 // All bones in the palette share the upper rotation, so
                 // writing it here replaces, rather than doubles, the old
                 // hinge transform. Lower and terminal channels articulate
@@ -5054,6 +5107,8 @@ enum DirectorStage {
                                     constraints:[Bone],root:Layer) throws {
         let bad=DirectionFailure("手势返修未通过原生关键帧、骨骼约束或边界回读。")
         guard cut.count>=3,!channels.isEmpty else { throw bad }
+        let measured=action=="挥手" && root.tags.contains(DirectorFigure.Wave.tag)
+        if measured && (channels.count != 3 || constraints.count != 3) { throw bad }
         let first=Double(cut.lowerBound)/24,last=Double(cut.upperBound-1)/24
         var meaningful=false
         for (j,channel) in channels.enumerated() {
@@ -5067,7 +5122,12 @@ enum DirectorStage {
                    abs(constraint.clamp(key.value)-key.value)>1e-6 { throw bad }
                 let u=(key.time-first)/(last-first)
                 guard u>=0,u<=1 else { throw bad }
-                if j==0 {
+                if measured {
+                    let expected=DirectorFigure.Wave(phase:u,gain:gain).rotations(constraints,actor:actor)[j]
+                    let original=DirectorFigure.Wave(phase:u,gain:1).rotations(constraints,actor:actor)[j]
+                    guard abs(expected-key.value)<1e-6 else { throw bad }
+                    meaningful = meaningful || abs(expected-original)>0.1
+                } else if j==0 {
                     guard let expected=visualGestureExpected(action,actor:actor,u:u,gain:gain),
                           abs(key.value-expected)<1e-6,
                           let unmodified=visualGestureExpected(action,actor:actor,u:u,gain:1) else { throw bad }
@@ -5188,6 +5248,18 @@ enum DirectorStage {
                     try verify(track) { u,pulse,accent in side*(-3*pulse+accent*sin(6*Double.pi*u)*13) }
                     try verify(part.anim.x) { u,_,accent in accent*sin(6*Double.pi*u)*10.4 }
                 case "挥手":
+                    if root.tags.contains(DirectorFigure.Wave.tag) {
+                        let arm=part.boundBoneIDs.compactMap { p.bone($0) }
+                        guard arm.count==3,part.boundBoneIDs.count==3,arm[1].parentID==arm[0].id,
+                              arm[2].parentID==arm[1].id,arm[1].tags.contains("director:limb:lower"),
+                              arm[2].tags.contains("director:hand") else { throw fail }
+                        for (j,bone) in arm.enumerated() {
+                            try verify(bone.anim.rotation) { u,_,_ in
+                                DirectorFigure.Wave(phase:u,gain:cue.gain).rotations(arm,actor:actor)[j]
+                            }
+                        }
+                        break
+                    }
                     try verify(track) { u,pulse,_ in
                         let wave = cue.gain*min(1,pulse*pulse*2.5)*(119+17*sin(6*Double.pi*u))
                         return side*(9*pulse-wave)
@@ -7117,7 +7189,8 @@ enum DirectorStage {
             let joins: [Int] = walks.filter { $0.actor == actor }.flatMap { Array($0.shots.dropFirst()) }
             try bakeDrapes(rig,actor:actor,cuts:visible,joining:Set(joins),in:&p)
             try applyHair(parts,rig:rig,cuts:visible.filter { !$0.isEmpty },in:&p)
-            try applyEyes(parts,rig:rig,actor:actor,board:board,cuts:visible,repair:shotRepair,in:&p)
+            try applyEyes(parts,rig:rig,actor:actor,board:board,cuts:visible,repair:shotRepair,
+                          matches:matched,walks:walks,in:&p)
         }
         let lockedCamera = FilmSceneContinuity.cameraLocks(blocking)
         let noEcho = ["不要残影","无残影","关闭残影","不用残影","不加残影","no afterimage"].contains(where:cameraIntent.lowercased().contains)

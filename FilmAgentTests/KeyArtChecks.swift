@@ -68,6 +68,95 @@ enum TurnaroundFixture {
 }
 
 extension FilmAgentTests {
+    /// Inspect the posed skeleton in canvas space. A matching set of angle
+    /// keys alone cannot tell whether a hand waves or points at the horizon.
+    static func figureWaveChecks(_ parts:[DirectorPart],actor:Int) throws {
+        var p=Project(name:"招手")
+        let rig=try DirectorStage.install(.drawing(parts),name:"旅客",index:actor,original:Project(),into:&p)
+        guard let arm=rig.joints["近臂"],let collar=rig.joints["衣领"],let head=rig.joints["头"],
+              let chain=rig.drawnLimbs["近臂"],chain.count==3 else { throw DirectorFigure.invalid }
+        check(p.layers[head].order<p.layers[collar].order && p.layers[collar].order<p.layers[arm].order,
+              "the collar overlaps the neck, never the foreground arm")
+        var palms=[Double](),elbows=[Double]()
+        for frame in [0,18,20,22,24,26,28,30,32,48] {
+            let time=Double(frame)/24
+            DirectorStage.act(rig,"挥手",actor,50,Double(frame)/48,time,&p)
+            if frame==0 || frame==48 {
+                check(chain.allSatisfy { abs(p.bones[$0].anim.rotation.value(at:time))<1e-7 },"wave returns to rest")
+                continue
+            }
+            let pose=Pose(project:p,time:time)
+            guard let place=pose.layerTransform[p.layers[arm].id],
+                  let face=VectorPointPose(layer:p.layers[head],pose:pose)?.canvas.bounds else { throw DirectorFigure.invalid }
+            let elbow=place.apply(pose.boneTail(p.bones[chain[0]]))
+            let wrist=place.apply(pose.boneTail(p.bones[chain[1]]))
+            let palm=place.apply(pose.boneTail(p.bones[chain[2]]))
+            check(palm.y<wrist.y && elbow.y-wrist.y>0.7*p.bones[chain[1]].length,"a raised forearm and upright palm")
+            check(actor==0 ? palm.x>face.maxX : palm.x<face.minX,"palm clears the face on both profiles")
+            palms.append(palm.x)
+            elbows.append(elbow.x)
+        }
+        func span(_ x:[Double]) -> Double { (x.max() ?? 0)-(x.min() ?? 0) }
+        check(span(palms)>18 && span(palms)>3*span(elbows),"the wrist leads the lateral sweep")
+
+        // Read back an attenuated retake and then damage just the wrist.
+        // Both immutable rests and every generated channel matter here.
+        let bones=chain.map { p.bones[$0] },root=p.layers[rig.base]
+        var channels=Array(repeating:Track(defaultValue:0),count:3)
+        for frame in 0...48 {
+            let beat=DirectorFigure.Wave(phase:Double(frame)/48,gain:0.7)
+            for (index,angle) in beat.rotations(bones,actor:actor).enumerated() {
+                channels[index].setKey(time:Double(frame)/24,value:angle,easing:.linear)
+            }
+        }
+        func readBack() throws {
+            try DirectorStage.verifyVisualGesture("挥手",actor:actor,gain:0.7,cut:0..<49,channels:channels,
+                                                  constraints:bones,root:root)
+        }
+        try readBack()
+        channels[2].setKey(time:1,value:90,easing:.linear)
+        check((try? readBack())==nil,"wrist edits cannot pass the original wave audit")
+    }
+
+    /// Exercise the same material, rig, scene and export path as a film.
+    /// Reopening is intentional: the test must catch lost point and bone keys.
+    static func exportFigureWave(_ source:[DirectorPart],board:DirectorBoard,into directory:URL) throws {
+        var timed=board
+        timed.shots[1].gestureTiming=[.init(actor:0,start:0,end:100,strength:100)]
+        guard let look=board.originalLook else { throw DirectorFigure.invalid }
+        let scenery=try JSONDecoder().decode(DirectorScenery.self,from:Data(OriginalArtAcceptanceFixture.scenery.utf8))
+        let material=try DirectorDrawing.finishMaterials(source,look:look)
+        let volume=try DirectorDrawing.finishFaceVolume(material.parts,look:look)
+        let portrait=try DirectorDrawing.finishPortrait(volume.parts,look:look)
+        let accents=try DirectorDrawing.finishHighlights(portrait.parts,look:look,angle:nil,previous:nil,freshLids:portrait.eyes)
+        let final=try DirectorDrawing.finishLinework(accents.parts,look:look)
+        let film=try DirectorStage.compile(timed,brief:TurnaroundFixture.story,seconds:6,sources:[.drawing(final.parts)],
+                                           original:Project(),originalSets:["雨站":scenery])
+        let saved=try ProjectFile.decode(JSONEncoder().encode(film))
+        let notes=try DirectorStage.gestureNotes(timed,seconds:6,in:saved)
+        check(notes.count==1 && notes[0].contains("F48→F95"),"timed figure wave survives reopening")
+        guard let head=saved.layers.first(where:{ $0.name=="检票员 · 头" }),
+              let arm=saved.layers.first(where:{ $0.name=="检票员 · 近臂" }) else { throw DirectorFigure.invalid }
+        check(head.tags.contains(DirectorStage.eyeTag) && head.tags.contains(DirectorStage.hairTag) &&
+              arm.tags.contains("director:finger-motion"),"gaze, hair and hand motion coexist")
+        guard let group=final.parts.first(where:{ $0.joint=="头" })?.eyeGroups?.first,let ink=head.art,
+              let eye=group.range(in:ink),let track=head.pointAnimation else { throw DirectorFigure.invalid }
+        let points=PointEditing.points(in:ink)
+        func eyeDelta(_ frame:Int) -> Double {
+            guard let positions=track.positions(at:Double(frame)/24) else { return .infinity }
+            return points.indices.filter { eye.contains(points[$0].ref.shape) }.map {
+                (positions[$0]-points[$0].position).length
+            }.max() ?? 0
+        }
+        check(eyeDelta(48)<1e-6 && eyeDelta(51)>0.01 && eyeDelta(95)<1e-6,
+              "eyes engage during anticipation and reset at the cut")
+        try FileManager.default.createDirectory(at:directory,withIntermediateDirectories:true)
+        for frame in 48..<96 {
+            let data=try StandaloneSVG.encode(saved,time:Double(frame)/24)
+            try data.write(to:directory.appendingPathComponent("f\(frame).svg"))
+        }
+    }
+
     // Opt-in sweep through real artwork validators, including partial
     // occlusion of sleeves and the two extremes of cloth brightness.
     static func figureMatrix(_ styles:[DirectorBoard.OriginalLook.Style]) throws {
@@ -141,6 +230,8 @@ extension FilmAgentTests {
                 } else {
                     head.view = .left
                     let left=try figure.parts(head,speaking:false)
+                    try figureWaveChecks(saved,actor:0)
+                    try figureWaveChecks(left,actor:1)
                     let arm=saved.first { $0.joint=="近臂" }
                     check(left.first { $0.joint=="近臂" }?.art==arm?.lookingLeft().art &&
                           DirectorPart.fingerArms(left)==["近臂","远臂"],"left-facing arm and knuckle registration")
@@ -161,6 +252,9 @@ extension FilmAgentTests {
                 partsByAngle.append(saved)
             }
             guard let look=board.originalLook else { throw DirectorFigure.invalid }
+            if style == .anime,let path=ProcessInfo.processInfo.environment["ANIMUSE_WAVE_EXPORT"] {
+                try exportFigureWave(partsByAngle[0],board:board,into:URL(fileURLWithPath:path,isDirectory:true))
+            }
             let project=try DirectorStage.turnaround(name:"检票员",primary:partsByAngle[0],front:partsByAngle[1],
                 back:partsByAngle[2],look:look,allowOverlays:true)
             let reopened=try ProjectFile.decode(JSONEncoder().encode(project))

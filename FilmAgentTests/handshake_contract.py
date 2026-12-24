@@ -38,7 +38,9 @@ linked("Animuse/UI/DirectorSheet.swift", "b.validateGestures(", "DirectorStage.h
        "DirectorStage.requireHandshakeArm", 'Picker("握手节奏",selection:$shot.handshakeBeat)')
 linked("FilmAgentTests/BoardChecks.swift", "private static func handshakeBeatChecks", "FilmFixture.reset(boards:[bad,board])",
        "requiresModelAPI:true", "handshakeNotes(board", "hands[0].distance", "try await handshakeBeatChecks()")
-linked("FilmAgentTests/main.swift", 'body.contains("For handshakeBeat draw")', '"limb":[0,-165,0,-65,0,-45]')
+linked("FilmAgentTests/main.swift", 'func piece(', 'if let limb { row["limb"] = limb.enumerated().map',
+       'i.isMultiple(of:2) ? v*sign : v', 'body.contains("For handshakeBeat draw")',
+       'art["pieces"] = parts + [piece("近臂",0,-265,', '[0,-165,0,-65,0,-45])]')
 
 
 def offset(u, count):

@@ -37,9 +37,11 @@ struct DirectorFigure: Codable, Equatable {
         var body=try [draft.leg(false),draft.leg(true)]
         body += try draft.arm(false)
         body += try draft.costume()
-        body += try draft.arm(true)
+        let near=try draft.arm(true)
         if portrait.view == .left { body=body.map { $0.lookingLeft() } }
-        let parts=body+[head]
+        // The high collar must wrap the neck, but a hand passing in front
+        // of the chest must occlude both the lapel and the scarf.
+        let parts=body+[head]+(portrait.view == .left ? near.map { $0.lookingLeft() } : near)
         try DirectorPartLayout.check(parts)
         guard parts.reduce(0,{ $0+$1.art.shapes.count })<=DirectorDrawing.contourLimit(parts),
               parts.allSatisfy({ part in
@@ -48,6 +50,52 @@ struct DirectorFigure: Codable, Equatable {
                       box.minX >= -241 && box.maxX <= 241 && box.minY >= -521 && box.maxY <= 1
               }) else { throw Self.invalid }
         return parts
+    }
+}
+
+extension DirectorFigure {
+    /// Normalized acting time shared by the three arm channels, the gaze
+    /// and the finger fan. A held key never depends on playback history.
+    struct Wave {
+        static let tag="director:figure-wave-v1"
+        let phase:Double
+        let gain:Double
+
+        private func ease(_ start:Double,_ end:Double) -> Double {
+            let t=max(0,min(1,(phase-start)/(end-start)))
+            return t*t*(3-2*t)
+        }
+        private func window(_ a:Double,_ b:Double,_ c:Double,_ d:Double) -> Double {
+            ease(a,b)*(1-ease(c,d))
+        }
+        private var lift:Double { window(0.07,0.34,0.72,0.96) }
+        private var bend:Double { window(0.11,0.37,0.68,0.92) }
+        private var beat:Double { window(0.28,0.39,0.67,0.80) }
+        private var rhythm:Double { (phase-0.33)*8*Double.pi }
+        var watch:Double { window(0,0.14,0.76,1)*gain }
+        var nod:Double { (2.2*window(0,0.07,0.08,0.2)-4.8*window(0.1,0.32,0.52,0.9))*gain }
+        var balance:Double { (2*window(0,0.08,0.1,0.23)-4.5*window(0.14,0.38,0.63,1))*gain }
+        var spread:Double { gain*window(0.16,0.37,0.68,0.94)*(0.88+0.12*beat*sin(rhythm-0.8)) }
+        var curl:Double { gain*(0.32*window(0,0.1,0.13,0.29)+0.38*window(0.7,0.85,0.87,1)) }
+
+        /// Aim in the actor's local sagittal plane. Rest angles differ
+        /// with stance and facing. Convert back to relative rotations so
+        /// a change in shoulder slope cannot double the wrist swing.
+        func rotations(_ arm:[Bone],actor:Int) -> [Double] {
+            guard arm.count==3,phase>0,phase<1 else { return [0,0,0] }
+            let side=actor==0 ? 1.0 : -1.0
+            let shoulder=actor==0 ? arm[0].restAngle : 180-arm[0].restAngle
+            let elbow=side*arm[1].restAngle
+            let wrist=side*arm[2].restAngle
+            let upper=25+42*(1-gain)+2.2*beat*sin(rhythm+0.4)*gain
+            let lower = -61+68*(1-gain)+10*beat*sin(rhythm)*gain
+            let palm = -84+73*(1-gain)+26*beat*sin(rhythm-0.62)*gain
+            let drawBack=5.5*window(0,0.07,0.08,0.18)*gain
+            let follow=12*window(0.08,0.2,0.21,0.33)-8*window(0.76,0.87,0.89,1)
+            return [side*((upper-shoulder)*lift+drawBack),
+                    side*(lower-upper-elbow)*bend,
+                    side*((palm-lower-wrist)*window(0.19,0.38,0.72,0.95)+follow*gain)]
+        }
     }
 }
 
