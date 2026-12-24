@@ -1263,11 +1263,21 @@ private final class PortraitPen {
         // lower to keep the reflection connected. On a front view leave
         // room below it for the dark roll under an overhead key.
         lock(0.06,0.81,side ? 0.50 : 0.35,1.01,0.065,main ? hair : base)
-        lock(0.18,0.91,0.63,0.84,0.026,base)
+        // Keep the short return in the dark roll. A longer mark through
+        // the reflection splits the light into disconnected stripes.
+        lock(0.18,0.44,0.82,0.94,0.027,base)
+        let groove=mix(hair,root,main ? 0.31 : 0.51)
+        let seam=left ? 0.045 : 0.08
+        let tip=p(0.80,1.12),start=p(seam,1.09)
+        put(groove,"\(start) C \(p(0.21,0.77)) \(p(0.64,0.96)) \(tip) Q \(p(0.63,1.01)) \(p(0.48,1.00)) L \(p(0.53,1.05)) Q \(p(0.24,0.92)) \(start)")
         // The light cuts across the fibres. Keep neighbouring tips
         // irregular and leave gaps of untouched local colour.
         let t=left ? 0.44 : 0.51
-        let h=0.40+slope+light
+        // On a turn the glint has less space above it. Let the longer
+        // half of the part catch light further down the growing strands.
+        let span=abs(section.part-section.temple)
+        let fall=side ? min(0.11,max(0,span-125)*0.003) : 0
+        let h=0.40+slope+light+fall
         func shard(_ anchor:Double,_ depth:Double,_ width:Double,_ height:Double,_ color:String) {
             func q(_ u:Double,_ v:Double) -> String {
                 p(anchor+width*(u+v*0.25),depth+height*v)
@@ -2801,6 +2811,10 @@ private extension PortraitPen {
         let centres,offsets:[Vec2]
 
         func band(_ outer:[Double],_ inner:[Double],from start:Int=0) -> String {
+            ribbon(outer,inner,from:start,turn:" L")
+        }
+
+        func ribbon(_ outer:[Double],_ inner:[Double],from start:Int=0,turn:String) -> String {
             func points(_ fractions:[Double]) -> [Vec2] {
                 fractions.enumerated().map { i,f in centres[i+start]+offsets[i+start]*f }
             }
@@ -2816,7 +2830,7 @@ private extension PortraitPen {
                 return line
             }
             let a=points(outer),b=Array(points(inner).reversed())
-            let link=xy(a[a.count-1])==xy(b[0]) ? "" : " L "+xy(b[0])
+            let link=xy(a[a.count-1])==xy(b[0]) ? "" : turn+" "+xy(b[0])
             return xy(a[0])+path(a)+link+path(b)
         }
     }
@@ -2899,10 +2913,61 @@ private extension PortraitPen {
              face ? (ink ? 44 : 32) : 61)
     }
 
+    /// Divide the last section along its own fall. A tip and its inset
+    /// share the same tangent, even when the curl turns back towards the
+    /// cheek. Negative spaces between the tips expose the set behind them.
+    func cutEnds(_ lock:Curl,side s:Int) {
+        let bright=facesLight(s<0)
+        let a=lock.centres[5],b=lock.centres[6],width=lock.offsets[5]
+        let spring=Double(hairWave)/10
+        let long=s<0 ? 1.16 : 1.29
+        let short=s<0 ? 0.67 : 0.44
+        func point(_ t:Double,_ u:Double) -> Vec2 {
+            // Comb across the breadth of the lock, then bend the entire
+            // comb as a unit. A sleek cut rolls under at the jaw.
+            let curve=(0.17*spring-0.07)*t*t
+            return a.lerp(b,t)+width*(u+curve)
+        }
+        // The two sides of the fine return share the same chord. Keep
+        // fractions of a pen unit to avoid twisting them at a shallow bend.
+        func xy(_ v:Vec2) -> String { "\((100*v.x).rounded()/100) \((100*v.y).rounded()/100)" }
+        func p(_ t:Double,_ u:Double) -> String { xy(point(t,u)) }
+        func ends(_ inset:Double) -> String {
+            let first=p(short-inset*0.6,0.81-inset*0.2),fork=p(-0.12-inset,0.62-inset*0.31)
+            let last=p(long-inset,-0.06),notch=p(0.36-inset,-0.46)
+            let inner=p(0.97-inset,-1.04+inset)
+            return " Q \(p(0.26,0.98-inset*0.57)) \(first) Q \(p(0.12,0.69-inset*0.32)) \(fork)" +
+                   " C \(p(0.57,0.65-inset)) \(p(1.09,0.52-inset)) \(last)" +
+                   " Q \(p(0.76,0.06+inset)) \(notch) Q \(p(0.77,-0.71+inset)) \(inner)" +
+                   " Q \(p(0.55,-0.94+inset))"
+        }
+        put(edge,lock.ribbon([1,1,1,1,1,1],[-1,-1,-1,-1,-1,-1],turn:ends(0)))
+        put(hair,lock.ribbon([0.93,0.91,0.91,0.9,0.9,0.87],[-0.88,-0.91,-0.92,-0.87,-0.86,-0.89],
+                             turn:ends(comic ? 0.21 : 0.12)))
+        // A broken reflected plane follows the bend before tapering into
+        // the split. Leave a wedge of local colour under the darkest fold.
+        put(comic ? edge : root,lock.ribbon([0.01,0.38,0.52,0.16,-0.24],
+            [0.01,-0.92,-0.95,-0.91,-0.83],from:1,
+            turn:" Q \(p(0.56,-0.34)) \(p(0.75,-0.89)) Q \(p(0.36,-0.68))"))
+        put(bright ? sheen : root,lock.band([0.5,0.73,0.65,0.39,0.33],[0.5,-0.29,-0.42,0.25,0.33]))
+        put(bright ? sky : sheen,lock.band([0.21,0.62,0.42],[0.21,0.27,0.42],from:1))
+        let reflected=String(HexColor.mix(hair,bright ? sky : sheen,bright ? 0.77 : 0.62).dropFirst())
+        put(reflected,lock.ribbon([0.47,0.83,0.58],[0.47,0.22,0.04],from:3,
+            turn:" Q \(p(0.54,0.41)) \(p(0.78,0.26)) L \(p(0.13,0.27)) L \(p(0.31,0.12)) L"))
+        // A thin return lifts away from the underside. Both tips emerge
+        // from the same silhouette, even if the wind changes direction.
+        let from=point(-0.38,0.88),to=point(long+0.02,-0.34)
+        let normal=(to-from).normalized.perpendicular * -Double(s)
+        let control=from.lerp(to,0.82)+normal*min(26,(to-from).length*0.58)
+        let nib=normal*(comic ? 3.6 : ink ? 1.6 : 2.2)
+        put(comic ? edge : root,"\(xy(from)) Q \(xy(control)) \(xy(to)) Q \(xy(control-nib)) \(xy(from))")
+    }
+
     // Start with a single shadow mass behind the face. Round the
     // underside of the cut, then let the outer strands turn past it.
     func shapedNape() {
-        let e=length-9,w=(curl-(ink ? 13 : 0))/3
+        let divided = !back && length<=370
+        let e=length-(divided ? 24 : 9),w=(curl-(ink ? 13 : 0))/3
         put(edge,"54 184 C 32 61 108 6 187 6 C 294 0 370 82 346 193 Q 352 \(e-25) \(317+w) \(e) Q 270 \(e+15) 251 \(e+6) L 262 \(e-14) Q 235 \(e+8) \(204+w) \(e-1) Q 150 \(e+16) 137 \(e+14) L 140 \(e-12) Q 120 \(e+11) \(92+w) \(e+10) Q 43 \(e-17) 54 184")
         put(root,"59 184 C 42 66 102 13 187 11 C 288 4 362 85 341 193 Q 346 \(e-32) \(312+w) \(e-5) Q 270 \(e+9) 260 \(e+3) L 273 \(e-25) Q 230 \(e+4) \(202+w) \(e-9) Q 152 \(e+11) 143 \(e+7) L 149 \(e-23) Q 120 \(e+6) \(95+w) \(e+4) Q 52 \(e-24) 59 184")
         if back {
@@ -2929,7 +2994,9 @@ private extension PortraitPen {
             }
         }
         for s in [-1,1] {
-            let band=curtain(s,face:false).band
+            let panel=curtain(s,face:false)
+            if divided { cutEnds(panel,side:s);continue }
+            let band=panel.band
             let bright=facesLight(s<0)
             put(edge,band([1,1,1,1,1,1,0],[-1,-1,-1,-1,-1,-1,0],0))
             put(hair,band([0.93,0.91,0.91,0.9,0.9,0.84,0],[-0.88,-0.91,-0.92,-0.87,-0.86,-0.86,0],0))

@@ -8371,29 +8371,54 @@ enum DirectorStage {
             keep.insert(i)
             keep.insert(i+1)
         }
+        guard keep.count<=limit else { return nil }
         let marks=keep.sorted()
-        var work=Array(zip(marks,marks.dropFirst()))
+        let sections=Array(zip(marks,marks.dropFirst()))
         var budget=12_000_000
-        while let (a,b)=work.popLast() {
+        func miss(_ a:Int,_ b:Int,first:Bool) throws -> Int? {
             try Task.checkCancellation()
-            guard keep.count<=limit else { return nil }
-            if b==a+1 { continue }
             let start=keys[a],end=keys[b]
             var worst=0.08*0.08,split:Int?
             for i in (a+1)..<b {
                 budget-=count
-                guard budget>=0 else { return nil }
+                if budget<0 { return i }
                 let key=keys[i],u=(key.time-start.time)/(end.time-start.time)
                 for n in key.positions.indices {
                     let d=key.positions[n]-start.positions[n].lerp(end.positions[n],u)
                     let error=d.dot(d)
-                    if error>worst { worst=error;split=i }
+                    if error>worst {
+                        if first { return i }
+                        worst=error
+                        split=i
+                    }
                 }
             }
-            if let i=split {
+            return split
+        }
+        var work=sections
+        while keep.count<=limit,let (a,b)=work.popLast() {
+            if let i=try miss(a,b,first:false) {
+                guard budget>=0 else { return nil }
                 keep.insert(i)
                 work.append((a,i))
                 work.append((i,b))
+            }
+        }
+        if keep.count>limit {
+            // A peak inside a smooth blink can force two extra splits.
+            // Retry each cut from the left, keeping the last proven end
+            // before the first miss. Both passes share the same work cap.
+            keep=Set(marks)
+            for (a,b) in sections where b>a+1 {
+                if try miss(a,b,first:true)==nil { continue }
+                var start=a
+                for end in (a+2)...b {
+                    if try miss(start,end,first:true) != nil {
+                        start=end-1
+                        keep.insert(start)
+                        guard budget>=0,keep.count<=limit else { return nil }
+                    }
+                }
             }
         }
         var result=source

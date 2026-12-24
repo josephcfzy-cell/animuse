@@ -734,9 +734,14 @@ extension FilmAgentTests {
         guard var model=drawing.pieces.first?.portrait,let request=DirectorPortrait.Request(board,actor:0),
               let look=board.originalLook else { throw DirectorPortrait.invalid }
         model.features=Array(model.features.prefix(7))+[2,-4,0,10,-10]
-        for (part,wave) in [(-4,0),(-1,0),(10,-10),(-10,10)] {
+        guard let q=model.threeQuarter else { throw DirectorPortrait.invalid }
+        let cases=[(-4,0,q.degrees),(-1,0,q.degrees),(10,-10,q.degrees),(-10,10,q.degrees),
+                   (-4,0,21),(-4,0,23),(-4,0,28),(-10,10,24),(-1,0,18),(10,-10,42)]
+        for (part,wave,angle) in cases {
             model.features[3]=part
-            model.threeQuarter?.hairWave=wave
+            model.threeQuarter = .init(degrees:angle,bridge:q.bridge,chin:q.chin,fringe:q.fringe,
+                                        cheek:q.cheek,midface:q.midface,volume:q.volume,hairpin:q.hairpin,
+                                        hairWave:wave,maturity:q.maturity)
             guard let data=try DirectorPortrait.Request.figureDocument(JSONEncoder().encode(model)) else {
                 throw DirectorPortrait.invalid
             }
@@ -758,6 +763,46 @@ extension FilmAgentTests {
         }
     }
 
+    /// Exercise the exposed ends at both extremes of the pen and wind.
+    /// Check the closed outline, inset, shading and filament individually.
+    static func cutEndChecks(_ source:DirectorPortrait) throws {
+        func simple(_ shape:VectorShape) -> Bool {
+            let ring=LiveCloth.polygon(shape)
+            guard ring.count>=3 else { return false }
+            func cross(_ a:Vec2,_ b:Vec2) -> Double { a.x*b.y-a.y*b.x }
+            for i in ring.indices {
+                let a=ring[i],b=ring[(i+1)%ring.count]
+                for j in ring.indices where j>i+1 {
+                    let c=ring[j],d=ring[(j+1)%ring.count]
+                    if cross(b-a,c-a)*cross(b-a,d-a) < -1e-10 &&
+                        cross(d-c,a-c)*cross(d-c,b-c) < -1e-10 { return false }
+                }
+            }
+            return true
+        }
+        var head=source
+        head.view = .front
+        for wave in [-10,-5,-1,1,5,10] {
+            head.threeQuarter = .init(degrees:30,fringe:.wisps,volume:wave,hairWave:wave)
+            for length in [-5,0,7] {
+                for wind in [-10,0,10] {
+                    head.features[3]=wind
+                    head.features[4]=length
+                    head.features[5]=wind
+                    let art=try head.head(at:Vec2(0,-350),speaking:false).art
+                    // Two backing shapes, followed by the seven components
+                    // on each side. Inspect both fill and ink at the split.
+                    let slots=art.pointTopology
+                    check((16...128).contains(slots.count) && [2,3,9,10].allSatisfy {
+                        slots[$0].contains("QQCQQQ")
+                    },"both temples have separate tips within the portrait budget")
+                    check(art.shapes[2..<16].allSatisfy(simple),
+                          "no self-crossings at a curled tip \(String(describing:head.style)) \(wave) \(length) \(wind)")
+                }
+            }
+        }
+    }
+
     static func curlChecks() throws {
         try curlMinuteChecks()
         let pivot=Vec2(0,-350)
@@ -771,6 +816,7 @@ extension FilmAgentTests {
             var input=try JSONDecoder().decode(DirectorDrawing.self,from:data)
             try request.apply(to:&input.pieces)
             guard var model=input.pieces.first?.portrait,model.threeQuarter != nil else { throw DirectorPortrait.invalid }
+            try cutEndChecks(model)
             check(request.instructions.contains("hairWave") &&
                   DirectorPortrait.Request.figureDirections.contains("hairWave"),"both drawing routes accept curl independent of wind")
             for bad in [-11,11] {
@@ -4204,6 +4250,12 @@ extension FilmAgentTests {
             let unsupported=try DirectorStage.edgeMotion(curved,compact:true)
             let freehand=try DirectorStage.edgeMotion(full,compact:false)
             check(unsupported==nil && freehand==nil,"no linear shortcut on authored curves or imported drawings")
+            var rapid=full
+            for i in rapid.keys.indices {
+                rapid.keys[i].positions[0].x=first.positions[0].x+(i.isMultiple(of:2) ? 1 : -1)
+            }
+            let rejected=try DirectorStage.edgeMotion(rapid,compact:true)
+            check(rejected==nil,"a second attempt cannot discard rapid turns to make the stencil fit")
         }
     }
 
