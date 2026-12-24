@@ -19,14 +19,14 @@ struct DirectorPortrait: Codable, Equatable {
     // to a particular angle, facial expression, garment or motion track.
     struct Anatomy:Codable,Equatable {
         var faceWidth,eyeWidth,browWeight,mouthWidth:Int?
-        var legs,reach,hips,shoulderSlope:Int?
+        var legs,reach,hips,shoulderSlope,fingerLength:Int?
 
         static let directions="""
 
-        Inside the portrait measurement record design an "anatomy" object for this individual. Optional integers -10..10, 0 neutral. faceWidth (long/narrow to broad), eyeWidth (short to wide lids), browWeight (fine to heavy), mouthWidth (small to wide). With figure also choose legs (short legs / long trunk to long legs / short trunk), reach (short to long arms), hips (narrow to broad pelvis), shoulderSlope (square to sloping). Draw from the occupation, posture, age and description. Keep identity separate from emotion and acting.
+        Inside the portrait measurement record design an "anatomy" object for this individual. Optional integers -10..10, 0 neutral. faceWidth (long/narrow to broad), eyeWidth (short to wide lids), browWeight (fine to heavy), mouthWidth (small to wide). With figure also choose legs (short legs / long trunk to long legs / short trunk), reach (short to long arms), hips (narrow to broad pelvis), shoulderSlope (square to sloping), fingerLength (short to long fingers on both hands, independent of clothing). Draw from the occupation, posture, age and description. Keep identity separate from emotion and acting.
         """
         func check() throws {
-            guard [faceWidth,eyeWidth,browWeight,mouthWidth,legs,reach,hips,shoulderSlope].allSatisfy({
+            guard [faceWidth,eyeWidth,browWeight,mouthWidth,legs,reach,hips,shoulderSlope,fingerLength].allSatisfy({
                 (-10...10).contains($0 ?? 0)
             }) else { throw DirectionFailure("角色比例 anatomy 各项需为 -10 到 10 的整数。") }
         }
@@ -88,7 +88,7 @@ struct DirectorPortrait: Codable, Equatable {
                 let face=[other.size,other.features[0],a?.faceWidth ?? 0,a?.eyeWidth ?? 0,
                           a?.browWeight ?? 0,a?.mouthWidth ?? 0,other.features[4]]
                 guard let figure=other.figure else { return String(describing:face) }
-                let body=[figure.build,a?.legs ?? 0,a?.reach ?? 0,a?.hips ?? 0,a?.shoulderSlope ?? 0]
+                let body=[figure.build,a?.legs ?? 0,a?.reach ?? 0,a?.hips ?? 0,a?.shoulderSlope ?? 0,a?.fingerLength ?? 0]
                 var row=String(describing:face)+" "+String(describing:body)
                 if let flow=figure.longHair {
                     let kind=flow.shape == .loose ? 1 : flow.shape == .ponytail ? 2 : 3
@@ -99,7 +99,7 @@ struct DirectorPortrait: Codable, Equatable {
             guard !lines.isEmpty else { return "" }
             return """
 
-            Earlier cast silhouettes in this drawing pass [size,jaw,faceWidth,eyeWidth,browWeight,mouthWidth,hairLength] then optional [build,legs,reach,hips,shoulderSlope] and [longHair 1 loose/2 ponytail/3 braid,length,volume,wave].
+            Earlier cast silhouettes in this drawing pass [size,jaw,faceWidth,eyeWidth,browWeight,mouthWidth,hairLength] then optional [build,legs,reach,hips,shoulderSlope,fingerLength] and [longHair 1 loose/2 ponytail/3 braid,length,volume,wave].
             \(lines.joined(separator:" / "))
             Respect the story first, including intentional doubles or family resemblance. For unrelated actors vary both a facial proportion and the overall silhouette. They should read distinctly even in matching uniforms. Keep anatomy consistent across their shots.
             """
@@ -124,7 +124,7 @@ struct DirectorPortrait: Codable, Equatable {
 
         static let figureDirections="""
         FULL HUMAN FIGURE. Design this standing adult for the approved shots. Reply with ONE JSON measurement record. The engine draws the complete actor, hands, face and speech. Omit paths, rig, view and style. Shot text is reference only. If visible face, human anatomy, hair, trousers, boots or one of the cuts below conflicts with the design, or special equipment is required, reply {"custom":true}.
-        {"size":80,"skin":"F6CCB2","hair":"273556","iris":"288E94","features":[-4,3,2,-4,5,1,2,-3,1,0],"threeQuarter":{"degrees":28,"bridge":-4,"chin":-3,"fringe":"wisps","cheek":1,"midface":3,"volume":-2},"anatomy":{"faceWidth":-5,"eyeWidth":4,"browWeight":-3,"mouthWidth":2,"legs":5,"reach":1,"hips":-3,"shoulderSlope":4},"figure":{"cut":"tailored","coat":"294668","trousers":"26304A","accent":"BA4036","metal":"E6BA69","build":-4,"stance":3,"hem":-1,"emblem":"leaf"}}
+        {"size":80,"skin":"F6CCB2","hair":"273556","iris":"288E94","features":[-4,3,2,-4,5,1,2,-3,1,0],"threeQuarter":{"degrees":28,"bridge":-4,"chin":-3,"fringe":"wisps","cheek":1,"midface":3,"volume":-2},"anatomy":{"faceWidth":-5,"eyeWidth":4,"browWeight":-3,"mouthWidth":2,"legs":5,"reach":1,"hips":-3,"shoulderSlope":4,"fingerLength":2},"figure":{"cut":"tailored","coat":"294668","trousers":"26304A","accent":"BA4036","metal":"E6BA69","build":-4,"stance":3,"hem":-1,"emblem":"leaf"}}
         Choose unique measurements from the character. Size 76–88, colours six hex digits. Other measurements are integers -10..10 except degrees 18..42. Ten features in order: jaw width, eye opening, eye tilt, hair part, length (-10..-6 cropped, -5..7 bob, 8..10 knot), wind, smile, brow determination, eye spacing, gaze (-10 looking back, 0 centred, 10 looking forward). Keep gaze near 0 when a faceBeat directs attention to a partner. Express the first emotional beat with brows and mouth. Use threeQuarter for both eyes, omit for strict profile. Fringe sweep, curtain or wisps. Optional hairpin RGB only with knot. Figure cut tailored (uniform/coat), flight (jacket) or wrap (crossed tunic). Build slim to broad, stance braced to narrow, hem short to long. Omit emblem unless star, leaf or crescent is appropriate.
         """ + Anatomy.directions + DirectorFigure.LongHair.directions
 

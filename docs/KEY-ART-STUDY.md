@@ -16,6 +16,7 @@
 | [Animation Mentor 的面部表演课](https://www.animationmentor.com/blog/tutorial-organic-facial-animation/)与[表情分解课](https://www.animationmentor.com/blog/facial-animation-101/) | 先确定角色心里的变化，再安排眉眼、下眼睑和脸颊的呼应。 | 对比认出朋友前后的眼神，确认眨眼时眼白和高光都收住，说话不会挪动整张脸。 |
 | [Proko 的挤压褶课程介绍](https://www.proko.com/course-lesson/intro-to-compression-half-lock-folds)、[CLIP STUDIO 的关节衣褶教程](https://www.clipstudio.net/oekaki/archives/151672)和[漫画家 Miyuli 的面料与褶皱示范](https://www.clipstudio.net/how-to-draw/archives/157926) | 先找支撑点和多出的布。弯肘时内侧受挤压，外侧沿肘尖拉紧。袖宽和面料会改变折痕的形状。 | 对比垂手、抬手中途和完全抬起的袖子。检查弯曲方向反转后，折痕与受拉的轮廓能否交换位置。 |
 | [Animator Island 的视线校准](https://www.animatorisland.com/making-eyes-that-see/)、[CLIP STUDIO 的眼球与透视](https://www.clipstudio.net/oekaki/archives/156114)和[Animation Mentor 的转眼与眨眼课](https://www.animationmentor.com/blog/tutorial-animate-blinks-eye-movement/) | 两只眼睛要看向同一目标。脸部转向会改变远眼的投影，视线通常先于头部移动。 | 固定头部角度，让对方换到画面另一边。分别观察近眼、远眼，再检查眨眼前后能否看出同一个注视目标。 |
+| [Miyuli 的手足作画教程](https://www.clipstudio.net/how-to-draw/archives/156318)、[Proko 的手骨结构课](https://www.proko.com/course-lesson/how-to-draw-hand-bones-anatomy-for-artists/)和[手部构思示范](https://www.proko.com/course-lesson/how-to-draw-hands-from-imagination-step-by-step/) | 四指的根部和指节错落成弧。拇指沿独立方向转动，掌侧指腹和手背骨点的轮廓各有软硬。先确定能看到哪一面，再决定哪里要留出指缝。 | 同一个人张手、指向、伸出两指和握拳时，检查指缝、拇指的前后遮挡和手腕连接。替换服装后再比较指长。 |
 
 ## 怎样检查一张动作原画
 
@@ -36,6 +37,16 @@
 
 这里使用二维投影和同场演员的横向站位。近距离物体的三维深度、视线沿景深变化时的双眼会聚仍需单独处理。
 
+## 从手势原画到连续动作
+
+把“她指向月台，停了一下，改用两根手指示意，另一只手握紧”分成三个姿势来检查。
+
+1. 先看张手。`portrait.anatomy.fingerLength` 取 −10 到 10 的整数，缺省为 0。四指沿各自的根部伸出，中指最长，小指起点更靠近手腕。两手共用一套指长，画面上的倾角与远近可以不同。改穿制服、夹克或交领外套时保留这个人设参数。
+2. 再看指向。分镜的手腕关键帧用 `fingers` 依次指定拇指到小指的弯曲量和张开程度。例如 `[68,0,95,98,100,0]` 让食指伸直。手腕可以转动，食指在停顿中保持伸展。抬起中指时，无名指和小指仍然收起。
+3. 最后看握拳。指节先绕各自的轴转动。接近握紧时，引擎把每一指的轮廓和贝塞尔控制点逐渐移到收拢的姿势。手背侧露出指节的窄亮面，掌心侧画出叠起的指腹，拇指盖住弯曲的食指和部分中指。抓住道具时仍使用原来的抓握解算。
+
+这套收拢轮廓针对新绘制、指根和笔画都与人设匹配的完整双手。已有手绘和修改过指形的手沿用普通关节投影。掌心或手背在画人设时确定，目前不能在同一个手势中完整翻掌。也没有用三维手指碰撞来自动纠正所有姿势。
+
 ## 工程取舍
 
 在同一套人物参数下切换灯位，能隔离构图、发型、表情的影响。先检查原画的明暗分区，再检查运动中的眼神光和口型。只对引擎能重建并核对的参数化脸部应用这套处理，已有手绘和人工返修的轮廓应予保留。原画测试要看同一角色的多个角度，也要在镜头里复查前后景遮挡。
@@ -52,4 +63,4 @@
 6. 在 `DirectorStage.swift` 中，先按前臂相对上臂的转角算出衣褶和曲线控制点的目标位置，再抵消网格蒙皮将要施加的变换。结果保存在已有的关节形变轨道里。左右手共用这套算法，前臂反向弯曲时，褶皱转到另一侧。它只处理新绑定、轮廓和关节匹配原版型的袖子。自绘手臂仍按普通关节做厚度补偿。当前用剪裁估计布量，未模拟面料重量或碰撞。
 7. 正面美漫角色的眼睛睁大时，眼白会分开眉骨与颧骨附近的亮暗面。让阴影沿下颌转到下巴下方，保留一块连续的暗面。验收仍使用实际可见的相邻色块，眼白的半影按原画使用的渐变采样。旧版眼白保留自己的分界位置。
 
-可运行 `ANIMUSE_KEY_ART_ONLY=1 ANIMUSE_PORTRAIT_MATRIX=1 bash FilmAgentTests/run.sh`。在 `FilmAgentTests/KeyArtChecks.swift` 中，`faceLightChecks` 用同一张脸切换光源，`pairedSpeechChecks` 核对说话和眨眼时的控制点，`longFingerChecks` 对照单镜与多镜工程的每一帧。`sleeveChecks` 在实际蒙皮后核对双臂的静止姿势、左右弯曲、折痕是否留在袖筒内，以及手掌和手指是否保持原有动作。`pairedGazeChecks` 对照不同初始视线、镜像和目标站位下的虹膜尺寸、注视方向与眨眼插值。测试使用本地文本响应。
+可运行 `ANIMUSE_KEY_ART_ONLY=1 ANIMUSE_PORTRAIT_MATRIX=1 bash FilmAgentTests/run.sh`。在 `FilmAgentTests/KeyArtChecks.swift` 中，`faceLightChecks` 用同一张脸切换光源，`pairedSpeechChecks` 核对说话和眨眼时的控制点，`longFingerChecks` 对照单镜与多镜工程的每一帧。`sleeveChecks` 在实际蒙皮后核对双臂的静止姿势、左右弯曲、折痕是否留在袖筒内，以及手掌和手指是否保持原有动作。`pairedGazeChecks` 对照不同初始视线、镜像和目标站位下的虹膜尺寸、注视方向与眨眼插值。`knuckleChecks` 核对换装前后和两只手的指长、拇指遮挡、抓握位置、人工返修和收指的连续性。测试使用本地文本响应。

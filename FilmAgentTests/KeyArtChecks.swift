@@ -457,6 +457,8 @@ extension FilmAgentTests {
                   let arm=source.first(where:{ $0.joint==label }),let digits=arm.fingers,
                   let track=saved.layers[slot].pointAnimation,let art=saved.layers[slot].art else { throw DirectorFigure.invalid }
             let points=PointEditing.points(in:art),rest=points.map(\.position)
+            guard let fist=DirectorFigure.foldedHand(arm,head:source.first { $0.joint=="头" }?.portrait),
+                  let little=digits[4].slots(in:art) else { throw DirectorFigure.invalid }
             let frames=try curve.frames(cut)
             let time=saved.frameClock.seconds(frames[1].frame)
             guard let pose=track.key(at:time) else { throw DirectorFigure.invalid }
@@ -464,6 +466,9 @@ extension FilmAgentTests {
                 guard let slots=digits[digit].slots(in:art) else { return false }
                 return points.indices.contains { slots.contains(points[$0].ref.shape) && key.positions[$0].distance(to:rest[$0])>0.05 }
             }
+            check(points.indices.filter { little.contains(points[$0].ref.shape) }.allSatisfy {
+                pose.positions[$0].distance(to:fist[$0])<1e-6
+            },"the saved story drew the folded little finger on both arms")
             let live=VectorPointPose(layer:saved.layers[slot],pose:Pose(project:saved,time:time))?.canvas
             check(live?.isEmpty==false && moved(0,pose) && moved(4,pose),"visible thumb and little finger articulation")
             if curve.joint == .farWrist {
@@ -498,9 +503,11 @@ extension FilmAgentTests {
               let digits=arm.fingers,let palm=arm.limb?.end,let reflected=arm.lookingLeft().fingers else {
             throw DirectorFigure.invalid
         }
+        guard let head=parts.first(where:{ $0.joint=="头" })?.portrait,
+              let fist=DirectorFigure.foldedHand(arm,head:head) else { throw DirectorFigure.invalid }
         let clock=film.frameClock,unposed=film.layers[index]
         try DirectorStage.bakeFingers(arm,layer:&film.layers[index],board:long,actor:0,cuts:[cut],owners:[[:]],
-                                      carryRun:nil,matches:[:],walks:[],clock:clock)
+                                      carryRun:nil,matches:[:],walks:[],clock:clock,head:head)
         guard let track=film.layers[index].pointAnimation else { throw DirectorFigure.invalid }
         let script=try DirectorStage.FingerScript(curve,cut:cut)
         let points=PointEditing.points(in:arm.art)
@@ -519,11 +526,12 @@ extension FilmAgentTests {
                     if point != baked[i] { throw DirectorFigure.invalid }
                     continue
                 }
-                let expected=DirectorStage.fingerPoint(point,index:digit,digits:digits,palm:palm,pose:hand)
+                let expected=DirectorStage.fingerPoint(point,index:digit,digits:digits,palm:palm,pose:hand,folded:fist[i])
                 error=max(error,expected.distance(to:baked[i]))
                 if frame==script.stops[3].frame {
                     let mirror=DirectorStage.fingerPoint(Vec2(-point.x,point.y),index:digit,digits:reflected,
-                                                       palm:Vec2(-palm.x,palm.y),pose:hand)
+                                                       palm:Vec2(-palm.x,palm.y),pose:hand,
+                                                       folded:Vec2(-fist[i].x,fist[i].y))
                     check(mirror.distance(to:Vec2(-expected.x,expected.y))<1e-6,"the mirrored hand retains its anatomy")
                 }
             }
@@ -538,7 +546,7 @@ extension FilmAgentTests {
         long.shots=cuts.indices.map { sequence[$0%3] }
         film.layers[index]=unposed
         try DirectorStage.bakeFingers(arm,layer:&film.layers[index],board:long,actor:0,cuts:cuts,
-                                      owners:try long.propHolders(),carryRun:nil,matches:[:],walks:[],clock:clock)
+                                      owners:try long.propHolders(),carryRun:nil,matches:[:],walks:[],clock:clock,head:head)
         let saved=try ProjectFile.decode(JSONEncoder().encode(film))
         guard let mixed=saved.layers[index].pointAnimation else { throw DirectorFigure.invalid }
         check(mixed.keys.count*points.count<=240_000 && mixed.keys.contains { $0.curveWindow != nil },
@@ -560,7 +568,7 @@ extension FilmAgentTests {
                 guard let baked=mixed.positions(at:clock.seconds(f)) else { throw DirectorFigure.invalid }
                 for j in slots.indices {
                     guard let digit=slots[j] else { continue }
-                    let q=DirectorStage.fingerPoint(rest[j],index:digit,digits:digits,palm:palm,pose:pose)
+                    let q=DirectorStage.fingerPoint(rest[j],index:digit,digits:digits,palm:palm,pose:pose,folded:fist[j])
                     mixedError=max(mixedError,q.distance(to:baked[j]))
                 }
             }
@@ -1774,6 +1782,7 @@ extension FilmAgentTests {
         try pressureChecks()
         try longHairChecks()
         try directedFingerChecks()
+        try knuckleChecks()
         try anatomyChecks()
         try pairedGazeChecks()
         try quarterChecks()
@@ -2003,6 +2012,109 @@ extension FilmAgentTests {
             }
             let delta=b.apply(.zero)-a.apply(.zero)
             check(delta.normalized.distance(to:Vec2(-0.65,-0.76).normalized)<0.00001,"ink follows stage light through nod and reflection")
+        }
+    }
+
+    static func knuckleChecks() throws {
+        for style in DirectorBoard.OriginalLook.Style.allCases {
+            let data=Data(TurnaroundFixture.quarterReply(style).utf8)
+            let drawing=try JSONDecoder().decode(DirectorDrawing.self,from:data)
+            guard var model=drawing.pieces.first?.portrait,let spec=model.figure else { throw DirectorFigure.invalid }
+            model.style=style
+            model.anatomy = .init(fingerLength:11)
+            do {
+                try model.check()
+                check(false,"reject impossible finger lengths")
+            } catch is DirectionFailure { check(true,"bound hand measurements") }
+            var sizes=[Double]()
+            for length in [-10,10] {
+                model.anatomy = .init(fingerLength:length)
+                // The provider supplies measurements. Style and view are
+                // selected by the shot and never sent on this response.
+                var record=model
+                record.view=nil
+                record.style=nil
+                let payload=try JSONEncoder().encode(record)
+                guard let reply=try DirectorPortrait.Request.figureDocument(payload) else { throw DirectorFigure.invalid }
+                let restored=try JSONDecoder().decode(DirectorDrawing.self,from:reply)
+                check(restored.pieces.first?.portrait?.anatomy?.fingerLength==length,
+                      "a measured drawing round trip preserves finger length")
+                model.view = .right
+                let base=try spec.parts(model,speaking:false)
+                guard let digits=base.first(where:{ $0.joint=="近臂" })?.fingers else { throw DirectorFigure.invalid }
+                sizes.append(digits[2].tip.y-digits[2].base.y)
+                for cut in [DirectorFigure.Cut.flight,.tailored,.wrap] {
+                    let suit=DirectorFigure(cut:cut,coat:spec.coat,trousers:spec.trousers,accent:spec.accent,
+                                        metal:spec.metal,build:spec.build,stance:spec.stance,hem:spec.hem,emblem:spec.emblem)
+                    var actor=model
+                    actor.figure=suit
+                    let parts=try suit.parts(actor,speaking:false)
+                    for name in ["近臂","远臂"] {
+                        guard let arm=parts.first(where:{ $0.joint==name }),let hand=arm.fingers,
+                              let palm=arm.limb?.end,let folded=DirectorFigure.foldedHand(arm,head:actor),
+                              let fist=arm.art.replacingPositions(folded) else { throw DirectorFigure.invalid }
+                        try DirectorDrawing.requireOpenHand(arm)
+                        check(zip(digits,hand).allSatisfy { abs(($0.tip.y-$0.base.y)-($1.tip.y-$1.base.y))<1e-6 },
+                              "costume and hand depth preserve each finger's longitudinal measurement")
+                        var mirrored=actor
+                        mirrored.view = .left
+                        guard let other=DirectorFigure.foldedHand(arm.lookingLeft(),head:mirrored) else { throw DirectorFigure.invalid }
+                        check(zip(folded,other).allSatisfy { Vec2(-$0.x,$0.y).distance(to:$1)<1e-6 },
+                              "both folded hand drawings follow the mirrored wrist")
+                        func extent(_ art:VectorArt,_ first:Int) -> Double? {
+                            let fingers=VectorArt(shapes:Array(art.shapes[first...]))
+                            return PointEditing.points(in:fingers).map(\.position.y).max()
+                        }
+                        guard let first=hand.map(\.first).min(),
+                              let openY=extent(arm.art,first),let closedY=extent(fist,first) else { throw DirectorFigure.invalid }
+                        check(closedY>palm.y && closedY-palm.y < 0.45*(openY-palm.y),
+                              "the closed silhouette ends at the knuckles")
+                        let thumb=hand[0],middle=hand[2]
+                        let cover=DirectorDrawing.Retouch.paintCoverage(VectorArt(shapes:[fist.shapes[thumb.first]]),tolerance:0)
+                        if thumb.first>middle.first {
+                            check(cover(middle.base),"the palm view lays the thumb over the folded middle finger")
+                        } else {
+                            check(!cover(middle.base),"the back view hides the thumb behind the curled index finger")
+                        }
+                        let points=PointEditing.points(in:arm.art)
+                        let slots=points.map { point in
+                            hand.firstIndex { ($0.first..<($0.first+$0.count)).contains(point.ref.shape) }
+                        }
+                        func projected(_ pose:DirectorStage.HandPose,useFist:Bool=true) -> [Vec2] {
+                            points.indices.map { i in
+                                let p=points[i].position
+                                guard let digit=slots[i] else { return p }
+                                return DirectorStage.fingerPoint(p,index:digit,digits:hand,palm:palm,pose:pose,
+                                                                 folded:useFist ? folded[i] : nil)
+                            }
+                        }
+                        check(projected(.grip)==projected(.grip,useFist:false),"a loaded grip retains its contact points")
+                        if cut == .tailored {
+                            var edited=points.map(\.position)
+                            guard let nail=points.firstIndex(where:{ $0.ref.shape==middle.first+2 }) else {
+                                throw DirectorFigure.invalid
+                            }
+                            edited[nail].x+=0.05
+                            guard let ink=arm.art.replacingPositions(edited) else { throw DirectorFigure.invalid }
+                            let custom=arm.withArt(ink).withFingers(hand)
+                            check(custom.fingers==hand && DirectorFigure.foldedHand(custom,head:actor)==nil,
+                                  "a repainted finger keeps its joints and bypasses the measured fist")
+                            var previous=Double.infinity
+                            for frame in 0...20 {
+                                let curl=Double(frame)/20
+                                let pose=DirectorStage.HandPose(spread:1-curl,bends:Array(repeating:curl,count:5))
+                                guard let art=arm.art.replacingPositions(projected(pose)),
+                                      let tip=LiveCloth.polygon(art.shapes[middle.first]).map(\.y).max() else {
+                                    throw DirectorFigure.invalid
+                                }
+                                check(tip<=previous+0.02,"the middle fingertip never jumps back out during a close")
+                                previous=tip
+                            }
+                        }
+                    }
+                }
+            }
+            check(sizes[1]-sizes[0]>4,"finger length responds to character design")
         }
     }
 }

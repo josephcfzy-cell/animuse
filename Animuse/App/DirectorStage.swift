@@ -818,10 +818,30 @@ enum DirectorStage {
         return .init()
     }
 
+    /// Rotate the phalanges first, then resolve the occlusion at the
+    /// end of a close. The thumb reaches the index before a full fist.
+    /// A loaded grip stays on its existing contact solution.
+    static func fingerPoint(_ point:Vec2,index:Int,digits:[DirectorPart.Finger],
+                            palm:Vec2,pose:HandPose,folded:Vec2?=nil) -> Vec2 {
+        let bent=projectedFinger(point,index:index,digits:digits,palm:palm,pose:pose)
+        guard let folded,digits.count==5,digits.indices.contains(index) else { return bent }
+        let t:Double
+        if let bends=pose.bends,bends.count==5 {
+            let onset=index==0 ? 0.26 : 0.48
+            let closed=index==0 ? 0.88 : 0.96
+            t=(bends[index]-onset)/(closed-onset)
+        } else {
+            t=(pose.curl-HandPose.grip.curl)/(1-HandPose.grip.curl)
+        }
+        if t<=0 { return bent }
+        if t>=1 { return folded }
+        return bent.lerp(folded,t*t*(3-2*t))
+    }
+
     /// Project the thumb's two phalanges and the other fingers' three
     /// phalanges in their own local planes. Each bend changes the projected
     /// length, not the nail width. The thumb opposes the four moving digits.
-    static func fingerPoint(_ point:Vec2,index:Int,digits:[DirectorPart.Finger],
+    private static func projectedFinger(_ point:Vec2,index:Int,digits:[DirectorPart.Finger],
                             palm:Vec2,pose:HandPose) -> Vec2 {
         guard digits.count == 5,digits.indices.contains(index),pose != HandPose(),
               pose.bends == nil || pose.bends?.count == 5 else { return point }
@@ -924,7 +944,8 @@ enum DirectorStage {
     /// palette. Only declared digit contours are pinned to the palm slot.
     static func bakeFingers(_ part:DirectorPart,layer:inout Layer,board:DirectorBoard,actor:Int,
                             cuts:[Range<Int>],owners:[[String:Int]],carryRun:Range<Int>?,
-                            matches:[Int:FilmActionMatch.Pair],walks:[FilmWalkMatch.Run],clock:FrameClock) throws {
+                            matches:[Int:FilmActionMatch.Pair],walks:[FilmWalkMatch.Run],clock:FrameClock,
+                            head:DirectorPortrait?=nil) throws {
         guard let digits = part.fingers,part.withFingers(digits).fingers == digits,
               let palm = part.limb?.end,layer.boundBoneIDs.count == 3,layer.bindingMode == .smooth,
               var ink = layer.art,ink == part.art,layer.pointAnimation == nil,!layer.hasPointRig,
@@ -993,10 +1014,12 @@ enum DirectorStage {
         }
         guard samples.contains(where:{ $0.pose != HandPose() }) else { return }
         let capacity=240_000/points.count
+        let closes=directed || samples.contains { $0.pose.curl>HandPose.grip.curl }
+        let folded=closes ? DirectorFigure.foldedHand(part,head:head) : nil
         func fingers(_ index:Int) -> [Vec2] {
             let pose=samples[index].pose
             return moving.map { item in
-                fingerPoint(rest[item.slot],index:item.digit,digits:digits,palm:palm,pose:pose)
+                fingerPoint(rest[item.slot],index:item.digit,digits:digits,palm:palm,pose:pose,folded:folded?[item.slot])
             }
         }
         // Long performances used to lose the entire track at the point
@@ -1086,7 +1109,8 @@ enum DirectorStage {
             guard let slot = rig.joints[part.joint],let chain = rig.drawnLimbs[part.joint],chain.count == 3,
                   p.bones[chain[2]].tags.contains("director:hand") else { continue }
             try bakeFingers(part,layer:&p.layers[slot],board:board,actor:actor,cuts:cuts,
-                            owners:owners,carryRun:carryRun,matches:matches,walks:walks,clock:clock)
+                            owners:owners,carryRun:carryRun,matches:matches,walks:walks,clock:clock,
+                            head:parts.first(where:{ $0.joint=="头" })?.portrait)
         }
         for label in required {
             guard let index=rig.joints[label],p.layers[index].tags.contains(fingerTag) else {
