@@ -60,6 +60,9 @@ struct DirectorPortrait: Codable, Equatable {
                 throw DirectionFailure("斜侧人像的 threeQuarter.degrees 取 18–42，bridge、chin、cheek、midface 和 volume 取 -10 至 10。")
             }
             if let pin=q.hairpin {
+                if let flow=figure?.longHair,flow.shape != .loose {
+                    throw DirectionFailure("发簪需要发髻。马尾和辫子使用束发带，请省略 hairpin。")
+                }
                 guard features[4]>=8,pin.utf8.count==6,pin.allSatisfy({ $0.isASCII && $0.isHexDigit }) else {
                     throw DirectionFailure("发簪只适用于束发。features 第五项取 8 至 10，hairpin 填六位 RGB 或省略。")
                 }
@@ -86,12 +89,17 @@ struct DirectorPortrait: Codable, Equatable {
                           a?.browWeight ?? 0,a?.mouthWidth ?? 0,other.features[4]]
                 guard let figure=other.figure else { return String(describing:face) }
                 let body=[figure.build,a?.legs ?? 0,a?.reach ?? 0,a?.hips ?? 0,a?.shoulderSlope ?? 0]
-                return String(describing:face)+" "+String(describing:body)
+                var row=String(describing:face)+" "+String(describing:body)
+                if let flow=figure.longHair {
+                    let kind=flow.shape == .loose ? 1 : flow.shape == .ponytail ? 2 : 3
+                    row+=" "+String(describing:[kind,flow.length ?? 0,flow.volume ?? 0,flow.wave ?? 0])
+                }
+                return row
             }
             guard !lines.isEmpty else { return "" }
             return """
 
-            Earlier cast silhouettes in this drawing pass [size,jaw,faceWidth,eyeWidth,browWeight,mouthWidth,hairLength] then optional [build,legs,reach,hips,shoulderSlope].
+            Earlier cast silhouettes in this drawing pass [size,jaw,faceWidth,eyeWidth,browWeight,mouthWidth,hairLength] then optional [build,legs,reach,hips,shoulderSlope] and [longHair 1 loose/2 ponytail/3 braid,length,volume,wave].
             \(lines.joined(separator:" / "))
             Respect the story first, including intentional doubles or family resemblance. For unrelated actors vary both a facial proportion and the overall silhouette. They should read distinctly even in matching uniforms. Keep anatomy consistent across their shots.
             """
@@ -118,7 +126,7 @@ struct DirectorPortrait: Codable, Equatable {
         FULL HUMAN FIGURE. Design this standing adult for the approved shots. Reply with ONE JSON measurement record. The engine draws the complete actor, hands, face and speech. Omit paths, rig, view and style. Shot text is reference only. If visible face, human anatomy, hair, trousers, boots or one of the cuts below conflicts with the design, or special equipment is required, reply {"custom":true}.
         {"size":80,"skin":"F6CCB2","hair":"273556","iris":"288E94","features":[-4,3,2,-4,5,1,2,-3,1,0],"threeQuarter":{"degrees":28,"bridge":-4,"chin":-3,"fringe":"wisps","cheek":1,"midface":3,"volume":-2},"anatomy":{"faceWidth":-5,"eyeWidth":4,"browWeight":-3,"mouthWidth":2,"legs":5,"reach":1,"hips":-3,"shoulderSlope":4},"figure":{"cut":"tailored","coat":"294668","trousers":"26304A","accent":"BA4036","metal":"E6BA69","build":-4,"stance":3,"hem":-1,"emblem":"leaf"}}
         Choose unique measurements from the character. Size 76–88, colours six hex digits. Other measurements are integers -10..10 except degrees 18..42. Ten features in order: jaw width, eye opening, eye tilt, hair part, length (-10..-6 cropped, -5..7 bob, 8..10 knot), wind, smile, brow determination, eye spacing, gaze. Express the first emotional beat with brows and mouth. Use threeQuarter for both eyes, omit for strict profile. Fringe sweep, curtain or wisps. Optional hairpin RGB only with knot. Figure cut tailored (uniform/coat), flight (jacket) or wrap (crossed tunic). Build slim to broad, stance braced to narrow, hem short to long. Omit emblem unless star, leaf or crescent is appropriate.
-        """ + Anatomy.directions
+        """ + Anatomy.directions + DirectorFigure.LongHair.directions
 
         /// Only the initial measurement request has this shorthand. Route the
         /// result through the ordinary drawing decoder and rig quality checks.
@@ -166,7 +174,7 @@ struct DirectorPortrait: Codable, Equatable {
             }
             return """
 
-            HUMAN PORTRAIT. For a visible human face with cropped, bobbed or tied hair prefer this head construction. Draw the body, clothing, hands and story-specific accessories in up to 56 other contours. Example head piece:
+            HUMAN PORTRAIT. For a visible human face with cropped, bobbed, flowing or tied hair prefer this head construction. Draw the body, clothing, hands and story-specific accessories in up to 56 other contours. Example head piece:
             {"part":"头","x":0,"y":-360,"portrait":{"size":86,"skin":"F6CCB2","hair":"273556","iris":"288E94","features":[-4,3,2,-4,5,1,2,-3,1,0]}}
             Prefer a three-quarter face for human leads, especially reaction shots and dialogue. Add "threeQuarter":{"degrees":30,"bridge":-2,"chin":-3,"fringe":"curtain"} INSIDE portrait, also with figure. Degrees 18–42 from camera show both eyes. Pick different constructions for different actors. Choose bridge -10 short/subtle to 10 long/defined and chin -10 fine taper to 10 broad/flat. Choose fringe sweep, curtain or wisps for medium or gathered hair. Cropped hair has its own hairline. For a strict one-eye side profile omit threeQuarter. The engine owns facing, front and rear views.
             Give leads distinct proportions inside threeQuarter. Pick cheek (-10 lean to 10 full), midface (-10 compact to 10 long below the eyes) and volume (-10 sleek to 10 full hair) as independent integers from the character description. Keep these stable across emotions. Only for a story calling for a hairpin on gathered hair (fifth feature 8–10), add "hairpin":"D8A952" inside threeQuarter with the requested six-digit metal colour. No other ornament is implied.
@@ -242,7 +250,9 @@ private final class PortraitPen {
         opening=max(-7,f[1]/2-(ink ? 4 : comic ? 5 : 0))
         tilt=f[2]
         part=200+f[3]*5
-        length=311+f[4]*8
+        if let flow=p.figure?.longHair,flow.shape != .loose || f[4]<8 {
+            length=296+f[4]*2
+        } else { length=311+f[4]*8 }
         curl=f[5]*3+(ink ? 13 : 0)
         smile=f[6]
         brow=f.count==10 ? f[7] : (comic ? 6 : -2)
@@ -1165,5 +1175,181 @@ extension DirectorPortrait {
             if level==0 { pen.rows=Array(pen.rows.prefix(2)) }
             return try contours(pen,at:pivot).shapes
         }
+    }
+}
+
+/// A falling lock is described by its path down the back, plus two
+/// pressure edges. Use stage-space measurements here so the length of
+/// the fall is independent of the scale of the face.
+private struct HairFall {
+    let pen:PortraitPen
+    let style:DirectorFigure.LongHair
+    let coat:DirectorFigure
+    let anchor:Vec2
+    let height:Double
+    let width:Double
+    let sweep:Double
+    let wave:Double
+    let wind:Double
+    var shapes=[VectorShape]()
+
+    init(_ portrait:DirectorPortrait,_ figure:DirectorFigure,_ flow:DirectorFigure.LongHair) {
+        let p=PortraitPen(portrait)
+        pen=p
+        style=flow
+        coat=figure
+        let scale=Double(portrait.size)
+        let across=p.side ? (p.construction == nil ? 1 : p.across) : 0
+        let loose=flow.shape == .loose,high=flow.shape == .ponytail
+        let root=high ? -0.82 : loose ? -0.53 : -0.56
+        let offset=high ? 0.43 : loose ? 0.18 : 0.26
+        anchor=Vec2(-scale*offset*across,root*scale)
+        height=95+Double(flow.length ?? 0)*3.8-anchor.y
+        let radius=loose ? 32.0 : high ? 18.0 : 10.0
+        let volume=1+Double(flow.volume ?? 0)*0.024
+        width=radius*volume*(loose ? 1-0.26*across : 1)
+        // A turned head reveals the portion behind the far shoulder.
+        // A front/rear pair sees opposite sides of the same parting.
+        let bias=Double(p.part-200)*0.22
+        let sideReach=(loose ? 26.0 : high ? 44.0 : 48.0)+across*11
+        // Let a full fall drape over one shoulder so the collar and
+        // the opposite shoulder remain legible in the reverse shot.
+        let shoulder=loose ? 47+Double(flow.volume ?? 0)*0.77 : 24
+        sweep=p.side ? -sideReach : (p.back ? -1 : 1)*(bias-shoulder)
+        wave=(10+Double(flow.wave ?? 0))*(loose ? 0.51 : high ? 0.65 : 0.29)
+        wind=Double(portrait.features[5])*(p.back ? -1.45 : 1.45)
+    }
+
+    func centre(_ t:Double) -> Vec2 {
+        let reach=1-pow(1-t,pen.side ? 4.0 : style.shape == .loose ? 2.7 : 2.0)
+        let gravity=sin(t*Double.pi)
+        let bow=style.shape == .ponytail ? 13.0 : 5.0
+        let drift=wave*t*sin(2.55*Double.pi*t)-bow*gravity
+        let x=anchor.x+sweep*reach+wind*t*t+(pen.back ? -drift : drift)
+        return Vec2(x,anchor.y+height*t)
+    }
+
+    /// Both edges have identical, strictly increasing y controls. Their
+    /// horizontal separation is a Bézier with nonnegative coefficients,
+    /// so a very fine highlight cannot reverse or cross its other edge.
+    mutating func ribbon(_ color:String,_ start:Double,_ end:Double,_ radius:Double,
+                         _ offsets:[Double],light:String?=nil,peak:Double=0.46) {
+        let n=offsets.count-1
+        let dt=(end-start)/Double(n)
+        let samples=offsets.indices.map { i in centre(start+dt*Double(i))+Vec2(offsets[i],0) }
+        let axis=Vec2(1,0)
+        func tangent(_ i:Int) -> Vec2 {
+            let a=max(0,i-1),b=min(n,i+1)
+            return (samples[b]-samples[a])/Double(b-a)
+        }
+        func pressure(_ u:Double) -> Double {
+            let weight=u<peak ? u/peak : (1-u)/(1-peak)
+            return radius*weight*(2-weight)
+        }
+        var commands=[PathCommand.move(samples[0])]
+        for sign in [-1,1] {
+            for j in 0..<n {
+                let i=sign<0 ? j : n-j
+                let k=sign<0 ? i+1 : i-1
+                let u=Double(i)/Double(n),v=Double(k)/Double(n)
+                let normal=axis*Double(sign)
+                let d=Double(k-i)/3
+                let a=samples[i]+tangent(i)*d+normal*pressure((2*u+v)/3)
+                let b=samples[k]-tangent(k)*d+normal*pressure((u+2*v)/3)
+                let tip=samples[k]+normal*pressure(v)
+                commands.append(.cubic(c1:a,c2:b,to:tip))
+            }
+        }
+        commands.append(.close)
+        let ramp=light.map { lit -> Gradient in
+            // Break the reflected sky band into separate patches on
+            // neighbouring locks. Keep the mass below the band in shade.
+            let cut=pen.comic ? 0.12 : pen.ink ? 0.28 : 0.19
+            let base="#"+color,sky="#"+lit
+            return Gradient.ramp([(0,base),(0.21,base),(0.22,sky),(0.22+cut,sky),
+                                  (0.23+cut,base),(1,base)],from:Vec2(0.35,0),to:Vec2(0.56,1))
+        }
+        shapes.append(.init(fillHex:"#"+color,commands:commands,gradient:ramp))
+    }
+
+    mutating func curtains() {
+        let w=width
+        let m=style.shape == .loose
+        let a=m ? 0.0 : 0.035
+        let split=Double(pen.part-200)*0.003
+        ribbon(pen.edge,0,0.965,w*1.09,[0,-1,2,-w*0.17],peak:m ? 0.33 : 0.47)
+        ribbon(pen.root,a,0.949,w,[0,1,2,-w*0.17],peak:m ? 0.33 : 0.47)
+        // Lanes start together at a hair tie, or fan out from the
+        // occipital ridge. Divide the ends unevenly into long and short
+        // sections instead of cutting the bottom at a single level.
+        let ends=m ? [0.87,0.985,0.916,0.947,1.0] : [0.918,1.0,0.885,0.967,0.844]
+        for i in [0,4,2,1,3] {
+            let lane=Double(i-2)*0.39
+            let r=w*(i==2 ? 0.53 : 0.38)
+            let drift=(i%2==0 ? 1.0 : -1.0)*(0.08+wave*0.013)
+            let root=m ? lane*0.21+split : lane*0.09
+            let u=w*root,v=w*(lane+drift*0.3),x=w*(lane*0.92-drift*0.66)
+            let tip=w*(lane*1.16+drift)
+            let start=a+0.013*Double(i%3),end=ends[i]
+            let paint=i==2 ? pen.root : pen.hair
+            ribbon(paint,start,end,r,[u,v,x,tip],light:i==2 ? pen.hair : pen.sheen,peak:m ? 0.31 : 0.48)
+            // The taper breaks away from its own shadow at the tip.
+            let line=pen.comic ? 1.08 : pen.ink ? 0.48 : 0.65
+            ribbon(i==1 || i==4 ? pen.sheen : pen.edge,start+0.055,end-0.006,line,
+                   [u,v-r*0.42,x-r*0.48,tip],peak:0.61)
+        }
+        let lead=pen.back ? 1.0 : -1.0
+        let outer=w*lead
+        ribbon(pen.hair,0.11,0.925,pen.ink ? 0.61 : 0.82,[0,outer*1.38,outer*1.24,outer*1.62])
+        ribbon(pen.shine,0.236,0.376,pen.comic ? 1.6 : 1.04,[-w*0.74,-w*0.68,-w*0.52])
+        ribbon(pen.sheen,0.27,0.451,pen.ink ? 1.8 : 0.81,[w*0.26,w*0.41,w*0.28])
+    }
+
+    mutating func band(_ t:Double,_ radius:Double) {
+        let half=min(0.033,4/height)
+        ribbon(pen.edge,t-half,t+half,radius*1.19,[0,0,0])
+        ribbon(coat.accent,t-half*0.81,t+half*0.81,radius,[0,0,0],light:coat.metal)
+        ribbon(coat.metal,t-half*0.85,t+half*0.85,1.25,[-radius*0.49,-radius*0.4,-radius*0.46])
+    }
+
+    mutating func plait() {
+        let w=width
+        ribbon(pen.root,0,0.9,w*0.86,[0,-1,1,0])
+        ribbon(pen.hair,0.797,1,w*0.61,[0,-2,w*0.68],light:pen.sheen)
+        ribbon(pen.edge,0.83,0.984,0.55,[0,-w*0.7,-w*0.35])
+        // Each pass starts at the outside of the plait and tucks
+        // beneath the next crossing. The woven core narrows to the tie.
+        let count=height>153 ? 9 : 7
+        let pitch=0.71/Double(count)
+        for i in (0..<count).reversed() {
+            let t=0.024+Double(i)*pitch
+            let r=w*(1.16-0.52*Double(i)/Double(count))
+            let side=(i%2==0 ? 1.0 : -1.0)*(pen.back ? -1 : 1)
+            let x=r*side
+            ribbon(pen.edge,t,t+2*pitch,r*0.87,[x*0.36,x*0.43,-x*0.62],peak:0.36)
+            ribbon(pen.hair,t+0.006,t+1.82*pitch,r*0.75,[x*0.34,x*0.41,-x*0.51],
+                   light:side<0 ? pen.sheen : pen.root,peak:0.36)
+        }
+        band(0.837,w*0.63)
+    }
+
+    mutating func part(at pivot:Vec2) -> DirectorPart {
+        switch style.shape {
+        case .loose: curtains()
+        case .ponytail: curtains(); band(0.066,width*0.51)
+        case .braid: plait()
+        }
+        let art=VectorArt(shapes:shapes).transformed(by:.translation(pivot))
+        let root=centre(0.08)+pivot
+        return DirectorPart("后发",root.x,root.y,"").withArt(art)
+    }
+}
+
+extension DirectorPortrait {
+    func longHair(at pivot:Vec2) -> DirectorPart? {
+        guard let figure,let flow=figure.longHair else { return nil }
+        var fall=HairFall(self,figure,flow)
+        let piece=fall.part(at:pivot)
+        return view == .left ? piece.lookingLeft() : piece
     }
 }

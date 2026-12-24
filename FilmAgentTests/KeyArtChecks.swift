@@ -172,13 +172,13 @@ extension FilmAgentTests {
         struct Storyboard:Decodable { let board:DirectorBoard }
         var board=try JSONDecoder().decode(Storyboard.self,from:data).board
         board.cast[0].design="成年检票员，长脸细眉，长腿平肩，深蓝制服长裤黑靴"
-        board.cast.append(.init(name:"站长",design:"成年站长，圆脸浓眉，身材紧凑，深蓝制服长裤黑靴"))
+        board.cast.append(.init(name:"站长",design:"成年站长，圆脸浓眉，束高马尾，身材紧凑，深蓝制服长裤黑靴"))
         board.shots=[board.shots[0],board.shots[2],board.shots[4]]
         for i in board.shots.indices {
             board.shots[i].moves.append("静候")
             board.shots[i].end.append(72)
         }
-        guard let prompt=ChatStoryAction.styledMovie("6秒，【雨站】检票员和站长穿同款制服。长脸细眉的检票员向车窗挥别，圆脸浓眉的站长静静目送。无对白。",
+        guard let prompt=ChatStoryAction.styledMovie("6秒，【雨站】检票员和站长穿同款制服。长脸细眉的检票员向车窗挥别，圆脸浓眉、束高马尾的站长静静目送。无对白。",
                                                      style:.anime) else { throw DirectorPortrait.invalid }
         FilmFixture.reset(boards:[board])
         let pair=AppModel()
@@ -193,7 +193,8 @@ extension FilmAgentTests {
         check(FilmFixture.calls.contains { $0.contains("cast[].design") && $0.contains("body silhouette") },
               "storyboard request preserves body and face cues")
         check(figures[0].contains("长脸细眉") && !figures[0].contains("Earlier cast silhouettes") &&
-              figures[1].contains("圆脸浓眉") && figures[1].contains("Earlier cast silhouettes") &&
+              figures[1].contains("圆脸浓眉") && figures[1].contains("束高马尾") && figures[1].contains("longHair") &&
+              figures[1].contains("Earlier cast silhouettes") &&
               !figures[1].contains("长脸细眉"),"only the second artist gets the previous silhouette measurements")
         check(pair.commits==0 && pair.exportTask==nil,"cast review stops before delivery")
     }
@@ -358,6 +359,155 @@ extension FilmAgentTests {
             board.shots[0].moves=["表情"]
             board.shots[0].faceBeat = .init(actor:0,mood:"惊讶",settle:"开心",blink:true)
             try pairedSpeechChecks(talk.parts,head:speaker,mouths:talk.poses,board:board)
+        }
+    }
+
+    static func longHairChecks() throws {
+        let matrix=ProcessInfo.processInfo.environment["ANIMUSE_PORTRAIT_MATRIX"]=="1"
+        hairContactChecks()
+        let shapes:[DirectorFigure.LongHair.Shape]=[.loose,.ponytail,.braid]
+        for (i,style) in DirectorBoard.OriginalLook.Style.allCases.enumerated() {
+            var board=TurnaroundFixture.board
+            board.originalLook?.style=style
+            let record=Data(TurnaroundFixture.quarterReply(style).utf8)
+            let source=try JSONDecoder().decode(DirectorDrawing.self,from:record)
+            guard let request=DirectorPortrait.Request(board,actor:0),var model=source.pieces.first?.portrait,
+                  let figure=model.figure else { throw DirectorFigure.invalid }
+            check(figure.longHair==nil && request.instructions.contains("longHair"),"short cuts remain valid")
+            model.figure?.longHair = .init(shape:.braid,wave:11)
+            do {
+                _=try DirectorPortrait.Request.figureDocument(JSONEncoder().encode(model))
+                check(false,"reject unsafe hair amplitudes")
+            } catch is DirectionFailure { check(true,"bad hair measurements refused") }
+
+            for shape in matrix ? shapes : [shapes[i]] {
+                let styleSpec=DirectorFigure.LongHair(shape:shape,length:6,volume:0,wave:4)
+                model.figure?.longHair=styleSpec
+                model.features[5]=9
+                guard let reply=try DirectorPortrait.Request.figureDocument(JSONEncoder().encode(model)) else { throw DirectorFigure.invalid }
+                var actor=try JSONDecoder().decode(DirectorDrawing.self,from:reply)
+                try request.apply(to:&actor.pieces)
+                let primary=try actor.parts()
+                guard let head=primary.first(where:{ $0.joint=="头" }),var spec=head.portrait,
+                      let fall=primary.first(where:{ $0.joint=="后发" }) else { throw DirectorFigure.invalid }
+                check(fall.art.bounds.height>90 && fall.art.bounds.maxY>head.pivot.y+90 &&
+                      fall.art.shapes.contains { $0.gradient != nil },"separate long contours and reflected light")
+                let anchor=try DirectorIdentityAnchor(parts:primary)
+                try DirectorDrawing.requireOriginalArtQuality(primary)
+                spec.view = .left
+                check(spec.longHair(at:head.pivot)?.art==fall.lookingLeft().art,"reflect the entire fall and its highlights")
+                let reopened=try JSONDecoder().decode([DirectorPart].self,from:JSONEncoder().encode(primary))
+                for angle in [DirectorBoard.ActorAngle.front,.back] {
+                    guard let next=DirectorPortrait.Request(board,actor:0,angle:angle,previous:reopened) else { throw DirectorFigure.invalid }
+                    var view=DirectorDrawing(pieces:[.init(part:"头",x:0,y:-416,paths:[])])
+                    try next.apply(to:&view.pieces)
+                    let turned=try view.parts()
+                    try anchor.validateAngle(turned,against:primary)
+                    try DirectorDrawing.requireOriginalViewIdentity(turned,against:primary,angle:angle)
+                    let stack=DirectorPartLayout.dressed(turned,rear:angle == .back).map(\.joint)
+                    guard let scalp=stack.firstIndex(of:"头"),let hair=stack.firstIndex(of:"后发") else { throw DirectorFigure.invalid }
+                    check(next.source?.figure?.longHair==styleSpec && (hair>scalp)==(angle == .back),
+                          "rear hair changes depth without changing the approved cut")
+                }
+                try hairMotionChecks(primary)
+                if matrix && style == .anime && shape == .braid { try hairDurationChecks(primary) }
+            }
+        }
+    }
+
+    static func hairMotionChecks(_ parts:[DirectorPart]) throws {
+        var project=Project(name:"束发")
+        project.fps=24
+        project.duration=1
+        let rig=try DirectorStage.install(.drawing(parts),name:"演员",index:0,original:Project(),into:&project)
+        guard let i=rig.joints["后发"],let h=rig.joints["头"],var spec=parts.first(where:{ $0.joint=="头" })?.portrait,
+              let art=project.layers[i].art else { throw DirectorFigure.invalid }
+        check(project.layers[i].order<project.layers[h].order &&
+              project.layers[i].boundBoneIDs==project.layers[h].boundBoneIDs,"the fall is driven by the head bone")
+        let rest=PointEditing.points(in:art).map(\.position)
+        let cuts=[0..<12,12..<24]
+        var idle=project
+        var calm=spec
+        calm.features[5]=0
+        idle.camera.x.setKey(time:0,value:60)
+        idle.camera.x.setKey(time:0.8,value:380)
+        try DirectorStage.bakeDrapes(rig,actor:0,cuts:cuts,in:&idle,portrait:calm)
+        check(idle.layers[i].pointAnimation?.keys.allSatisfy { $0.positions==rest }==true,
+              "a camera move cannot create wind")
+        let wind=DirectorStage.Drape.breeze(spec,time:0.7)
+        spec.view = .left
+        check(abs(wind)>0.01 && abs(wind+DirectorStage.Drape.breeze(spec,time:0.7))<1e-8,
+              "hair pressure follows the local drawing under reflection")
+        spec.view = .right
+        for frame in [0,4,8,12,16,20,23] {
+            DirectorStage.act(rig,"摇头",0,40+Double(frame)*0.5,Double(frame)/24,Double(frame)/24,&project)
+        }
+        try DirectorStage.bakeDrapes(rig,actor:0,cuts:cuts,in:&project,portrait:spec)
+        let saved=try ProjectFile.decode(JSONEncoder().encode(project))
+        let notes=try DirectorStage.drapeNotes(in:saved)
+        guard let track=saved.layers[i].pointAnimation,track.keys.count==24 else { throw DirectorFigure.invalid }
+        check(notes.count==1 && saved.layers[i].art==art && [0,11,12,23].allSatisfy { track.keys[$0].positions==rest },
+              "long hair swings, keeps its painted channels, and rests on both sides of a cut")
+        let top=art.bounds.minY+art.bounds.height*0.36
+        let bottom=art.bounds.maxY-art.bounds.height*0.18
+        let roots=rest.indices.filter { rest[$0].y<top }
+        let tips=rest.indices.filter { rest[$0].y>bottom }
+        check(!roots.isEmpty && track.keys.allSatisfy { key in roots.allSatisfy { key.positions[$0]==rest[$0] } },
+              "scalp anchors never slide")
+        check(track.keys.contains { key in tips.contains { key.positions[$0].distance(to:rest[$0])>0.05 } },
+              "a visible tip responds after the actor moves")
+    }
+
+    static func hairDurationChecks(_ parts:[DirectorPart]) throws {
+        let cuts=(0..<24).map { ($0*60)..<(($0+1)*60) }
+        var film=Project(name:"长发随动")
+        film.fps=24
+        film.duration=60
+        let rig=try DirectorStage.install(.drawing(parts),name:"演员",index:0,original:Project(),into:&film)
+        guard let index=rig.joints["后发"],let art=film.layers[index].art,
+              let spec=parts.first(where:{ $0.joint=="头" })?.portrait else { throw DirectorFigure.invalid }
+        let rest=PointEditing.points(in:art).map(\.position)
+        guard let plan=DirectorStage.Drape.sampling(cuts,points:rest.count),plan.step>1 else { throw DirectorFigure.invalid }
+        try DirectorStage.bakeDrapes(rig,actor:0,cuts:cuts,in:&film,portrait:spec)
+        let saved=try ProjectFile.decode(JSONEncoder().encode(film))
+        let notes=try DirectorStage.drapeNotes(in:saved)
+        guard let track=saved.layers[index].pointAnimation else { throw DirectorFigure.invalid }
+        check(notes.count==1 && track.keys.count==plan.count && track.keys.count*rest.count<=240_000,
+              "one minute of wind fits within the original point budget")
+        let clock=saved.frameClock
+        for cut in cuts {
+            let first=track.key(at:clock.seconds(cut.lowerBound))
+            let end=track.key(at:clock.seconds(cut.upperBound-1))
+            check(first?.positions==rest && end?.positions==rest && end?.hold==true,"preserve both sides of every cut")
+        }
+        let frame=clock.seconds(7)
+        let pose=Pose(project:saved,time:frame)
+        let live=VectorPointPose(layer:saved.layers[index],pose:pose)?.canvas
+        check(track.key(at:frame)==nil && track.positions(at:frame) != rest && live?.isEmpty==false,
+              "intervening exposures evaluate the live drawing between stored samples")
+        var broken=saved
+        broken.layers[index].pointAnimation?.keys.remove(at:2)
+        do {
+            _=try DirectorStage.drapeNotes(in:broken)
+            check(false,"a missing interior sample must not silently pass")
+        } catch is DirectionFailure { check(true,"readback checks the declared cadence") }
+    }
+
+    static func hairContactChecks() {
+        // The left edge of the notch is the closing edge of the ring.
+        // The second ribbon can cross it and emerge on the other side
+        // with both end poses disjoint. Test both painter orders.
+        let notch=[Vec2(8,40),Vec2(0,40),Vec2(0,0),Vec2(40,0),Vec2(40,40),Vec2(32,40),Vec2(32,8),Vec2(8,8)]
+        let tab=[Vec2(14,18),Vec2(22,18),Vec2(22,25),Vec2(14,25)]
+        func shape(_ points:[Vec2]) -> VectorShape {
+            VectorShape(fillHex:"#203552",commands:[.move(points[0])]+points.dropFirst().map { .line($0) }+[.close])
+        }
+        let left=shape(tab.map { $0-Vec2(40,0) })
+        for reverse in [false,true] {
+            let base=VectorArt(shapes:reverse ? [shape(tab),shape(notch)] : [shape(notch),shape(tab)])
+            let next=VectorArt(shapes:reverse ? [left,shape(notch)] : [shape(notch),left])
+            let gain=LiveCloth.surfaceLimit(base,next,matrix:.identity,obstacles:[])
+            check(gain>0 && gain<6.0/40,"swept edge groups catch crossings between exposures")
         }
     }
 
@@ -1109,6 +1259,7 @@ extension FilmAgentTests {
 
     static func turnaroundChecks() throws {
         try pressureChecks()
+        try longHairChecks()
         try anatomyChecks()
         try quarterChecks()
         try stylePortraitChecks()

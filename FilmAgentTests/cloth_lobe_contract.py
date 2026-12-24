@@ -20,7 +20,8 @@ for text, symbols in (
     (CORE, ("LiveCloth.evaluate(layer:layer,authored:keyed,pose:pose)", "func interLobeLimit(",
             "contains(a[0],in:b) || contains(b[0],in:a)", "bound(p+qa-qb,va[j]-vb[l])",
             "axis(da.perpendicular)", "axis(db.perpendicular)", "guard separated else { return nil }",
-            "interLobeLimit(ring,deltas,prior,velocities,budget:&interLobeBudget)",
+            "Sweep.runs(ring,next)", "if left.clear(of:right)", "for k in right.edges",
+            "interLobeLimit(ring,deltas,sweeps,prior,velocities,priorSweeps,budget:&interLobeBudget)",
             "surfaceLimit(base,attempt")),
     (BAKE, ("LiveCloth.surfaceLimit(art,proposed,matrix:matrix,obstacles:obstacles)",)),
     (FIXTURE, ("testDrapeGuardsDiagonalAndConcavePaintIslandsButAllowsAuthoredOverlap",))

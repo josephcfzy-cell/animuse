@@ -15,8 +15,26 @@ struct DirectorFigure: Codable, Equatable {
     let hem:Int
     let emblem:Emblem?
 
+    /// Long locks are painted on their own depth plane. Short cuts keep
+    /// the existing head-only construction and its local fringe controls.
+    struct LongHair:Codable,Equatable {
+        enum Shape:String,Codable { case loose, ponytail, braid }
+        var shape:Shape
+        var length,volume,wave:Int?
+        static let directions="""
+
+        When the story gives this figure hair past the shoulders, include "longHair" INSIDE "figure", e.g. "longHair":{"shape":"loose","length":3,"volume":2,"wave":-4}. Choose loose (falling curtains), ponytail (high gathered tail) or braid (interwoven plait). Optional integers -10..10 set length from shoulder blades to waist, volume from fine to full and wave from straight to undulating. The fifth features value now controls the shorter framing strands, use 0 for a natural length. The sixth steers the wind and the motion of the ends. Use 0 for still air. Use fringe and part as usual. Omit hairpin for ponytail and braid. Omit longHair for short hair or a bun without trailing lengths.
+        """
+    }
+    var longHair:LongHair? = nil
+
     static let invalid=DirectionFailure("全身绘制需单独交回带 portrait.figure 的头部。cut 为 tailored、flight 或 wrap，四色为六位 RGB，build、stance、hem 各取 -10 到 10。")
     func check() throws {
+        if let flow=longHair {
+            guard [flow.length,flow.volume,flow.wave].allSatisfy({ (-10...10).contains($0 ?? 0) }) else {
+                throw DirectionFailure("长发的 length、volume 和 wave 取 −10 至 10 的整数。")
+            }
+        }
         guard [build,stance,hem].allSatisfy({ (-10...10).contains($0) }),
               [coat,trousers,accent,metal].allSatisfy({ $0.utf8.count==6 && $0.allSatisfy { $0.isASCII && $0.isHexDigit } })
         else { throw Self.invalid }
@@ -27,7 +45,7 @@ struct DirectorFigure: Codable, Equatable {
     FULL HUMAN FIGURE. For an upright adult in trousers and boots, prefer this option when the design calls for a tailored uniform or coat, short flight jacket or crossed wrap tunic. In this case the ENTIRE pieces array has just the portrait head. Add "figure" INSIDE portrait. This replaces the manual body/limb, hand, layered garment and mouth instructions. Use x=0 y=-416, head size 76–88. Example complete response:
     {"pieces":[{"part":"头","x":0,"y":-416,"portrait":{"size":80,"skin":"F6CCB2","hair":"273556","iris":"288E94","features":[-4,3,2,-4,5,1,2,-3,1,0],"threeQuarter":{"degrees":28,"bridge":-4,"chin":-3,"fringe":"wisps"},"anatomy":{"faceWidth":-5,"eyeWidth":4,"browWeight":-3,"mouthWidth":2,"legs":5,"reach":1,"hips":-3,"shoulderSlope":4},"figure":{"cut":"tailored","coat":"294668","trousers":"26304A","accent":"BA4036","metal":"E6BA69","build":-4,"stance":3,"hem":-1,"emblem":"leaf"}}}]}
     Choose cut ("tailored", "flight", "wrap"), four six-digit RGB colours, build (slender to broad shoulders), stance (-10 braced wide with weight back, 0 balanced, +10 narrow with weight forward) and hem (short to long within that cut). The three measurements are integers from -10 to 10. Optional emblem is star, leaf or crescent, only if appropriate. Use the story, palette, era and occupation. No extra pieces. The engine constructs both fully articulated arms with five independent fingers, legs, boots, cuffs and the whole outfit in every view. For other silhouettes, custom props worn on the body, complex outfits, concealed hands or nonhuman anatomy, omit figure and draw separate pieces as instructed.
-    """
+    """ + LongHair.directions
 
     func parts(_ portrait:DirectorPortrait,speaking:Bool) throws -> [DirectorPart] {
         try portrait.check()
@@ -39,6 +57,7 @@ struct DirectorFigure: Codable, Equatable {
         body += try draft.costume()
         let near=try draft.arm(true)
         if portrait.view == .left { body=body.map { $0.lookingLeft() } }
+        if let fall=portrait.longHair(at:head.pivot) { body.append(fall) }
         // The high collar must wrap the neck, but a hand passing in front
         // of the chest must occlude both the lapel and the scarf.
         let parts=body+[head]+(portrait.view == .left ? near.map { $0.lookingLeft() } : near)
@@ -575,7 +594,13 @@ private struct FigureDraft {
             p.fill(accentDark,"-89 -13 L 85 -13 L 105 28 L \(u-9) 117 L -102 27")
             p.fill(accent,"-89 -13 Q -2 28 85 -13 L 102 22 Q 23 57 -97 19")
             p.line(gold,-85,-9,3,37,85,-9,8)
-            if !back {
+            if back {
+                // Continue the coloured binding over both shoulders.
+                // The far fold still reads when hair covers the centre.
+                p.fill(accent,"-100 21 Q -24 54 99 18 L 102 28 Q 27 66 -9 93 Q -61 53 -100 26")
+                p.line(gold,-97,26,-41,48,-10,89,7)
+                p.line(metal,-10,89,29,58,94,28,6)
+            } else {
                 p.fill(gold,"-81 -8 Q -23 15 \(u+30) 72 L \(u-6) 95 Q -4 66 -85 3")
                 p.fill(accent,"84 -12 Q 73 27 \(u-35) 90 L \(u-10) 121 Q 64 78 104 23")
                 p.fill(gold,"84 -11 Q 79 17 \(u-38) 87 L \(u-22) 99 Q 85 31 89 -1")

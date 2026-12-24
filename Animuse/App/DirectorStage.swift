@@ -7246,7 +7246,8 @@ enum DirectorStage {
                 return cut.lowerBound..<DirectorBoard.actorTurnSpan(cut).lowerBound
             }
             let joins: [Int] = walks.filter { $0.actor == actor }.flatMap { Array($0.shots.dropFirst()) }
-            try bakeDrapes(rig,actor:actor,cuts:visible,joining:Set(joins),in:&p)
+            try bakeDrapes(rig,actor:actor,cuts:visible,joining:Set(joins),in:&p,
+                           portrait:parts.first { $0.joint=="头" }?.portrait)
             try applyHair(parts,rig:rig,cuts:visible.filter { !$0.isEmpty },in:&p)
             try applyEyes(parts,rig:rig,actor:actor,board:board,cuts:visible,repair:shotRepair,
                           matches:matched,walks:walks,in:&p)
@@ -9689,7 +9690,8 @@ enum DirectorStage {
                 }
                 try syncDetails(rig,in:&p)
                 _ = try detailNotes(drawing,root:p.layers[rig.base],in:p)
-                try bakeDrapes(rig,actor:actor,cuts:holds,in:&p)
+                try bakeDrapes(rig,actor:actor,cuts:holds,in:&p,
+                               portrait:drawing.first { $0.joint=="头" }?.portrait)
                 try applyHair(drawing,rig:rig,cuts:holds.filter { !$0.isEmpty },in:&p)
                 if view.angle == .front {
                     try applyEyes(drawing,rig:rig,actor:actor,board:board,cuts:holds,in:&p)
@@ -11481,6 +11483,21 @@ extension DirectorStage {
     struct Drape {
         static let tag = "director:drape-motion"
         static let labels = ["披风","裙摆","后发"]
+        static let spacingTag = "director:hair-key-step:"
+
+        // Keep the first and last exposure of every span, including
+        // single-frame holds. Only the long hair panel may need a slower
+        // storage cadence. Its spring still advances on every exposure.
+        static func sampling(_ spans:[Range<Int>],points:Int) -> (step:Int,count:Int)? {
+            guard (3...4096).contains(points) else { return nil }
+            for step in 1...4 {
+                let count=spans.reduce(0) { n,span in
+                    n+(span.isEmpty ? 0 : 1+(span.count-1+step-1)/step)
+                }
+                if count>0,count<=240_000/points { return (step,count) }
+            }
+            return nil
+        }
         let index:Int
         let label:String
         let art:VectorArt
@@ -11530,7 +11547,7 @@ extension DirectorStage {
             // Two coupled damped modes. Estimate impulses in world space,
             // then project onto the material's signed horizontal axis.
             mutating func advance(_ matrix:AffineTransform,sample:Vec2,dt:Double,
-                                  frequency:Double,limit:Double) -> (Double,Double) {
+                                  frequency:Double,limit:Double,breeze:Double=0) -> (Double,Double) {
                 let position = matrix.apply(sample)
                 let axis = matrix.applyVector(.unitX)
                 let scale = max(0.0001,axis.dot(axis))
@@ -11540,7 +11557,7 @@ extension DirectorStage {
                 velocity = next
                 let force = Vec2(0,1100)-next*9-acceleration*0.64
                 let drive = force.dot(axis)/scale/(frequency*frequency)
-                let target = min(limit,max(-limit,drive))
+                let target = min(limit,max(-limit,drive+limit*breeze))
                 let steps = max(1,Int(ceil(dt*120)))
                 let h = dt/Double(steps)
                 for _ in 0..<steps {
@@ -11562,19 +11579,40 @@ extension DirectorStage {
             return gain
         }
 
+        // Use the same signed, local wind as the resting hair drawing.
+        // The shot clock drives gusts even if the actor is holding still.
+        // A braid responds less than loose hair of the same length.
+        static func breeze(_ portrait:DirectorPortrait?,time:Double) -> Double {
+            guard let portrait,let flow=portrait.figure?.longHair,portrait.features.count>5 else { return 0 }
+            let direction=portrait.view == .left || portrait.view == .back ? -1.0 : 1.0
+            let wind=Double(min(10,max(-10,portrait.features[5])))*0.1*direction
+            let drag=flow.shape == .braid ? 0.38 : flow.shape == .ponytail ? 0.74 : 1.0
+            return wind*drag*(0.08+0.56*sin(4.3*time-1.1)+0.26*sin(7.3*time-1.6))
+        }
+
         mutating func append(matrix:AffineTransform,obstacles:[Capsule],floor:Double,
-                             cut:Range<Int>,frame:Int,clock:FrameClock) throws {
+                             cut:Range<Int>,frame:Int,clock:FrameClock,portrait:DirectorPortrait?=nil,step:Int=1) throws {
             let start = frame-cut.lowerBound,end = cut.upperBound-1-frame
             if start == 0 { motion = Motion(); release = 1 }
             let dt = clock.seconds(1)
-            let (upper,hem) = motion.advance(matrix,sample:sample,dt:dt,frequency:frequency,limit:limit)
+            let hair=label=="后发" && portrait?.figure?.longHair != nil
+            let gust=hair ? Self.breeze(portrait,time:clock.seconds(frame)) : 0
+            let rate=hair ? frequency*sqrt(80/max(40,length)) : frequency
+            let (upper,hem) = motion.advance(matrix,sample:sample,dt:dt,frequency:rate,limit:limit,breeze:gust)
+            // The live contact pass evaluates the interpolated positions
+            // against the actual body pose at render time.
+            guard end==0 || start%max(1,step)==0 else { return }
             let fade = min(1,Double(min(start,end))/3)
             var gain = min(1,release+dt*5)
             var positions = rest
             if fade > 0 {
                 for i in rest.indices where weights[i] > 0 {
                     let u = weights[i]
-                    let dx = fade*u*(upper+(hem-upper)*u)
+                    // The resting silhouette already contains the steady
+                    // wind. Bend the free ends around that shape, keeping
+                    // the hair near the shoulder almost stationary.
+                    let weight=hair ? u*u*u : u
+                    let dx = fade*weight*(upper+(hem-upper)*u)
                     // Small-angle lift keeps the hem from lengthening as it swings.
                     let offset = Vec2(dx,-0.5*dx*dx/(length*u))
                     let world = matrix.apply(rest[i])
@@ -11606,13 +11644,21 @@ extension DirectorStage {
         return spans
     }
 
-    static func bakeDrapes(_ rig:Rig,actor:Int,cuts:[Range<Int>],joining:Set<Int> = [],in p:inout Project) throws {
+    static func bakeDrapes(_ rig:Rig,actor:Int,cuts:[Range<Int>],joining:Set<Int> = [],in p:inout Project,
+                           portrait:DirectorPortrait?=nil) throws {
         let clock = p.frameClock
         let spans = drapeSpans(cuts,joining:joining)
         let count = spans.reduce(0) { $0+$1.count }
         guard (1...1440).contains(count),clock.rate == 24,rig.joints["躯干"] != nil else { return }
+        var hairStep=1
         var panels = Drape.labels.compactMap { name -> Drape? in
             guard let i = rig.joints[name] else { return nil }
+            if name=="后发",portrait?.figure?.longHair != nil,let art=p.layers[i].art {
+                let points=PointEditing.points(in:art).count
+                guard let plan=Drape.sampling(spans,points:points) else { return nil }
+                hairStep=plan.step
+                return Drape(index:i,label:name,layer:p.layers[i],frames:plan.count)
+            }
             return Drape(index:i,label:name,layer:p.layers[i],frames:count)
         }
         guard !panels.isEmpty else { return }
@@ -11640,8 +11686,9 @@ extension DirectorStage {
                 let obstacles = LiveCloth.colliders(local.layers,pose:pose)
                 for j in panels.indices {
                     let matrix = try rigid(p.layers[panels[j].index])
+                    let step=panels[j].label=="后发" ? hairStep : 1
                     try panels[j].append(matrix:matrix,obstacles:obstacles,floor:floor,
-                                         cut:span,frame:frame,clock:clock)
+                                         cut:span,frame:frame,clock:clock,portrait:portrait,step:step)
                 }
             }
         }
@@ -11651,6 +11698,9 @@ extension DirectorStage {
             p.layers[panel.index].bounds = panel.box
             p.layers[panel.index].tags += [LiveCloth.enabled,LiveCloth.role+panel.label,
                                            LiveCloth.floorTag+String(Int(floor))]
+            if panel.label=="后发",hairStep>1 {
+                p.layers[panel.index].tags.append(Drape.spacingTag+String(hairStep))
+            }
             if panel.moved { p.layers[panel.index].tags.append(Drape.tag) }
         }
     }
@@ -11672,13 +11722,21 @@ extension DirectorStage {
                   track.keys.last?.hold == true else { throw bad }
             let clock = p.frameClock
             guard clock.rate == 24,let total = clock.count(seconds:p.duration) else { throw bad }
+            let tags=layer.tags.filter { $0.hasPrefix(Drape.spacingTag) }
+            let step:Int
+            if let tag=tags.first {
+                guard label=="后发",tags.count==1,
+                      let n=Int(tag.dropFirst(Drape.spacingTag.count)),(2...4).contains(n) else { throw bad }
+                step=n
+            } else { step=1 }
             var previous = -1
             var first = true,moved = false
             for key in track.keys {
                 try Task.checkCancellation()
                 let frame = Int((key.time*clock.rate).rounded())
                 guard key.easing == .linear,frame < total,abs(clock.seconds(frame)-key.time) < 1e-7,
-                      first || frame == previous+1 else { throw bad }
+                      first || frame == previous+step || (key.hold && frame>previous && frame<previous+step)
+                else { throw bad }
                 previous = frame
                 for i in panel.rest.indices {
                     let delta = key.positions[i]-panel.rest[i]

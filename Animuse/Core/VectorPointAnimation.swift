@@ -3946,12 +3946,38 @@ enum LiveCloth {
         return gain
     }
 
+    // Bound a short run of edges over the entire linear interpolation.
+    // Each swept edge stays in the hull of its four endpoint positions.
+    // A gap wider than the maximum narrow-phase margin is safe even for
+    // two shapes crossing between frames. Include the closing edge too.
+    private struct Sweep {
+        let edges:Range<Int>
+        let box:Rect
+
+        static func runs(_ ring:[Vec2],_ next:[Vec2]) -> [Self] {
+            stride(from:0,to:ring.count,by:4).map { first in
+                let end=min(first+4,ring.count)
+                var box=Rect(center:ring[first],size:.zero)
+                for i in first...end {
+                    let j=i==ring.count ? 0 : i
+                    box=box.union(Rect(center:ring[j],size:.zero)).union(Rect(center:next[j],size:.zero))
+                }
+                return Self(edges:first..<end,box:box)
+            }
+        }
+
+        func clear(of other:Self) -> Bool {
+            box.maxX+1.5 < other.box.minX || other.box.maxX+1.5 < box.minX ||
+            box.maxY+1.5 < other.box.minY || other.box.maxY+1.5 < box.minY
+        }
+    }
+
     // Two closed paint islands can be disjoint even when their bounding boxes
     // overlap (e.g. diagonal pleats, or a tab in the opening of a U-shaped hem).
     // A nil result means already touching/overlapping authored paint, not a
     // simulated collision. Never separate a deliberate highlight from its fill.
-    private static func interLobeLimit(_ a:[Vec2],_ va:[Vec2],_ b:[Vec2],_ vb:[Vec2],
-                                       budget:inout Int) -> Double? {
+    private static func interLobeLimit(_ a:[Vec2],_ va:[Vec2],_ first:[Sweep],
+                                       _ b:[Vec2],_ vb:[Vec2],_ second:[Sweep],budget:inout Int) -> Double? {
         func contains(_ q:Vec2,in ring:[Vec2]) -> Bool {
             var inside = false
             var p = ring[ring.count-1]
@@ -3966,52 +3992,61 @@ enum LiveCloth {
         guard budget >= 0 else { return 0 }
         if contains(a[0],in:b) || contains(b[0],in:a) { return nil }
         var limit = 1.0
-        for i in a.indices {
-            let j = (i+1)%a.count, da = a[j]-a[i]
-            for k in b.indices {
-                budget -= 1
-                guard budget >= 0 else { return 0 }
-                let l = (k+1)%b.count, db = b[l]-b[k]
-                // On a fixed separating axis all four endpoint differences
-                // are affine in the shared interpolation fraction. Bounding
-                // those differences holds over the WHOLE interval, even if
-                // the edge crosses its neighbour and exits before frame end.
-                // Because any one axis is sufficient, use the largest valid
-                // allowance. Parallel collinear segments also need a tangent.
-                var separated = false, best = 0.0
-                func axis(_ direction:Vec2) {
-                    let length = direction.length
-                    guard length > 1e-10 else { return }
-                    let d = direction/length
-                    let p = (a[i]-b[k]).dot(d), qa = da.dot(d), qb = db.dot(d)
-                    let low = p+min(0,qa)-max(0,qb), high = p+max(0,qa)-min(0,qb)
-                    let sign:Double
-                    let gap:Double
-                    if low > 1e-8 { sign = 1; gap = low }
-                    else if high < -1e-8 { sign = -1; gap = -high }
-                    else { return }
-                    separated = true
-                    let margin = min(1.5,gap*0.25)
-                    var cap = 1.0
-                    func bound(_ initial:Double,_ relative:Vec2) {
-                        let closing = -sign*relative.dot(d)
-                        if closing > 0 { cap = min(cap,(sign*initial-margin)/closing) }
-                    }
-                    bound(p,va[i]-vb[k]); bound(p-qb,va[i]-vb[l])
-                    bound(p+qa,va[j]-vb[k]); bound(p+qa-qb,va[j]-vb[l])
-                    best = max(best,cap)
+        for left in first {
+            for right in second {
+                if left.clear(of:right) {
+                    budget -= 1
+                    guard budget >= 0 else { return 0 }
+                    continue
                 }
-                axis(.unitX)
-                if best < limit || !separated { axis(.unitY) }
-                if best < limit || !separated { axis(da.perpendicular) }
-                if best < limit || !separated { axis(db.perpendicular) }
-                if best < limit || !separated { axis(da) }
-                if best < limit || !separated { axis(db) }
-                // With no separating axis these segments start in contact.
-                // Keep walking AFTER a candidate reduction; a later edge can
-                // reveal an intentional overlap of the two source shapes.
-                guard separated else { return nil }
-                limit = min(limit,best)
+                for i in left.edges {
+                    let j = (i+1)%a.count, da = a[j]-a[i]
+                    for k in right.edges {
+                        budget -= 1
+                        guard budget >= 0 else { return 0 }
+                        let l = (k+1)%b.count, db = b[l]-b[k]
+                        // On a fixed separating axis all four endpoint differences
+                        // are affine in the shared interpolation fraction. Bounding
+                        // those differences holds over the WHOLE interval, even if
+                        // the edge crosses its neighbour and exits before frame end.
+                        // Because any one axis is sufficient, use the largest valid
+                        // allowance. Parallel collinear segments also need a tangent.
+                        var separated = false, best = 0.0
+                        func axis(_ direction:Vec2) {
+                            let length = direction.length
+                            guard length > 1e-10 else { return }
+                            let d = direction/length
+                            let p = (a[i]-b[k]).dot(d), qa = da.dot(d), qb = db.dot(d)
+                            let low = p+min(0,qa)-max(0,qb), high = p+max(0,qa)-min(0,qb)
+                            let sign:Double
+                            let gap:Double
+                            if low > 1e-8 { sign = 1; gap = low }
+                            else if high < -1e-8 { sign = -1; gap = -high }
+                            else { return }
+                            separated = true
+                            let margin = min(1.5,gap*0.25)
+                            var cap = 1.0
+                            func bound(_ initial:Double,_ relative:Vec2) {
+                                let closing = -sign*relative.dot(d)
+                                if closing > 0 { cap = min(cap,(sign*initial-margin)/closing) }
+                            }
+                            bound(p,va[i]-vb[k]); bound(p-qb,va[i]-vb[l])
+                            bound(p+qa,va[j]-vb[k]); bound(p+qa-qb,va[j]-vb[l])
+                            best = max(best,cap)
+                        }
+                        axis(.unitX)
+                        if best < limit || !separated { axis(.unitY) }
+                        if best < limit || !separated { axis(da.perpendicular) }
+                        if best < limit || !separated { axis(db.perpendicular) }
+                        if best < limit || !separated { axis(da) }
+                        if best < limit || !separated { axis(db) }
+                        // With no separating axis these segments start in contact.
+                        // Keep walking AFTER a candidate reduction; a later edge can
+                        // reveal an intentional overlap of the two source shapes.
+                        guard separated else { return nil }
+                        limit = min(limit,best)
+                    }
+                }
             }
         }
         return limit
@@ -4023,7 +4058,7 @@ enum LiveCloth {
         var gain = 1.0, budget = 48_000
         // Separate initially disjoint lobes of a garment as well. Nested
         // highlights and trim are deliberately painted over the base.
-        var lobes = [(bounds:Rect,velocity:Rect,ring:[Vec2],deltas:[Vec2])]()
+        var lobes = [(bounds:Rect,velocity:Rect,ring:[Vec2],deltas:[Vec2],sweeps:[Sweep])]()
         var interLobeBudget = 48_000
         func barrier(_ gap:Double,_ closing:Double) -> Double {
             guard gap > 1e-6 else { return 0 }
@@ -4040,7 +4075,8 @@ enum LiveCloth {
             let box = Rect.bounding(points:ring)
             let deltas = zip(ring,next).map { $0.1-$0.0 }
             let v = Rect.bounding(points:deltas)
-            for (other,speed,prior,velocities) in lobes {
+            let sweeps=Sweep.runs(ring,next)
+            for (other,speed,prior,velocities,priorSweeps) in lobes {
                 interLobeBudget -= 1
                 guard interLobeBudget >= 0 else { return 0 }
                 let x = max(barrier(box.minX-other.maxX,speed.maxX-v.minX),
@@ -4051,12 +4087,12 @@ enum LiveCloth {
                 // Equal translational velocity cannot change relative contact.
                 if speed.width == 0,speed.height == 0,v.minX == speed.minX,
                    v.maxX == speed.maxX,v.minY == speed.minY,v.maxY == speed.maxY { continue }
-                if let cap = interLobeLimit(ring,deltas,prior,velocities,budget:&interLobeBudget) {
+                if let cap = interLobeLimit(ring,deltas,sweeps,prior,velocities,priorSweeps,budget:&interLobeBudget) {
                     if cap <= 0 { return 0 }
                     gain = min(gain,cap)
                 }
             }
-            lobes.append((box,v,ring,deltas))
+            lobes.append((box,v,ring,deltas,sweeps))
             let from = ring.map { matrix.apply($0) }
             let to = next.map { matrix.apply($0) }
             for i in from.indices {
