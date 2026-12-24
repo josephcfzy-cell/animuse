@@ -848,6 +848,86 @@ extension FilmAgentTests {
         }
     }
 
+    static func faceLightChecks(_ model:DirectorPortrait,look:DirectorBoard.OriginalLook) throws {
+        guard let figure=model.figure else { throw DirectorPortrait.invalid }
+        func value(_ hex:String) throws -> Int {
+            guard let rgb=DirectorCelPaint.rgb(hex) else { throw DirectorPortrait.invalid }
+            return 2126*rgb[0]+7152*rgb[1]+722*rgb[2]
+        }
+        for skin in ["F9D3BD","955A36","6E4534","422118","2E1913"] {
+            var design=model
+            design.skin=skin
+            let original=try design.head(at:Vec2(0,-410),speaking:false)
+            let skinValue=try value(skin)
+            for key in [DirectorBoard.OriginalLook.Key.upperRight,.diffuse] {
+                var lamp=look
+                lamp.key=key
+                guard let head=try design.relit(original,look:lamp),
+                      let plate=head.art.shapes.firstIndex(where:{ $0.fillHex=="#"+skin &&
+                          VectorArt(shapes:[$0]).bounds.height>Double(design.size)*0.56 }) else { throw DirectorPortrait.invalid }
+                let shadow=head.art.shapes[plate+1]
+                let dark=try value(shadow.fillHex)
+                check(dark<skinValue,"shadow value follows the individual complexion")
+                if design.style != .comic {
+                    guard let stops=shadow.gradient?.stops,stops.count==5 else { throw DirectorPortrait.invalid }
+                    let reflected=try value(stops[2].hex)
+                    check(dark<reflected && reflected<skinValue,"bounce stays between light and dark")
+                }
+            }
+        }
+        for view:DirectorPortrait.View in [.right,.left,.front] {
+            var spec=model
+            spec.view=view
+            let source=try figure.parts(spec,speaking:false)
+            guard let raw=source.first(where:{ $0.joint=="头" }),let eyes=raw.eyeGroups,
+                  let skin=raw.art.shapes.firstIndex(where:{ shape in
+                      shape.fillHex.uppercased()=="#"+spec.skin.uppercased() &&
+                          VectorArt(shapes:[shape]).bounds.height>Double(spec.size)*0.56
+                  }),let base=DirectorCelPaint.rgb(spec.skin) else { throw DirectorPortrait.invalid }
+            let angle:DirectorBoard.ActorAngle? = view == .front ? .front : nil
+            var edges=[Double](),contrast=[Int]()
+            for key in [DirectorBoard.OriginalLook.Key.upperLeft,.upperRight,.overhead,.diffuse] {
+                var scene=look
+                scene.key=key
+                let result=try DirectorDrawing.finishFaceVolume(source,look:scene,angle:angle)
+                guard let head=result.parts.first(where:{ $0.joint=="头" }),result.planes==1,
+                      let shade=DirectorCelPaint.rgb(head.art.shapes[skin+1].fillHex) else { throw DirectorPortrait.invalid }
+                check(head.art.shapes[skin]==raw.art.shapes[skin] && head.eyeGroups==eyes &&
+                      head.hair==raw.hair && head.portrait==raw.portrait,"lighting keeps facial identity and motion slots")
+                contrast.append(zip(base,shade).reduce(0) { $0+abs($1.0-$1.1) })
+                for eye in eyes {
+                    let i=eye.first+eye.eye-eye.pupil
+                    let pupil=VectorArt(shapes:[head.art.shapes[i]]).bounds
+                    let glint=VectorArt(shapes:[head.art.shapes[i+2]]).bounds
+                    let dx=(glint.center.x-pupil.center.x)/pupil.width
+                    let correct=key == .upperLeft ? dx < -0.12 : key == .upperRight ? dx>0.12 : abs(dx)<0.08
+                    check(correct,"corneal glints follow the screen lamp after a head turn")
+                }
+                if key == .upperLeft || key == .upperRight {
+                    let paint=DirectorDrawing.Retouch.paintCoverage(VectorArt(shapes:[head.art.shapes[skin+1]]),tolerance:0)
+                    let y=head.pivot.y-Double(spec.size)*0.47
+                    let xs=(0..<200).map { head.art.bounds.minX+head.art.bounds.width*Double($0)/200 }
+                        .filter { paint(Vec2($0,y)) }
+                    guard !xs.isEmpty else { throw DirectorPortrait.invalid }
+                    edges.append(xs.reduce(0,+)/Double(xs.count))
+                }
+                let again=try DirectorDrawing.finishFaceVolume(result.parts,look:scene,angle:angle)
+                check(again.planes==0,"reopening an already finished face does not stack shadow passes")
+                if ProcessInfo.processInfo.environment["ANIMUSE_PORTRAIT_MATRIX"]=="1" {
+                    try DirectorDrawing.requireOriginalArtQuality(result.parts,angle:angle)
+                }
+            }
+            check(edges[0]>edges[1] && contrast[3]<contrast[2],"opposite cheek shading and softer diffuse light")
+            let locked=try DirectorDrawing.finishFaceVolume(source,look:look,angle:angle,previous:source)
+            check(locked.planes==0,"keep previously approved artwork")
+            var touched=raw.art
+            touched.shapes[skin].fillHex="#B5805E"
+            let manual=raw.withArt(touched)
+            let protected=try DirectorDrawing.finishFaceVolume([manual],look:look,angle:angle)
+            check(protected.planes==0 && protected.parts[0].art==touched,"preserve a hand-painted correction")
+        }
+    }
+
     static func quarterChecks() throws {
         for style in DirectorBoard.OriginalLook.Style.allCases {
             var board=TurnaroundFixture.board
@@ -877,6 +957,7 @@ extension FilmAgentTests {
                       "hard graphic edge or a soft painted transition and a separate glint")
             }
             try cheekChecks(face)
+            try faceLightChecks(model,look:look)
             var reversed=model
             reversed.view = .left
             let mirrored=try reversed.head(at:face.pivot,speaking:false)
@@ -924,7 +1005,10 @@ extension FilmAgentTests {
             let fitted=try DirectorIdentityAnchor.fittingSpeech(talk.parts,mouths:talk.poses,onto:primary)
             guard let speaking=fitted.parts.first(where:{ $0.joint=="头" }),speaking.eyeGroups?.count==2,
                   speaking.portrait==model else { throw DirectorPortrait.invalid }
-            try pairedSpeechChecks(fitted.parts,head:speaking,mouths:fitted.mouths,board:board)
+            let lit=try DirectorDrawing.finishFaceVolume(fitted.parts,look:look)
+            guard let active=lit.parts.first(where:{ $0.joint=="头" }) else { throw DirectorPortrait.invalid }
+            check(lit.planes==1 && active.eyeGroups==speaking.eyeGroups,"fitted speech head receives the same key light")
+            try pairedSpeechChecks(lit.parts,head:active,mouths:fitted.mouths,board:board)
             if ProcessInfo.processInfo.environment["ANIMUSE_PORTRAIT_MATRIX"]=="1" {
                 try quarterMatrix(model)
             }
@@ -1048,6 +1132,12 @@ extension FilmAgentTests {
                 guard let (box,_)=group.boxes(in:head.art) else { throw DirectorPortrait.invalid }
                 let lid=points.indices.filter { points[$0].ref.shape==group.first }
                 let fills=points.indices.filter { (group.first+1..<group.first+group.eye).contains(points[$0].ref.shape) }
+                let upper=points.indices.filter { points[$0].ref.shape==group.first-2 }
+                let lower=points.indices.filter { points[$0].ref.shape==group.first-1 }
+                check(upper.contains { closed[$0].y>points[$0].position.y+0.01 } &&
+                      lower.contains { closed[$0].y<points[$0].position.y-0.01 },
+                      "skin folds follow both lids into the blink")
+                check((upper+lower).allSatisfy { end[$0]==points[$0].position },"skin resets with the eyes")
                 let ys=lid.map { closed[$0].y }
                 check((ys.max() ?? 0)-(ys.min() ?? 0)>box.height*0.15,
                       "closed lash keeps brush weight and curvature")

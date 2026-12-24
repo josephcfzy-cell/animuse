@@ -236,7 +236,17 @@ private final class PortraitPen {
     var washStyle:Bool { ink && construction != nil }
     var lengthening:Int { (construction?.midface ?? 0)+(washStyle ? 5 : 0) }
 
-    init(_ p:DirectorPortrait) {
+    // The board describes a lamp in screen space. Convert only the
+    // direction to drawing space, before the left-facing projection.
+    let lamp:DirectorBoard.OriginalLook.Key?
+    let shadowInk,bounceInk,catchInk:String
+
+    init(_ p:DirectorPortrait,light:DirectorBoard.OriginalLook? = nil) {
+        switch (light?.key,p.view) {
+        case (.upperLeft,.left): lamp = .upperRight
+        case (.upperRight,.left): lamp = .upperLeft
+        default: lamp=light?.key
+        }
         let comic=p.style == .comic,ink=p.style == .ink
         self.comic=comic
         self.ink=ink
@@ -282,6 +292,21 @@ private final class PortraitPen {
         iris=p.iris
         deep=tint(p.iris,edge,80)
         glow=tint(p.iris,"FFED9E",63)
+        if let light {
+            let diffuse=light.key == .diffuse
+            let source=String(light.light.dropFirst())
+            let pigment=tint(shade,String(light.shadow.dropFirst()),comic ? 15 : 12)
+            let warm=tint(tint(skin,wash,48),source,10)
+            let tones=DirectorPortrait.faceTones(base:skin,pigment:pigment,warm:warm,
+                graphic:comic,diffuse:diffuse,bounce:ink ? 52 : 43)
+            shadowInk=tones.dark
+            bounceInk=tones.reflected
+            catchInk=tint("FFFEF9",source,diffuse ? 51 : 24)
+        } else {
+            shadowInk=shade
+            bounceInk=wash
+            catchInk="FFFEF9"
+        }
     }
 
     func put(_ color:String,_ d:String) { rows.append(color+" M "+d+" Z") }
@@ -375,13 +400,16 @@ private final class PortraitPen {
             let slope=ink ? 11 : 20
             return "C \(a-slope) \(z-23+lift) \(near+8) \(cheek+31+lift) \(near) \(cheek) Q \(temple+inset) 233 \(temple+inset) 178"
         }
-        func jawline(_ inset:Int) -> String {
-            let a=centre-fillet+inset,b=centre+fillet-inset,z=shelf-inset,far=r-inset
-            if comic {
-                return "L \(far) \(cheek) L \(b+13) \(z-23) L \(b) \(z-10) L \(centre+3) \(z-5) L \(a) \(z-10) "
-            }
+        func farJaw(_ inset:Int) -> String {
+            let b=centre+fillet-inset,z=shelf-inset,far=r-inset
+            if comic { return "L \(far) \(cheek) L \(b+13) \(z-23) L \(b) \(z-10) " }
             let slope=ink ? 12 : 19
-            return "Q \(far+7) 244 \(far) \(cheek) C \(far-9) \(cheek+23+lift) \(b+slope) \(z-25+lift) \(b) \(z-10) C \(b-6) \(z-5) \(centre+5) \(z-4) \(centre) \(z-4) C \(centre-5) \(z-4) \(a+6) \(z-5) \(a) \(z-10) "
+            return "Q \(far+7) 244 \(far) \(cheek) C \(far-9) \(cheek+23+lift) \(b+slope) \(z-25+lift) \(b) \(z-10) "
+        }
+        func jawline(_ inset:Int) -> String {
+            let a=centre-fillet+inset,b=centre+fillet-inset,z=shelf-inset
+            if comic { return farJaw(inset)+"L \(centre+3) \(z-5) L \(a) \(z-10) " }
+            return farJaw(inset)+"C \(b-6) \(z-5) \(centre+5) \(z-4) \(centre) \(z-4) C \(centre-5) \(z-4) \(a+6) \(z-5) \(a) \(z-10) "
         }
         for inset in [0,width] {
             let x=temple+inset
@@ -419,12 +447,54 @@ private final class PortraitPen {
                 "L \(ridge+14) \(high-1) Q \(ridge+6) \(high+16) \(hollow) \(low) " +
                 "Q \(a-14) \(z-34+lift/2) \(a) \(z-10) "
         }
-        put(shade,shadow+planeEdge+nearJaw(d))
+        // On the narrow side of a turned face the cheek, socket and
+        // jaw occupy a different width. Draw that side in its own span,
+        // reusing the exact far jaw rather than flipping the near plane.
+        let far=r-d,b=centre+fillet-d
+        let farWidth=far-centre
+        let rim=far-max(6,farWidth*(comic ? 50 : ink ? 32 : 28)/100)
+        let arch=centre+farWidth*(comic ? 17 : 32)/100
+        let templeArc="\(temple+d) 178 Q 126 88 208 101 Q 297 87 \(333-d) 164 "
+        // A graphic jaw holds one connected mass from the ear down
+        // to the underside of the chin. Keep it below the mouth cels.
+        let underJaw=jawline(d)+"L \(l+d+9) \(cheek+23+lift) L \(l+d) \(cheek) "
+        let turnUnder="L \(centre-62) 292 L \(centre-33) \(z-41) L \(centre+6) \(z-37) "
+        switch lamp {
+        case .upperLeft:
+            let outside="Q \(334-d) 197 \(r+9-d) 224 "+(comic ? underJaw+turnUnder : farJaw(d))
+            let inner:String
+            if comic {
+                inner="L \(centre+farWidth/2) 302 L \(rim-6) 269 L \(centre-6) 254 " +
+                    "L \(arch+5) 236 L \(centre-11) 216 L \(centre-4) 170 L \(arch+17) 160 "
+            } else {
+                let inset=ink ? 4 : 9
+                inner="Q \(b+8) \(z-31) \(rim-inset) \(low) Q \(rim-4) \(high+8) \(rim) \(high) " +
+                    "Q \(arch+7) 220 \(arch) 207 Q \(arch-10) 176 \(arch+17) 158 "
+            }
+            let fringe="Q \(centre+9) 135 \(centre-13) 137 L \(centre-9) 152 Q 151 116 \(temple+d) 178"
+            put(shadowInk,templeArc+outside+inner+fringe)
+        case .overhead,.diffuse:
+            // A high source leaves a fringe cast across the forehead.
+            // Soft light shortens it and reduces the contrast at the edge.
+            let drop=lamp == .overhead ? 19 : 0
+            let split=centre-24
+            let fringe="Q \(centre+53) \(126+drop) \(split+31) \(144+drop) L \(split+13) \(133+drop) " +
+                "L \(split+18) \(152+drop) Q 154 \(122+drop) \(temple+d) 178"
+            if comic {
+                let slope=centre-45
+                let plane="\(r+9-d) 224 "+underJaw +
+                    "L \(l+d+3) 239 L \(slope-35) 255 L \(slope-53) 262 L \(slope-22) 282 " +
+                    "L \(centre-28) \(z-47) L \(centre+7) \(z-41) L \(far-24) 290 L \(far-33) 271"
+                put(shadowInk,plane)
+            } else { put(shadowInk,templeArc+fringe) }
+        case .upperRight,nil:
+            put(shadowInk,shadow+planeEdge+nearJaw(d))
+        }
         if !comic {
             // A warm bounce on the cheek keeps the cel boundary sharp at
             // the hairline and jaw. It stays attached to the head on turns.
-            let dark="#"+shade
-            lights[rows.count-1] = DirectorPortrait.cheekWash(shadow:dark,warm:"#"+wash)
+            let dark="#"+shadowInk
+            lights[rows.count-1] = DirectorPortrait.cheekWash(shadow:dark,warm:"#"+bounceInk)
         }
         let x=centre+Int(across*16)
         let nose=254+bridge+lengthening*2/3
@@ -432,17 +502,26 @@ private final class PortraitPen {
         let plane=x-11+bridge/2
         let rootY=219-bridge
         put(wash,"\(x-4) \(rootY) Q \(x) \(nose-12) \(tip) \(nose-2) L \(x+2) \(nose+7) L \(plane) \(nose) Q \(x) \(nose-4) \(x-4) \(rootY)")
-        put(shade,"\(plane-4) \(nose-1) Q \(x+1) \(nose+3) \(tip) \(nose-2) L \(x+2) \(nose+8)")
+        let leftKey=lamp == .upperLeft
+        let drop=lamp == .overhead ? 4 : lamp == .diffuse ? -2 : 0
+        let cast=leftKey ? min(far-1,tip+6) : tip
+        let farBase=leftKey ? x+10 : x+2
+        let extensionEdge=cast==tip ? "" : "L \(cast) \(nose-2) "
+        put(shadowInk,"\(plane-4) \(nose-1) Q \(x+1) \(nose+3) \(tip) \(nose-2) "+extensionEdge+"L \(farBase) \(nose+8+drop)")
         stroke(line,plane-4,nose+3,plane,nose+1,x-4,nose+5,2)
-        stroke(pearl,x+1,nose-21,x+3,nose-8,tip-1,nose-4,3)
+        let bevel=leftKey ? -4 : 0
+        stroke(pearl,x+1+bevel,nose-21,x+3+bevel,nose-8,tip-1+bevel,nose-4,3)
         if comic || bridge>=5 || ink {
             stroke(lip,x-5,rootY-10,x-8,nose-12,plane-1,nose-1,comic ? 4 : 2)
             put(line,"\(tip) \(nose-4) L \(tip-1) \(nose+1) L \(x+1) \(nose+9) L \(x-1) \(nose+5)")
         }
         let near=centre-68
         if comic && side {
-            put(lip,"\(l+d+3) 250 L \(near-6) 282 L \(near+10) 306 L \(l+d+11) \(cheek+9)")
-            put(shade,"\(near-12) 249 L \(near+49) 242 L \(near+20) 261 L \(near+30) 249")
+            if lamp != nil {
+                // A single lower plane links the chops of contour ink.
+                put(shadowInk,"\(l+d+3) 249 L \(near+4) 282 L \(near+22) 317 L \(l+d+9) \(cheek+21+lift)")
+            } else { put(lip,"\(l+d+3) 250 L \(near-6) 282 L \(near+10) 306 L \(l+d+11) \(cheek+9)") }
+            put(lamp==nil ? shade : shadowInk,"\(near-12) 249 L \(near+49) 242 L \(near+20) 261 L \(near+30) 249")
             for i in 0..<4 { stroke(line,near-12+i*5,286+i*4,near-8+i*5,280+i*4,near-3+i*5,275+i*4,2) }
         } else if comic {
             for i in 0..<4 { stroke(edge,near-20+i*5,274+i*3,near-17+i*5,269+i*3,near-13+i*5,264+i*3,2) }
@@ -575,8 +654,8 @@ private final class PortraitPen {
         let down=12+opening/2+(projected ? 1 : 0)
         let inner=y+(washStyle ? 6 : 8),outer=y-tilt/2-(ink ? 7 : 5),top=y-up,base=y+down
         let weight=top-(comic ? 6 : 4)
-        // The fold belongs to the stationary skin. The taper below it
-        // belongs to the lid, so it closes with the sclera.
+        // The stage couples these two skin strokes to the upper and
+        // lower lids. Only the lash below them closes with the sclera.
         stroke(lip,X(-w+7),inner-13,X(-4),weight-16,X(w-5),outer-13,comic ? 3 : 2)
         stroke(shade,X(-22),base+1,X(7),base+11,X(w+1),outer+10,3)
         let start=rows.count
@@ -617,13 +696,19 @@ private final class PortraitPen {
             // Keep the catchlight inside the moving group. A clipped
             // window, a brush taper and a hard facet read differently
             // even when there are only a few pixels left in the eye.
-            let gx=cx-r/2,gy=mid-3
+            let offset:Int
+            switch lamp {
+            case .upperRight: offset=r/2
+            case .overhead,.diffuse: offset=0
+            default: offset = -r/2
+            }
+            let gx=cx+offset,gy=mid-(lamp == .overhead ? 4 : 3)
             if comic {
-                put("FFFEF9","\(gx-3) \(gy-1) L \(gx+2) \(gy-3) L \(gx+3) \(gy+1) L \(gx-1) \(gy+3)")
+                put(catchInk,"\(gx-3) \(gy-1) L \(gx+2) \(gy-3) L \(gx+3) \(gy+1) L \(gx-1) \(gy+3)")
             } else if washStyle {
-                put("FFFEF9","\(gx-5) \(gy-1) Q \(gx+1) \(gy-6) \(gx+4) \(gy) Q \(gx+1) \(gy+5) \(gx-2) \(gy+2)")
+                put(catchInk,"\(gx-5) \(gy-1) Q \(gx+1) \(gy-6) \(gx+4) \(gy) Q \(gx+1) \(gy+5) \(gx-2) \(gy+2)")
             } else {
-                put("FFFEF9","\(gx-5) \(gy) Q \(gx-4) \(gy-5) \(gx+3) \(gy-5) L \(gx+5) \(gy-2) L \(gx+3) \(gy-1) L \(gx+5) \(gy) Q \(gx+2) \(gy+6) \(gx-4) \(gy+3)")
+                put(catchInk,"\(gx-5) \(gy) Q \(gx-4) \(gy-5) \(gx+3) \(gy-5) L \(gx+5) \(gy-2) L \(gx+3) \(gy-1) L \(gx+5) \(gy) Q \(gx+2) \(gy+6) \(gx-4) \(gy+3)")
             }
         } else {
             cel(glow,0.8)
@@ -1128,6 +1213,30 @@ private final class PortraitPen {
 }
 
 extension DirectorPortrait {
+    /// Work in the same sRGB luma units as the art director. A fixed
+    /// warm wash can be brighter than a dark complexion. Retain its
+    /// hue but bound its value relative to this actor's own light side.
+    static func faceTones(base:String,pigment:String,warm:String,graphic:Bool,diffuse:Bool,
+                          bounce:Int) -> (dark:String,reflected:String) {
+        guard let skin=DirectorCelPaint.rgb(base),let tint=DirectorCelPaint.rgb(pigment),
+              let fill=DirectorCelPaint.rgb(warm) else { return (base,base) }
+        func value(_ c:[Int]) -> Int { 2126*c[0]+7152*c[1]+722*c[2] }
+        func blend(_ a:[Int],_ b:[Int],_ amount:Int) -> [Int] {
+            zip(a,b).map { ($0*(100-amount)+$1*amount+50)/100 }
+        }
+        let target=value(skin)*(graphic ? 71 : 82)/100
+        let level=max(1,value(tint))
+        let shadow=tint.map { $0*min(target,level)/level }
+        let dark=diffuse ? blend(skin,shadow,33) : shadow
+        // The reflected patch belongs to the shadow family. Use the
+        // base colour as a fallback if the scene's fill is too dark.
+        let cap=zip(skin,fill).map { min($0,$1) }
+        let light=value(cap)>value(dark) ? cap : skin
+        let reflected=blend(dark,light,diffuse ? 34 : bounce)
+        func rgb(_ c:[Int]) -> String { String(DirectorCelPaint.colour(c).dropFirst()) }
+        return (rgb(dark),rgb(reflected))
+    }
+
     // Shared with the final art sampler. Keep the light off the lash line.
     static let bounce=(start:0.43,peak:0.59,end:0.71)
     static func cheekWash(shadow:String,warm:String) -> Gradient {
@@ -1187,10 +1296,34 @@ extension DirectorPortrait {
         return art
     }
 
+    /// Repaint only a fresh, verifiable measured head. Hand-drawn,
+    /// corrected or previously finished plates keep their actual ink.
+    func relit(_ face:DirectorPart,look:DirectorBoard.OriginalLook) throws -> DirectorPart? {
+        guard threeQuarter != nil,view != .back,face.joint=="头",face.portrait==self,
+              face.limb==nil,face.trail==nil,face.embrace==nil else { return nil }
+        for speaking in [false,true] {
+            try Task.checkCancellation()
+            guard let raw=try? head(at:face.pivot,speaking:speaking),
+                  raw.art==face.art,raw.eyeGroups==face.eyeGroups,raw.hair==face.hair else { continue }
+            let lit=try head(at:face.pivot,speaking:speaking,light:look)
+            guard lit.art.shapes.count==face.art.shapes.count,lit.eyeGroups==face.eyeGroups,
+                  lit.hair==face.hair,lit.art.bounds==face.art.bounds else { return nil }
+            var result=lit
+            result.hiddenInk=face.hiddenInk
+            result.frontMouths=face.frontMouths
+            return result
+        }
+        return nil
+    }
+
     func head(at pivot:Vec2,speaking:Bool) throws -> DirectorPart {
+        try head(at:pivot,speaking:speaking,light:nil)
+    }
+
+    private func head(at pivot:Vec2,speaking:Bool,light:DirectorBoard.OriginalLook?) throws -> DirectorPart {
         try check()
         guard view != nil,style != nil,(!speaking || view != .back) else { throw Self.invalid }
-        let pen=PortraitPen(self)
+        let pen=PortraitPen(self,light:light)
         pen.paint(speaking:speaking)
         var art=try contours(pen,at:pivot)
         for (slot,gradient) in pen.lights { art.shapes[slot].gradient=gradient }

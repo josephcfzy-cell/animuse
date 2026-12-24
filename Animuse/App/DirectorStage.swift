@@ -1332,6 +1332,27 @@ enum DirectorStage {
             // three iris fills in that order. Keep custom groups affine.
             let inkBlink = part.portrait?.threeQuarter != nil && groups.count==2 && group.eye==5 && group.pupil==3
             let socket = inkBlink ? VectorArt(shapes:[art.shapes[group.first+1]]).bounds : eye
+            if inkBlink,group.first>=2 {
+                // PortraitPen reserves two tapered strokes immediately
+                // before each eye: the upper fold and the lower cheek.
+                // They follow the corresponding lid, with less travel at
+                // the corners. Never collapse skin marks into the blink.
+                let folds=(group.first-2)..<group.first
+                for j in points.indices where folds.contains(points[j].ref.shape) {
+                    let upper=points[j].ref.shape==folds.lowerBound
+                    let point=rest[j]
+                    let u=(point.x-socket.center.x)/max(1,socket.width*0.5)
+                    let influence=max(0,1-u*u)*(upper ? 0.38 : 0.55)
+                    edits.append((j,{ pose in
+                        let scale=max(0.08,min(limit,pose.height+paired*pose.lids.opening))
+                        let center=pose.lids.offset(scale:scale,height:eye.height)
+                        let edge=(upper ? -0.5 : 0.5)*socket.height*(scale-1)
+                        let cap=socket.height*(upper ? 0.15 : 0.12)
+                        let dy=(center+edge)*influence
+                        return point+Vec2(0,max(-cap,min(cap,dy)))
+                    }))
+                }
+            }
             for j in points.indices where range.contains(points[j].ref.shape) {
                 let local = points[j].ref.shape-group.first,point = rest[j]
                 if local < group.eye {
