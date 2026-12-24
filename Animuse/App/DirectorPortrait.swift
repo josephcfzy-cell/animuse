@@ -125,7 +125,7 @@ struct DirectorPortrait: Codable, Equatable {
         static let figureDirections="""
         FULL HUMAN FIGURE. Design this standing adult for the approved shots. Reply with ONE JSON measurement record. The engine draws the complete actor, hands, face and speech. Omit paths, rig, view and style. Shot text is reference only. If visible face, human anatomy, hair, trousers, boots or one of the cuts below conflicts with the design, or special equipment is required, reply {"custom":true}.
         {"size":80,"skin":"F6CCB2","hair":"273556","iris":"288E94","features":[-4,3,2,-4,5,1,2,-3,1,0],"threeQuarter":{"degrees":28,"bridge":-4,"chin":-3,"fringe":"wisps","cheek":1,"midface":3,"volume":-2},"anatomy":{"faceWidth":-5,"eyeWidth":4,"browWeight":-3,"mouthWidth":2,"legs":5,"reach":1,"hips":-3,"shoulderSlope":4,"fingerLength":2},"figure":{"cut":"tailored","coat":"294668","trousers":"26304A","accent":"BA4036","metal":"E6BA69","build":-4,"stance":3,"hem":-1,"emblem":"leaf"}}
-        Choose unique measurements from the character. Size 76–88, colours six hex digits. Other measurements are integers -10..10 except degrees 18..42. Ten features in order: jaw width, eye opening, eye tilt, hair part, length (-10..-6 cropped, -5..7 bob, 8..10 knot), wind, smile, brow determination, eye spacing, gaze (-10 looking back, 0 centred, 10 looking forward). Keep gaze near 0 when a faceBeat directs attention to a partner. Express the first emotional beat with brows and mouth. Use threeQuarter for both eyes, omit for strict profile. Fringe sweep, curtain or wisps. Optional hairpin RGB only with knot. Figure cut tailored (uniform/coat), flight (jacket) or wrap (crossed tunic). Build slim to broad, stance braced to narrow, hem short to long. Omit emblem unless star, leaf or crescent is appropriate.
+        Choose unique measurements from the character. Size 76–88, colours six hex digits. Other measurements are integers -10..10 except degrees 18..42. Ten features in order: jaw width, eye opening, eye tilt, hair part, length (-10..-6 cropped, -5..7 bob, 8..10 knot), wind, smile, brow determination, eye spacing, gaze (-10 looking back, 0 centred, 10 looking forward). For a faceBeat, design relaxed eyes, brows and lips at rest. Keep gaze near 0 when looking at a partner. The engine animates the emotional change from that resting drawing. Use threeQuarter for both eyes, omit for strict profile. Fringe sweep, curtain or wisps. Optional hairpin RGB only with knot. Figure cut tailored (uniform/coat), flight (jacket) or wrap (crossed tunic). Build slim to broad, stance braced to narrow, hem short to long. Omit emblem unless star, leaf or crescent is appropriate.
         """ + Anatomy.directions + DirectorFigure.LongHair.directions
 
         /// Only the initial measurement request has this shorthand. Route the
@@ -178,7 +178,7 @@ struct DirectorPortrait: Codable, Equatable {
             {"part":"头","x":0,"y":-360,"portrait":{"size":86,"skin":"F6CCB2","hair":"273556","iris":"288E94","features":[-4,3,2,-4,5,1,2,-3,1,0]}}
             Prefer a three-quarter face for human leads, especially reaction shots and dialogue. Add "threeQuarter":{"degrees":30,"bridge":-2,"chin":-3,"fringe":"curtain"} INSIDE portrait, also with figure. Degrees 18–42 from camera show both eyes. Pick different constructions for different actors. Choose bridge -10 short/subtle to 10 long/defined and chin -10 fine taper to 10 broad/flat. Choose fringe sweep, curtain or wisps for medium or gathered hair. Cropped hair has its own hairline. For a strict one-eye side profile omit threeQuarter. The engine owns facing, front and rear views.
             Give leads distinct proportions inside threeQuarter. Pick cheek (-10 lean to 10 full), midface (-10 compact to 10 long below the eyes) and volume (-10 sleek to 10 full hair) as independent integers from the character description. Keep these stable across emotions. Only for a story calling for a hairpin on gathered hair (fifth feature 8–10), add "hairpin":"D8A952" inside threeQuarter with the requested six-digit metal colour. No other ornament is implied.
-            Design the RGB colours and ten integers from the role and its first readable acting beat. Each runs from -10 to 10 in this order: narrow to square jaw, narrowed to open eyes, lowered to raised outer corners, left to right hair parting, cut (-10 to -6 cropped, -5 to 7 progressively longer bob, 8 to 10 gathered with a knot), wind left to right, frown to smile, worried raised inner brow to determined lowered inner brow, close to wide eye spacing, gaze back to forward (0 centred). Let brows and mouth tell different parts of the emotion. Keep gaze near 0 for animated dialogue. Do not copy the example.
+            Design the RGB colours and ten integers from the role and its first readable acting beat. Each runs from -10 to 10 in this order: narrow to square jaw, narrowed to open eyes, lowered to raised outer corners, left to right hair parting, cut (-10 to -6 cropped, -5 to 7 progressively longer bob, 8 to 10 gathered with a knot), wind left to right, frown to smile, worried raised inner brow to determined lowered inner brow, close to wide eye spacing, gaze back to forward (0 centred). When a faceBeat is planned, give the actor a relaxed resting expression so the lids and mouth can change together. Keep gaze near 0 for animated dialogue. Do not copy the example.
             Size 76–132 is neck to crown in stage units. For an adult use 76–88 at 455–495 units tall unless the story specifies other proportions. Keep the shoulders relaxed, offset rib cage and pelvis, wrap folds around the supporting leg. Give the hands a palm, opposing thumb and unequal curled fingers. Put the neck pivot inside torso paint, 8–14 units below shoulder top. Allow another 15 units above the crown for a knot. Keep the top of a high collar within 8 units of the pivot.
             The engine draws facial planes, ears, hair, lashes, moving irises, brows, and any requested dialogue mouths. For this head omit paths, eye groups, faceInk, mouth cels and separate bangs. Keep hats and earrings on their own layers. For creatures, masks, baldness, facial hair or other hairstyles draw the full head manually with the normal path and speech instructions.
             """ + DirectorFigure.instructions + Anatomy.directions
@@ -211,6 +211,11 @@ private final class PortraitPen {
     let jaw,opening,tilt,part,length,curl,smile,brow,spacing,gaze:Int
     let edge,skin,shade,blush,lip,pearl,hair,root,sheen,shine,iris,deep,glow,line,wash:String
     var rows=[String]()
+    private var jawPath:String?
+    var jawBoundary:[Vec2] {
+        guard let jawPath,let shape=DirectorPart("头",0,0,jawPath).art.shapes.first else { return [] }
+        return HTMExport.flatten(shape.commands).first ?? []
+    }
     var eyes=[DirectorPart.EyeGroup]()
     var lights=[Int:Gradient]()
     var locks=[DirectorPart.HairLock]()
@@ -418,6 +423,7 @@ private final class PortraitPen {
             let x=temple+inset
             put(inset==0 ? line : skin,"\(x) 178 C \(x) 36 \(325-inset) 24 \(333-inset) 164 Q \(334-inset) 197 \(r+9-inset) 224 "+jawline(inset)+nearJaw(inset))
         }
+        jawPath=rows.last
         let d=width,a=centre-fillet+d,z=shelf-d
         // The terminator curves into the eye socket, clears the cheekbone
         // and rejoins the interior jaw contour. Lay it out in the projected
@@ -616,28 +622,98 @@ private final class PortraitPen {
         put(shade,"\(x+14) 233 Q \(x-13) 204 \(x-14) 235 Q \(x+6) 224 \(x+5) 255 L \(x+18) 263 L \(x+18) 246")
         stroke(lip,x-12,235,x-6,210,x+12,234,3)
     }
-    func mouth(_ openness:Int) {
+    /// Draw the near and far halves around the projected centre of the
+    /// muzzle. All bands share the same horizontal Bézier handles, so their
+    /// vertical order survives both a head turn and a blend between poses.
+    private func lips(_ level:Int,at centre:Int,mood:FilmAgentStory.DrawnMood,silent:Bool,boundary:[Vec2]) {
+        let turnAmount=across
+        let bias=Double(smile)*0.8
+        let stretch:Double,near:Double,far:Double,drop:Double
+        switch mood {
+        case .neutral: (stretch,near,far,drop)=(1,-bias,-bias,0)
+        case .happy: (stretch,near,far,drop)=(1.18,-10-bias*0.22,-8-bias*0.22,2)
+        case .surprised: (stretch,near,far,drop)=(level==0 && silent ? 0.46 : 0.74,1,1,3)
+        case .worried: (stretch,near,far,drop)=(0.90,7-bias*0.25,5-bias*0.25,-2)
+        case .angry: (stretch,near,far,drop)=(1.05,5-bias*0.18,2-bias*0.18,-1)
+        }
+        let x=Double(centre),y=Double(289+lengthening)
+        let a=(comic ? 35.0 : 29.0)*stretch
+        let b=(comic ? 35.0 : 29.0)*stretch*(cos(turn)-0.23*turnAmount)
+        let gasp=level==0 && silent && mood == .surprised
+        let broad=level==3 || gasp
+        let outer=gasp ? 1.0 : broad ? 0.93 : comic ? 0.72 : 0.82
+        let inner=broad ? 0.55 : 0.40
+        let d=[gasp ? 11.0 : 2.4,13,20,28][level]*(mood == .angry ? 0.86 : 1)
+        let side=broad ? 0.57 : 0.39
+        var axis=[-a,-a*outer,-a*inner,0,b*inner,b*outer,b]
+        let seam=[near,near*0.57,drop-0.5,drop,drop-0.5,far*0.57,far]
+        // A narrow chin can cut into the outer handles of a low vowel.
+        // Limit each column at its lowest point on the inner cheek, before
+        // applying the actor's mouth width. Keep the same two corners.
+        let width=1+Double(anatomy?.mouthWidth ?? 0)*0.022
+        let floor=[0,d*side,d,d,d,d*side,0]
+        for i in axis.indices where i != 3 {
+            let height=y+seam[i]+floor[i]
+            for (p,q) in zip(boundary,boundary.dropFirst()) where (p.y<height) != (q.y<height) {
+                let edge=p.x+(q.x-p.x)*(height-p.y)/(q.y-p.y)
+                if edge<x { axis[i]=max(axis[i],min(0,(edge+3-x)/width)) }
+                else { axis[i]=min(axis[i],max(0,(edge-3-x)/width)) }
+            }
+        }
+        for i in 1...2 {
+            axis[i]=max(axis[i],axis[i-1])
+            axis[6-i]=min(axis[6-i],axis[7-i])
+        }
+        func band(_ color:String,_ upper:[Double],_ lower:[Double]) {
+            func point(_ i:Int,_ edge:[Double]) -> String {
+                let u=((x+axis[i])*100).rounded()/100
+                let v=((y+seam[i]+edge[i])*100).rounded()/100
+                return "\(u) \(v)"
+            }
+            var path=point(0,upper)
+            for i in 1...6 { path += (i==1 || i==4 ? " C " : " ")+point(i,upper) }
+            for i in (0...5).reversed() { path += (i==5 || i==2 ? " C " : " ")+point(i,lower) }
+            put(color,path)
+        }
+        func arc(_ flank:Double,_ bow:Double,_ middle:Double) -> [Double] {
+            [0,flank,bow,middle,bow,flank,0]
+        }
+        if level==0 {
+            // Closed consonants retain contact even during surprise. A
+            // silent intake of breath can part the same two drawn edges.
+            let weight=comic ? 4.0 : ink ? 3.0 : 1.7
+            let low=gasp ? 9.0 : 1.3
+            band(lip,gasp ? arc(-5,-9,-9) : arc(-0.6,-weight-1,-weight*0.62),
+                 gasp ? arc(6,11,11) : arc(1,2.4,1.6))
+            band(comic ? edge : line,gasp ? arc(-4,-7,-7) : arc(-0.4,-1,-0.2),
+                 gasp ? arc(5,low,low) : arc(1,1.6,low))
+            let base=Int(y+drop+low)+(gasp ? 5 : 6)
+            let end=centre+Int(b*0.45),start=centre-Int(a*0.45)
+            stroke(blush,start,base,centre,base+4,end,base-1,comic ? 4 : 3)
+            stroke(pearl,centre-Int(a*0.25),base-1,centre,base+1,centre+Int(b*0.26),base-2,2)
+            return
+        }
+        // Relax the jaw down much farther than the upper lip rises.
+        // The upper tooth plane stays near the maxilla. A warm arc of
+        // tongue rises out of the dark cavity below it on wide vowels.
+        let h=[0.0,7,9,11][level]
+        let w=comic ? 3.3 : ink ? 1.7 : 2.2
+        band(comic ? edge : lip,arc(-h*0.56,-h-0.8,-h),arc(d*side,d,d))
+        let top=arc(-h*0.38,-h+w,-h+w)
+        let jaw=arc(d*(side-0.11),d-w,d-w)
+        band(comic ? "391B2B" : "572039",top,jaw)
+        let teeth=[0.0,2.8,5.2,6.3][level]
+        band("FFF1E0",top,arc(-h*0.33,-h+w+teeth,-h+w+teeth+0.5))
+        let rise=[0.0,2.6,6.5,11.5][level]
+        band(ink ? "CA6261" : "D96670",arc(d*(side-0.11),d-w-rise,d-w-rise*0.91),jaw)
+    }
+
+    func mouth(_ openness:Int,mood:FilmAgentStory.DrawnMood = .neutral,silent:Bool=false,boundary:[Vec2]?=nil) {
         let first=rows.count
-        let x=construction != nil ? 200+Int(98*across) : side ? 308 : 200
+        let x=construction != nil ? 200+Int(92*across) : side ? 308 : 200
         defer { width(anatomy?.mouthWidth,around:x,from:first,step:0.022) }
         if construction != nil {
-            let a=x-(comic ? 35 : 29),b=x+Int(28*cos(turn))-Int(7*across)
-            let left=289-smile*5/4+lengthening,right=289-smile+lengthening
-            let mid=288+smile/2+lengthening
-            if openness==0 {
-                put(lip,"\(a) \(left) Q \(x-7) \(mid-2) \(x) \(mid-2) Q \(x+9) \(mid-1) \(b) \(right) Q \(x) \(mid+6) \(a) \(left)")
-                stroke(line,a,left,x-5,mid+1,b,right,2)
-                if ink {
-                    put(blush,"\(x-15) \(mid+3) Q \(x-4) \(mid+13) \(x+10) \(mid+5) Q \(x+4) \(mid+17) \(x-15) \(mid+3)")
-                }
-                stroke(blush,x-13,300+lengthening,x,305+lengthening,x+11,298+lengthening,4)
-                stroke(pearl,x-7,299+lengthening,x+1,301+lengthening,x+7,298+lengthening,3)
-            } else {
-                let top=286-openness*4+lengthening,base=292+openness*6+lengthening
-                put(lip,"\(a) \(left) Q \(x-9) \(top) \(x) \(top+1) Q \(x+8) \(top-1) \(b) \(right) Q \(x+2) \(base) \(x-4) \(base) Q \(x-15) \(base) \(a) \(left)")
-                put("592032","\(a+4) \(left+1) Q \(x) \(top-2) \(b-3) \(right+1) Q \(x) \(base+3) \(a+4) \(left+1)")
-                if openness>=2 { stroke("FFF0DD",a+4,left,x-1,top-2,b-4,right,5) }
-            }
+            lips(openness,at:x,mood:mood,silent:silent,boundary:boundary ?? jawBoundary)
             return
         }
         // Keep the resting arc inside the first open vowel, even at
@@ -1452,13 +1528,42 @@ extension DirectorPortrait {
         return head
     }
 
+    /// A silent front drawing has no switch. Its four lip fills are
+    /// immediately before the first eyelid folds. Prove that the original
+    /// ink still occupies those slots before merging it into the eye track.
+    func restingLips(_ head:DirectorPart,moods:Set<FilmAgentStory.DrawnMood>)
+        -> (range:Range<Int>,poses:[FilmAgentStory.DrawnMood:[Vec2]])? {
+        guard !moods.isEmpty,threeQuarter != nil,head.frontMouths==nil,head.portrait==self,
+              let eye=head.eyeGroups?.map(\.first).min(),eye>=6,
+              let base=try? speech(at:head.pivot,mood:.neutral,silent:true,levels:0...0).first,
+              base.count==4,eye<=head.art.shapes.count else { return nil }
+        let range=(eye-6)..<(eye-2)
+        guard head.art.shapes[range].elementsEqual(base) else { return nil }
+        let topology=VectorArt(shapes:base).pointTopology
+        var poses=[FilmAgentStory.DrawnMood:[Vec2]]()
+        for mood in moods {
+            guard let shapes=try? speech(at:head.pivot,mood:mood,silent:true,levels:0...0).first else { return nil }
+            let art=VectorArt(shapes:shapes)
+            guard art.pointTopology==topology else { return nil }
+            poses[mood]=PointEditing.points(in:art).map(\.position)
+        }
+        return (range,poses)
+    }
+
     func speech(at pivot:Vec2) throws -> [[VectorShape]] {
+        try speech(at:pivot,mood:.neutral,silent:false)
+    }
+
+    func speech(at pivot:Vec2,mood:FilmAgentStory.DrawnMood,silent:Bool,levels:ClosedRange<Int> = 0...3) throws -> [[VectorShape]] {
         try check()
-        guard view != .back,view != nil else { throw Self.invalid }
-        return try (0...3).map { level in
+        guard view != .back,view != nil,levels.lowerBound>=0,levels.upperBound<=3 else { throw Self.invalid }
+        let guide=PortraitPen(self)
+        if let threeQuarter { guide.turnedFace(threeQuarter) }
+        let boundary=guide.jawBoundary
+        return try levels.map { level in
             let pen=PortraitPen(self)
-            pen.mouth(level)
-            if level==0 { pen.rows=Array(pen.rows.prefix(2)) }
+            pen.mouth(level,mood:mood,silent:silent,boundary:boundary)
+            if level==0,threeQuarter==nil { pen.rows=Array(pen.rows.prefix(2)) }
             return try contours(pen,at:pivot).shapes
         }
     }

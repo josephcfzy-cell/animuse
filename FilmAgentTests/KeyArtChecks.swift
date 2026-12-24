@@ -246,8 +246,9 @@ extension FilmAgentTests {
                                            original:Project(),originalSets:[board.setting:scene])
         let cuts=board.cuts(6),name=board.cast[0].name
         let target=try FilmAgentStory.prepareSpeaker(name,drawnMouths:speech.poses,in:&film)
+        guard let face=parts.first(where:{ $0.joint=="头" }),let model=face.portrait else { throw DirectorPortrait.invalid }
         _=try FilmAgentStory.performDrawing(target,for:0,name:name,guide:speech.guide,cuts:cuts,slots:[],
-                                           roles:[:],shots:board.shots,refined:true,in:&film)
+                                           roles:[:],shots:board.shots,refined:true,measuredHead:face,in:&film)
         let saved=try ProjectFile.decode(JSONEncoder().encode(film))
         let camera=saved.camera
         guard let storm=saved.layers.first(where:{ $0.tags.contains("film-weather:rain") }),
@@ -267,6 +268,11 @@ extension FilmAgentTests {
         check(pool.positions(at:0) != pool.positions(at:1) &&
               pool.positions(at:0)?.prefix(13)==pool.positions(at:1)?.prefix(13),"stationary pool under changing glints")
         check(saved.layer(target)?.tags.contains("director:face-phrases:2")==true,"silent reaction carries both mouth gestures")
+        guard let phrase=FilmAgentStory.FacePhrase(actor:0,shot:board.shots[1],cut:cuts[1],cue:""),
+              let owner=saved.layer(target),let cel=saved.layer(owner.childIDs[0]) else { throw DirectorPortrait.invalid }
+        let surprise=try model.speech(at:face.pivot,mood:.surprised,silent:true)
+        check(cel.vectorArt(at:saved.frameClock.seconds(phrase.peak))?.shapes==surprise[0] &&
+              owner.anim.switchIndex.keys.isEmpty,"silent surprise parts the lips without inventing dialogue")
         guard let head=saved.layers.first(where:{ $0.name=="检票员 · 头" }) else { throw DirectorPortrait.invalid }
         for i in [1,3] {
             let cut=cuts[i]
@@ -1214,7 +1220,8 @@ extension FilmAgentTests {
         guard let track=drawn.pointAnimation,drawn.tags.contains("director:eyes:2") else { throw DirectorPortrait.invalid }
         let target=try FilmAgentStory.prepareSpeaker("检票员",drawnMouths:mouths,in:&p)
         _=try FilmAgentStory.performDrawing(target,for:0,name:"检票员",guide:nil,cuts:cuts,
-            slots:[.init(frames:48..<96,actor:"检票员",text:"再见。")],roles:[0:0],shots:board.shots,refined:true,in:&p)
+            slots:[.init(frames:48..<96,actor:"检票员",text:"再见。")],roles:[0:0],shots:board.shots,refined:true,
+            measuredHead:head,in:&p)
         try FilmAgentStory.applySpeech([0,1,2,3,2,1,0],target:target,startFrame:55,to:&p)
         let film=try ProjectFile.decode(JSONEncoder().encode(p))
         guard let saved=film.layer(drawn.id),let mouth=film.layer(target),let groups=head.eyeGroups,
@@ -1789,6 +1796,7 @@ extension FilmAgentTests {
         try knuckleChecks()
         try anatomyChecks()
         try pairedGazeChecks()
+        try lipActingChecks()
         try quarterChecks()
         try stylePortraitChecks()
         try rainPortraitChecks()
@@ -2210,5 +2218,122 @@ extension FilmAgentTests {
         else { throw DirectorFigure.invalid }
         check(b[near].x-a[near].x>b[far].x-a[far].x && b[far].x>a[far].x,"the nearer bank moves faster downwind")
         check(original.pieces.reduce(0){ $0+$1.paths.count }==316,"the busy platform scene keeps its existing contour budget")
+    }
+
+    static func lipActingChecks() throws {
+        typealias Mood=FilmAgentStory.DrawnMood
+        let pivot=Vec2(0,-362)
+        var timing=Project()
+        timing.fps=24
+        let clock=timing.frameClock,cut=0..<48
+        for style in DirectorBoard.OriginalLook.Style.allCases {
+            let source=try JSONDecoder().decode(DirectorDrawing.self,from:Data(TurnaroundFixture.quarterReply(style).utf8))
+            guard var model=source.pieces.first?.portrait,let fig=model.figure else { throw DirectorPortrait.invalid }
+            model.style=style
+            var board=TurnaroundFixture.board
+            board.originalLook?.style=style
+            board.shots=[board.shots[0]]
+            board.shots[0].faceBeat = .init(actor:0,mood:"惊讶",settle:"开心",blink:true)
+            guard let phrase=FilmAgentStory.FacePhrase(actor:0,shot:board.shots[0],cut:cut,cue:"") else {
+                throw DirectorPortrait.invalid
+            }
+            for view in [DirectorPortrait.View.front,.right,.left] {
+                var slim=model
+                slim.view=view
+                slim.anatomy = .init(mouthWidth:10)
+                slim.features[0] = -10
+                slim.features[6] = -10
+                slim.threeQuarter = .init(degrees:42,chin:-10,cheek:-10,midface:10)
+                let face=try slim.head(at:pivot,speaking:false)
+                guard let skin=face.art.shapes.first(where:{
+                    $0.fillHex.uppercased()=="#"+slim.skin && VectorArt(shapes:[$0]).bounds.height>40
+                }) else { throw DirectorPortrait.invalid }
+                let painted=DirectorDrawing.Retouch.paintCoverage(VectorArt(shapes:[skin]),tolerance:0.01)
+                let rest=try slim.speech(at:pivot)
+                for mood in [Mood.neutral,.happy,.angry,.surprised,.worried] {
+                    let chart=try slim.speech(at:pivot,mood:mood,silent:false)
+                    let heights=chart.map { VectorArt(shapes:$0).bounds.height }
+                    check(zip(heights,heights.dropFirst()).allSatisfy { $0<$1 } &&
+                          zip(chart,rest).allSatisfy { VectorArt(shapes:$0).pointTopology==VectorArt(shapes:$1).pointTopology },
+                          "speech levels stay ordered and interpolable across moods")
+                    check(PointEditing.points(in:VectorArt(shapes:chart.flatMap { $0 })).allSatisfy { painted($0.position) },
+                          "even a wide vowel stays inside the cheek, ignoring hair and neck paint")
+                    for cel in chart.dropFirst() {
+                        // All four cubics share a horizontal parameter. Compare
+                        // their handles to prove nesting along every segment.
+                        let bands=cel.map { shape -> [Vec2] in
+                            var points=[Vec2]()
+                            for command in shape.commands {
+                                switch command {
+                                case .move(let p): points.append(p)
+                                case .cubic(let a,let b,let p): points += [a,b,p]
+                                default: break
+                                }
+                            }
+                            return points
+                        }
+                        guard bands.count==4,bands.allSatisfy({ $0.count==13 }) else { throw DirectorPortrait.invalid }
+                        check((0...6).allSatisfy { i in
+                            let rows=[bands[0][i],bands[1][i],bands[2][i],bands[2][12-i],
+                                      bands[3][i],bands[3][12-i],bands[1][12-i],bands[0][12-i]]
+                            return zip(rows,rows.dropFirst()).allSatisfy { abs($0.x-$1.x)<1e-5 && $0.y<=$1.y+1e-6 }
+                        },"teeth and tongue remain inside the cavity and clear of one another")
+                    }
+                }
+
+                var acting=board
+                if view == .front { acting.shots[0].actorView = .init(actor:0,angle:.front) }
+                var head=DirectorStage.vector("头",face.art.shapes,1)
+                try DirectorStage.bakeEyes(face,body:Layer(name:"角色",kind:.group),head:&head,actor:0,
+                                           board:acting,cuts:[cut],clock:clock)
+                guard let bank=slim.restingLips(face,moods:[.surprised]),let points=bank.poses[.surprised],
+                      let peak=head.vectorArt(at:clock.seconds(phrase.peak)),let groups=face.eyeGroups else {
+                    throw DirectorPortrait.invalid
+                }
+                let actual=PointEditing.points(in:VectorArt(shapes:Array(peak.shapes[bank.range]))).map(\.position)
+                check(actual.count==points.count && zip(actual,points).allSatisfy { $0.distance(to:$1)<1e-6 } &&
+                      head.vectorArt(at:clock.seconds(47))==face.art,"a silent mouth joins the brow track and resets")
+                var edited=face.art
+                edited.shapes[bank.range.lowerBound].fillHex="#FFE199"
+                check(slim.restingLips(face.withArt(edited),moods:[.happy])==nil,"hand corrections disable lip reconstruction")
+                for frame in stride(from:0.5,through:46.5,by:1.0) {
+                    guard let art=head.vectorArt(at:frame/24) else { throw DirectorPortrait.invalid }
+                    for group in groups {
+                        let start=group.first+1
+                        let cover=DirectorDrawing.Retouch.paintCoverage(VectorArt(shapes:[art.shapes[start]]),tolerance:0)
+                        let iris=VectorArt(shapes:Array(art.shapes[(start+1)...(start+3)]))
+                        guard PointEditing.points(in:iris).allSatisfy({ cover($0.position) }) else { throw DirectorPortrait.invalid }
+                    }
+                }
+                check(true,"angled eyelids retain the iris and glint on every half frame")
+            }
+
+            model.view = .right
+            let parts=try fig.parts(model,speaking:true)
+            guard let face=parts.first(where:{ $0.joint=="头" }) else { throw DirectorPortrait.invalid }
+            let rest=try model.speech(at:face.pivot)
+            let spoken=try model.speech(at:face.pivot,mood:.surprised,silent:false)
+            var p=Project(name:"原画口型")
+            p.duration=2
+            p.fps=24
+            _=try DirectorStage.install(.drawing(parts),name:"检票员",index:0,original:Project(),into:&p)
+            let target=try FilmAgentStory.prepareSpeaker("检票员",drawnMouths:rest,in:&p)
+            _=try FilmAgentStory.performDrawing(target,for:0,name:"检票员",guide:nil,cuts:[cut],
+                slots:[.init(frames:cut,actor:"检票员",text:"别走。")],roles:[0:0],shots:board.shots,refined:true,
+                measuredHead:face,in:&p)
+            let levels=try FilmAgentStory.exposures([0,1,3,4,2,0],target:target,generated:true,in:&p)
+            try FilmAgentStory.applySpeech(levels,target:target,startFrame:phrase.peak,to:&p)
+            let film=try ProjectFile.decode(JSONEncoder().encode(p))
+            guard let owner=film.layer(target),owner.childIDs.count==5 else { throw DirectorPortrait.invalid }
+            let peak=film.frameClock.seconds(phrase.peak)
+            for (i,cel) in spoken.enumerated() {
+                check(film.layer(owner.childIDs[i])?.vectorArt(at:peak)?.shapes==cel,
+                      "redrawn dialogue retains lip contact on a closed consonant and all three vowels")
+            }
+            for (i,level) in levels.enumerated() {
+                let pose=Pose(project:film,time:film.frameClock.seconds(phrase.peak+i))
+                check(pose.activeSwitchChild(owner)?.id==owner.childIDs[level],"acting does not change vowel timing")
+            }
+        }
     }
 }

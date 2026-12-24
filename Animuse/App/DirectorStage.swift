@@ -1412,6 +1412,13 @@ enum DirectorStage {
             let direction=focus?.travel(group)
             let inkBlink = part.portrait?.threeQuarter != nil && groups.count==2 && group.eye==5 && group.pupil==3
             let socket = inkBlink ? VectorArt(shapes:[art.shapes[group.first+1]]).bounds : eye
+            let centreY=direction == nil ? 0 : VectorArt(shapes:[art.shapes[group.first+2]]).bounds.center.y
+            // Tilt both lids around the socket, with the brow leading the
+            // turn. Use projected width so the far eye doesn't go flat.
+            let roll=direction == nil ? 0 : side*0.24*socket.height/socket.width
+            func slope(_ pose:EyePose) -> Double {
+                roll*max(-1,min(1,(pose.tilt+paired*pose.lids.angle)/18))
+            }
             if inkBlink,group.first>=2 {
                 // PortraitPen reserves two tapered strokes immediately
                 // before each eye: the upper fold and the lower cheek.
@@ -1428,7 +1435,7 @@ enum DirectorStage {
                         let center=pose.lids.offset(scale:scale,height:eye.height)
                         let edge=(upper ? -0.5 : 0.5)*socket.height*(scale-1)
                         let cap=socket.height*(upper ? 0.15 : 0.12)
-                        let dy=(center+edge)*influence
+                        let dy=(center+edge)*influence+0.55*(point.x-socket.center.x)*slope(pose)*scale
                         return point+Vec2(0,max(-cap,min(cap,dy)))
                     }))
                 }
@@ -1454,10 +1461,17 @@ enum DirectorStage {
                         // Iris, pigment and glint share a single translation.
                         let y=point.y+(point.y-eye.center.y)*(scale-1)+shift
                         let dx=(pose.gaze<0 ? sweep?.left : sweep?.right) ?? fallback
-                        let openY=y+dy*pose.gazeY*scale
+                        let horizontal=point.x+dx*pose.gaze
+                        let angle=(horizontal-socket.center.x)*slope(pose)*scale
+                        // Reserve 0.5 stage units in PairedGaze for the
+                        // moving iris. Use at most 0.32 of that inset to
+                        // hold its roundness while the lids converge.
+                        let v=point.y-centreY
+                        let contour=sweep == nil ? 0 : min(0.32*scale,max(-0.32*scale,v*(1-scale)))
+                        let openY=y+dy*pose.gazeY*scale+angle+contour
                         let closure=inkBlink ? pose.lids.closure : 0
                         let blend=closure*closure*closure
-                        return Vec2(point.x+dx*pose.gaze,openY+(eye.center.y+shift+closedY-openY)*blend)
+                        return Vec2(horizontal,openY+(eye.center.y+shift+closedY-openY)*blend)
                     }))
                 } else {
                     edits.append((j,{ pose in
@@ -1473,7 +1487,15 @@ enum DirectorStage {
                 }
             }
         }
-        let slots = edits.map { $0.slot }
+        let phrases:[FilmAgentStory.FacePhrase?]=cuts.enumerated().map { i,cut in
+            guard board.originalLook != nil,!cut.isEmpty else { return nil }
+            return FilmAgentStory.FacePhrase(actor:actor,shot:board.shots[i],cut:cut,cue:"",
+                                              frontDrawing:board.shots[i].actorView?.angle == .front)
+        }
+        let moods=Set(phrases.compactMap { $0 }.flatMap { [$0.first,$0.last] })
+        let lips=focus == nil ? nil : part.portrait?.restingLips(part,moods:moods)
+        let lipSlots=lips.map { bank in points.indices.filter { bank.range.contains(points[$0].ref.shape) } } ?? []
+        let slots = edits.map { $0.slot }+lipSlots
         if let hair {
             guard hair.keys.allSatisfy({ key in slots.allSatisfy { key.positions[$0] == rest[$0] } }) else { return }
         }
@@ -1482,15 +1504,22 @@ enum DirectorStage {
         for (i,cut) in cuts.enumerated() where !cut.isEmpty {
             try Task.checkCancellation()
             let gain = repair?.listenerGain(i,actor:actor) ?? 1
-            let phrase=board.originalLook == nil ? nil :
-                FilmAgentStory.FacePhrase(actor:actor,shot:board.shots[i],cut:cut,cue:"",
-                                          frontDrawing:board.shots[i].actorView?.angle == .front)
+            let phrase=phrases[i]
             let span=waveSpan(board.shots[i],index:i,actor:actor,cut:cut,matches:matches,walks:walks)
             let poses = cut.map { frame -> EyePose in
                 if let phrase {
                     let reflected=body.anim.scaleX.value(at:clock.seconds(frame))<0
                     let pose=phrase.sample(frame,facing:actor==0 ? 1 : -1,mirrored:reflected)
-                    return EyePose(height:pose.height,lift:pose.lift,tilt:pose.tilt,
+                    // A smile raises the cheek under the eye. Its iris is
+                    // still visible, unlike a blink on the same frame.
+                    var height=pose.height
+                    if focus != nil {
+                        let remaining=1-pose.lids.closure
+                        let squeeze=max(0,remaining+0.08*pose.lids.closure-height)
+                        let smile=min(1,max(0,-pose.lids.bias/0.12))
+                        height += squeeze*(0.27+0.21*smile)
+                    }
+                    return EyePose(height:height,lift:pose.lift,tilt:pose.tilt,
                                    gaze:pose.gaze.x,gazeY:pose.gaze.y,lids:pose.lids)
                 }
                 if body.tags.contains(DirectorFigure.Wave.tag),board.shots[i].listenerReaction?.actor != actor,
@@ -1508,7 +1537,8 @@ enum DirectorStage {
                 let time = clock.seconds(cut.lowerBound+j)
                 let end = j == poses.count-1
                 let pose = poses[j]
-                if j > 0 && !end && pose == poses[j-1] && pose == poses[j+1] && keys[time] == nil { continue }
+                let mouthKey=lips != nil && phrase?.mouthFrames.contains(cut.lowerBound+j)==true
+                if !mouthKey && j > 0 && !end && pose == poses[j-1] && pose == poses[j+1] && keys[time] == nil { continue }
                 var key = keys[time] ?? VectorPointKey(time:time,positions:hair?.positions(at:time) ?? rest,
                                                        easing:.linear,hold:end)
                 if pose != EyePose() {
@@ -1516,6 +1546,15 @@ enum DirectorStage {
                         let q = edit.pose(pose)
                         key.positions[edit.slot] = q
                         if q.distance(to:rest[edit.slot]) > 0.01 { moved = true }
+                    }
+                }
+                if let phrase,let a=lips?.poses[phrase.first],let b=lips?.poses[phrase.last],
+                   a.count==lipSlots.count,b.count==lipSlots.count {
+                    let (x,y)=phrase.weights(cut.lowerBound+j)
+                    for (n,slot) in lipSlots.enumerated() {
+                        let q=rest[slot]
+                        key.positions[slot]=q+(a[n]-q)*x+(b[n]-q)*y
+                        if key.positions[slot].distance(to:q)>0.01 { moved=true }
                     }
                 }
                 keys[time] = key

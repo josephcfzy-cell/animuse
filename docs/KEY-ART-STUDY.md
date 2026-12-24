@@ -20,6 +20,8 @@
 | [CLIP STUDIO 的背景作画课](https://www.clipstudio.net/oekaki/archives/151260)和[以剪影组织风景](https://www.clipstudio.net/how-to-draw/archives/163026) | 远处的形状要能分层辨认。山体和建筑先组织成大小不同的剪影，再决定受光面和局部细节。 | 只改变光源横坐标，核对山脊、楼顶和透视地砖的位置。亮窗要在楼体之内。 |
 | [大都会博物馆的中国绘画解读](https://www.metmuseum.org/exhibitions/listings/2008/anatomy-of-a-masterpiece/photo-gallery)和[王翚山水画馆藏说明](https://www.metmuseum.org/art/collection/search/49150) | 山石的轮廓、皴笔和层层淡染共同表现体积。云气可使山脚消融，前后两道山脊仍需错落。 | 查看不同山峰的坡向和笔触长短，检查渐变在相邻区域的接缝。 |
 | [James Gurney 对水面倒影的讲解](https://gurneyjourney.blogspot.com/2022/05/why-are-reflections-of-bright-lights-so.html) | 亮光在水中沿垂直方向延展，横向波纹打散山体倒影。 | 让湖面引用一层远山，保持水线不变。更改被引用的山势后，倒影也应在对应的横向位置变化。 |
+| [Raquel Arellano 的口唇作画课](https://www.clipstudio.net/oekaki/archives/162499)与[表情和面部结构](https://www.clipstudio.net/oekaki/archives/157957) | 嘴角、上下唇和口腔内部共同决定形状。笑时还要看眼角和眼睑的变化。 | 固定同一人设，比较平静、开心、担心、生气和惊讶。缩小到实际景别后看嘴角和眼睛能否传达同一情绪。 |
+| [Animation Mentor 的对白表演课](https://www.animationmentor.com/blog/tutorial-how-to-animate-believable-lip-sync-for-dialogue-scenes/)与[Toon Boom 的二维口型同步说明](https://helpcentre.toonboom.com/hc/en-ca/articles/57131031106323-About-Lip-Sync-in-2D-Animation) | 先读清开合节奏，再细化口角和唇形。使用可切换口型时也要考虑人物的情绪。 | 将同一段惊讶的表演分别放进无声反应和有对白的镜头。闭唇、元音和圆唇的时刻应由对白轨道保留。 |
 
 ## 怎样检查一张动作原画
 
@@ -39,6 +41,17 @@
 4. 对斜侧脸来说，近眼和远眼移动的像素数不同。角色组翻转时，在画面空间检查两眼最终落点。测试再取眨眼过程中半帧的插值，检查高光是否穿出眼睑。
 
 这里使用二维投影和同场演员的横向站位。近距离物体的三维深度、视线沿景深变化时的双眼会聚仍需单独处理。
+
+## 口型原画与表情
+
+“她认出了车窗里的朋友”可以分成一次短促的吸气、一次眨眼和逐渐扬起的嘴角。检查时先关闭对白，比较表情峰值和停稳时的脸，再放回对白检查口型。
+
+- 让模型把 `features` 中的眉毛和嘴角画成角色平时的样子。用分镜 `faceBeat` 决定这一镜的情绪和变化时刻。头部朝向决定嘴唇远侧缩短多少，`anatomy.mouthWidth` 决定角色本身的嘴宽。
+- `DirectorPortrait` 画四种开合。闭嘴时保留唇线和下唇反光。张口时用共用横坐标的贝塞尔曲线画唇缘、口腔、上齿和舌面。下唇活动范围更大。引擎在每列控制点的最低处量出下颌内侧的宽度，给窄下巴留出余量。
+- `FilmAgentStory` 在能按参数还原整套口型时，为不同情绪分别重画每张口型，写入原有节点轨道。无声的惊讶可以张嘴吸气。带对白的镜头保留闭唇，发音时按原有轨道切换口型。手工修过或无法匹配的口型保留原画和通用表情变形。
+- `DirectorStage` 根据眉眼表演调整眼睑倾斜，给虹膜留出空间。没有独立口型层的正脸，可在核对原有唇线后将表情合入头部轨道。检查眨眼前后的半帧，确认虹膜与反光留在眼白中，切镜时口型复位。
+
+这套画法适用于有双眼结构的参数化人像。单眼侧脸保留原来的画法。这里调整了唇部开合与眼睑，尚未把参数化脸的下颌外轮廓按每个音节重画。可用 `KeyArtChecks.swift` 的 `lipActingChecks` 和 `rainPortraitChecks` 复测。
 
 ## 从手势原画到连续动作
 

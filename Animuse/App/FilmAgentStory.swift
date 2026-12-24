@@ -1996,28 +1996,89 @@ enum FilmAgentStory {
         }
     }
 
-    /// All four vowel drawings share a single clearance-limited transform
-    /// per sample. Their switch remains owned by the speech scheduler.
+    /// A measured actor can redraw each speech exposure in character.
+    /// Match the complete rest bank before assigning any new control points.
+    /// Custom, repainted and older mouths keep their own contours and bends.
+    private struct LipActing {
+        let head:DirectorPart
+        let originals:[VectorArt]
+        var poses=[DrawnMood:[[Vec2]]]()
+        var gasp:[[Vec2]]?
+
+        init?(_ part:DirectorPart?,ids:[UUID],in p:Project) {
+            guard let part,let model=part.portrait,model.threeQuarter != nil,
+                  let rest=try? model.speech(at:part.pivot),rest.count==ids.count else { return nil }
+            let arts=ids.compactMap { p.layer($0)?.art }
+            guard arts.map(\.shapes)==rest else { return nil }
+            head=part
+            originals=arts
+        }
+
+        mutating func drawing(_ mood:DrawnMood,silent:Bool) -> [[Vec2]]? {
+            let inhale=silent && mood == .surprised
+            if let found=inhale ? gasp : poses[mood] { return found }
+            guard let model=head.portrait,
+                  let cels=try? model.speech(at:head.pivot,mood:mood,silent:inhale),
+                  cels.count==originals.count else { return nil }
+            var result=[[Vec2]]()
+            for (rest,shapes) in zip(originals,cels) {
+                let ink=VectorArt(shapes:shapes)
+                guard ink.pointTopology==rest.pointTopology else { return nil }
+                let points=PointEditing.points(in:ink).map(\.position)
+                guard points.allSatisfy(head.art.bounds.contains) else { return nil }
+                result.append(points)
+            }
+            if inhale { gasp=result } else { poses[mood]=result }
+            return result
+        }
+    }
+
+    private struct LipFrame {
+        let frame:Int
+        let a,b:MouthPose
+        let x,y:Double
+        let hold:Bool
+        var drawings:(from:[[Vec2]],to:[[Vec2]])?
+
+        func apply(_ points:[Vec2],level:Int,in lip:Rect) -> [Vec2] {
+            if x==0 && y==0 { return points }
+            return points.indices.map { i -> Vec2 in
+                let q=points[i]
+                let start=drawings?.from[level][i] ?? a.apply(q,in:lip)
+                if x==1 { return start }
+                let end=drawings?.to[level][i] ?? b.apply(q,in:lip)
+                return q+(start-q)*x+(end-q)*y
+            }
+        }
+    }
+
+    /// Position all four drawings on the same acting clock. The actual
+    /// choice of exposure remains owned by the speech scheduler.
     private static func keyMouth(_ owner:Int,cuts:[Range<Int>],moods:[DrawnMood],
-                                 phrases:[Int:FacePhrase],space:Rect,facing:Double,in p:inout Project) throws {
+                                 phrases:[Int:FacePhrase],space:Rect,facing:Double,
+                                 measured:DirectorPart?,spoken:Set<Int>,in p:inout Project) throws {
         let invalid = DirectionFailure("无法保留这位演员的表情口型，请重新制作。")
         let ids = p.layers[owner].childIDs
         let lip=p.layers[owner].bounds
-        var frames=[(frame:Int,a:MouthPose,b:MouthPose,x:Double,y:Double,hold:Bool)]()
+        var frames=[LipFrame]()
+        var chart=LipActing(measured,ids:ids,in:p)
         for (k,cut) in cuts.enumerated() {
             if let phrase=phrases[k] {
                 let a=phrase.first.transform(mouth:lip,in:space,facing:facing,curved:true)
                 let b=phrase.last.transform(mouth:lip,in:space,facing:facing,curved:true)
+                var drawings:(from:[[Vec2]],to:[[Vec2]])?
+                if let from=chart?.drawing(phrase.first,silent:!spoken.contains(k)),
+                   let to=chart?.drawing(phrase.last,silent:!spoken.contains(k)) { drawings=(from,to) }
                 for f in phrase.mouthFrames {
                     let (x,y)=phrase.weights(f)
-                    frames.append((f,a,b,x,y,f==cut.upperBound-1))
+                    frames.append(LipFrame(frame:f,a:a,b:b,x:x,y:y,hold:f==cut.upperBound-1,drawings:drawings))
                 }
             } else {
                 let a=moods[k].transform(mouth:lip,in:space,facing:facing)
-                frames.append((cut.lowerBound,a,.identity,1,0,true))
+                frames.append(LipFrame(frame:cut.lowerBound,a:a,b:.identity,x:1,y:0,hold:true))
             }
         }
-        for id in ids {
+        for (level,id) in ids.enumerated() {
             try Task.checkCancellation()
             guard let i = p.layerIndex(id), let base = p.layers[i].art, p.layers[i].parentID == p.layers[owner].id,
                   p.layers[i].pointAnimation == nil else { throw invalid }
@@ -2027,12 +2088,7 @@ enum FilmAgentStory {
             var track = VectorPointAnimation(art:base)
             for sample in frames {
                 try Task.checkCancellation()
-                let positions=points.map { q -> Vec2 in
-                    let a=sample.a.apply(q,in:lip)
-                    if sample.x==1 { return a }
-                    let b=sample.b.apply(q,in:lip)
-                    return q+(a-q)*sample.x+(b-q)*sample.y
-                }
+                let positions=sample.apply(points,level:level,in:lip)
                 guard let art=base.replacingPositions(positions) else { throw invalid }
                 cel.bounds=cel.bounds.union(art.bounds)
                 track.keys.append(VectorPointKey(time:p.frameClock.seconds(sample.frame),positions:positions,
@@ -2783,7 +2839,8 @@ enum FilmAgentStory {
     static func performDrawing(_ target:UUID, for actor:Int, name:String,
                                guide:DirectorDrawing.Speaking.Guide?, cuts:[Range<Int>],
                                slots:[VoicePlan.Slot], roles:[Int:Int], shots:[DirectorBoard.Shot] = [],
-                               refined:Bool=false,repair:DirectorShotRepair? = nil,in p:inout Project) throws -> Int {
+                               refined:Bool=false,repair:DirectorShotRepair? = nil,
+                               measuredHead:DirectorPart? = nil,in p:inout Project) throws -> Int {
         var pupilKeys = 0
         let invalid = DirectionFailure("原画面部结构已改变，未覆盖已有角色绑定。")
         guard let owner = p.layerIndex(target), let parent = p.layers[owner].parentID,
@@ -2975,7 +3032,9 @@ enum FilmAgentStory {
             p.layers[owner].tags.append("director:face-phrases:\(phrases.count)")
         }
         if moods.contains(where:{ $0 != .neutral }) || phrases.values.contains(where:{ $0.first != .neutral }) {
-            try keyMouth(owner,cuts:cuts,moods:moods,phrases:phrases,space:space,facing:facing,in:&p)
+            let measured=refined && guide==nil && measuredHead?.art==ink ? measuredHead : nil
+            try keyMouth(owner,cuts:cuts,moods:moods,phrases:phrases,space:space,facing:facing,
+                         measured:measured,spoken:spoken,in:&p)
         }
         if refined,let guide,let eyeEnvelope {
             let bank=p.layers[owner].bounds

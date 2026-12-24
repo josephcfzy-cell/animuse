@@ -2803,7 +2803,7 @@ extension AppModel {
                 var notes = [String]()
                 let cuts = board.cuts(seconds)
                 for index in drawnMouths.keys.sorted() {
-                    guard script.sources.indices.contains(index), case .drawing = script.sources[index],
+                    guard script.sources.indices.contains(index), case let .drawing(parts) = script.sources[index],
                           board.cast.indices.contains(index), let mouths = drawnMouths[index] else { continue }
                     let name = board.cast[index].name
                     let target:UUID
@@ -2813,7 +2813,8 @@ extension AppModel {
                     }
                     let pupilKeys = try FilmAgentStory.performDrawing(target,for:index,name:name,
                         guide:eyeGuides[index],cuts:cuts,slots:pictureSlots,roles:roles,shots:board.shots,
-                        refined:board.originalLook != nil,repair:script.shotRepair,in:&project)
+                        refined:board.originalLook != nil,repair:script.shotRepair,
+                        measuredHead:parts.first { $0.joint=="头" },in:&project)
                     let prefix="director:face-phrases:"
                     if let owner=project.layer(target),let tag=owner.tags.first(where:{ $0.hasPrefix(prefix) }),
                        let count=Int(tag.dropFirst(prefix.count)) {
@@ -2844,7 +2845,7 @@ extension AppModel {
             }
             // Recheck earlier composites after correcting fill-only paths
             // and adding style-dependent ink and lighting.
-            let reviewVersion = 7
+            let reviewVersion = 8
             let cachedVisualApproved = !rebuiltProductionSet && !finish.changed && reusableSceneDraft &&
                 (reusablePropDraft || (script.originalProps ?? [:]).isEmpty) && saved?.visualPassed == true &&
                 (board.originalLook == nil || saved?.faceReviewVersion == reviewVersion)
