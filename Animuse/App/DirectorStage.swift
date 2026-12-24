@@ -1481,7 +1481,8 @@ enum DirectorStage {
 
     /// Only freshly installed director limbs have this exact palette.
     /// Record sparse local deltas on the existing editable Smart Shape track.
-    static func bindHingeCorrection(_ limb:DirectorPart.Limb,to layer:inout Layer,sourceBounds:Rect? = nil) {
+    static func bindHingeCorrection(_ limb:DirectorPart.Limb,to layer:inout Layer,sourceBounds:Rect? = nil,
+                                    sleeve:DirectorFigure.Sleeve? = nil) {
         let ids=layer.boundBoneIDs
         guard (2...3).contains(ids.count),layer.bindingMode == .smooth,
               layer.smartShapes == nil,layer.pointAnimation == nil,
@@ -1505,13 +1506,18 @@ enum DirectorStage {
                 if ids.count==3 { terminal += factor*(row[ids[2]] ?? 0) }
             }
             // Do not touch a wrist, a palm or the sole of a planted foot.
-            guard terminal<1e-6,abs(upper+lower-1)<1e-5,min(upper,lower)>0.015 else { continue }
+            guard terminal<1e-6,abs(upper+lower-1)<1e-5,
+                  point.ref.shape<(sleeve?.shapeCount ?? 0) || min(upper,lower)>0.015 else { continue }
             let u=min(1,(radius-distance)/(radius*0.45))
             samples.append((index,radial,lower,u*u*(3-2*u)))
         }
         guard !samples.isEmpty,samples.count<=512 else { return }
         let stops:[SmartShapeStop]=[-120.0,-90,-60,-30,30,60,90,120].map { angle in
             let offsets=samples.map { sample -> Vec2 in
+                let shape=points[sample.index].ref.shape
+                if let sleeve,shape<sleeve.shapeCount {
+                    return sleeve.offset(shape:shape,radial:sample.radial,blend:sample.blend,degrees:angle)*sample.falloff
+                }
                 let gain=hingeGain(weight:sample.blend,degrees:angle)
                 return sample.radial*(sample.falloff*min(gain,2.5/sample.radial.length))
             }
@@ -1547,8 +1553,8 @@ enum DirectorStage {
             let order = 30+index*50
             var group = Layer(name:name,kind:.group,order:order,pivot:.zero,bounds:bounds,tags:["animuse:branch-transform",LinkedScene.stackTag])
             if bind != nil { group.tags.append("director:drawn-rig") }
-            let measured=angle==nil && bind?.ids["近臂"]?.count==3 &&
-                parts.contains { $0.joint=="头" && $0.portrait?.figure != nil }
+            let head=parts.first { $0.joint=="头" }?.portrait
+            let measured=angle==nil && bind?.ids["近臂"]?.count==3 && head?.figure != nil
             if measured { group.tags.append(DirectorFigure.Wave.tag) }
             p.layers.append(group)
             var joints:[String:Int] = [:],fills:[String:String] = [:]
@@ -1578,7 +1584,8 @@ enum DirectorStage {
                             return (i,Dictionary(uniqueKeysWithValues:zip(ids,weights)))
                         })
                         if driver.trail == nil,["近臂","远臂","近腿","远腿"].contains(driver.joint) {
-                            bindHingeCorrection(limb,to:&layer,sourceBounds:driver.art.bounds)
+                            let sleeve=piece.name==driver.joint && !piece.repair ? DirectorFigure.Sleeve(driver,head:head) : nil
+                            bindHingeCorrection(limb,to:&layer,sourceBounds:driver.art.bounds,sleeve:sleeve)
                         }
                     }
                 }

@@ -1265,6 +1265,57 @@ extension FilmAgentTests {
         }
     }
 
+    /// Measure the posed ink, including the skin blend. Testing the local
+    /// offsets alone misses a crease flattened by the second rotation.
+    static func sleeveChecks(_ parts:[DirectorPart],rig:DirectorStage.Rig,project:Project) throws {
+        let head=parts.first { $0.joint=="头" }?.portrait
+        var p=project
+        for name in ["近臂","远臂"] {
+            guard let arm=parts.first(where:{ $0.joint==name }),let chain=rig.drawnLimbs[name],
+                  let index=rig.joints[name],let draft=DirectorFigure.Sleeve(arm,head:head),
+                  let driver=p.layers[index].smartShapes?.first,draft.shapeCount<arm.art.shapes.count else { throw DirectorFigure.invalid }
+            let layer=p.layers[index]
+            let points=PointEditing.points(in:arm.art)
+            check(driver.driver==p.bones[chain[1]].id && driver.stops.allSatisfy { stop in
+                stop.indices.allSatisfy { points[$0].ref.shape<draft.shapeCount }
+            },"sleeve follows the elbow without writing into palm or finger keys")
+            var edited=arm.art
+            edited.shapes[0].commands[0] = .move(points[0].position+Vec2(0.1,0))
+            check(DirectorFigure.Sleeve(arm.withArt(edited),head:head)==nil,
+                  "an artist's edited sleeve keeps the generic hinge")
+            func spans(_ degrees:Double) throws -> [Double] {
+                p.bones[chain[1]].anim.rotation.setKey(time:0,value:degrees,easing:.linear)
+                let pose=Pose(project:p,time:0)
+                var plain=layer
+                plain.smartShapes=nil
+                guard let art=VectorPointPose(layer:layer,pose:pose)?.canvas,
+                      let base=VectorPointPose(layer:plain,pose:pose)?.canvas else { throw DirectorFigure.invalid }
+                check(art.shapes[draft.shapeCount...]==base.shapes[draft.shapeCount...] && (degrees != 0 || art==base),
+                      "neutral arm, palm and finger skinning agree with the uncorrected rig")
+                let shell=DirectorDrawing.Retouch.paintCoverage(VectorArt(shapes:[art.shapes[0]]),tolerance:0)
+                let inside=draft.folds.joined().allSatisfy { slot in
+                    HTMExport.flatten(art.shapes[slot].commands).joined().allSatisfy(shell)
+                }
+                check(inside,"paint and highlights stay inside the posed sleeve")
+                return draft.folds.map { range in
+                    let ink=VectorArt(shapes:[art.shapes[range.lowerBound]])
+                    let pts=PointEditing.points(in:ink).map(\.position)
+                    return pts.flatMap { a in pts.map { a.distance(to:$0) } }.max() ?? 0
+                }
+            }
+            let rest=try spans(0)
+            for sign in [-1.0,1.0] {
+                let inside=draft.roots[0].dot(draft.axis.perpendicular)*sign>0 ? 0 : 1
+                let outside=1-inside
+                let half=try spans(45*sign),full=try spans(90*sign)
+                _=try spans(120*sign)
+                check(full[inside]>half[inside] && half[inside]>rest[inside] && full[inside]>1.5*rest[inside] &&
+                      full[outside]<half[outside] && half[outside]<rest[outside] && full[outside]<0.4*rest[outside],
+                      "a bent sleeve bunches inside the elbow and pulls taut on the outside")
+            }
+        }
+    }
+
     /// Inspect the posed skeleton in canvas space. A matching set of angle
     /// keys alone cannot tell whether a hand waves or points at the horizon.
     static func figureWaveChecks(_ parts:[DirectorPart],actor:Int) throws {
@@ -1274,6 +1325,7 @@ extension FilmAgentTests {
               let chain=rig.drawnLimbs["近臂"],chain.count==3 else { throw DirectorFigure.invalid }
         check(p.layers[head].order<p.layers[collar].order && p.layers[collar].order<p.layers[arm].order,
               "the collar overlaps the neck, never the foreground arm")
+        try sleeveChecks(parts,rig:rig,project:p)
         var palms=[Double](),elbows=[Double]()
         for frame in [0,18,20,22,24,26,28,30,32,48] {
             let time=Double(frame)/24

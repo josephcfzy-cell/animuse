@@ -289,7 +289,7 @@ ordered(stage, "static func hingeGain(", "1-4*weight*(1-weight)*sine*sine",
         "min(0.14", "static func bindHingeCorrection(", "MeshBuilder.triangle(",
         "terminal<1e-6", "2.5/sample.radial.length", "SmartShapeTrack(driver:ids[1]",
         "draft.validateSmartShapes", "layer=draft", "layer.weightOverrides = Dictionary",
-        "bindHingeCorrection(limb,to:&layer,sourceBounds:driver.art.bounds)")
+        "bindHingeCorrection(limb,to:&layer,sourceBounds:driver.art.bounds,sleeve:sleeve)")
 for w in range(101):
     weight = w/100
     for angle in range(-120,121):

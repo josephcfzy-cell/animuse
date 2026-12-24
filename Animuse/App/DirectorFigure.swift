@@ -73,6 +73,80 @@ struct DirectorFigure: Codable, Equatable {
 }
 
 extension DirectorFigure {
+    /// A sleeve is only eligible while its construction lines still match
+    /// the draft. Recolours are fine. Redrawn arms keep ordinary skinning.
+    struct Sleeve {
+        let axis:Vec2
+        let shapeCount:Int
+        let folds:[Range<Int>]
+        let roots:[Vec2]
+        let fullness:Double
+
+        init?(_ piece:DirectorPart,head:DirectorPortrait?) {
+            guard ["近臂","远臂"].contains(piece.joint),let limb=piece.limb,
+                  let head,head.view != nil,head.style != nil,let spec=head.figure,
+                  (try? head.check()) != nil else { return nil }
+            let (panel,groups)=FigureDraft(spec,head).sleeve(piece.joint=="近臂")
+            guard let draft=try? panel.part(piece.joint,0,72) else { return nil }
+            let flip=head.view == .left
+            let model=flip ? draft.lookingLeft() : draft
+            func at(_ x:Int,_ y:Int) -> Vec2 {
+                let p=panel.at(x,y)
+                return flip ? Vec2(-p.x,p.y) : p
+            }
+            let prefix=piece.art.shapes.prefix(model.art.shapes.count)
+            guard model.pivot==piece.pivot,limb.hinge==at(0,371),limb.tip==at(0,681),
+                  prefix.elementsEqual(model.art.shapes,by:{ $0.pointRig==nil && $0.commands==$1.commands })
+            else { return nil }
+            axis=((limb.hinge-piece.pivot).normalized+(limb.tip-limb.hinge).normalized).normalized
+            shapeCount=prefix.count
+            folds=groups
+            roots=[at(46,360)-limb.hinge,at(-46,385)-limb.hinge]
+            fullness=spec.cut == .wrap ? 1.25 : spec.cut == .flight ? 1.1 : 1
+        }
+
+        /// Design in the frame halfway between upper arm and forearm.
+        /// x is positive on the compressed side, regardless of facing.
+        func offset(shape:Int,radial:Vec2,blend:Double,degrees:Double) -> Vec2 {
+            let half=min(120,max(-120,degrees))*Angle.deg2rad*0.5
+            let c=cos(half),s=abs(sin(half))
+            let across=axis.perpendicular*(degrees>0 ? 1 : -1)
+            let x=radial.dot(across),y=radial.dot(axis)
+            let distance=abs(y)
+            let turn=min(1,abs(degrees)/90)
+            let pressure=turn*turn*(3-2*turn)
+            let target:Vec2
+            if let slot=folds.firstIndex(where:{ $0.contains(shape) }) {
+                let root=roots[slot]
+                let edge=root.dot(across),rise=root.dot(axis)
+                // Keep the loop open on the inside. On the stretched
+                // side taper the trace almost to a point.
+                let depth=edge>0 ? 1+pressure*fullness : 1-0.97*pressure
+                let width=edge>0 ? 1+pressure*0.16 : 1-0.95*pressure
+                let start=edge*(1+(edge>0 ? 0.24 : 0.05)*pressure)
+                let u=start+(x-edge)*depth
+                let v=rise*(1-0.6*pressure)+(y-rise)*width
+                target=across*u+axis*v
+            } else {
+                // Cross-sections on the inside would pass through each
+                // other at y = x tan(half). Ease into the meeting point
+                // instead. On the outside roll over a rounded elbow.
+                let meet=max(0,x)*s/c
+                let span=max(distance,meet+7)
+                let v=y*(c-s*x/span)
+                let q=min(1,distance/17)
+                let round=q*q*(3-2*q)
+                let u=x>0 ? c*x+s*(distance+0.78*max(0,meet-distance))
+                    : x+round*((c-1)*x+s*distance)
+                target=across*u+axis*v
+            }
+            // In this frame the mesh blends rotations -half and +half.
+            // Invert that blend so the renderer applies skinning once.
+            let b=(2*blend-1)*sin(half)
+            return (target*c-target.perpendicular*b)/(c*c+b*b)-radial
+        }
+    }
+
     /// Normalized acting time shared by the three arm channels, the gaze
     /// and the finger fan. A held key never depends on playback history.
     struct Wave {
@@ -404,7 +478,7 @@ private struct FigureDraft {
         return digits
     }
 
-    func arm(_ near:Bool) throws -> [DirectorPart] {
+    func sleeve(_ near:Bool) -> (panel:FigurePanel,folds:[Range<Int>]) {
         let sign:Double=near != back ? 1 : -1
         let shoulder=side ? (near ? -106.0 : 117.0) : sign*Double(172+build)
         let brace=Double(max(0,-spec.stance))
@@ -429,27 +503,35 @@ private struct FigureDraft {
         let far=side && !near
         let tone=far ? shade : coat
         let hem=wrap ? 87 : 44
-        panel.fill(edge,"-56 94 Q -45 14 -2 17 Q 53 19 62 104 L 57 230 L 64 309 L 52 343 L 65 358 L 54 395 Q \(hem+12) 543 \(hem) 656 L 34 683 L -30 688 L -\(hem) 643 Q -\(hem+16) 525 -49 406 L -63 378 L -50 341 L -58 281")
-        panel.fill(tone,"-51 91 Q -44 22 -2 22 Q 48 24 57 106 L 52 229 L 60 308 L 44 346 L 60 361 L 49 395 Q \(hem+7) 532 \(hem-4) 649 L 29 676 L -26 681 L -\(hem-5) 638 Q -\(hem+9) 525 -43 403 L -58 378 L -43 342 L -52 280")
-        panel.fill(far ? edge : shade,"-48 90 Q -23 40 -3 45 Q -35 132 -1 243 L -19 226 L 4 323 L -33 301 L -8 361 L 26 399 Q -19 420 -17 482 L -3 455 L -30 650 L -\(hem-6) 637 Q -\(hem+7) 538 -45 403 L -57 380 L -43 340")
-        panel.fill(far ? shade : light,"6 30 Q 48 41 50 108 L 40 221 L 52 300 L 28 345 L 31 309 L 11 324 L 23 293 L 15 130 L 1 167 L 11 104 L -8 126")
-        panel.fill(far ? shade : light,"41 403 Q \(hem+1) 476 \(hem-9) 596 L \(hem-20) 626 L 9 550 L 24 567 L 13 448")
+        // Carry the long taper through the elbow. Use paired handles at
+        // each change of plane so the outside of a bent arm can round over.
+        panel.fill(edge,"-56 94 Q -45 14 -2 17 Q 53 19 62 104 Q 59 196 56 260 Q 63 313 59 343 Q 59 356 59 371 Q 59 386 55 424 Q \(hem+12) 543 \(hem) 656 L 34 683 L -30 688 L -\(hem) 643 Q -\(hem+16) 525 -54 424 Q -57 386 -57 371 Q -57 356 -57 342 Q -61 311 -55 267")
+        panel.fill(tone,"-51 91 Q -44 22 -2 22 Q 48 24 57 106 Q 54 196 51 260 Q 58 313 54 343 Q 54 356 54 371 Q 54 386 50 424 Q \(hem+7) 532 \(hem-4) 649 L 29 676 L -26 681 L -\(hem-5) 638 Q -\(hem+9) 525 -48 424 Q -51 386 -51 371 Q -51 356 -51 342 Q -55 311 -49 267")
+        panel.fill(far ? edge : shade,"-48 90 Q -23 40 -3 45 Q -35 132 -1 243 L -19 226 Q -18 282 -3 311 L -26 298 Q -19 340 -9 355 Q -5 368 -7 380 L -19 398 Q -26 433 -17 482 L -3 455 L -30 650 L -\(hem-6) 637 Q -\(hem+7) 538 -48 424 Q -51 386 -51 371 Q -51 356 -51 342 Q -55 311 -49 267")
+        panel.fill(far ? shade : light,"6 30 Q 48 41 50 108 Q 36 190 45 249 Q 53 305 35 324 L 37 293 Q 31 315 10 337 Q 19 302 15 130 L 1 167 L 11 104 L -8 126")
+        panel.fill(far ? shade : light,"31 406 Q 45 427 43 462 Q \(hem+1) 523 \(hem-9) 596 L \(hem-20) 626 L 9 550 L 24 567 Q 21 506 8 437 L 28 456")
         panel.line(glint,5,30,48,43,53,121,6)
-        panel.line(edge,58,319,23,375,-54,377,6)
-        panel.fill(shade,"-48 309 L 32 350 L -14 341 L 18 366 L -52 344")
-        panel.fill(edge,"-54 395 L 31 377 L -8 403 L 19 432 L -29 414")
-        panel.line(light,-34,385,26,389,52,364,8)
-        panel.line(light,-29,425,-1,431,14,451,6)
-        panel.line(edge,53,435,40,455,26,511,3)
+        // A small hanging fold on either side. Record the ranges here
+        // so different pen styles need not agree on a contour count.
+        var folds=[Range<Int>]()
+        for sign in [1,-1] {
+            let start=panel.rows.count
+            let y=sign>0 ? 360 : 385
+            let depth=wrap ? 12 : 7
+            panel.fill(sign>0 && !far ? shade : edge,"\(sign*48) \(y-15) Q \(sign*43) \(y-2) \(sign*12) \(y+depth) Q \(sign*34) \(y+depth-3) \(sign*42) \(y+13) L \(sign*38) \(y+5) Q \(sign*49) \(y+1) \(sign*48) \(y-15)")
+            panel.line(far ? tone : light,sign*45,y-24,sign*44,y-9,sign*16,y+depth-5,ink ? 8 : 5)
+            if comic {
+                for i in 0..<2 { panel.line(edge,sign*(37-6*i),y-10+4*i,sign*(35-7*i),y-3+4*i,sign*(35-7*i),y+4+4*i,4-i) }
+            }
+            folds.append(start..<panel.rows.count)
+        }
+        panel.line(edge,40,455,36,477,24,516,3)
         panel.line(light,-31,538,-39,597,3,610,6)
-        if comic {
-            // Follow the elbow seam, shortening the cuts as tension eases.
-            for i in 0..<5 { panel.line(edge,4+8*i,374-4*i,10+7*i,367-4*i,16+6*i,343-i,6-i) }
-        } else if ink {
+        if ink {
             panel.line(far ? shade : light,-24,116,-47,193,-7,281,13)
-            panel.line(shade,-25,435,21,492,3,555,16)
+            panel.line(shade,-25,445,21,492,3,555,16)
         } else if !far {
-            panel.line(glint,35,410,41,440,42,474,4)
+            panel.line(glint,34,425,41,448,42,474,4)
             panel.line(light,-23,274,-20,307,1,325,4)
         }
         if !wrap {
@@ -466,6 +548,13 @@ private struct FigureDraft {
             panel.line(metal,10,159,35,152,49,142,6)
             panel.fill(metal,"12 158 L 18 155 L 19 179 L 11 182")
         }
+        return (panel,folds)
+    }
+
+    func arm(_ near:Bool) throws -> [DirectorPart] {
+        let panel=sleeve(near).panel
+        let wrap=spec.cut == .wrap
+        let hem=wrap ? 87 : 44
         let fingers=hand(panel,near:near)
         let chain=DirectorPart.Limb(hinge:panel.at(0,371),tip:panel.at(0,681),end:panel.at(0,742))
         let prefix=near ? "近" : "远"

@@ -14,6 +14,15 @@
 | [James Gurney 的 Light and Form](https://gurneyjourney.blogspot.com/2010/02/light-and-form-part-1_15.html)与[60枚的光源和人物阴影教程](https://www.clipstudio.net/oekaki/archives/149908) | 面随体积转入暗处。头发和眼睑还会遮挡下方的光，暗部的反光应弱于亮面。 | 对照额头、眼窝、颧骨和下颌四处。主光换边时，同一头型的明暗面应交换，高光保持在朝光一侧。 |
 | [日式赛璐璐上色](https://www.clipstudio.net/oekaki/archives/152004)和[影色选择](https://www.clipstudio.net/oekaki/archives/151736) | 先分清底色与阴影的面积，再控制不同材质的影色。 | 保留皮肤本色。美漫用硬边暗面，日漫和国漫保留局部暖反光。单独比较柔散光与直射光的对比度。 |
 | [Animation Mentor 的面部表演课](https://www.animationmentor.com/blog/tutorial-organic-facial-animation/)与[表情分解课](https://www.animationmentor.com/blog/facial-animation-101/) | 先确定角色心里的变化，再安排眉眼、下眼睑和脸颊的呼应。 | 对比认出朋友前后的眼神，确认眨眼时眼白和高光都收住，说话不会挪动整张脸。 |
+| [Proko 的挤压褶课程介绍](https://www.proko.com/course-lesson/intro-to-compression-half-lock-folds)、[CLIP STUDIO 的关节衣褶教程](https://www.clipstudio.net/oekaki/archives/151672)和[漫画家 Miyuli 的面料与褶皱示范](https://www.clipstudio.net/how-to-draw/archives/157926) | 先找支撑点和多出的布。弯肘时内侧受挤压，外侧沿肘尖拉紧。袖宽和面料会改变折痕的形状。 | 对比垂手、抬手中途和完全抬起的袖子。检查弯曲方向反转后，折痕与受拉的轮廓能否交换位置。 |
+
+## 怎样检查一张动作原画
+
+先缩小画面，遮掉五官和衣服的细节。检票员的手掌是否从头部轮廓里分离出来，观众能否在她换手势的瞬间看清手指？如果看不清，先检查手臂姿势、景别和前景遮挡。
+
+再看人物和环境的光向。对照灯、鼻影和眼神光，检查转头后灯有没有跟着脸一起翻转。颜色很接近时，可以单看亮面和暗面的轮廓，确认投影交代了脸颊和下颌的体积。
+
+最后放大关节。垂手、抬手中途、挥手停顿、放回原位各看一次。肘部要保留厚度，外侧的受力线要连贯，内侧的褶皱不能挤穿袖筒。把袖口和指尖一起放在画面里，能看出局部修形有没有误伤手势。
 
 ## 工程取舍
 
@@ -27,5 +36,7 @@
 2. 在 `DirectorPortrait.swift` 中，斜侧脸的远侧阴影采用投影后的脸宽，下颌沿用脸部轮廓。鼻影和眼神光随灯位调整。高反差美漫用连贯的暗面，柔散光会降低明暗反差。肤色和反光的检查使用工程内的 RGB 亮度估算值。
 3. 在 `DirectorArt.swift` 中，成片流程只给匹配原始参数绘制结果的 `threeQuarter` 头部重新布光。纯侧面、自绘路径、已修色原画和连续转身衔接保留原流程。
 4. 在 `DirectorStage.swift` 中，只有成对的参数化眼睛使用关联的眼皮褶线和下眼睑笔触。运动幅度在眼角逐渐减小。眨眼时虹膜和眼神光随眼白闭合，皮肤笔触各自保持宽度。
+5. 在 `DirectorFigure.swift` 中，制服、飞行夹克和交领宽袖共用肘部的支撑点，宽袖留出更多布量。垂手时只留浅褶。抬手后，弯曲内侧出现一条逐渐加深的折线和一笔受光的布边，外侧折痕逐渐收细。美漫保留短排线，水墨使用笔锋分开的宽笔触。
+6. 在 `DirectorStage.swift` 中，先按前臂相对上臂的转角算出衣褶和曲线控制点的目标位置，再抵消网格蒙皮将要施加的变换。结果保存在已有的关节形变轨道里。左右手共用这套算法，前臂反向弯曲时，褶皱转到另一侧。它只处理新绑定、轮廓和关节匹配原版型的袖子。自绘手臂仍按普通关节做厚度补偿。当前用剪裁估计布量，未模拟面料重量或碰撞。
 
-可运行 `ANIMUSE_KEY_ART_ONLY=1 ANIMUSE_PORTRAIT_MATRIX=1 bash FilmAgentTests/run.sh`。在 `FilmAgentTests/KeyArtChecks.swift` 中，`faceLightChecks` 用同一张脸切换光源，`pairedSpeechChecks` 核对说话和眨眼时的控制点，`longFingerChecks` 对照单镜与多镜工程的每一帧。测试使用本地文本响应。
+可运行 `ANIMUSE_KEY_ART_ONLY=1 ANIMUSE_PORTRAIT_MATRIX=1 bash FilmAgentTests/run.sh`。在 `FilmAgentTests/KeyArtChecks.swift` 中，`faceLightChecks` 用同一张脸切换光源，`pairedSpeechChecks` 核对说话和眨眼时的控制点，`longFingerChecks` 对照单镜与多镜工程的每一帧。`sleeveChecks` 在实际蒙皮后核对双臂的静止姿势、左右弯曲、折痕是否留在袖筒内，以及手掌和手指是否保持原有动作。测试使用本地文本响应。
