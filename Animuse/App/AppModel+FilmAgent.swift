@@ -2843,9 +2843,9 @@ extension AppModel {
                 }
                 return notes
             }
-            // Recheck earlier composites after correcting fill-only paths
-            // and adding style-dependent ink and lighting.
-            let reviewVersion = 13
+            // Refresh composite approvals after changing silhouette, ink
+            // or acting. Saved scene artwork itself remains editable.
+            let reviewVersion = 14
             let cachedVisualApproved = !rebuiltProductionSet && !finish.changed && reusableSceneDraft &&
                 (reusablePropDraft || (script.originalProps ?? [:]).isEmpty) && saved?.visualPassed == true &&
                 (board.originalLook == nil || saved?.faceReviewVersion == reviewVersion)

@@ -578,7 +578,7 @@ extension FilmAgentTests {
                 if i%3==1 { pose=short.pose(at:f) }
                 else if i%3==2 {
                     let wave=DirectorFigure.Wave(phase:Double(f-span.lowerBound)/Double(span.count-1),gain:1)
-                    pose = .init(curl:wave.curl,spread:wave.spread)
+                    pose = .init(spread:wave.spread,bends:wave.bends)
                 } else { pose = .init() }
                 guard let baked=mixed.positions(at:clock.seconds(f)) else { throw DirectorFigure.invalid }
                 for j in slots.indices {
@@ -2273,12 +2273,114 @@ extension FilmAgentTests {
         }
     }
 
+    /// Isolate the two hands from the native arm art for visual review.
+    /// The wrist and five palm shapes precede the finger groups.
+    static func exportHands(_ head:DirectorPortrait,_ left:[DirectorPart],_ right:[DirectorPart],to folder:URL) throws {
+        guard let style=head.style else { throw DirectorFigure.invalid }
+        var sheet=Project(name:"手势检查")
+        sheet.canvasWidth=1536
+        sheet.canvasHeight=864
+        let paper=Shapes.rect(Rect(minX:0,minY:0,maxX:1536,maxY:864))
+        sheet.layers.append(DirectorStage.vector("纸",[VectorShape(fillHex:"#EADFCF",commands:paper)],-1))
+        let poses=[[0,0,0,0,0,0],[66,0,95,98,100,0],[75,0,0,94,100,90],[90,96,100,100,100,0],[0,0,0,0,0,92]]
+        for (row,parts) in [left,right].enumerated() {
+            let joint=row==0 ? "近臂" : "远臂"
+            guard let arm=parts.first(where:{ $0.joint==joint }),let digits=arm.fingers,
+                  let first=digits.map(\.first).min(),first>=5,let palm=arm.limb?.end,
+                  let closed=DirectorFigure.foldedHand(arm,head:head) else { throw DirectorFigure.invalid }
+            let points=PointEditing.points(in:arm.art)
+            let groups=digits.compactMap { $0.slots(in:arm.art) }
+            guard groups.count==5 else { throw DirectorFigure.invalid }
+            for (column,values) in poses.enumerated() {
+                let gesture=DirectorStage.HandPose(spread:Double(values[5])/100,bends:values.prefix(5).map { Double($0)/100 })
+                var ink=points.map(\.position)
+                for i in ink.indices {
+                    guard let d=groups.firstIndex(where:{ $0.contains(points[i].ref.shape) }) else { continue }
+                    ink[i]=DirectorStage.fingerPoint(ink[i],index:d,digits:digits,palm:palm,pose:gesture,folded:closed[i])
+                }
+                guard let drawing=arm.art.replacingPositions(ink) else { throw DirectorFigure.invalid }
+                let hand=VectorArt(shapes:Array(drawing.shapes[(first-5)...]))
+                let center=Vec2(Double(145+column*308),Double(258+row*419))
+                let place=AffineTransform.translation(center)*AffineTransform.scale(7.8,7.8)*AffineTransform.translation(-palm)
+                sheet.layers.append(DirectorStage.vector(joint,hand.transformed(by:place).shapes,column+row*5))
+            }
+        }
+        try FileManager.default.createDirectory(at:folder,withIntermediateDirectories:true)
+        try StandaloneSVG.encode(sheet,time:0).write(to:folder.appendingPathComponent(style.rawValue+"手势.svg"))
+    }
+
+    /// Test the actual paint under different lamps, then the saved
+    /// five-digit performance with the same ink and hand topology.
+    static func handPaintChecks(_ model:DirectorPortrait) throws {
+        guard let figure=model.figure,let style=model.style else { throw DirectorFigure.invalid }
+        var h=model
+        h.view = .right
+        let source=try figure.parts(h,speaking:false)
+        func finish(_ parts:[DirectorPart],_ key:DirectorBoard.OriginalLook.Key,contact:Bool=false) throws -> [DirectorPart] {
+            var light=TurnaroundFixture.look
+            light.style=style
+            light.key=key
+            return try DirectorDrawing.finishLinework(parts,look:light,protectContact:contact).parts
+        }
+        let left=try finish(source,.upperLeft),right=try finish(source,.upperRight)
+        let soft=try finish(source,.diffuse),contact=try finish(source,.upperLeft,contact:true)
+        let second=try finish(left,.upperRight)
+        if let path=ProcessInfo.processInfo.environment["ANIMUSE_KEY_ART_EXPORT"] {
+            try exportHands(h,left,right,to:URL(fileURLWithPath:path,isDirectory:true))
+        }
+        try DirectorDrawing.requireOriginalArtQuality(left)
+        for i in source.indices {
+            let arm=source[i]
+            guard let digits=arm.fingers else { continue }
+            let pads=digits.enumerated().map { n,finger in finger.first+(n==0 ? 2 : 1) }
+            let a=left[i],b=right[i]
+            check(a.fingers==digits && b.fingers==digits && a.art.shapes.map(\.commands)==arm.art.shapes.map(\.commands),
+                  "lighting preserves the editable contours and five original axes")
+            check(contact[i].art==arm.art && second[i].art==a.art,"contact and a second finish preserve approved hands")
+            check(pads.allSatisfy { soft[i].art.shapes[$0].gradient==nil },"diffuse light adds no hard finger plane")
+            for slot in pads {
+                guard let one=a.art.shapes[slot].gradient,let two=b.art.shapes[slot].gradient,
+                      let start=one.start,let end=one.end,let next=two.start,let last=two.end else { throw DirectorFigure.invalid }
+                check(one.stops?.first?.hex==arm.art.shapes[slot].fillHex && one.stops==two.stops,
+                      "each pad retains its local skin colour when relit")
+                if slot != pads.first {
+                    check(end.x>start.x && last.x<next.x,"the shadow changes sides with the lamp")
+                }
+            }
+            guard let closed=DirectorFigure.foldedHand(a,head:h),let fist=a.art.replacingPositions(closed) else {
+                throw DirectorFigure.invalid
+            }
+            check(pads.allSatisfy { fist.shapes[$0].gradient==a.art.shapes[$0].gradient },
+                  "folded fingers keep the same cel paint")
+            let axis=(digits[4].base-digits[1].base).normalized
+            let tips=digits.map { $0.tip.dot(axis) }
+            check(tips[3]-tips[2]<tips[2]-tips[1] && tips[3]-tips[2]<tips[4]-tips[3],
+                  "middle and ring read as a group without touching")
+            var glove=source,custom=arm.art
+            custom.shapes[pads[2]].fillHex="#203660"
+            glove[i]=arm.withArt(custom)
+            let protected=try finish(glove,.upperLeft)[i]
+            check(pads.allSatisfy { protected.art.shapes[$0].gradient==nil } &&
+                  protected.art.shapes[pads[2]].fillHex=="#203660","preserve an artist's glove colour")
+        }
+        // The comic hatch and ink sleeve have different point counts.
+        // Exercise both with a full minute of intercut gestures.
+        if style != .anime { try longFingerChecks(fingerBoard(),parts:left) }
+    }
+
     static func knuckleChecks() throws {
+        func fan(_ at:Double) -> DirectorFigure.Wave { .init(phase:at,gain:1) }
+        guard let gather=fan(0.10).bends,let open=fan(0.235).bends,let returning=fan(0.74).bends else {
+            throw DirectorFigure.invalid
+        }
+        check(fan(0).bends==nil && fan(1).bends==nil && open[1]/gather[1]<open[4]/gather[4] && returning[4]>returning[1],
+              "the index opens before the little finger and hand motion stops at both cuts")
         for style in DirectorBoard.OriginalLook.Style.allCases {
             let data=Data(TurnaroundFixture.quarterReply(style).utf8)
             let drawing=try JSONDecoder().decode(DirectorDrawing.self,from:data)
             guard var model=drawing.pieces.first?.portrait,let spec=model.figure else { throw DirectorFigure.invalid }
             model.style=style
+            try handPaintChecks(model)
             model.anatomy = .init(fingerLength:11)
             do {
                 try model.check()

@@ -861,7 +861,10 @@ enum DirectorStage {
         let aim = thumb ? digits[2].base : palm
         let inward = min(1,max(-1,(aim-digit.base).dot(v)/(0.5*length)))
         let outward = min(1,max(-1,(digit.base-digits[2].base).dot(v)/(0.45*length)))
-        let fan=outward*pose.spread*(authored == nil ? 0.22 : 0.32*(1-curl))
+        // Spread a free hand in groups. Preserve the original contact
+        // geometry for loaded palms and the full gap in a two-finger sign.
+        let grouped=[0.32,0.34,0.0,0.19,0.29][index]
+        let fan=outward*pose.spread*(authored == nil ? 0.22 : grouped*(1-curl))
         if curl==0 && fan==0 && pose.pressure==0 { return point }
         let rotation = authored == nil ? (thumb ? 0.94 : 0.42) : (thumb ? 1.32 : 0.21)
         let turn = inward*curl*rotation
@@ -912,32 +915,60 @@ enum DirectorStage {
         return .init(phase:Double(frame-span.lowerBound)/Double(max(1,span.count-1)),gain:1)
     }
 
-    /// Estimate the acceleration of a free gesture from one dominant
-    /// control point. A subrange of the native cubic gives a monotone
-    /// speed curve from linear to full ease, with no new file format.
-    /// The caller still checks the error on every point and exposure.
-    private static func fingerEase(_ start:[Vec2],_ middle:[Vec2],_ end:[Vec2],
-                                   fraction:Double) -> (Easing,Vec2)? {
-        var longest=0.0,observed=0.0
-        for i in start.indices {
-            let delta=end[i]-start[i],length2=delta.dot(delta)
-            if length2>longest {
-                longest=length2
-                observed=(middle[i]-start[i]).dot(delta)/length2
+    /// A segment uses one clock for every control point. Intersect the
+    /// admissible phase intervals of all moving points at each exposure.
+    /// A signed parameter selects a native ease-in or ease-out subrange.
+    private static func fingerTransition(_ points:[[Vec2]],_ times:[Int],_ last:Int) -> (Easing,Vec2?)? {
+        guard last>1 else { return (.linear,nil) }
+        let start=points[0],end=points[last]
+        let tolerance=0.079999
+        var low = -1.0,high=1.0
+        func phase(_ u:Double,_ bias:Double) -> Double {
+            if bias==0 { return u }
+            return bias<0 ? Easing.easeIn.phase(u,within:Vec2(1+bias,1)) :
+                            Easing.easeOut.phase(u,within:Vec2(0,bias))
+        }
+        for j in 1..<last {
+            var first=0.0,final=1.0
+            for k in start.indices {
+                let delta=end[k]-start[k],offset=points[j][k]-start[k]
+                let length2=delta.dot(delta)
+                if length2<1e-12 {
+                    if offset.dot(offset)>tolerance*tolerance { return nil }
+                    continue
+                }
+                let u=delta.dot(offset)/length2
+                let perpendicular=offset-delta*u
+                let margin=tolerance*tolerance-perpendicular.dot(perpendicular)
+                if margin<0 { return nil }
+                let dt=sqrt(margin/length2)
+                first=max(first,u-dt)
+                final=min(final,u+dt)
+                if first>final { return nil }
             }
+            let u=Double(times[j]-times[0])/Double(times[last]-times[0])
+            if phase(u,low)>final || phase(u,high)<first { return nil }
+            if phase(u,low)<first {
+                var a=low,b=high
+                for _ in 0..<14 {
+                    let m=(a+b)/2
+                    if phase(u,m)<first { a=m } else { b=m }
+                }
+                low=b
+            }
+            if phase(u,high)>final {
+                var a=low,b=high
+                for _ in 0..<14 {
+                    let m=(a+b)/2
+                    if phase(u,m)>final { b=m } else { a=m }
+                }
+                high=a
+            }
+            if low>high || phase(u,low)>final || phase(u,high)<first { return nil }
         }
-        guard longest>0.000001,abs(observed-fraction)>0.001 else { return nil }
-        let accelerating=observed<fraction
-        let u=accelerating ? fraction : 1-fraction
-        let target=accelerating ? observed : 1-observed
-        var lo=0.0,hi=0.999
-        for _ in 0..<10 {
-            let start=(lo+hi)/2
-            let phase=Easing.easeIn.phase(u,within:Vec2(start,1))
-            if phase<target { lo=start } else { hi=start }
-        }
-        let start=(lo+hi)/2
-        return accelerating ? (.easeIn,Vec2(start,1)) : (.easeOut,Vec2(0,1-start))
+        if low<=0 && high>=0 { return (.linear,nil) }
+        let bias=(high+low)/2
+        return bias<0 ? (.easeIn,Vec2(1+bias,1)) : (.easeOut,Vec2(0,bias))
     }
 
     /// Keep the original arm, elbow corrective, mesh bounds and three-bone
@@ -990,7 +1021,7 @@ enum DirectorStage {
             let poses = cut.map { frame -> HandPose in
                 if let script { return script.pose(at:frame) }
                 if measured,let wave=waveBeat(shot,actor:actor,span:span,frame:frame) {
-                    return .init(curl:wave.curl,spread:wave.spread)
+                    return .init(spread:wave.spread,bends:wave.bends)
                 }
                 var phase:Double?
                 if let run = carryRun,run.contains(i),run.count == 2 {
@@ -1022,53 +1053,43 @@ enum DirectorStage {
                 fingerPoint(rest[item.slot],index:item.digit,digits:digits,palm:palm,pose:pose,folded:folded?[item.slot])
             }
         }
-        // Long performances used to lose the entire track at the point
-        // limit. Simplify the *drawn* trajectory with a bounded window,
-        // measuring every anchor and control point in stage units.
+        // Work backwards so a longer segment cannot force several short
+        // keys later. Minimise the number of keys between locked samples,
+        // retaining at most one second of projected fingertip geometry.
         var selected=Array(samples.indices)
         if samples.count>capacity {
-            var kept=[Int]()
-            var left=0
-            var window=[[Vec2]]()
-            while left<samples.count {
+            var cost=Array(repeating:0,count:samples.count)
+            var next=Array(samples.indices)
+            var window=[[Vec2]](),times=[Int]()
+            for left in samples.indices.reversed() {
                 try Task.checkCancellation()
-                kept.append(left)
-                guard left+1<samples.count else { break }
-                var right=left+1
-                while right+1<samples.count && !samples[right].locked && right-left<24 { right+=1 }
-                if right>left+1 {
-                    // Reuse overlapping projections and only retain a
-                    // second of geometry, independent of project length.
-                    while window.count<=right-left { window.append(fingers(left+window.count)) }
-                    func fraction(_ k:Int,_ end:Int) -> Double {
-                        Double(samples[k].frame-samples[left].frame)/Double(samples[end].frame-samples[left].frame)
-                    }
-                    func fits(_ end:Int,_ easing:Easing,_ range:Vec2?) -> Bool {
-                        for k in (left+1)..<end {
-                            let u=easing.phase(fraction(k,end),within:range)
-                            for m in moving.indices {
-                                let q=window[0][m].lerp(window[end-left][m],u)
-                                if q.distance(to:window[k-left][m])>0.08 { return false }
-                            }
-                        }
-                        return true
-                    }
-                    while right>left+1 {
-                        if fits(right,.linear,nil) { break }
-                        let mid=(left+right)/2
-                        if let (ease,range)=fingerEase(window[0],window[mid-left],window[right-left],
-                                                       fraction:fraction(mid,right)),fits(right,ease,range) {
+                window.insert(fingers(left),at:0)
+                times.insert(samples[left].frame,at:0)
+                if window.count>25 { window.removeLast(); times.removeLast() }
+                if left+1<samples.count {
+                    cost[left]=1+cost[left+1]
+                    next[left]=left+1
+                    if window.count>=3 {
+                        for end in stride(from:window.count-1,through:2,by:-1) where cost[left+end]+1<cost[left] {
+                            guard let (ease,section)=fingerTransition(window,times,end) else { continue }
+                            cost[left]=1+cost[left+end]
+                            next[left]=left+end
                             samples[left].easing=ease
-                            samples[left].window=range
-                            break
+                            samples[left].window=section
                         }
-                        right-=1
                     }
                 }
-                window.removeFirst(min(window.count,right-left))
-                left=right
+                if samples[left].locked {
+                    window.removeSubrange(1..<window.count)
+                    times.removeSubrange(1..<times.count)
+                }
             }
-            selected=kept
+            selected=[0]
+            var at=0
+            while at<samples.count-1 {
+                at=next[at]
+                selected.append(at)
+            }
         }
         guard selected.count<=capacity else {
             if directed { throw DirectionFailure("五指动作超出节点预算，请简化手臂轮廓或减少手势变化。") }

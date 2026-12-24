@@ -34,6 +34,24 @@ func crosses(_ points:[Vec2]) -> Bool {
     return false
 }
 for pen in [DirectorPen.Nib.cel,.wash,.marker] {
+    var short=0
+    for x in stride(from:5,through:95,by:5) {
+        for y in stride(from:-45,through:45,by:5) {
+            for width in [2,4,6,8] {
+                let path=pen.accent(0,0,x,y,100,0,width)
+                let coords=path.split(separator:" ").compactMap { Double($0) }
+                precondition(coords.count==14 && coords.allSatisfy(\.isFinite))
+                let pts=stride(from:0,to:14,by:2).map { Vec2(coords[$0],coords[$0+1]) }
+                precondition(pts.first==pts.last && pts[3]==Vec2(100,0) && !crosses(pts))
+                precondition(pts[1].y>pts[5].y && pts[2].y>pts[4].y)
+                short+=1
+            }
+        }
+    }
+    for (x,y,end,width) in [(0,4,17,4),(30,66,80,5),(48,30,120,6),(20,4,60,10)] {
+        precondition(pen.accent(0,0,x,y,end,0,width)==pen.stroke(0,0,x,y,end,0,width))
+    }
+    print("PASS \(pen) \(short) tapered sleeve marks")
     var rows=0
     for x in stride(from:5,through:95,by:5) {
         for y in stride(from:-140,through:140,by:10) {

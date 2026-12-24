@@ -198,7 +198,22 @@ extension DirectorFigure {
         var nod:Double { (2.2*window(0,0.07,0.08,0.2)-4.8*window(0.1,0.32,0.52,0.9))*gain }
         var balance:Double { (2*window(0,0.08,0.1,0.23)-4.5*window(0.14,0.38,0.63,1))*gain }
         var spread:Double { gain*window(0.16,0.37,0.68,0.94)*(0.88+0.12*beat*sin(rhythm-0.8)) }
-        var curl:Double { gain*(0.32*window(0,0.1,0.13,0.29)+0.38*window(0.7,0.85,0.87,1)) }
+
+        // The index opens first. Ring and little fingers release later,
+        // catch up to the swing and close first on the way down. Keep
+        // every pad below the onset of the folded drawing during a wave.
+        var bends:[Double]? {
+            guard gain>0,phase>0,phase<1 else { return nil }
+            func bend(_ offset:Double,_ gather:Double,_ loose:Double) -> Double {
+                let up=window(0,0.10,0.12+offset,0.27+offset)
+                let down=window(0.76-offset,0.88-offset,0.90,1)
+                let open=window(0.15+offset,0.34+offset,0.67-offset,0.82-offset)
+                let follow=1+0.32*beat*sin(rhythm-0.74-offset*10)
+                return gain*(gather*(0.91*up+down)+loose*open*follow)
+            }
+            return [bend(0.025,0.20,0.065),bend(0,0.21,0.036),bend(0.027,0.28,0.078),
+                    bend(0.050,0.35,0.125),bend(0.083,0.43,0.195)]
+        }
 
         /// Aim in the actor's local sagittal plane. Rest angles differ
         /// with stance and facing. Convert back to relative rotations so
@@ -234,6 +249,9 @@ private final class FigurePanel {
     }
     func line(_ hex:String,_ x:Int,_ y:Int,_ a:Int,_ b:Int,_ u:Int,_ v:Int,_ width:Int) {
         fill(hex,nib.stroke(x,y,a,b,u,v,width))
+    }
+    func accent(_ hex:String,_ x:Int,_ y:Int,_ a:Int,_ b:Int,_ u:Int,_ v:Int,_ width:Int) {
+        fill(hex,nib.accent(x,y,a,b,u,v,width))
     }
     func dot(_ hex:String,_ x:Int,_ y:Int,_ r:Int) {
         let h=r*5/9
@@ -466,17 +484,18 @@ private struct FigureDraft {
         // Round the hypothenar edge into the little finger and pick up
         // the webbing at three different heights along the knuckle arc.
         let dorsal=near != back
-        let edge=comic ? "35 706 L 36 725 L 32 743" : "35 706 Q 38 724 32 743"
-        panel.fill(skinLine,"-30 646 L 28 647 Q 23 682 "+edge+" L 19 742 L 10 749 L 0 747 L -8 752 L -16 746 L -24 748 L -33 745 Q -39 725 -35 706 Q -27 676 -30 646")
-        panel.fill(skin,"-27 651 L 25 653 Q 21 684 32 707 Q 35 726 30 742 L 19 740 L 10 746 L 0 745 L -8 749 L -16 744 L -24 746 L -30 743 Q -36 727 -32 705 Q -25 675 -27 651")
-        panel.fill(skinShade,"-27 651 L 25 651 Q 24 670 27 684 L 7 690 L 14 685 Q -14 687 -20 704 L -16 723 L -31 741 Q -35 720 -32 705 Q -25 675 -27 651")
+        // Follow the narrowing wrist into the two distinct masses of the
+        // palm. Avoid a straight transverse band across the knuckles.
+        let edge=comic ? "34 701 L 37 718 L 33 742" : "33 700 Q 40 718 33 742"
+        panel.fill(skinLine,"-29 646 L 28 647 Q 22 678 "+edge+" L 20 743 L 12 749 L 1 747 L -8 752 L -19 746 L -25 748 L -34 745 Q -38 721 -34 704 Q -27 678 -29 646")
+        panel.fill(skin,"-26 651 L 25 653 Q 20 679 30 702 Q 37 720 30 740 L 19 741 L 10 746 L 1 745 L -8 749 L -16 744 L -24 746 L -31 743 Q -35 721 -31 705 Q -23 676 -26 651")
+        panel.fill(skinShade,"-27 651 L 25 651 L 24 682 Q 14 690 1 688 L 9 685 Q -18 688 -23 708 L -20 725 L -30 741 Q -35 724 -31 703 Q -24 678 -27 651")
         if dorsal {
-            // Light follows the ridge towards the ring knuckle.
-            panel.fill(skinLight,"18 690 Q 29 707 25 731 L 20 719 L 15 738 Q 10 716 18 690")
-            panel.fill(skinShade,"-6 694 Q 1 710 -4 736 L -5 724 L -11 739 Q -3 716 -6 694")
+            panel.fill(skinLight,"8 690 Q 22 704 26 731 L 21 727 L 17 734 Q 17 718 8 690")
+            panel.fill(skinShade,"-8 693 Q 1 712 -5 735 L -7 725 L -15 740 Q -5 711 -8 693")
         } else {
-            panel.fill(skinShade,"25 698 Q 38 728 23 738 L 19 730 L 11 728 Q 25 724 25 698")
-            panel.fill(skinShade,"-19 715 Q -5 733 22 721 L 20 725 L 4 730 L 9 728 Q -8 734 -19 715")
+            panel.fill(skinShade,"15 695 Q 35 708 29 733 L 24 728 L 10 726 Q 26 720 15 695")
+            panel.fill(skinShade,"-20 710 Q -3 728 23 716 L 19 721 L 1 724 L 6 725 Q -10 726 -20 710")
         }
         return fingers(panel,dorsal:dorsal,folded:false)
     }
@@ -488,53 +507,64 @@ private struct FigureDraft {
         var digits=[DirectorPart.Finger]()
         let start=panel.rows.count
         if folded {
-            let x=dorsal ? -16 : 2
-            let y=dorsal ? 749 : 753
-            panel.fill(skinLine,"-20 711 Q -39 706 -42 728 L -42 742 L -36 750 Q -30 757 -20 757 L \(x-3) \(y+5) Q \(x+6) \(y+1) \(x) \(y-8) L -21 734 Q -22 727 -20 711")
-            panel.fill(skinShade,"-20 711 Q -37 710 -39 727 L -39 741 L -34 748 Q -29 753 -21 754 L \(x-4) \(y+3) Q \(x+3) \(y) \(x-1) \(y-6) L -20 735")
-            panel.fill(skin,"-17 707 Q -35 710 -36 726 L -35 737 L -28 744 L -25 741 Q -15 751 \(x-2) \(y-1) L \(x-3) \(y-6) L -19 734 Q -14 718 -17 707")
+            if dorsal {
+                panel.fill(skinLine,"-20 710 Q -41 702 -44 724 L -45 735 L -43 742 Q -39 750 -34 751 L -25 754 Q -19 755 -17 748 L -18 735 Q -17 723 -20 710")
+                panel.fill(skinShade,"-20 710 Q -39 707 -41 725 L -42 734 L -40 741 Q -36 747 -33 748 L -25 751 Q -21 751 -19 747 L -20 735")
+                panel.fill(skin,"-16 707 Q -35 705 -39 724 L -39 732 L -34 738 L -33 731 Q -30 736 -23 734 L -18 724 L -15 718 Q -13 712 -16 707")
+            } else {
+                panel.fill(skinLine,"-23 704 Q -43 711 -41 731 L -40 742 L -36 750 Q -26 758 -13 756 L 2 753 Q 15 745 5 737 L -16 729 Q -18 712 -23 704")
+                panel.fill(skinShade,"-22 705 Q -40 713 -38 731 L -37 741 L -34 748 Q -25 755 -13 753 L 2 750 Q 11 745 4 739 L -16 732")
+                panel.fill(skin,"-16 705 Q -36 708 -36 729 L -35 740 L -29 747 L -20 748 Q -10 744 -5 748 L 2 747 L 5 741 Q -3 733 -14 732")
+            }
         } else {
-            panel.fill(skinLine,"-20 711 Q -36 700 -42 726 L -48 743 L -51 747 Q -58 759 -56 767 L -53 772 Q -48 778 -42 771 L -30 752 Q -25 743 -16 738")
-            panel.fill(skinShade,"-19 711 Q -35 706 -39 727 L -45 745 L -49 749 Q -55 761 -53 766 L -51 770 Q -47 774 -44 769 L -23 736")
-            panel.fill(skin,"-15 707 Q -34 707 -37 727 L -39 738 L -44 747 L -41 746 Q -36 739 -29 744 L -22 749 L -14 734 Q -9 716 -15 707")
-            digits.append(.init(first:start,count:3,base:panel.at(-27,721),tip:panel.at(-47,768)))
+            panel.fill(skinLine,"-18 702 Q -34 693 -41 720 L -47 734 L -54 742 Q -60 750 -61 759 L -58 765 Q -53 770 -46 763 L -34 750 Q -29 743 -17 740")
+            panel.fill(skinShade,"-18 704 Q -32 698 -38 721 L -44 736 L -51 744 Q -57 752 -58 759 L -56 763 Q -52 767 -47 760 L -24 735")
+            panel.fill(skin,"-13 701 Q -30 702 -36 722 L -41 736 L -48 745 L -43 743 Q -35 739 -31 743 L -26 746 L -12 736 Q -5 715 -13 701")
+            digits.append(.init(first:start,count:3,base:panel.at(-26,713),tip:panel.at(-53,759)))
         }
         for i in 0..<4 {
             let first=panel.rows.count,x=i*16-24
             let y=[745,749,746,740][i]
             let length=[58,65,59,46][i]+fingerLength*[8,9,8,6][i]/10
-            let u=x+[-8,-3,3,10][i],t=y+length
-            let m=x+(u-x)*46/100+1,d=x+(u-x)*78/100
-            let a=y+length*46/100,b=y+length*78/100
-            let w=i==3 ? 6 : 7,h=i==3 ? 5 : 6
-            let r=w-(ink ? 1 : 2)
-            if folded {
-                let z=y+[15,16,15,13][i]+fingerLength/5
-                let cap=comic ? 2 : 4
-                panel.fill(skinLine,"\(x-9) \(y-4) Q \(x) \(y-10) \(x+9) \(y-6) L \(x+9) \(z-7) Q \(x+9) \(z-4) \(x+7) \(z-2) L \(x+cap) \(z+1) Q \(x) \(z+3) \(x-5) \(z+1) L \(x-8) \(z-2) Q \(x-10) \(z-5) \(x-9) \(z-8) L \(x-9) \(y-4)")
-                panel.fill(skin,"\(x-7) \(y-8) Q \(x) \(y-13) \(x+7) \(y-9) L \(x+7) \(z-8) Q \(x+7) \(z-4) \(x+4) \(z-2) L \(x+1) \(z-1) Q \(x-4) \(z-1) \(x-5) \(z-3) L \(x-7) \(z-6) L \(x-7) \(y-3)")
-                if dorsal {
-                    panel.fill(skinLight,"\(x-5) \(z-12) L \(x+2) \(z-17) Q \(x+5) \(z-16) \(x+5) \(z-9) L \(x+2) \(z-13) L \(x-2) \(z-12)")
-                } else {
-                    panel.fill(skinShade,"\(x-7) \(y-3) L \(x-5) \(y-10) Q \(x+5) \(y-15) \(x+7) \(y-5) L \(x+2) \(y-8) L \(x-4) \(y-6)")
-                }
-                continue
-            }
+            let z=y+[17,18,16,13][i]+fingerLength/5
+            // Index leads, middle and ring fall together, little finger
+            // turns in sooner. The pad flattens at the distal joint.
+            let t=folded ? z : y+length
+            let u=x+(folded ? [1,0,-2,-4] : [-12,-4,-4,1])[i]
+            let m=x+(folded ? 0 : [-3,1,2,3][i])
+            let d=x+(folded ? (u-x)/2 : [-7,-1,-1,3][i])
+            let a=folded ? y+2 : y+length*44/100
+            let b=folded ? z-7 : y+length*75/100
+            let w=i==3 ? 7 : 8
+            let h=folded ? w : w-2
+            let r=w-(ink ? 1 : 2),tip=h-(comic ? 3 : 2)
+            // Palm-facing curled pads overlap the palm. From the back
+            // only the knuckle ridge and the first foreshortened plane show.
+            let root=folded && !dorsal ? y-[19,23,20,13][i] : y-5
             let corner=comic ? 4 : 2
-            let edge="\(x-9) \(y-4) Q \(x) \(y-9) \(x+9) \(y-5) L \(m+w) \(a-6) " +
-                "Q \(m+w+1) \(a) \(d+h) \(b) L \(u+h) \(t-5) Q \(u+h) \(t+2) \(u) \(t+2) " +
-                "L \(u-corner) \(t+1) Q \(u-h-1) \(t-1) \(m-w) \(a-2) L \(x-9) \(y-4)"
+            let edge="\(x-9) \(root) Q \(x-2) \(root-6) \(x+9) \(root-1) L \(m+w) \(a-4) " +
+                "Q \(m+w+1) \(a-1) \(m+w-1) \(a+3) L \(d+h) \(b) L \(u+h) \(t-4) " +
+                "Q \(u+h) \(t-1) \(u+corner) \(t+1) L \(u-corner) \(t+1) " +
+                "Q \(u-h-1) \(t-1) \(u-h) \(t-5) L \(d-h) \(b-1) L \(m-w) \(a+1) L \(x-9) \(root)"
             panel.fill(skinLine,edge)
-            let pad="\(x-7) \(y-7) Q \(x) \(y-12) \(x+7) \(y-8) L \(m+r) \(a-5) " +
-                "Q \(m+r+1) \(a+1) \(d+h-2) \(b) L \(u+h-2) \(t-5) Q \(u+2) \(t+1) \(u-2) \(t-1) " +
-                "L \(u-h+2) \(t-5) L \(m-r) \(a-3)"
+            let join=folded && !dorsal ? root+3 : root-3
+            let pad="\(x-7) \(join) Q \(x-1) \(join-6) \(x+7) \(join) L \(m+r) \(a-3) " +
+                "Q \(m+r+1) \(a) \(m+r-1) \(a+3) L \(d+tip) \(b) L \(u+tip) \(t-4) " +
+                "Q \(u+tip-1) \(t) \(u-1) \(t-1) L \(u-tip) \(t-4) L \(d-tip) \(b) L \(m-r) \(a-1)"
             panel.fill(skin,pad)
             if dorsal {
-                panel.fill(skinLight,"\(u-3) \(t-6) L \(d-3) \(t-11) Q \(d) \(t-14) \(d+2) \(t-11) L \(u+2) \(t-5) L \(u-1) \(t-4)")
+                if folded {
+                    // The nail has turned behind the knuckle. A short,
+                    // transverse highlight now describes its bony ridge.
+                    panel.fill(skinLight,"\(x-5) \(z-12) L \(x-1) \(z-16) Q \(x+4) \(z-17) \(x+5) \(z-10) L \(x+1) \(z-13) L \(x-2) \(z-12)")
+                } else {
+                    panel.fill(skinLight,"\(u-3) \(t-6) L \(d-3) \(t-11) Q \(d) \(t-14) \(d+2) \(t-11) L \(u+2) \(t-5) L \(u-1) \(t-4)")
+                }
             } else {
-                panel.fill(skinShade,"\(m-r) \(a-5) L \(m-1) \(a-3) Q \(m+2) \(a-4) \(m+r) \(a-2) L \(m-1) \(a-1) L \(m-r+1) \(a+4)")
+                let fold=folded ? root+7 : a-2
+                panel.fill(skinShade,"\(m-r) \(fold-4) L \(m-1) \(fold-1) Q \(m+2) \(fold-3) \(m+r) \(fold) L \(m-1) \(fold+1) L \(m-r+1) \(fold+5)")
             }
-            digits.append(.init(first:first,count:3,base:panel.at(x,y),tip:panel.at(u,t-3)))
+            if !folded { digits.append(.init(first:first,count:3,base:panel.at(x,y),tip:panel.at(u,t-3))) }
         }
         if !dorsal {
             // On the palm side the thumb wraps in front of the other
@@ -585,7 +615,7 @@ private struct FigureDraft {
         panel.fill(far ? edge : shade,"-48 90 Q -23 40 -3 45 Q -35 132 -1 243 L -19 226 Q -18 282 -3 311 L -26 298 Q -19 340 -9 355 Q -5 368 -7 380 L -19 398 Q -26 433 -17 482 L -3 455 L -30 650 L -\(hem-6) 637 Q -\(hem+7) 538 -48 424 Q -51 386 -51 371 Q -51 356 -51 342 Q -55 311 -49 267")
         panel.fill(far ? shade : light,"6 30 Q 48 41 50 108 Q 36 190 45 249 Q 53 305 35 324 L 37 293 Q 31 315 10 337 Q 19 302 15 130 L 1 167 L 11 104 L -8 126")
         panel.fill(far ? shade : light,"31 406 Q 45 427 43 462 Q \(hem+1) 523 \(hem-9) 596 L \(hem-20) 626 L 9 550 L 24 567 Q 21 506 8 437 L 28 456")
-        panel.line(glint,5,30,48,43,53,121,6)
+        panel.accent(glint,5,30,48,43,53,121,6)
         // A small hanging fold on either side. Record the ranges here
         // so different pen styles need not agree on a contour count.
         var folds=[Range<Int>]()
@@ -594,33 +624,33 @@ private struct FigureDraft {
             let y=sign>0 ? 360 : 385
             let depth=wrap ? 12 : 7
             panel.fill(sign>0 && !far ? shade : edge,"\(sign*48) \(y-15) Q \(sign*43) \(y-2) \(sign*12) \(y+depth) Q \(sign*34) \(y+depth-3) \(sign*42) \(y+13) L \(sign*38) \(y+5) Q \(sign*49) \(y+1) \(sign*48) \(y-15)")
-            panel.line(far ? tone : light,sign*45,y-24,sign*44,y-9,sign*16,y+depth-5,ink ? 8 : 5)
+            panel.accent(far ? tone : light,sign*45,y-24,sign*44,y-9,sign*16,y+depth-5,ink ? 8 : 5)
             if comic {
-                for i in 0..<2 { panel.line(edge,sign*(37-6*i),y-10+4*i,sign*(35-7*i),y-3+4*i,sign*(35-7*i),y+4+4*i,4-i) }
+                for i in 0..<2 { panel.accent(edge,sign*(37-6*i),y-10+4*i,sign*(35-7*i),y-3+4*i,sign*(35-7*i),y+4+4*i,4-i) }
             }
             folds.append(start..<panel.rows.count)
         }
-        panel.line(edge,40,455,36,477,24,516,3)
-        panel.line(light,-31,538,-39,597,3,610,6)
+        panel.accent(edge,40,455,36,477,24,516,3)
+        panel.accent(light,-31,538,-39,597,3,610,6)
         if ink {
-            panel.line(far ? shade : light,-24,116,-47,193,-7,281,13)
-            panel.line(shade,-25,445,21,492,3,555,16)
+            panel.accent(far ? shade : light,-24,116,-47,193,-7,281,13)
+            panel.accent(shade,-25,445,21,492,3,555,16)
         } else if !far {
-            panel.line(glint,34,425,41,448,42,474,4)
-            panel.line(light,-23,274,-20,307,1,325,4)
+            panel.accent(glint,34,425,41,448,42,474,4)
+            panel.accent(light,-23,274,-20,307,1,325,4)
         }
         if !wrap {
             panel.fill(shade,"-48 88 Q 2 113 57 86 L 57 103 Q 4 130 -49 107")
-            panel.line(metal,-44,92,0,114,55,88,4)
-            panel.line(glint,27,176,55,203,42,249,3)
+            panel.accent(metal,-44,92,0,114,55,88,4)
+            panel.accent(glint,27,176,55,203,42,249,3)
         } else {
             panel.fill(shade,"-58 556 Q -28 581 51 542 L 17 573 L 74 550 Q 35 609 -53 608")
-            panel.line(metal,-77,579,-22,625,80,569,6)
+            panel.accent(metal,-77,579,-22,625,80,569,6)
         }
         if spec.cut == .flight {
             panel.fill(edge,"3 133 L 54 117 L 56 207 L 4 231")
             panel.fill(shade,"8 141 L 49 123 L 51 202 L 7 223")
-            panel.line(metal,10,159,35,152,49,142,6)
+            panel.accent(metal,10,159,35,152,49,142,6)
             panel.fill(metal,"12 158 L 18 155 L 19 179 L 11 182")
         }
         return (panel,folds)

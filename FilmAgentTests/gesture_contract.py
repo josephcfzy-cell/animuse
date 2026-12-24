@@ -1476,7 +1476,7 @@ wired("Animuse/App/DirectorStage.swift","Vec2(dx*pose.gaze,dy*pose.gazeY)",
       "FilmAgentStory.FacePhrase(", "gazeY:pose.gaze.y")
 wired("Animuse/App/AppModel+FilmAgent.swift","func stageFaces(",
       "refined:board.originalLook != nil", 'measuredHead:parts.first { $0.joint=="头" }',
-      "look:board.originalLook", "let reviewVersion = 13",
+      "look:board.originalLook", "let reviewVersion = 14",
       "saved?.faceReviewVersion == reviewVersion",
       "try stageFaces([:],in:&posed)", "progress?.faceReviewVersion = reviewVersion",
       "try stageFaces(prepared,in:&film)",

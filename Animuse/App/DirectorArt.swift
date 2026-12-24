@@ -900,6 +900,31 @@ enum DirectorPen {
         case cel, marker, wash
         init(comic:Bool,ink:Bool) { self=comic ? .marker : ink ? .wash : .cel }
 
+        /// Short sleeve hatching needs a clean tapered silhouette at a few
+        /// pixels wide. Elevate the quadratic to a cubic, then offset the
+        /// two handles about the chord. The two sides share the same
+        /// monotone projection, so the tip cannot cross the return stroke.
+        func accent(_ x:Int,_ y:Int,_ a:Int,_ b:Int,_ u:Int,_ v:Int,_ width:Int) -> String {
+            let p=Vec2(Double(x),Double(y)),q=Vec2(Double(a),Double(b)),r=Vec2(Double(u),Double(v))
+            let chord=r-p,span=chord.length
+            let control=(q-p).dot(chord)
+            guard width<=8,span<=106,span>Double(width)*2,control>0,control<span*span,
+                  abs((q-p).dot(chord.normalized.perpendicular))<0.48*span else {
+                return stroke(x,y,a,b,u,v,width)
+            }
+            let tilt:Double,weight:Double
+            switch self {
+            case .cel: tilt = -0.24; weight=0.95
+            case .marker: tilt=0.28; weight=1.25
+            case .wash: tilt = -0.70; weight=1.08
+            }
+            let normal=chord.normalized.perpendicular*(Double(width)*weight*2/3)
+            let start=p.lerp(q,2.0/3),end=r.lerp(q,2.0/3)
+            let first=normal*(1-tilt),last=normal*(1+tilt)
+            func xy(_ a:Vec2) -> String { "\((a.x*100).rounded()/100) \((a.y*100).rounded()/100)" }
+            return "\(x) \(y) C \(xy(start+first)) \(xy(end+last)) \(u) \(v) C \(xy(end-last)) \(xy(start-first)) \(x) \(y)"
+        }
+
         // The native pen works at sub-pixel precision before stage projection.
         // All three nibs keep one shape index for deformations and angle cuts.
         func stroke(_ x:Int,_ y:Int,_ a:Int,_ b:Int,_ u:Int,_ v:Int,_ width:Int) -> String {
@@ -3176,6 +3201,49 @@ struct DirectorDrawing:Decodable {
         return (pen,rims,crease)
     }
 
+    /// A narrow plane on the side of each finger turns away from the
+    /// scene light. Project the light into the tapered pad's own bounds.
+    /// The colour break follows its changing path through a curl.
+    private static func shadeDigits(_ arm:DirectorPart,head:DirectorPortrait?,art:inout VectorArt,
+                                    key:Vec2,shadow:[Int]) -> Bool {
+        guard key != .zero,let fingers=arm.fingers,let head,let skin=DirectorCelPaint.rgb(head.skin),
+              DirectorFigure.foldedHand(arm,head:head) != nil else { return false }
+        // Keep the warm local shadow of the thumb even under cool sky
+        // fill. A small share of the scene tint ties it to the costume.
+        guard let warm=DirectorCelPaint.rgb(arm.art.shapes[fingers[0].first+1].fillHex) else { return false }
+        let fill:Int,ambient:Int
+        switch head.style {
+        case .comic: fill=4; ambient=13
+        case .ink: fill=34; ambient=4
+        default: fill=20; ambient=5
+        }
+        let tone=DirectorCelPaint.colour((0..<3).map { c -> Int in
+            let local=skin[c]*fill+warm[c]*(100-fill-ambient)
+            return (local+shadow[c]*ambient)/100
+        })
+        let pads=fingers.enumerated().map { i,finger in finger.first+(i==0 ? 2 : 1) }
+        // A repainted glove or a custom finish keeps the artist's colour.
+        guard pads.allSatisfy({ slot in
+            let shape=art.shapes[slot]
+            return DirectorCelPaint.rgb(shape.fillHex)==skin && shape.gradient==nil && shape.paintStyle==nil &&
+                   shape.pointColors==nil && shape.styleLinks==nil && shape.opacity==1 && shape.ink==nil && shape.strokeHex==nil
+        }) else { return false }
+        for (finger,slot) in zip(fingers,pads) {
+            let shape=art.shapes[slot],box=Rect.bounding(points:LiveCloth.polygon(shape))
+            let along=(finger.tip-finger.base).normalized
+            let across=along.perpendicular
+            let facing=across.dot(key)
+            let plane=key.x==0 ? key : across*facing+along*(0.15*along.dot(key))
+            let axis=Vec2(plane.x*box.width,plane.y*box.height).normalized
+            let start=Vec2(0.5,0.5)-axis*0.5
+            let edge=slot==pads.first ? 0.79 : key.x==0 ? 0.73 : 0.67
+            let base=shape.fillHex
+            art.shapes[slot].gradient=Gradient.ramp([(0,base),(edge-0.008,base),(edge+0.008,tone),(1,tone)],
+                                                    from:start,to:start+axis)
+        }
+        return true
+    }
+
     static func finishLinework(_ parts:[DirectorPart],look:DirectorBoard.OriginalLook,
                                angle:DirectorBoard.ActorAngle? = nil,previous:[DirectorPart]? = nil,
                                protectContact:Bool = false) throws -> (parts:[DirectorPart],rims:Int,folds:Int) {
@@ -3270,7 +3338,9 @@ struct DirectorDrawing:Decodable {
                     }
                 }
             }
-            guard strokes+creases>0 else { continue }
+            let shaded = !digits.isEmpty && shadeDigits(part,head:parts.first(where:{ $0.joint=="头" })?.portrait,
+                                                        art:&art,key:key,shadow:shadow)
+            guard strokes+creases>0 || shaded else { continue }
             try art.validateInk()
             let next=part.withArt(art)
             guard next.fingers==part.fingers,next.hair==part.hair,next.eyeGroups==part.eyeGroups,
