@@ -561,15 +561,31 @@ private final class PortraitPen {
         // Project the far half of the chin towards the centreline.
         let receding=Int((Double(fillet)*(1-0.46*across)).rounded())
         let depth=10+max(0,-chin)/4
-        let rounding=ink ? 5 : 8
         // Locate the jaw angle along the cheek-to-chin slope. An absolute
         // width at mouth height can cut a notch under a high cheekbone.
         let progress=Double(corner-cheek)/Double(shelf-depth-cheek)
-        let taper=Double(max(12,67-2*jaw-fullness-2*maturity))/100
+        let taper=Double(max(12,(comic ? 67 : 57)-2*jaw-fullness-2*maturity))/100
         func run(_ span:Int) -> Int { max(3,Int((Double(span)*progress*taper).rounded())) }
         let nearAngle=l+run(centre-fillet-l)
         let farAngle=r-run(r-centre-receding)
         let reach=12+maturity/2
+        // The projected jaw runs farther on the near side. Match the
+        // cheek and jaw slopes at the angle, then turn onto the chin at
+        // a shallower slope. Both cubics meeting there use that tangent.
+        func profile(_ cheekRun:Int,_ jawRun:Int,_ cap:Int) -> (tangent:Int,sweep:Int,slope:Double) {
+            let drop=Double(shelf-depth-corner)
+            let upper=Double(cheekRun)/Double(corner-cheek)
+            let lower=Double(jawRun)/drop
+            let joint=Double(reach)*2*upper*lower/(upper+lower)
+            let tangent=min(cheekRun*2/3,Int(joint.rounded()))
+            let slope=min(0.68/lower,1.8*Double(depth-4)/Double(cap))
+            return (tangent,jawRun/3,slope)
+        }
+        let left=profile(nearAngle-l,centre-fillet-nearAngle,fillet)
+        let right=profile(r-farAngle,farAngle-centre-receding,receding)
+        func ordinate(_ y:Int,_ dx:Int,_ slope:Double) -> Double {
+            Double(y)+(100*Double(dx)*slope).rounded()/100
+        }
         // Draw the two sides with opposite winding. The light terminator
         // reuses these paths verbatim, including their curve handles.
         func nearJaw(_ inset:Int) -> String {
@@ -577,9 +593,8 @@ private final class PortraitPen {
             let angle=nearAngle+inset,x=temple+inset
             let cheekArc="C \(near-5) \(cheek-14) \(x) 222 \(x) 178"
             if comic { return "L \(angle) \(corner) L \(near) \(cheek) "+cheekArc }
-            let tangent=min((angle-near)*2/3,(a-near)*reach/(shelf-depth-cheek))
-            let sweep=min((a-angle)/2,(shelf-depth-corner)/2)
-            return "C \(a-sweep) \(z-depth-sweep*2/3) \(angle+tangent) \(corner+reach) \(angle) \(corner) " +
+            let (tangent,sweep,slope)=left
+            return "C \(a-sweep) \(ordinate(z-depth,-sweep,slope)) \(angle+tangent) \(corner+reach) \(angle) \(corner) " +
                 "C \(angle-tangent) \(corner-reach) \(near+5) \(cheek+14) \(near) \(cheek) "+cheekArc
         }
         func farCheek(_ inset:Int) -> String {
@@ -593,17 +608,17 @@ private final class PortraitPen {
         func farJaw(_ inset:Int) -> String {
             let b=centre+receding-inset,z=shelf-inset,far=r-inset,angle=farAngle-inset
             if comic { return "L \(angle) \(corner) " }
-            let tangent=min((far-angle)*2/3,(far-b)*reach/(shelf-depth-cheek))
-            let sweep=min((angle-b)/2,(shelf-depth-corner)/2)
+            let (tangent,sweep,slope)=right
             return "C \(far-5) \(cheek+14) \(angle+tangent) \(corner-reach) \(angle) \(corner) " +
-                "C \(angle-tangent) \(corner+reach) \(b+sweep) \(z-depth-sweep*2/3) \(b) \(z-depth) "
+                "C \(angle-tangent) \(corner+reach) \(b+sweep) \(ordinate(z-depth,-sweep,slope)) \(b) \(z-depth) "
         }
         func jawline(_ inset:Int) -> String {
             let a=centre-fillet+inset,b=centre+receding-inset,z=shelf-inset
             if comic { return farJaw(inset)+graphicChin(inset) }
-            let ca=min(rounding,(centre-a)/2),cb=min(rounding,(b-centre)/2)
-            return farJaw(inset)+"C \(b-cb) \(z-depth+cb*2/3) \(centre+cb) \(z-4) \(centre) \(z-4) " +
-                "C \(centre-ca) \(z-4) \(a+ca) \(z-depth+ca*2/3) \(a) \(z-depth) "
+            let ca=(centre-a)/3,cb=(b-centre)/3
+            let ya=ordinate(z-depth,ca,left.slope),yb=ordinate(z-depth,cb,right.slope)
+            return farJaw(inset)+"C \(b-cb) \(yb) \(centre+cb) \(z-4) \(centre) \(z-4) " +
+                "C \(centre-ca) \(z-4) \(a+ca) \(ya) \(a) \(z-depth) "
         }
         for inset in [0,width] {
             let x=temple+inset,y=34+inset,far=farTemple-inset
@@ -1244,8 +1259,10 @@ private final class PortraitPen {
             let start=p(a,top),end=p(b,bottom)
             put(color,"\(start) C \(p(x,c-width)) \(p(y,d-width)) \(end) C \(p(y,d+width)) \(p(x,c+width)) \(start)")
         }
-        // Leave a connected midtone between the crown and the fringe.
-        lock(0.06,0.81,0.35,1.01,0.065,main ? hair : base)
+        // The part travels across the crown on a turn. Start the split
+        // lower to keep the reflection connected. On a front view leave
+        // room below it for the dark roll under an overhead key.
+        lock(0.06,0.81,side ? 0.50 : 0.35,1.01,0.065,main ? hair : base)
         lock(0.18,0.91,0.63,0.84,0.026,base)
         // The light cuts across the fibres. Keep neighbouring tips
         // irregular and leave gaps of untouched local colour.
@@ -1923,6 +1940,21 @@ extension DirectorPortrait {
             opening=aperture
             let glint=VectorArt(shapes:[ink.shapes[4]])
             light=Rect.bounding(points:PointEditing.points(in:glint).map(\.position)).center
+        }
+
+        // A smile pushes up the lower lid from the cheek. Use the
+        // unpadded, foreshortened white for both eyes. Lift the middle
+        // of its lower edge, keeping the canthi and upper lid anchored.
+        // The same vertical map moves every iris and glint handle inside
+        // the opening. A blink takes over as the lids meet.
+        func cheekLift(_ point:Vec2,lids:FilmAgentStory.LidMotion) -> Double {
+            guard lids.smile>0,lids.closure<1 else { return 0 }
+            let box=opening.bounds
+            let x=2*(point.x-box.center.x)/box.width
+            let y=max(0,min(1,(point.y-box.minY)/box.height))
+            let amount=min(1,lids.smile)
+            let arch=max(0,1-x*x)
+            return 0.24*box.height*arch*y*y*amount*(1-lids.closure)
         }
 
         func exposed(_ point:Vec2,layer:Int,iris:Rect,travel:Vec2,closure:Double) -> Vec2 {

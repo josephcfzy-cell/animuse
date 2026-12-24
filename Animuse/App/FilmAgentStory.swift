@@ -2246,6 +2246,7 @@ enum FilmAgentStory {
     }
 
     struct LidMotion:Equatable {
+        var smile=0.0
         var bias=0.0
         var closure=0.0
         var opening=0.0
@@ -2441,7 +2442,11 @@ enum FilmAgentStory {
             let opening=(initial.opening*eye+settled.opening*other)*(1-shut)*direction
             let liftDelta=(initial.rise*brow+settled.rise*next)*tension*direction
             let tiltDelta=(initial.angle*brow+settled.angle*next)*tension*direction
-            let lids=LidMotion(bias:bias,closure:shut,opening:opening,rise:liftDelta,angle:tiltDelta)
+            // Drive cheek contact from its own expression weight. During
+            // a transition, the two lid biases can cancel before the
+            // cheek has settled back into its resting position.
+            let smile=(first == .happy ? eye : 0)+(last == .happy ? other : 0)
+            let lids=LidMotion(smile:smile,bias:bias,closure:shut,opening:opening,rise:liftDelta,angle:tiltDelta)
             return FaceSample(height:max(0.08,height),lift:rise,tilt:angle,gaze:gaze,lids:lids)
         }
     }

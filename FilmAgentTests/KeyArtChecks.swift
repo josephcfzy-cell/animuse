@@ -4029,6 +4029,47 @@ extension FilmAgentTests {
               "reject hidden camera keys inside a portrait push")
     }
 
+    static func smileLidChecks(_ part:DirectorPart,in p:Project) throws {
+        guard let eyes=part.eyeGroups,eyes.count==2,
+              let layer=p.layers.first(where:{ $0.tags.contains("director:body:头") }) else {
+            throw DirectorFigure.invalid
+        }
+        // Measure signed depth from the two corners, so a simple
+        // translation, tilt or vertical squeeze cannot pass as a smile.
+        func depth(_ shape:VectorShape) throws -> Double {
+            let c=shape.commands
+            guard c.count==6,case .move(let a)=c[0],case .cubic(_,_,let top)=c[1],
+                  case .cubic(_,_,let b)=c[2],case .cubic(_,_,let base)=c[3] else {
+                throw DirectorFigure.invalid
+            }
+            let n=(b-a).perpendicular
+            return (base-a).dot(n)/(a-top).dot(n)
+        }
+        func sample(_ frame:Int) throws -> [Double] {
+            guard let art=layer.vectorArt(at:p.frameClock.seconds(frame)) else { throw DirectorFigure.invalid }
+            return try eyes.map { group in
+                let i=group.first
+                let white=VectorArt(shapes:[art.shapes[i+1]])
+                let visible=DirectorDrawing.Retouch.paintCoverage(white,tolerance:0)
+                let pigment=VectorArt(shapes:Array(art.shapes[(i+2)...(i+4)]))
+                check(PointEditing.points(in:pigment).allSatisfy { visible($0.position) },
+                      "the summit actor's gaze and glint stay between the lids at frame \(frame)")
+                return try depth(art.shapes[i+1])
+            }
+        }
+        let rest=try sample(36),onset=try sample(46),peak=try sample(50),held=try sample(63)
+        for i in eyes.indices {
+            check(rest[i]>onset[i] && onset[i]>peak[i] && peak[i]>0 &&
+                  peak[i]<held[i] && held[i]<rest[i]*0.75,
+                  "each cheek raises the lower arch, then releases part of the smile")
+        }
+        for frame in [71,72,108] {
+            let next=try sample(frame)
+            check(zip(held,next).allSatisfy { abs($0-$1)<1e-6 },
+                  "the settled lower arch survives the cut at frame \(frame)")
+        }
+    }
+
     static func stationLandmarkChecks() throws {
         struct Summit:Decodable {
             let brief:String
@@ -4085,6 +4126,7 @@ extension FilmAgentTests {
               let track=saved.layers.first(where:{ $0.name==board.cast[0].name+" · 头" })?.pointAnimation else {
             throw DirectorFigure.invalid
         }
+        try smileLidChecks(head,in:saved)
         let sites=PointEditing.points(in:head.art)
         func lips(_ frame:Int) throws -> [Vec2] {
             guard let row=track.positions(at:saved.frameClock.seconds(frame)) else { throw DirectorFigure.invalid }
@@ -4428,6 +4470,16 @@ extension FilmAgentTests {
                               "the cheek turn leaves room for both wide eyes on a fine jaw")
                         check(contour(i).allSatisfy(line) && contour(i+1).allSatisfy(line),
                               "skin and the shaded plane stay inside the outline")
+                        if style != .comic {
+                            let path=art.shapes[i].commands
+                            func flows(_ j:Int) -> Bool {
+                                guard path.indices.contains(j+1),case .cubic(_,let a,let b)=path[j],
+                                      case .cubic(let c,_,_)=path[j+1] else { return false }
+                                return (b-a).normalized.dot((c-b).normalized)>0.99999
+                            }
+                            check((3...7).allSatisfy(flows),
+                                  "the projected jaw meets both cheeks and the chin without a kink")
+                        }
                         if degrees==18 || view == .front {
                             var lamp=TurnaroundFixture.look
                             lamp.style=style

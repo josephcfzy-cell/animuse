@@ -1666,8 +1666,9 @@ enum DirectorStage {
                         let edge=(upper ? -0.5 : 0.5)*socket.height*(scale-1)
                         let fold=upper && cornea ? pose.lids.closure : 0
                         let cap=socket.height*(upper ? 0.15+0.32*fold : 0.12)
+                        let cheek=upper ? 0 : (shutter?.cheekLift(point,lids:pose.lids) ?? 0)*scale*0.67
                         let dy=(center+edge)*influence*(1+fold)+0.55*(point.x-socket.center.x)*slope(pose)*scale
-                        return point+Vec2(0,max(-cap,min(cap,dy)))
+                        return point+Vec2(0,max(-cap-cheek,min(cap,dy-cheek)))
                     }))
                 }
             }
@@ -1728,7 +1729,11 @@ enum DirectorStage {
                         }
                         let horizontal=point.x+glance.x
                         let angle=(horizontal-socket.center.x)*slope(pose)*scale
-                        let openY=y+glance.y*scale+angle+lift
+                        // Apply the cheek to the moving pigment at its
+                        // current position, before the common lid scale.
+                        let contact=Vec2(horizontal,point.y+glance.y+lift/scale)
+                        let cheek=shutter?.cheekLift(contact,lids:pose.lids) ?? 0
+                        let openY=y+glance.y*scale+angle+lift-cheek*scale
                         let blend=closure*closure*closure
                         return Vec2(horizontal,openY+(eye.center.y+shift+closedY-openY)*blend)
                     }))
@@ -1783,7 +1788,7 @@ enum DirectorStage {
                     if focus != nil {
                         let remaining=1-pose.lids.closure
                         let squeeze=max(0,remaining+0.08*pose.lids.closure-height)
-                        let smile=min(1,max(0,-pose.lids.bias/0.12))
+                        let smile=min(1,max(0,pose.lids.smile))
                         height += squeeze*(0.27+0.21*smile)
                     }
                     // Keep the settled lower lids and let the pupils
