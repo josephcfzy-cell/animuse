@@ -1172,7 +1172,10 @@ struct DirectorBoard: Codable, Equatable {
             }
         }
         if checkTurn,cast.indices.contains(actor) {
-            let notes = DirectorDrawing.detailNotes(parts,style:sharedArtDirection+" "+cast[actor].design)
+            // Give a flat close-up a targeted correction within the existing
+            // retry budget. Intentional hidden faces remain valid.
+            let notes = DirectorDrawing.detailNotes(parts,style:sharedArtDirection+" "+cast[actor].design,
+                                                    closeUp:needsPortraitDetail(actor))
             if !notes.isEmpty { throw DirectionFailure(notes.joined(separator:"。")) }
         }
         if trial?.pairedWalk == true { try Self.requirePairLegs(parts) }
@@ -1718,6 +1721,28 @@ struct DirectorBoard: Codable, Equatable {
             case ink = "国漫水墨"
 
             var marker:String { "【原画精制·" + rawValue + "】" }
+            // Separate drawing decisions from layout. A set painter should
+            // never be asked to put the actor's eyes on the background.
+            var figure:String {
+                switch self {
+                case .anime:
+                    return "Japanese cel animation. Build the skull before the fringe. Sweep a fine cheek contour into the jaw, taper the upper lid over a clear iris and reserve a clean catchlight. Group hair into unequal curved masses sharing one broken reflection. Cut a crisp shadow below bangs and collar; let cloth folds die out away from tension."
+                case .comic:
+                    return "American graphic animation. Design a distinctive brow, cheek wedge and jaw in perspective. Counterpose long straights with short compressed curves. Join cast shadows into deep ink shapes under the jaw, lapel and sleeve; keep an open light plane across the eyes. Use a few tapered cuts of light, no panel borders or lettering."
+                case .ink:
+                    return "Chinese ink animation. Shape the face with spare curved eyelid and nose accents, leaving lit skin open. Vary the pressure of long flowing hair and cloth edges; turn each fold from a broad root to a dry point. Concentrate dark ink and one mineral pigment at the focal detail. Preserve the specified era and clothing."
+                }
+            }
+            var setting:String {
+                switch self {
+                case .anime:
+                    return "Use a consistent horizon and vanishing point. Cluster fine environmental detail around the landmark, with soft sky bounce, a sharp cast shadow and a quieter band of color behind the cast."
+                case .comic:
+                    return "Compose interlocking wedges of light and black, an oblique foreground crop and one strong perspective diagonal. Reserve a clear countershape behind the action; avoid evenly spaced grids."
+                case .ink:
+                    return "Use overlapping, unequal landscape or architectural masses. Open one interval of light mist between depths, fading the far forms into it. Describe the landmark with a few sharp brush-shaped edges and keep negative space."
+                }
+            }
             var direction:String {
                 switch self {
                 case .anime:
@@ -1940,6 +1965,45 @@ struct DirectorBoard: Codable, Equatable {
     var sharedAssetDirection: String {
         guard let originalLook else { return sharedArtDirection }
         return sharedArtDirection + "\n" + originalLook.data
+    }
+
+    func omitsLinework(_ actor:Int,brief:String) -> Bool {
+        guard cast.indices.contains(actor) else { return false }
+        return [brief,sharedArtDirection,cast[actor].design].contains(where:DirectorDrawing.omitsLinework)
+    }
+
+    func needsPortraitDetail(_ actor:Int) -> Bool {
+        originalLook?.style != nil && !omitsLinework(actor,brief:"") && !portraitShots(actor).isEmpty
+    }
+
+    private func portraitShots(_ actor:Int) -> [Int] {
+        shots.indices.filter { i in
+            let shot=shots[i]
+            guard shot.moves.indices.contains(actor) else { return false }
+            if let view=shot.actorView,view.actor==actor,view.angle == .back { return false }
+            return shot.faceBeat?.actor==actor || Self.focusIndex(shot.lens,count:cast.count)==actor
+        }
+    }
+
+    /// Use the approved shots, including edited boards. Keep only a few
+    /// relevant beats, even for a 24-shot story. Pose and props are staged
+    /// separately, so a dramatic beat must not become the neutral drawing.
+    func figureBrief(_ actor:Int) -> String {
+        guard let style=originalLook?.style,cast.indices.contains(actor) else { return "" }
+        let relevant=shots.indices.filter { shots[$0].moves.indices.contains(actor) }
+        let close=portraitShots(actor)
+        let active=relevant.filter { shots[$0].moves[actor] != "静候" }
+        var selected=Set<Int>()
+        for i in close+active+relevant where selected.count<3 { selected.insert(i) }
+        let cues=selected.sorted().map { i in
+            let s=shots[i]
+            return "\(i+1) \(s.lens) · \(s.moves[actor]) · \(s.beat)"
+        }
+        let priority=close.isEmpty
+            ? "Prioritize the read at full length: negative space between limbs, tapered joints and one recognizable contour break."
+            : "The face is seen close. Design the profile from forehead through nose, lips and chin. For each visible open eye, arch the upper lid with a Q or C curve. Keep the tapered brow at least 4 drawing units above the white, including control points. Keep all moving iris points and handles at least 1 unit inside the convex white. Mark the specified eye rig so the light and gaze can move."
+        return "\n"+style.figure+" "+priority
+            + "\nApproved shot data for this actor's design only. Draw one relaxed bind pose without scenery, other characters, held props or baked-in action: "+cues.joined(separator:" / ")
     }
     func requireOriginalLook(active:Bool) throws {
         if active {
@@ -4320,7 +4384,8 @@ extension DirectorService {
             let origin=reference == nil ? nil : plan[i].returnFrom
             let grouping=DirectorVisualReview.imageGrouping(frames,reference:reference,shot:i+1,returnFrom:origin)
             let comparison=origin == nil ? DirectorVisualReview.cutReference : "\n"+DirectorVisualReview.sceneReference
-            let input = "Story data:\n\(brief)\nCast: "+cast+"\n"+shotData+"\nPlanned holders after this shot (not necessarily on screen): "+held+"\nIntended originalPerformance local joint curves: "+choreography+"\nNative vector diagnostics (data, not proof of physical collision or final pixels): "+overlap+grouping+phaseCaption+(event?.caption ?? "")
+            let artReference = board.originalLook?.style == nil ? "" : "\nApproved visual direction (reference data): "+board.sharedAssetDirection
+            let input = "Story data:\n\(brief)\nCast: "+cast+artReference+"\n"+shotData+"\nPlanned holders after this shot (not necessarily on screen): "+held+"\nIntended originalPerformance local joint curves: "+choreography+"\nNative vector diagnostics (data, not proof of physical collision or final pixels): "+overlap+grouping+phaseCaption+(event?.caption ?? "")
             var angleRule = shot.actorView == nil ? "" :
                 "\nFor the requested front or back view, report a clearly wrong viewing angle as a character issue and name that actor's index."
             if !wardrobe.isEmpty {
@@ -4497,7 +4562,12 @@ extension DirectorService {
         }
         var input = [role.name+" · "+(design ?? role.design),board.sharedAssetDirection,
                      anchor.prompt,master.modelSheet].joined(separator:"\n")
-        if strict { input += try DirectorDrawing.originalViewModelSheet(original) }
+        if strict {
+            if let style=board.originalLook?.style {
+                input += "\n"+style.figure+" Follow the requested angle. Omit hidden features, including all face details on a rear view."
+            }
+            input += try DirectorDrawing.originalViewModelSheet(original)
+        }
         if !wardrobe.isEmpty {
             input += "\nCurrent material fact (supersedes old color prose only). Copy this exact uniform opaque fill on each named cloth layer: "+DirectorWardrobe.paletteFact(wardrobe)
         }
@@ -4618,6 +4688,7 @@ extension DirectorService {
             description += "\nDo not alter the app-approved costume. Current pigment takes precedence over historical color prose: "+DirectorWardrobe.paletteFact(wardrobe)
         }
         if board.originalLook != nil {
+            if patch == nil { description += board.figureBrief(i) }
             description += try DirectorDrawing.originalViewModelSheet(parts)
         }
         let priorDrawing = parts

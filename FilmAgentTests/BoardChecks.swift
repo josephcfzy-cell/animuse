@@ -478,7 +478,7 @@ extension FilmAgentTests {
         FilmFixture.reset()
     }
 
-    private static func originalStyleChecks() throws {
+    static func originalStyleChecks() throws {
         let story="小说成片：她指着纸上的【原画精制·国漫水墨】，轻轻点头。"
         var draft=story+"\n"+FilmAgentStory.lockedAdaptationMarker+"\n"+DirectorVisualConsent.marker
         var look=DirectorBoard.OriginalLook(key:.upperLeft,shadow:"#102030",mid:"#708090",
@@ -521,6 +521,7 @@ extension FilmAgentTests {
 
     static func boardChecks() async throws {
         try originalStyleChecks()
+        try keyArtChecks()
         try await colourRelayChecks()
         try await timedGestureChecks()
         try await handshakeBeatChecks()

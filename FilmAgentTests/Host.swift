@@ -354,7 +354,11 @@ private final class FilmStageExecutor: SerialExecutor, @unchecked Sendable {
         lock.unlock()
         let thread = Thread { [self] in
             while let next = dequeue() {
+                #if canImport(ObjectiveC)
                 autoreleasepool { next.runSynchronously(on: asUnownedSerialExecutor()) }
+                #else
+                next.runSynchronously(on: asUnownedSerialExecutor())
+                #endif
             }
         }
         thread.name = "AnimuseHarness.FilmStage"

@@ -42,10 +42,10 @@ ordered("Animuse/UI/DirectorSheet.swift", "lightEnabled:DirectorBoard.lightReque
 ordered("NativeTests/ProductionAgentTests.swift", "testColourRelayIsOptIn", "剧情成片：光色接力",
         "Pose(project:p,time:f/24)", "pose.effectiveOpacity", "muted = true", "damaged.markers?")
 ordered("FilmAgentTests/BoardChecks.swift", "func colourRelayChecks",
-        "CloudProvider.openAI,.anthropic", "FilmFixture.reset(boards:[.legend,board])",
+        "CloudProvider.openAI,.anthropic", "FilmFixture.reset(boards:[StockStory.legend,board])",
         "F49→F71", "reject hidden flash", "provider cannot opt in", "try await colourRelayChecks()")
 
-# Derive cut boundaries independently from DirectorBoard.legend's weights.
+# Derive cut boundaries independently from StockStory.legend's weights.
 weights = (4,3,3,2,3,5)
 starts = [i*12 + (6*24 - 12*6)*sum(weights[:i])//sum(weights) for i in range(7)]
 assert starts == [0,26,49,72,91,114,144]

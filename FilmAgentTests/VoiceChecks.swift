@@ -381,7 +381,8 @@ extension FilmAgentTests {
             lipDetail += " " + mouth.name + ":"
             for id in mouth.childIDs {
                 let cel = cloudLead.project.layer(id)
-                lipDetail += "[" + (cel?.name ?? "?") + " " + (cel?.tags.joined(separator: "/") ?? "") + "]"
+                let tags = cel?.tags.joined(separator: "/") ?? ""
+                lipDetail += "[\(cel?.name ?? "?") \(tags)]"
             }
         }
         lipDetail += " steps " + cloudLead.filmAgent.steps.filter { $0.contains("口型") }.joined(separator: " | ")

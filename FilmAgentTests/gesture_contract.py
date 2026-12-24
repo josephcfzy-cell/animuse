@@ -1474,8 +1474,9 @@ wired("Animuse/App/FilmAgentStory.swift",'open.tags.contains("film-face-phrase")
 wired("Animuse/App/DirectorStage.swift","dy*pose.gazeY*scale",
       "FilmAgentStory.FacePhrase(", "gazeY:pose.gaze.y")
 wired("Animuse/App/AppModel+FilmAgent.swift","func stageFaces(",
-      "refined:board.originalLook != nil", "saved?.faceReviewVersion == 6",
-      "try stageFaces([:],in:&posed)", "progress?.faceReviewVersion = 6",
+      "refined:board.originalLook != nil", "let reviewVersion = 7",
+      "saved?.faceReviewVersion == reviewVersion",
+      "try stageFaces([:],in:&posed)", "progress?.faceReviewVersion = reviewVersion",
       "try stageFaces(prepared,in:&film)")
 clock_count=0
 for duration in range(12,1441):

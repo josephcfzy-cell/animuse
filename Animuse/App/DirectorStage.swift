@@ -49,7 +49,7 @@ enum DirectorStage {
                 // Always grade a fresh copy. Rebuilding a cut must never
                 // accumulate haze on the saved original or obscure a depth.
                 if let look, look.style != nil {
-                    let graded = DirectorScenery.aerialPerspective(scene.layers,look:look)
+                    let graded = DirectorScenery.lightSet(scene.layers,look:look,marks:marks)
                     do {
                         _ = try drawing.measureProduction(graded,marks:marks)
                         scene.layers = graded
@@ -7115,7 +7115,8 @@ enum DirectorStage {
             for (i,rig) in rigs.enumerated() {
                 guard case .drawing(let parts)=sources[i] else { continue }
                 let turning=board.shots.contains { $0.actorView?.actor==i && $0.turnIntoView==true }
-                if let look=board.originalLook {
+                if var look=board.originalLook {
+                    if board.omitsLinework(i,brief:brief) { look.style=nil }
                     try installCharacterLight(look,rig:rig,actor:i,parts:parts,angles:actorAngles,cuts:cuts,
                                               allowOverlays:!turning && !board.needsHandoff,in:&p)
                 }
@@ -7184,6 +7185,70 @@ enum DirectorStage {
         return plate
     }
 
+    /// The difference between a silhouette and its displaced copy gives
+    /// a strip *inside* the outline. The offset is in stage pixels. The
+    /// stencil follows point animation as well as the parent's bone, so
+    /// the light cannot float off the figure as it turns or nods.
+    private static func edgeLight(_ style:DirectorBoard.OriginalLook.Style,look:DirectorBoard.OriginalLook,
+                                  surface:Layer,head:Bool,root:Layer,ray:Vec2,cuts:[Range<Int>],clock:FrameClock)
+        throws -> (matte:Layer,paint:Layer,strength:Double)? {
+        let b=surface.bounds,short=min(b.width,b.height)
+        guard short>=36,let art=surface.art,art.shapes.count<=48,
+              art.shapes.allSatisfy({ $0.opacity==1 && $0.liquidMode == .normal && $0.bucketRole==nil }),
+              surface.smartShapes==nil else { return nil }
+        let silhouettes=art.shapes.map { VectorShape(fillHex:"#FFFFFF",commands:$0.commands) }
+        var matte=vector(surface.name+" · 轮廓光遮片",silhouettes,3)
+        if let motion=surface.pointAnimation {
+            guard let copy=matte.art,let count=motion.keys.first?.positions.count,count>0,
+                  motion.keys.count<=30_000/count,(try? motion.validate(for:copy)) != nil else { return nil }
+            matte.pointAnimation=motion
+        }
+        matte.visible=false
+        let distance:Double,strength:Double,tint:String,name:String
+        let stops:[(Double,String)]
+        switch style {
+        case .anime:
+            // Narrow warm edge on the key side, disappearing below the jaw.
+            distance=min(4,short*0.030)
+            strength=0.72
+            name="赛璐璐亮边"
+            tint=look.light
+            stops=[(0,tint+"FF"),(0.32,tint+"D0"),(0.80,tint+"00"),(1,tint+"00")]
+        case .comic:
+            // Cut a single graphic shadow into the side away from the key.
+            distance = -min(head ? 4 : 16,short*(head ? 0.035 : 0.095))
+            strength=0.80
+            name="重墨暗面"
+            guard let pigment=DirectorCelPaint.rgb(look.shadow) else { return nil }
+            tint=DirectorCelPaint.colour(pigment.map { $0*2/5 })
+            stops=[(0,tint+"38"),(0.25,tint+"76"),(0.70,tint+"D8"),(1,tint+"FA")]
+        case .ink:
+            distance = -min(head ? 5 : 22,short*(head ? 0.045 : 0.12))
+            strength=0.46
+            name="水墨积染"
+            tint=look.shadow
+            stops=[(0,tint+"00"),(0.36,tint+"35"),(0.85,tint+"F0"),(1,tint+"B0")]
+        }
+        guard try projectLight(ray*distance,from:surface,on:root,cuts:cuts,clock:clock,layer:&matte) else { return nil }
+        let wash=Gradient.ramp(stops,from:Vec2(0.5,0),to:Vec2(0.5,1))
+        var shapes=[VectorShape(fillHex:tint,commands:Shapes.rect(b),gradient:wash)]
+        if style == .comic && !head {
+            // Sparse tapered hatching, clipped twice to the cloth shadow.
+            // Keep the entire drawing within the source box.
+            let step=max(6,b.height/32)
+            var y=b.minY
+            while y+step*0.30<b.maxY {
+                let a=Vec2(b.minX,y),z=Vec2(b.maxX,y+step*0.30)
+                let control=Vec2(b.center.x,y+step*0.82)
+                shapes.append(VectorShape(fillHex:tint,commands:[.move(a),.line(z),.quad(control:control,to:a),.close]))
+                y+=step
+            }
+        }
+        var paint=vector(surface.name+" · "+name,shapes,4)
+        paint.tags.append("director:edge-light")
+        return (matte,paint,strength)
+    }
+
     /// Native child layers inherit the source pose and angle switches.
     /// Raw fill stencils are sampled at render time, never from bounding
     /// boxes. Keep each actor's optional finish transactional.
@@ -7214,6 +7279,7 @@ enum DirectorStage {
         case .diffuse: ray = .zero
         }
         var casts=0,bounces=0
+        var edges=[(parent:Layer,matte:Layer,paint:Layer,strength:Double)]()
         func add(_ source:Layer,parent:Layer,masks:[MaskStencil],strength:Double) {
             guard let index=candidate.layers.firstIndex(where:{ $0.id==parent.id }) else { return }
             var layer=source
@@ -7246,6 +7312,14 @@ enum DirectorStage {
             }
             guard ray != .zero else { continue }
             let head=piece("头")
+            if let style=look.style {
+                for target in [head,garment].compactMap({ $0 }) {
+                    if let edge=try edgeLight(style,look:look,surface:target,head:target.id==head?.id,
+                                              root:root,ray:ray,cuts:cuts,clock:clock) {
+                        edges.append((target,edge.matte,edge.paint,edge.strength))
+                    }
+                }
+            }
             let pairs:[(String,Layer?,Double)]=[("前发",head,7),("衣领",garment,5),("腰封",garment,3)]
             for (name,target,distance) in pairs {
                 guard let receiver=target,let caster=piece(name),caster.order>receiver.order,
@@ -7277,6 +7351,20 @@ enum DirectorStage {
             }
         }
         candidate.layers[rig.base].tags.append("director:look-layers:\(casts):\(bounces)")
+        do { try ProjectFile.validate(candidate) }
+        catch is CancellationError { throw CancellationError() }
+        catch { return }
+        p=candidate
+        // A tight layer/point budget must never cost the verified contact
+        // shadows or the original rig. Commit the extra passes together.
+        guard !edges.isEmpty else { return }
+        for edge in edges {
+            add(edge.matte,parent:edge.parent,masks:[],strength:1)
+            add(edge.paint,parent:edge.parent,masks:[
+                MaskStencil(source:edge.parent.id,excludeStrokes:true),
+                MaskStencil(source:edge.matte.id,operation:.subtract)
+            ],strength:edge.strength)
+        }
         do { try ProjectFile.validate(candidate) }
         catch is CancellationError { throw CancellationError() }
         catch { return }

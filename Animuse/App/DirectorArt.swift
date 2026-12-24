@@ -402,7 +402,9 @@ struct DirectorPart: Codable {
         var svg = "<svg>"
         for row in paths.split(separator:"\n") {
             let parts = row.split(separator:" ",maxSplits:1)
-            if parts.count == 2 { svg += "<path fill='#\(parts[0])' d='\(parts[1])'/>" }
+            // The drawing grammar has fills only. SVG's implicit width of 1
+            // would pad the bounds and disqualify these paths from inking.
+            if parts.count == 2 { svg += "<path fill='#\(parts[0])' stroke-width='0' d='\(parts[1])'/>" }
         }
         art = VectorArt(shapes:SVGParser.parse(svg+"</svg>").shapes)
     }
@@ -1699,6 +1701,14 @@ struct DirectorDrawing:Decodable {
             return abs(21*dr+72*dg+7*db)>=1_300 &&
                 max(dr,dg,db)-min(dr,dg,db)<=70
         }
+
+        // A narrow painted halftone can join a shadow to a highlight.
+        // Require a monotonic transition in all three channels.
+        func liesBetween(_ a:Self,_ b:Self) -> Bool {
+            (min(a.r,b.r)...max(a.r,b.r)).contains(r) &&
+            (min(a.g,b.g)...max(a.g,b.g)).contains(g) &&
+            (min(a.b,b.b)...max(a.b,b.b)).contains(self.b)
+        }
     }
 
     private enum TonalField {
@@ -1880,6 +1890,7 @@ struct DirectorDrawing:Decodable {
     /// A remote pair of bright/dark chips cannot provide modelling for
     /// the subject. Count shared edges only on the largest visible island.
     fileprivate static func planeEvidence<Ink:Equatable>(_ grid:[Ink?],side:Int,minimum:Int,
+                                                        halftone:((Ink,Ink,Ink)->Bool)? = nil,
                                                         distinct:(Ink,Ink)->Bool) -> (largest:Int,adjoining:Bool) {
         func adjacent(_ i:Int) -> [Int] {
             var out=[Int]()
@@ -1921,6 +1932,16 @@ struct DirectorDrawing:Decodable {
                 let b=painted.slots[j]
                 if b>=0,a != b,painted.counts[b]>=minimum,distinct(painted.colours[a],painted.colours[b]) {
                     borders[.init(a,b),default:0] += 1
+                } else if let halftone,b>=0,a != b,painted.counts[b]<minimum {
+                    // Permit exactly one painted sample between two broad
+                    // planes, never a gap, occluder or disconnected swatch.
+                    let next=j+(j-i)
+                    guard next<grid.count,j-i==side || j%side<side-1 else { continue }
+                    let c=painted.slots[next]
+                    guard c>=0,c != a,painted.counts[c]>=minimum,
+                          distinct(painted.colours[a],painted.colours[c]),
+                          halftone(painted.colours[b],painted.colours[a],painted.colours[c]) else { continue }
+                    borders[.init(a,c),default:0] += 1
                 }
             }
         }
@@ -1945,7 +1966,8 @@ struct DirectorDrawing:Decodable {
         }
         let seen=grid.compactMap { $0 }.count
         let minimum=max(14,(seen*8+99)/100)
-        let proof=planeEvidence(grid,side:side,minimum:minimum) { $0.distinguishesPlane($1) }
+        let proof=planeEvidence(grid,side:side,minimum:minimum,
+                                halftone:{ $0.liesBetween($1,$2) }) { $0.distinguishesPlane($1) }
         let maxSilhouette=proof.largest
         guard seen>=96,maxSilhouette*100 >= seen*72 else {
             throw DirectionFailure("原画精制 · \(part.joint)可见填色过碎或被遮挡。请用连贯大形保留清晰的头部／衣服轮廓，不要以散点、碎边代替。")
@@ -2434,7 +2456,10 @@ struct DirectorDrawing:Decodable {
                   visibleEyePaint(slot..<(slot+1),in:b,painter:painter)>=8,
                   visibleEyePaint((slot+1)..<(slot+2),in:iris.bounds,painter:painter)>=6 else { return unchanged }
             let tint=DirectorCelPaint.colour((0..<3).map { (dark[$0]*4+shade[$0])/5 })
-            let width=min(1.25,b.width*0.075,b.height*0.16,gap*0.32)
+            // Give the lid the same pen family as the contour, bounded by
+            // the actual socket and brow clearance on this view.
+            let nib=look.style?.contourScale ?? 1
+            let width=min(1.25*nib,b.width*0.075*nib,b.height*min(0.18,0.16*nib),gap*0.32)
             let outerRight:Bool
             if eyes.count==2,let other=eyes.first(where:{ $0.first != slot })?.boxes(in:art) {
                 outerRight=b.center.x>other.eye.center.x
@@ -2524,7 +2549,12 @@ struct DirectorDrawing:Decodable {
                 let b=iris.bounds,short=min(b.width,b.height),long=max(b.width,b.height)
                 guard short>=4,short/long>=0.60 else { break }
                 let centerPoint=Vec2(b.minX+cx*b.width,b.minY+center.y*b.height)
-                let radius=0.155
+                let radius:Double
+                switch look.style {
+                case .comic: radius=0.105
+                case .ink: radius=0.12
+                default: radius=0.155
+                }
                 guard exposed(slot,centerPoint),(0..<16).allSatisfy({ i in
                     let a=Double(i)*Double.pi/8
                     return exposed(slot,centerPoint+Vec2(cos(a)*b.width,sin(a)*b.height)*radius)
@@ -2611,7 +2641,12 @@ struct DirectorDrawing:Decodable {
             }
             guard seen>=48,seen*2>=total,bright>=6,bright*4<=seen,before>=8,after>=12,
                   !layered || inside==total else { continue }
-            let gain=layered ? 19 : 26
+            let gain:Int
+            switch look.style {
+            case .anime: gain=layered ? 24 : 33
+            case .ink: gain=layered ? 12 : 16
+            default: gain=layered ? 19 : 26
+            }
             let lifted=(0..<3).map { c in rgb[c]+min(52,max(0,(light[c]-rgb[c])*gain/100)) }
             let shift=zip(lifted,rgb).map { $0.0-$0.1 }
             guard 21*shift[0]+72*shift[1]+7*shift[2]>=1400 else { continue }
@@ -2766,7 +2801,8 @@ struct DirectorDrawing:Decodable {
     }
 
     private static func bodyPen(_ shape:VectorShape,surface:ArtProbe,painter:[ArtProbe],key:Vec2,
-                                fabric:Bool,weight:Double,ink:String) -> (pen:InkProfile,rims:Int,crease:DrawingFold?)? {
+                                fabric:Bool,weight:Double,ink:String,style:DirectorBoard.OriginalLook.Style?)
+        -> (pen:InkProfile,rims:Int,crease:DrawingFold?)? {
         guard case .move(let first)? = shape.commands.first,shape.commands.last == .close,
               (4...64).contains(shape.commands.count) else { return nil }
         var edges=[DrawingEdge](),folds=[DrawingEdge](),cursor=first
@@ -2800,6 +2836,17 @@ struct DirectorDrawing:Decodable {
             // A loose fold tapers down its length. Adjacent outer edges
             // share the same width at a common anchor without a seam.
             var start=joinsLeft ? 1.0 : 0.60,end=joinsRight ? 1.0 : 0.60
+            if style == .ink && !edge.fold {
+                // A slanted brush leaves a thin stroke along its nib and
+                // opens across it. Sample both tangents, including curves.
+                // Absolute projection keeps winding out of the pressure.
+                func nib(_ tangent:Vec2,_ joined:Bool) -> Double {
+                    let across=abs(tangent.dot(Vec2(0.60,0.80)))
+                    return (0.38+0.88*across)*(joined ? 1 : 0.28)
+                }
+                start=nib(edge.entrance,joinsLeft)
+                end=nib(edge.exit,joinsRight)
+            }
             if edge.fold,let crease {
                 func pressure(_ offset:Double) -> Double {
                     let t=min(1,offset/crease.length)
@@ -2872,17 +2919,23 @@ struct DirectorDrawing:Decodable {
                 // Footstep registration requires an absent strokeHex. Use
                 // the native default pen there, retaining zero source padding.
                 let leg=label=="近腿" || label=="远腿"
-                let color=leg ? "#202531" : DirectorCelPaint.colour((0..<3).map {
-                    (rgb[$0]*24+shadow[$0]*42)/100
-                })
-                let contour=min(1.8,scale*(look.style?.contourScale ?? 1))
+                let style=finger ? nil : look.style
+                let pigment:[Int]
+                switch style {
+                case .anime: pigment=(0..<3).map { (rgb[$0]*42+shadow[$0]*38)/100 }
+                case .comic: pigment=shadow.map { $0*2/5 }
+                case .ink: pigment=(0..<3).map { (rgb[$0]*12+shadow[$0]*65)/100 }
+                case nil: pigment=(0..<3).map { (rgb[$0]*24+shadow[$0]*42)/100 }
+                }
+                let color=leg ? "#202531" : DirectorCelPaint.colour(pigment)
+                let contour=min(style == .comic ? 2.25 : 1.8,scale*(style?.contourScale ?? 1))
                 let weight=finger ? min(0.76,scale*0.48) : contour
                 let nearby=painter.filter {
                     $0.bounds.maxX>=box.minX-3 && $0.bounds.minX<=box.maxX+3 &&
                         $0.bounds.maxY>=box.minY-3 && $0.bounds.minY<=box.maxY+3
                 }
                 guard let plan=bodyPen(shape,surface:surface,painter:nearby,key:key,
-                                       fabric:fabric,weight:weight,ink:color) else { continue }
+                                       fabric:fabric,weight:weight,ink:color,style:style) else { continue }
                 if !leg { art.shapes[s].strokeHex=color }
                 art.shapes[s].ink=plan.pen
                 strokes += plan.rims
@@ -3459,12 +3512,27 @@ struct DirectorDrawing:Decodable {
         return .init(paintBands:to.count,costumeDetails:details,visibleEyes:eyes)
     }
 
+    // "A readable silhouette" is a common design note for a fully drawn
+    // character. Only an explicit silhouette treatment suppresses the pen.
+    private static func silhouetteOnly(_ text:String) -> Bool {
+        if ["silhouette","剪影"].contains(text.trimmingCharacters(in:.whitespacesAndNewlines)) { return true }
+        return ["纯剪影","黑色剪影","黑剪影","剪影风","剪影画","剪影动画","剪影人物","只画剪影","仅有剪影",
+                "silhouette only","silhouette-only","pure silhouette","black silhouette","silhouette style",
+                "silhouette animation"].contains(where:text.contains)
+    }
+
+    static func omitsLinework(_ direction:String) -> Bool {
+        let text=direction.lowercased()
+        return silhouetteOnly(text) || ["无描边","无勾线","无线稿","无轮廓线","不描边","极简",
+                                        "lineless","no outlines","no linework"].contains(where:text.contains)
+    }
+
     /// Advisory on the final attempt. Do not force facial features onto a
     /// silhouette or interpret optional face anatomy from the palette.
-    static func detailNotes(_ parts:[DirectorPart],style:String) -> [String] {
+    static func detailNotes(_ parts:[DirectorPart],style:String,closeUp:Bool = false) -> [String] {
         let text = style.lowercased()
-        let simple = ["极简","剪影","无脸","无面","纯色","简笔","火柴人","silhouette","minimal","faceless","stick figure"]
-        guard !simple.contains(where:text.contains),let head = parts.first(where:{ $0.joint == "头" }),
+        let simple = ["极简","无脸","无面","纯色","简笔","火柴人","minimal","faceless","stick figure"]
+        guard !silhouetteOnly(text),!simple.contains(where:text.contains),let head = parts.first(where:{ $0.joint == "头" }),
               let body = parts.first(where:{ $0.joint == "躯干" }) else { return [] }
         func marks(_ part:DirectorPart) -> Int {
             let box = part.art.bounds
@@ -3475,6 +3543,28 @@ struct DirectorDrawing:Decodable {
         var notes = [String]()
         if marks(head) < 3 { notes.append("头部轮廓过少，请补齐发型或头部结构及面部特征") }
         if marks(body) < 2 { notes.append("躯干只有单层轮廓，请补充衣料、结构或配饰细节") }
+        if closeUp,!omitsLinework(text),
+           !["闭眼","遮眼","眼罩","面具","蒙面","masked","blindfold","eyes closed","closed eyes","hidden eyes"].contains(where:text.contains) {
+            let eyes=head.eyeGroups ?? head.profileEye.map { [$0] } ?? []
+            if eyes.isEmpty {
+                notes.append("角色有近景。若眼睛可见，请把眼白、虹膜和眉毛分别画出，按当前格式标记 eyeGroups 或 faceInk，保留清楚的眉眼间距。若眼睛被遮挡，请保持原设定")
+            } else if eyes.contains(where:{ eye in
+                guard let boxes=eye.boxes(in:head.art) else { return false }
+                return boxes.eye.minY-boxes.brow.maxY<1.5
+            }) {
+                notes.append("眉眼过近，无法添加上眼睑线。请让眉毛最低点与眼白最高点至少相距 4 个绘图单位，曲线控制点也要留出间距")
+            } else if eyes.contains(where:{ eye in
+                guard let slots=eye.range(in:head.art),eye.eye>=2 else { return true }
+                return !head.art.shapes[slots.lowerBound].commands.contains { segment in
+                    switch segment {
+                    case .quad,.cubic: return true
+                    default: return false
+                    }
+                }
+            }) {
+                notes.append("近景的眼睛过于简化。用 Q 或 C 曲线塑造上眼睑，把虹膜单独画在眼白内部，给视线留出移动空间")
+            }
+        }
         let a = head.art.bounds,b = body.art.bounds
         let gap = max(a.minX-b.maxX,b.minX-a.maxX,a.minY-b.maxY,b.minY-a.maxY)
         if gap > 12 && !["悬浮","分离","floating","detached"].contains(where:text.contains) {
@@ -3859,7 +3949,10 @@ struct DirectorScenery: Codable, Sendable {
         let original=FilmAgentStory.storyBody(FilmAgentStory.routingBrief(brief)).map { FilmAgentStory.shotBeatAlignment(FilmAgentStory.storyBeats($0)) } ?? []
         let aligned=original.count==board.shots.count ? local.compactMap { original[$0] } : []
         let context=board.originalLook != nil && !aligned.isEmpty ? aligned.joined(separator:" / ") : brief
-        return "Location: \(name)\nShared art direction: \(board.sharedAssetDirection)\nStory data: \(context)\nShots staging here: " +
+        let layout=board.originalLook?.style.map {
+            "\n"+$0.setting+" Dedicate the sharpest edges to the landmark outside the actor corridor. Keep high-contrast trim, posts and horizon tangencies away from the actors' heads above the listed marks."
+        } ?? ""
+        return "Location: \(name)\nShared art direction: \(board.sharedAssetDirection)\(layout)\nStory data: \(context)\nShots staging here: " +
             beats.joined(separator:" / ")+floor+focus.directions
     }
 
@@ -4123,6 +4216,68 @@ extension DirectorScenery {
                 }
                 shape.fillHex=mix(shape.fillHex)
                 art.shapes[j]=shape
+            }
+            result[i].art=art
+        }
+        return result
+    }
+
+    /// Compose depth on large, opaque planes only. Keep the small props,
+    /// lamps, windows, cutouts and the artist's explicit lights intact.
+    /// All washes use the same native two-stop model as measureProduction.
+    static func lightSet(_ layers:[Layer],look:DirectorBoard.OriginalLook,marks:[Int]) -> [Layer] {
+        guard let style=look.style,let light=DirectorCelPaint.rgb(look.light),
+              let air=DirectorCelPaint.rgb(look.air),let shadow=DirectorCelPaint.rgb(look.shadow) else { return layers }
+        var result=aerialPerspective(layers,look:look)
+        let angle:Double
+        switch look.key {
+        case .upperLeft: angle=42
+        case .upperRight: angle=138
+        default: angle=90
+        }
+        for i in result.indices {
+            let layer=result[i]
+            guard layer.tags.contains("film-original-set"),layer.anim.opacity.value(at:0)==1,
+                  var art=layer.art else { continue }
+            let far=layer.tags.contains("film-design-depth:far")
+            let near=layer.tags.contains("film-design-depth:near")
+            let mid=layer.tags.contains("film-design-depth:mid")
+            guard near || mid || far else { continue }
+            for j in art.shapes.indices {
+                let shape=art.shapes[j],b=VectorArt.computeBounds([shape])
+                guard shape.gradient==nil,shape.opacity==1,b.width>=160,b.height>=70,
+                      b.width*b.height>=32_000,let base=DirectorCelPaint.rgb(shape.fillHex) else { continue }
+                func mix(_ tint:[Int],_ percent:Int) -> String {
+                    DirectorCelPaint.colour((0..<3).map { c in
+                        (base[c]*(100-percent)+tint[c]*percent+50)/100
+                    })
+                }
+                let behind=mid && b.minY<560 && b.maxY>300 && marks.contains { mark in
+                    let x=Double(mark)*19.2
+                    return x>=b.minX && x<=b.maxX
+                }
+                let fill:Gradient
+                switch style {
+                case .anime:
+                    guard look.key != .diffuse else { continue }
+                    // Soft skylight on sun-facing planes. Separate the actor
+                    // corridor from the richer, darker foreground.
+                    fill=Gradient(fromHex:mix(light,behind ? 15 : 8),toHex:mix(near ? shadow : air,near ? 22 : 6),angleDeg:angle)
+                case .comic:
+                    // Keep unlit facets flat, with decisive value grouping.
+                    let luma=(21*base[0]+72*base[1]+7*base[2])/100
+                    if !far {
+                        let dark=shadow.map { $0*2/5 }
+                        art.shapes[j].fillHex=luma<100 && !behind ? mix(dark,30) : mix(light,behind ? 12 : 6)
+                    }
+                    continue
+                case .ink:
+                    // Distant silhouettes dissolve at the foot. The near
+                    // plane instead gathers pigment toward the lower edge.
+                    fill=Gradient(fromHex:mix(near ? air : light,far ? 6 : 3),
+                                  toHex:mix(near ? shadow : air,far ? 42 : (near ? 32 : 20)),angleDeg:90)
+                }
+                art.shapes[j].gradient=fill
             }
             result[i].art=art
         }

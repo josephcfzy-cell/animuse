@@ -704,6 +704,12 @@ enum FilmAgentTests {
     }
 
     static func runAll() async throws {
+        if ProcessInfo.processInfo.environment["ANIMUSE_KEY_ART_ONLY"] == "1" {
+            try originalStyleChecks()
+            try keyArtChecks()
+            print("PASS original key art: \(checks) checks")
+            return
+        }
         phase("locationPreflight")
         try await locationPreflightChecks()
         if ProcessInfo.processInfo.environment["ANIMUSE_LOCATION_PREFLIGHT_ONLY"] == "1" {
