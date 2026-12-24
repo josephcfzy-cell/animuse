@@ -1322,15 +1322,23 @@ extension DirectorStage {
         return group
     }
 
-    /// A generated sleeve deforms at the elbow, but only the hand has
-    /// point keys. Split at an intact, palm-pinned suffix so the same
-    /// shoulder and cuff coordinates need not be stored on every frame.
+    /// Keep the cloth and its elbow correction on the static prefix.
+    /// A turned hand also animates the smoothly skinned palm immediately
+    /// before the pinned digits. Split only on a whole contour.
     private static func castFingers(_ arm:inout Layer,source:UUID) -> Layer? {
         guard let ink=arm.art,let track=arm.pointAnimation,arm.boundBoneIDs.count==3,
-              let first=ink.shapes.firstIndex(where:{ $0.pointRig != nil }),first>0,
-              ink.shapes[first...].allSatisfy({ shape in
+              let pinned=ink.shapes.firstIndex(where:{ $0.pointRig != nil }),pinned>0,
+              ink.shapes[pinned...].allSatisfy({ shape in
                   shape.pointRig==Array(repeating:2,count:shape.commands.count)
               }) else { return nil }
+        let points=PointEditing.points(in:ink)
+        guard var prefix=points.firstIndex(where:{ $0.ref.shape==pinned }) else { return nil }
+        for key in track.keys {
+            guard key.positions.count==points.count else { return nil }
+            if let i=(0..<prefix).first(where:{ key.positions[$0] != points[$0].position }) { prefix=i }
+        }
+        let first=points[prefix].ref.shape
+        guard first>0 else { return nil }
         let sleeve=VectorArt(shapes:Array(ink.shapes[..<first]))
         let rest=PointEditing.points(in:sleeve).map(\.position)
         guard !rest.isEmpty,track.keys.allSatisfy({ $0.positions.starts(with:rest) }),
@@ -1347,12 +1355,14 @@ extension DirectorStage {
         guard (try? motion.validate(for:inkTips)) != nil else { return nil }
         var tips=arm
         tips.id=UUID()
-        tips.name+=" · 五指"
+        tips.name += first==pinned ? " · 五指" : " · 手掌与五指"
         tips.art=inkTips
         tips.tags=["director:cast-fingers:"+source.uuidString]
         tips.pointAnimation=motion
         tips.smartShapes=nil
-        tips.weightOverrides=nil // every anchor and handle uses bone slot 2
+        // Unpinned palm contours need the same wrist blend and grid
+        // bounds as the source arm. Only a digit-only copy is rigid.
+        if first==pinned { tips.weightOverrides=nil }
         arm.art=sleeve
         arm.pointAnimation=nil
         arm.smartShapes=arm.smartShapes?.map { curve in

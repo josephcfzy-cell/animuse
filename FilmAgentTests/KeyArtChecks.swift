@@ -200,6 +200,8 @@ extension FilmAgentTests {
               figures[1].contains("Earlier cast silhouettes") && figures[1].contains("年长") &&
               figures[1].contains("maturity=0") && figures[1].contains("threeQuarter.maturity") &&
               !figures[1].contains("长脸细眉"),"only the second artist gets the previous silhouette measurements")
+        check(FilmFixture.calls.contains { $0.contains("strength controls both arm sweep and palm turn") },
+              "the story model can time and attenuate a farewell")
         check(FilmFixture.calls.contains { $0.contains("clothing fit separately from body build") } &&
               figures.allSatisfy { $0.contains("figure.ease") } && figures[0].contains("合身制服") &&
               figures[1].contains("宽松外套") && figures[1].contains("ease=-6"),
@@ -582,19 +584,41 @@ extension FilmAgentTests {
         check(mixed.keys.count*points.count<=240_000 && mixed.keys.contains { $0.curveWindow != nil },
               "mixed gestures fit using editable portions of the native easing curves")
         let rest=points.map(\.position)
-        var mixedError=0.0
+        // Bake one full-resolution reference wave. The extra depth and
+        // nail positions are independent of the five joint rotations.
+        var reference=board,full=unposed
+        reference.shots=[sequence[2]]
+        try DirectorStage.bakeFingers(arm,layer:&full,board:reference,actor:0,cuts:[0..<60],owners:[[:]],
+                                      carryRun:nil,matches:[:],walks:[],clock:clock,head:head)
+        let tag=DirectorFigure.WristTurn.tag
+        guard let exact=full.pointAnimation,exact.keys.count==60,full.tags.contains(tag),
+              saved.layers[index].tags.contains(tag) else { throw DirectorFigure.invalid }
+        func waveError(_ track:VectorPointAnimation,_ span:Range<Int>) throws -> Double {
+            var difference=0.0
+            for frame in span {
+                guard let pose=track.positions(at:clock.seconds(frame)),
+                      let original=exact.positions(at:clock.seconds(frame-span.lowerBound)),
+                      pose.count==original.count else { throw DirectorFigure.invalid }
+                for (a,b) in zip(pose,original) { difference=max(difference,a.distance(to:b)) }
+            }
+            return difference
+        }
+        var mixedError=0.0,waveDrift=0.0
         for (i,span) in cuts.enumerated() {
             let last=mixed.key(at:clock.seconds(span.upperBound-1))
             check(mixed.key(at:clock.seconds(span.lowerBound))?.positions==rest && last?.positions==rest && last?.hold==true,
                   "hand settles at both sides of every cut")
+            if i%3==2 {
+                waveDrift=max(waveDrift,try waveError(mixed,span))
+                continue
+            }
             let short=try DirectorStage.FingerScript(curve,cut:span)
+            if i%3==1 {
+                check(short.stops.allSatisfy { mixed.key(at:clock.seconds($0.frame)) != nil },
+                      "every authored finger stop remains explicit next to automatic waves")
+            }
             for f in span {
-                let pose:DirectorStage.HandPose
-                if i%3==1 { pose=short.pose(at:f) }
-                else if i%3==2 {
-                    let wave=DirectorFigure.Wave(phase:Double(f-span.lowerBound)/Double(span.count-1),gain:1)
-                    pose = .init(spread:wave.spread,bends:wave.bends)
-                } else { pose = .init() }
+                let pose:DirectorStage.HandPose=i%3==1 ? short.pose(at:f) : .init()
                 guard let baked=mixed.positions(at:clock.seconds(f)) else { throw DirectorFigure.invalid }
                 for j in slots.indices {
                     guard let digit=slots[j] else { continue }
@@ -603,7 +627,25 @@ extension FilmAgentTests {
                 }
             }
         }
-        check(mixedError<=0.080001,"reopened 24-cut hand tracks retain the same point tolerance")
+        check(mixedError<=0.080001,"reopened 24-cut authored hand tracks retain the same point tolerance")
+        check(waveDrift<0.32,"automatic waves remain subpixel next to authored signs \(waveDrift)")
+        if head.style == .comic {
+            long.shots=Array(repeating:sequence[2],count:cuts.count)
+            var dense=unposed
+            try DirectorStage.bakeFingers(arm,layer:&dense,board:long,actor:0,cuts:cuts,
+                                          owners:Array(repeating:[:],count:cuts.count),carryRun:nil,
+                                          matches:[:],walks:[],clock:clock,head:head)
+            guard let all=dense.pointAnimation,dense.tags.contains(tag) else { throw DirectorFigure.invalid }
+            check(all.keys.count*points.count<=240_000,"all 24 waves fit the arm budget")
+            var maximum=0.0
+            for span in cuts {
+                let last=all.key(at:clock.seconds(span.upperBound-1))
+                check(last?.hold==true && last?.positions==rest && all.key(at:clock.seconds(span.lowerBound))?.positions==rest,
+                      "repeated waves keep exact cut boundaries")
+                maximum=max(maximum,try waveError(all,span))
+            }
+            check(maximum<0.32,"all 1,440 hand exposures track the unsimplified poses \(maximum)")
+        }
     }
 
     /// Sample the frontmost paint above the hairline. A bright path
@@ -2855,7 +2897,179 @@ extension FilmAgentTests {
         }
     }
 
+    /// Compare the same baked wave with and without a registered palm.
+    /// Show the wrist upright so its outline can be compared independently
+    /// of the arm's planar rotation. Both rows include the actual cuff.
+    static func wristSheet(_ flat:Project,_ turned:Project,rig:DirectorStage.Rig,
+                           handStart:Int,style:DirectorBoard.OriginalLook.Style,to folder:URL) throws {
+        guard let arm=rig.joints["近臂"],let sleeve=rig.joints["近袖口"],
+              let bones=rig.drawnLimbs["近臂"],bones.count==3 else { throw DirectorFigure.invalid }
+        var sheet=Project(name:"转腕")
+        sheet.canvasWidth=1920
+        sheet.canvasHeight=1080
+        let paper=Shapes.rect(Rect(minX:0,minY:0,maxX:1920,maxY:1080))
+        sheet.layers.append(DirectorStage.vector("纸",[VectorShape(fillHex:"#F4EFE5",commands:paper)],-1))
+        for (row,saved) in [flat,turned].enumerated() {
+            for (i,frame) in [0,10,16,21,39].enumerated() {
+                let pose=Pose.unprojected(project:saved,time:saved.frameClock.seconds(frame))
+                let layer=saved.layers[arm]
+                guard let a=VectorPointPose(layer:layer,pose:pose)?.canvas,
+                      let b=VectorPointPose(layer:saved.layers[sleeve],pose:pose)?.canvas,
+                      let place=pose.layerTransform[layer.id] else { throw DirectorFigure.invalid }
+                let hand=VectorArt(shapes:Array(a.shapes[handStart...])+b.shapes)
+                let wrist=place.apply(pose.boneTail(saved.bones[bones[1]]))
+                let axis=place.apply(pose.boneTail(saved.bones[bones[2]]))-wrist
+                let center=Vec2(Double(192+i*384),Double(302+row*540))
+                let rotation=AffineTransform.rotation(radians:-Double.pi/2-atan2(axis.y,axis.x))
+                let scale=style == .ink ? 6.7 : 7.5
+                let map=AffineTransform.translation(center)*AffineTransform.scale(scale,scale)*rotation*AffineTransform.translation(-wrist)
+                let ink=hand.transformed(by:map)
+                sheet.layers.append(DirectorStage.vector("手",ink.shapes,row*5+i))
+            }
+        }
+        try FileManager.default.createDirectory(at:folder,withIntermediateDirectories:true)
+        try StandaloneSVG.encode(sheet,time:0).write(to:folder.appendingPathComponent(style.rawValue+"转腕.svg"))
+    }
+
+    static func wristTurnChecks() throws {
+        for style in DirectorBoard.OriginalLook.Style.allCases {
+            var board=TurnaroundFixture.board
+            board.shots=[board.shots[1]]
+            guard var look=board.originalLook else { throw DirectorFigure.invalid }
+            look.style=style
+            let record=try JSONDecoder().decode(DirectorDrawing.self,from:Data(TurnaroundFixture.quarterReply(style).utf8))
+            guard var head=record.pieces.first?.portrait,let figure=head.figure else { throw DirectorFigure.invalid }
+            head.view = .right
+            head.style=style
+            let parts=try DirectorDrawing.finishLinework(figure.parts(head,speaking:false),look:look).parts
+            var p=Project(name:"转腕")
+            p.fps=24
+            p.duration=2
+            let rig=try DirectorStage.install(.drawing(parts),name:"检票员",index:0,original:Project(),into:&p)
+            guard let index=rig.joints["近臂"],let arm=parts.first(where:{ $0.joint=="近臂" }),
+                  let turn=DirectorFigure.WristTurn(arm,head:head) else { throw DirectorFigure.invalid }
+            let clock=p.frameClock
+            for frame in 0..<48 { DirectorStage.act(rig,"挥手",0,50,Double(frame)/47,clock.seconds(frame),&p) }
+            func bake(_ script:DirectorBoard,measure:Bool=true,hold:Bool=false,
+                      matches:[Int:FilmActionMatch.Pair]=[:],walks:[FilmWalkMatch.Run]=[]) throws -> Layer {
+                var layer=p.layers[index]
+                let cuts=script.shots.count==1 ? [0..<48] : [0..<24,24..<48]
+                let owners=Array(repeating:hold ? ["伞":0] : [:],count:cuts.count)
+                try DirectorStage.bakeFingers(arm,layer:&layer,board:script,actor:0,cuts:cuts,owners:owners,
+                                              carryRun:nil,matches:matches,walks:walks,clock:clock,head:measure ? head : nil)
+                return layer
+            }
+            var film=p,plain=p
+            film.layers[index]=try bake(board)
+            plain.layers[index]=try bake(board,measure:false)
+            let saved=try ProjectFile.decode(JSONEncoder().encode(film))
+            let control=try ProjectFile.decode(JSONEncoder().encode(plain))
+            let layer=saved.layers[index],reference=control.layers[index]
+            guard let track=layer.pointAnimation,let original=reference.pointAnimation else { throw DirectorFigure.invalid }
+            let tag=DirectorFigure.WristTurn.tag
+            check(layer.tags.contains(tag) && !reference.tags.contains(tag) &&
+                  layer.boundBoneIDs==reference.boundBoneIDs && layer.smartShapes==reference.smartShapes &&
+                  layer.art==reference.art,"only the registered palm gets depth, with identical bones, ink and shoulder")
+            let points=PointEditing.points(in:arm.art)
+            let rest=points.map(\.position)
+            let body=points.indices.filter { points[$0].ref.shape<turn.palmShapes.lowerBound }
+            // Intersect the ink of the palm contour, not its control
+            // handles or the unchanged heel hidden inside the cuff.
+            func width(_ ink:[Vec2]) -> Double {
+                guard let art=arm.art.replacingPositions(ink) else { return 0 }
+                let shape=art.shapes[turn.palmShapes.lowerBound]
+                let ring=Array(HTMExport.flatten(shape.commands).joined())
+                let center=turn.wrist+turn.along*(0.74*turn.length)
+                let x=zip(ring,ring.dropFirst()).compactMap { a,b -> Double? in
+                    let start=(a-center).dot(turn.along),end=(b-center).dot(turn.along)
+                    guard (start<0) != (end<0) else { return nil }
+                    return a.lerp(b,start/(start-end)).dot(turn.across)
+                }
+                return (x.max() ?? 0)-(x.min() ?? 0)
+            }
+            func positions(_ animation:VectorPointAnimation,_ frame:Int) throws -> [Vec2] {
+                guard let ink=animation.positions(at:clock.seconds(frame)) else { throw DirectorFigure.invalid }
+                return ink
+            }
+            let restWidth=width(rest)
+            let edge=try positions(track,10),open=try positions(track,21)
+            check(width(edge)>0.52*restWidth && width(edge)<0.8*restWidth && width(open)>0.93*restWidth,
+                  "lift then expose the broad plane in \(style) \(width(edge)), \(width(open)), rest \(restWidth)")
+            var mirrored=head
+            mirrored.view = .left
+            let reflection=arm.lookingLeft()
+            var opposite=p.layers[index]
+            opposite.art=reflection.art
+            try DirectorStage.bakeFingers(reflection,layer:&opposite,board:board,actor:0,cuts:[0..<48],owners:[[:]],
+                                          carryRun:nil,matches:[:],walks:[],clock:clock,head:mirrored)
+            guard let mirror=opposite.pointAnimation,opposite.tags.contains(tag) else { throw DirectorFigure.invalid }
+            for frame in 0..<48 {
+                let pose=try positions(track,frame)
+                let other=try positions(mirror,frame)
+                check(zip(pose,other).allSatisfy { Vec2(-$0.x,$0.y).distance(to:$1)<1e-6 },
+                      "each reflected palm and fingernail follows the same clock")
+                guard let ink=arm.art.replacingPositions(pose) else { throw DirectorFigure.invalid }
+                func covers(_ i:Int) -> (Vec2)->Bool {
+                    DirectorDrawing.Retouch.paintCoverage(VectorArt(shapes:[ink.shapes[i]]),tolerance:0)
+                }
+                let base=covers(turn.palmShapes.lowerBound)
+                for (d,finger) in turn.digits.enumerated() {
+                    let edge=HTMExport.flatten(ink.shapes[finger.first].commands).joined()
+                    check(edge.contains(where:base),"finger base keeps overlapping the palm")
+                    if d==0 { continue }
+                    let nail=HTMExport.flatten(ink.shapes[finger.first+2].commands).joined()
+                    check(nail.allSatisfy(covers(finger.first)),"the nail stays inside digit \(d) at \(frame) in \(style)")
+                }
+                check(body.allSatisfy { pose[$0]==rest[$0] },"turn leaves sleeve, elbow and shoulder in place")
+                if frame==0 || frame==47 { check(pose==rest,"exact hand reset on each end of the cut") }
+            }
+            let edited=turn.palmShapes.lowerBound
+            var changed=arm.art
+            changed.shapes[edited].commands[0] = .move(arm.pivot)
+            check(DirectorFigure.WristTurn(arm.withArt(changed),head:head)==nil,"preserve a repainted palm")
+            let loaded=try bake(board,hold:true)
+            check(!loaded.tags.contains(tag),"no roll during a grip")
+            var pair=board
+            pair.shots+=board.shots
+            let match=FilmActionMatch.Pair(incoming:1,actor:0,gesture:.wave,start:0,last:47)
+            let across=try bake(pair,matches:[0:match,1:match])
+            for i in pair.shots.indices { pair.shots[i].moves[0]="前行挥手" }
+            let run=FilmWalkMatch.Run(actor:0,shots:0...1,times:[0,24,47],travel:[0,60,120],tangents:[2,2,2],
+                                      firstX:0,direction:1,alternateCadence:false)
+            let walk=try bake(pair,walks:[run])
+            guard let a=across.pointAnimation,let b=walk.pointAnimation else { throw DirectorFigure.invalid }
+            for frame in [0,10,18,23,24,25,33,39,47] {
+                let continuous=try positions(track,frame),cut=try positions(a,frame),walking=try positions(b,frame)
+                check(continuous==cut && continuous==walking,"match and walk use the same wrist clock on both sides of a cut")
+            }
+            var quiet=board
+            quiet.shots[0].gestureTiming=[.init(actor:0,start:20,end:80,strength:45)]
+            guard let timed=try bake(quiet).pointAnimation else { throw DirectorFigure.invalid }
+            let before=try positions(timed,8),after=try positions(timed,40)
+            let widths=try (0..<48).map { width(try positions(timed,$0)) }
+            check(before==rest && after==rest && widths.min()!>width(edge) && widths.min()!<restWidth*0.98,
+                  "a quiet timed farewell rolls less and stays within its cue")
+            let flat=try positions(original,10)
+            let theta=DirectorFigure.Wave(phase:10.0/47,gain:1).wristRoll
+            for d in 1...4 {
+                let nail=turn.digits[d].first+2
+                let slots=points.indices.filter { points[$0].ref.shape==nail }
+                let base=slots.map { turn.project(flat[$0],digit:d,angle:theta).dot(turn.across) }
+                let shifted=slots.map { edge[$0].dot(turn.across) }
+                func span(_ a:[Double]) -> Double { (a.max() ?? 0)-(a.min() ?? 0) }
+                check(!base.isEmpty && span(shifted)<0.8*span(base) &&
+                      base.reduce(0,+)-shifted.reduce(0,+)>0.2*Double(slots.count),
+                      "a glint sits above the finger axis and narrows before reaching the edge")
+            }
+            if let path=ProcessInfo.processInfo.environment["ANIMUSE_KEY_ART_EXPORT"] {
+                try wristSheet(control,saved,rig:rig,handStart:turn.palmShapes.lowerBound,style:style,
+                               to:URL(fileURLWithPath:path,isDirectory:true))
+            }
+        }
+    }
+
     static func figureChecks() throws {
+        try wristTurnChecks()
         try shoulderChecks()
         try supportChecks()
         if ProcessInfo.processInfo.environment["ANIMUSE_FIGURE_MATRIX"]=="1" {

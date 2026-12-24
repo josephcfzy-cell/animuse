@@ -918,10 +918,9 @@ enum DirectorStage {
     /// A segment uses one clock for every control point. Intersect the
     /// admissible phase intervals of all moving points at each exposure.
     /// A signed parameter selects a native ease-in or ease-out subrange.
-    private static func fingerTransition(_ points:[[Vec2]],_ times:[Int],_ last:Int) -> (Easing,Vec2?)? {
+    private static func fingerTransition(_ points:[[Vec2]],_ times:[Int],_ last:Int,tolerance:Double) -> (Easing,Vec2?)? {
         guard last>1 else { return (.linear,nil) }
         let start=points[0],end=points[last]
-        let tolerance=0.079999
         var low = -1.0,high=1.0
         func phase(_ u:Double,_ bias:Double) -> Double {
             if bias==0 { return u }
@@ -985,7 +984,7 @@ enum DirectorStage {
         let points = PointEditing.points(in:ink)
         guard (1...4096).contains(points.count) else { return }
         let rest = points.map(\.position)
-        var moving = [(slot:Int,digit:Int)]()
+        var moving = [(slot:Int,digit:Int?)]()
         for (i,digit) in digits.enumerated() {
             guard let range = digit.slots(in:ink) else { return }
             for shape in range {
@@ -997,8 +996,13 @@ enum DirectorStage {
             }
         }
         let near = part.joint == "近臂"
+        let waveArm=near && layer.tags.contains(DirectorFigure.Wave.tag)
+        let roll=waveArm && board.shots.contains(where:{ ["挥手","前行挥手"].contains($0.moves[actor]) })
+            ? DirectorFigure.WristTurn(part,head:head) : nil
         struct Sample {
             let frame:Int
+            let angle:Double
+            let freeWave:Bool
             let pose:HandPose
             let hold:Bool
             let locked:Bool
@@ -1017,10 +1021,12 @@ enum DirectorStage {
             if script != nil { directed=true }
             let stops=Set(script?.stops.map(\.frame) ?? [])
             let span=waveSpan(shot,index:i,actor:actor,cut:cut,matches:matches,walks:walks)
-            let measured=near && !holding && layer.tags.contains(DirectorFigure.Wave.tag)
+            let measured=waveArm && !holding
+            var angles=Array(repeating:0.0,count:cut.count)
             let poses = cut.map { frame -> HandPose in
                 if let script { return script.pose(at:frame) }
                 if measured,let wave=waveBeat(shot,actor:actor,span:span,frame:frame) {
+                    if roll != nil { angles[frame-cut.lowerBound]=wave.wristRoll }
                     return .init(spread:wave.spread,bends:wave.bends)
                 }
                 var phase:Double?
@@ -1031,38 +1037,61 @@ enum DirectorStage {
                 return handPose(shot,actor:actor,near:near,cut:span,frame:frame,holding:holding,carryPhase:phase)
             }
             let contact=holding || poses.contains { $0.pressure>0 }
+            let freeWave=measured && script==nil && !contact && angles.contains { $0 != 0 }
             for j in poses.indices {
                 let end=j==poses.count-1,frame=cut.lowerBound+j
-                let sameBefore=j>0 && poses[j-1]==poses[j]
-                let sameAfter = !end && poses[j+1]==poses[j]
+                let sameBefore=j>0 && poses[j-1]==poses[j] && angles[j-1]==angles[j]
+                let sameAfter = !end && poses[j+1]==poses[j] && angles[j+1]==angles[j]
                 if sameBefore && sameAfter && !stops.contains(frame) { continue }
                 // Contact and ownership changes always keep their original
                 // samples. Only interpolate inside a continuous gesture.
                 let fixed=j==0 || end || sameBefore || sameAfter || stops.contains(frame) ||
                     contact
-                samples.append(Sample(frame:frame,pose:poses[j],hold:end,locked:fixed))
+                samples.append(Sample(frame:frame,angle:angles[j],freeWave:freeWave,pose:poses[j],hold:end,locked:fixed))
             }
         }
         guard samples.contains(where:{ $0.pose != HandPose() }) else { return }
         let capacity=240_000/points.count
         let closes=directed || samples.contains { $0.pose.curl>HandPose.grip.curl }
         let folded=closes ? DirectorFigure.foldedHand(part,head:head) : nil
-        func fingers(_ index:Int) -> [Vec2] {
-            let pose=samples[index].pose
-            return moving.map { item in
-                fingerPoint(rest[item.slot],index:item.digit,digits:digits,palm:palm,pose:pose,folded:folded?[item.slot])
+        let turning=samples.contains { $0.angle != 0 }
+        if turning,let roll {
+            // The palm remains skinned across the wrist as before. Its
+            // arch participates in the same timing/error test as the pads.
+            for i in points.indices where roll.palmShapes.contains(points[i].ref.shape) {
+                moving.append((i,nil))
             }
+        }
+        let nails:[[Int]]
+        if turning,roll?.dorsal==true {
+            nails=digits.dropFirst().map { digit in
+                moving.indices.filter { points[moving[$0].slot].ref.shape==digit.first+2 }
+            }
+        } else { nails=[] }
+        func fingers(_ index:Int) -> [Vec2] {
+            let sample=samples[index]
+            var projected=moving.map { item in
+                var q=rest[item.slot]
+                if let digit=item.digit {
+                    q=fingerPoint(q,index:digit,digits:digits,palm:palm,pose:sample.pose,folded:folded?[item.slot])
+                }
+                if sample.angle != 0,let roll { q=roll.project(q,digit:item.digit,angle:sample.angle) }
+                return q
+            }
+            if !nails.isEmpty { roll?.nails(nails,on:&projected,angle:sample.angle) }
+            return projected
         }
         // Work backwards so a longer segment cannot force several short
         // keys later. Minimise the number of keys between locked samples,
         // retaining at most one second of projected fingertip geometry.
-        var selected=Array(samples.indices)
-        if samples.count>capacity {
+        func reduceKeys(waveTolerance:Double) throws -> [Int] {
             var cost=Array(repeating:0,count:samples.count)
             var next=Array(samples.indices)
             var window=[[Vec2]](),times=[Int]()
             for left in samples.indices.reversed() {
                 try Task.checkCancellation()
+                samples[left].easing = .linear
+                samples[left].window=nil
                 window.insert(fingers(left),at:0)
                 times.insert(samples[left].frame,at:0)
                 if window.count>25 { window.removeLast(); times.removeLast() }
@@ -1071,7 +1100,8 @@ enum DirectorStage {
                     next[left]=left+1
                     if window.count>=3 {
                         for end in stride(from:window.count-1,through:2,by:-1) where cost[left+end]+1<cost[left] {
-                            guard let (ease,section)=fingerTransition(window,times,end) else { continue }
+                            let limit=samples[left].freeWave ? waveTolerance : 0.079999
+                            guard let (ease,section)=fingerTransition(window,times,end,tolerance:limit) else { continue }
                             cost[left]=1+cost[left+end]
                             next[left]=left+end
                             samples[left].easing=ease
@@ -1084,11 +1114,26 @@ enum DirectorStage {
                     times.removeSubrange(1..<times.count)
                 }
             }
-            selected=[0]
+            var selected=[0]
             var at=0
             while at<samples.count-1 {
                 at=next[at]
                 selected.append(at)
+            }
+            return selected
+        }
+        // Dense cuts can exhaust the arm's point budget even with all
+        // holds compressed. Only a contact-free, automatic wave may trade
+        // subpixel inbetweens for space. Authored signs, grips, cut ends
+        // and timing holds retain exactly the original constraints.
+        var selected=Array(samples.indices)
+        if selected.count>capacity {
+            selected=try reduceKeys(waveTolerance:0.079999)
+            if turning {
+                for tolerance in [0.119999,0.179999,0.239999,0.319999] {
+                    if selected.count<=capacity { break }
+                    selected=try reduceKeys(waveTolerance:tolerance)
+                }
             }
         }
         guard selected.count<=capacity else {
@@ -1101,7 +1146,7 @@ enum DirectorStage {
             try Task.checkCancellation()
             let sample=samples[index]
             var positions=rest
-            if sample.pose != HandPose() {
+            if sample.pose != HandPose() || sample.angle != 0 {
                 for (item,q) in zip(moving,fingers(index)) {
                     positions[item.slot]=q
                     if q.distance(to:rest[item.slot])>0.05 { moved=true }
@@ -1117,6 +1162,7 @@ enum DirectorStage {
         layer.art = ink
         layer.pointAnimation = track
         layer.tags.append(fingerTag)
+        if turning { layer.tags.append(DirectorFigure.WristTurn.tag) }
     }
 
     private static func applyFingers(_ parts:[DirectorPart],rig:Rig,actor:Int,board:DirectorBoard,

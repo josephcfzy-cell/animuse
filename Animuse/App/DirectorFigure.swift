@@ -339,6 +339,105 @@ extension DirectorFigure {
         }
     }
 
+    /// The middle metacarpal stands proud of the outside knuckles.
+    /// Project that arch around the wrist-to-palm axis during a free wave.
+    /// Handedness comes from the ink so a reflected view uses the same roll.
+    struct WristTurn {
+        static let tag="director:wrist-turn"
+        let palmShapes:Range<Int>
+        let wrist,along,across:Vec2
+        let length,radius:Double
+        let dorsal:Bool
+        let digits:[DirectorPart.Finger]
+
+        init?(_ arm:DirectorPart,head:DirectorPortrait?) {
+            guard arm.joint=="近臂",let limb=arm.limb,let palm=limb.end,
+                  let head,head.style != nil,let view=head.view,let figure=head.figure,
+                  (try? head.check()) != nil,let fingers=arm.fingers,fingers.count==5 else { return nil }
+            let draft=FigureDraft(figure,head)
+            let panel=FigurePanel(draft.nib,draft.sleeve(true).panel.project)
+            let axes=draft.hand(panel,near:true)
+            let first=arm.art.shapes.count-panel.rows.count
+            guard first>=0,let start=axes.map(\.first).min(),start>0,
+                  let part=try? panel.part(arm.joint,0,72) else { return nil }
+            let flip=view == .left
+            let model=flip ? part.lookingLeft() : part
+            func spot(_ y:Int) -> Vec2 {
+                let p=panel.at(0,y)
+                return flip ? Vec2(-p.x,p.y) : p
+            }
+            // Match the entire painted hand, including the thumb web and
+            // palm. Keep a user's edits and allow recolouring or a new cuff.
+            guard limb.tip==spot(681),palm==spot(742),
+                  arm.art.shapes[first...].elementsEqual(model.art.shapes,by:{
+                      $0.pointRig==nil && $0.commands==$1.commands
+                  }),
+                  fingers==axes.map({ f in
+                      let a=flip ? f.mirrored : f
+                      return DirectorPart.Finger(first:a.first+first,count:a.count,base:a.base,tip:a.tip)
+                  }) else { return nil }
+            let span=fingers[4].base-fingers[1].base
+            let axis=palm-limb.tip
+            let side=axis.normalized.perpendicular
+            let width=span.dot(side)
+            guard axis.length>1,abs(width)>1 else { return nil }
+            wrist=limb.tip
+            along=axis.normalized
+            across=width>0 ? side : side*(-1)
+            radius=abs(width)*0.5
+            length=axis.length
+            palmShapes=first..<(first+start)
+            dorsal = !draft.back
+            digits=fingers
+        }
+
+        /// At the seam the palm and the finger root use one continuous
+        /// surface. Further along each digit its centre turns in depth,
+        /// while the cylindrical pad retains most of its thickness.
+        func project(_ p:Vec2,digit:Int?,angle:Double) -> Vec2 {
+            guard angle != 0 else { return p }
+            let local=p-wrist
+            let y=local.dot(along)/length
+            guard y>0 else { return p }
+            let t=min(1,y/0.83)
+            let weight=t*t*(3-2*t)
+            let x=local.dot(across)/radius
+            var center=x,depth=0.0
+            if let digit {
+                let finger=digits[digit]
+                let axis=finger.tip-finger.base
+                let u=max(0,min(1,(p-finger.base).dot(axis)/axis.dot(axis)))
+                let s=min(1,u*3)
+                let round=s*s*(3-2*s)
+                let core=(finger.base+axis*u-wrist).dot(across)/radius
+                center+=(core-x)*0.78*round
+                // The thumb lies on the volar side. Let it pass behind
+                // the index on a dorsal turn and in front on a palm view.
+                depth=(digit==0 ? -0.34 : -0.08)*round
+            }
+            let offset=max(-1.45,min(1.45,center+0.24))
+            let arch=(0.26-0.16*offset*offset+depth)*(dorsal ? 1 : -1)
+            let projected=center*(cos(angle)-1)-arch*sin(angle)
+            return p+across*(radius*weight*projected)
+        }
+
+        /// A nail sits on the outer surface of the last phalanx. Its
+        /// glint moves toward the turning edge and narrows with the plane.
+        /// Measure each one after the fingers have spread and curled.
+        func nails(_ groups:[[Int]],on ink:inout [Vec2],angle:Double) {
+            guard dorsal,angle != 0 else { return }
+            let slide = -0.078*radius*sin(angle)
+            let narrow=cos(angle)-1
+            for indices in groups where !indices.isEmpty {
+                let center=indices.reduce(0.0) { $0+ink[$1].dot(across) }/Double(indices.count)
+                for i in indices {
+                    let x=ink[i].dot(across)-center
+                    ink[i]=ink[i]+across*(slide+narrow*x)
+                }
+            }
+        }
+    }
+
     /// Normalized acting time shared by the three arm channels, the gaze
     /// and the finger fan. A held key never depends on playback history.
     struct Wave {
@@ -357,6 +456,15 @@ extension DirectorFigure {
         private var bend:Double { window(0.11,0.37,0.68,0.92) }
         private var beat:Double { window(0.28,0.39,0.67,0.80) }
         private var rhythm:Double { (phase-0.33)*8*Double.pi }
+        // Turn edge-on during the lift, open at the greeting, then
+        // reverse the roll on each change of direction. A lighter cue
+        // attenuates both the arm swing and the turn of the palm.
+        var wristRoll:Double {
+            let lift=49*window(0.035,0.205,0.24,0.385)
+            let swing=beat*(12+24*cos(rhythm-0.48))
+            let release=42*window(0.69,0.815,0.845,0.99)
+            return (lift+swing+release)*gain*Angle.deg2rad
+        }
         var watch:Double { window(0,0.14,0.76,1)*gain }
         var nod:Double { (2.2*window(0,0.07,0.08,0.2)-4.8*window(0.1,0.32,0.52,0.9))*gain }
         var balance:Double { (2*window(0,0.08,0.1,0.23)-4.5*window(0.14,0.38,0.63,1))*gain }
