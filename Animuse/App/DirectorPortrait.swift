@@ -1393,6 +1393,49 @@ extension DirectorPortrait {
     static let classicLid=[0.0,0.71,0.73,0.88,0.896,1]
     static let projectedLid=[0.0,0.755,0.775,0.90,0.916,1]
     static let archedLid=[0.0,0.767,0.787,0.89,0.906,1]
+    /// Draw the intermediate blink inside the unscaled eye, before the
+    /// common lid transform. Keep the existing contours editable, including
+    /// a fully obscured reflection, without inserting a mask layer.
+    struct IrisShutter {
+        let opening:DirectorDrawing.Speaking.PupilTravel.Aperture
+        let light:Vec2
+        init?(art:VectorArt,eye:DirectorPart.EyeGroup) {
+            guard eye.eye==5,eye.pupil==3,let range=eye.range(in:art) else { return nil }
+            let ink=VectorArt(shapes:Array(art.shapes[range].prefix(eye.eye)))
+            guard let aperture=DirectorDrawing.Speaking.PupilTravel.Aperture(art:ink,count:3) else { return nil }
+            opening=aperture
+            let glint=VectorArt(shapes:[ink.shapes[4]])
+            light=Rect.bounding(points:PointEditing.points(in:glint).map(\.position)).center
+        }
+
+        func exposed(_ point:Vec2,layer:Int,iris:Rect,travel:Vec2,closure:Double) -> Vec2 {
+            let radius=iris.height*0.5
+            // The top lid reaches the light before the lower iris.
+            // Collapse every handle into the same moving point.
+            if layer==4 {
+                let t=min(1,closure/0.64)
+                let fade=t*t*(3-2*t)
+                let stop=Vec2(light.x,iris.center.y-radius*0.53)
+                return point.lerp(stop,fade)+travel
+            }
+            // The upper lid travels farther. Keep the middle of the
+            // pupil closer to its original height until the lid crosses it.
+            let v=point.y-iris.center.y
+            let descent=radius*0.52*closure
+            let magnification=1/max(0.32,1-closure)
+            let target=(v-descent)*magnification-v
+            let q=point+travel
+            let inset=layer==2 ? 0.16 : 0.41
+            var delta=target
+            for edge in opening.edges where edge.inward.y*target<0 {
+                let space=edge.reach+edge.room+(q-opening.center).dot(edge.inward)-inset
+                let bound = -max(0,space)/edge.inward.y
+                delta=target<0 ? max(delta,bound) : min(delta,bound)
+            }
+            return q+Vec2(0,delta)
+        }
+    }
+
     // Anchor reflections in iris space for both the far eye and a blink.
     static let irisCenter=Vec2(0.5,0.18)
     static let irisRadius=0.82

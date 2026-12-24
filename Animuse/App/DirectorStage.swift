@@ -1464,6 +1464,7 @@ enum DirectorStage {
             // Only the arched portrait eye registers a compact reflection
             // as its last fill. Preserve the motion of older drawings.
             let cornea=direction != nil && art.shapes[group.first+1].gradient?.stops?.map(\.offset)==DirectorPortrait.archedLid
+            let shutter=cornea ? DirectorPortrait.IrisShutter(art:art,eye:group) : nil
             let clearance=cornea ? browClearance(art.shapes[group.first+group.eye],under:art.shapes[hairStart...]) : nil
             // Tilt both lids around the socket, with the brow leading the
             // turn. Use projected width so the far eye doesn't go flat.
@@ -1523,8 +1524,6 @@ enum DirectorStage {
                             glance.x -= max(-x,min(x,glance.x*0.37))
                             glance.y -= max(-y,min(y,glance.y*0.37))
                         }
-                        let horizontal=point.x+glance.x
-                        let angle=(horizontal-socket.center.x)*slope(pose)*scale
                         // Reserve 0.5 stage units in PairedGaze for the
                         // moving iris. Use at most 0.32 of that inset to
                         // hold its roundness while the lids converge.
@@ -1538,8 +1537,16 @@ enum DirectorStage {
                             let cap=0.32*scale/(iris.height*0.5)
                             contour=v*max(-cap,min(cap,1-scale))
                         } else { contour=min(0.32*scale,max(-0.32*scale,v*(1-scale))) }
-                        let openY=y+glance.y*scale+angle+contour
                         let closure=inkBlink ? pose.lids.closure : 0
+                        var lift=contour
+                        if closure>0,let shutter,let iris,sweep != nil {
+                            let ink=shutter.exposed(point,layer:local,iris:iris,travel:glance,closure:closure)
+                            glance.x=ink.x-point.x
+                            lift+=(ink.y-point.y-glance.y-contour/scale)*scale*min(1,closure*3)
+                        }
+                        let horizontal=point.x+glance.x
+                        let angle=(horizontal-socket.center.x)*slope(pose)*scale
+                        let openY=y+glance.y*scale+angle+lift
                         let blend=closure*closure*closure
                         return Vec2(horizontal,openY+(eye.center.y+shift+closedY-openY)*blend)
                     }))

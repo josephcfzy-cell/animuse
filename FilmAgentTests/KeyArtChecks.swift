@@ -2320,6 +2320,17 @@ extension FilmAgentTests {
                     let glint=box(peak,slot+2).center.x-box(bold.art,slot+2).center.x
                     check(iris<glint && glint<0,"the corneal reflection moves less than the pupil under a fixed lamp")
                 }
+                guard let blink=phrase.blinkFrame,
+                      let half=layer.vectorArt(at:clock.seconds(blink-1)),
+                      let opening=layer.vectorArt(at:clock.seconds(blink+1)) else { throw DirectorPortrait.invalid }
+                for eye in eyes {
+                    let i=eye.first+2
+                    let disk=box(half,i),rest=box(bold.art,i)
+                    let light=box(half,i+2),lit=box(bold.art,i+2)
+                    check(disk.width>rest.width*0.97 && disk.height>rest.height*0.25 &&
+                          light.width<lit.width*0.4 && box(opening,i+2).width<light.width,
+                          "the descending lid covers the glint before the iris, and opens more slowly")
+                }
                 func containsEyePaint(_ source:Layer,frames:Range<Int>) throws {
                     var count=0
                     for half in stride(from:0.5,through:Double(frames.count)-1.5,by:1.0) {
@@ -2332,14 +2343,16 @@ extension FilmAgentTests {
                             let disk=VectorArt(shapes:[art.shapes[i+2]])
                             let inside=DirectorDrawing.Retouch.paintCoverage(disk,tolerance:0)
                             let glint=VectorArt(shapes:[art.shapes[i+4]])
+                            let colour=HTMExport.flatten(art.shapes[i+3].commands).joined()
                             guard PointEditing.points(in:pupil).allSatisfy({ visible($0.position) }),
+                                  colour.allSatisfy(inside),
                                   PointEditing.points(in:glint).allSatisfy({ inside($0.position) }) else {
                                 throw DirectionFailure("虹膜或反光越界 \(style) \(view) \(half)")
                             }
                             count+=1
                         }
                     }
-                    check(count==(frames.count-1)*2,"the entire reflection stays on both irises between blink frames")
+                    check(count==(frames.count-1)*2,"pigment and reflection stay on both irises between blink frames")
                 }
                 try containsEyePaint(layer,frames:cut)
                 // Regression for the padded bounds of a narrow far eye.
