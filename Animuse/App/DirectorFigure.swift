@@ -104,16 +104,14 @@ extension DirectorFigure {
 private final class FigurePanel {
     let project:(Vec2)->Vec2
     var rows=[String]()
-    init(_ project:@escaping (Vec2)->Vec2) { self.project=project }
+    let nib:DirectorPen.Nib
+    init(_ nib:DirectorPen.Nib,_ project:@escaping (Vec2)->Vec2) { self.nib=nib; self.project=project }
     func at(_ x:Int,_ y:Int) -> Vec2 { project(Vec2(Double(x),Double(y))) }
     func fill(_ hex:String,_ path:String) {
         rows.append(hex+" M "+path+" Z")
     }
     func line(_ hex:String,_ x:Int,_ y:Int,_ a:Int,_ b:Int,_ u:Int,_ v:Int,_ width:Int) {
-        let dx=Double(u-x),dy=Double(v-y)
-        let k=Double(width)/max(1,hypot(dx,dy))
-        let h=Int((-dy*k).rounded()),w=Int((dx*k).rounded())
-        fill(hex,"\(x) \(y) Q \(a+h) \(b+w) \(u) \(v) Q \(a-h) \(b-w) \(x) \(y)")
+        fill(hex,nib.stroke(x,y,a,b,u,v,width))
     }
     func dot(_ hex:String,_ x:Int,_ y:Int,_ r:Int) {
         let h=r*5/9
@@ -147,6 +145,7 @@ private final class FigurePanel {
 
 private struct FigureDraft {
     let spec:DirectorFigure
+    var nib:DirectorPen.Nib { .init(comic:comic,ink:ink) }
     let height:Double
     let side,back,comic,ink:Bool
     let coat,shade,light,glint,edge,deep,cloth,clothLight,boot,leather:String
@@ -216,7 +215,7 @@ private struct FigureDraft {
         let spread=Double(10-spec.stance)
         let knee=sign*((side ? 59 : 68)+spread*1.45)+Double(shift)*0.38+(side ? 14+spread : 0)
         let ankle=sign*((side ? 111 : 83)+spread*3.5)-Double(shift)*0.55
-        let panel=FigurePanel { v in
+        let panel=FigurePanel(nib) { v in
             let y=v.y
             let center=y<1100 ? hip+(knee-hip)*max(0,(y-634)/466)
                 : knee+(ankle-knee)*min(1,(y-1100)/462)
@@ -235,6 +234,16 @@ private struct FigureDraft {
         panel.fill(deep,"-47 1030 L 17 1056 L 42 1039 L 22 1065 L -43 1086 L 17 1086 L -6 1109 L -38 1114 L 18 1147 L -53 1123")
         panel.line(clothLight,-41,1086,-13,1071,34,1071,7)
         panel.line(edge,45,1100,26,1117,-34,1114,4)
+        // Compression above the knee, tension down the outside of the calf.
+        if comic {
+            for i in 0..<4 { panel.line(edge,-33+9*i,1021+4*i,-23+9*i,1015+5*i,-7+7*i,985+9*i,5-i) }
+        } else if ink {
+            panel.line(clothLight,35,1160,55,1212,-8,1281,12)
+            panel.line(deep,-38,1011,-17,1035,18,1047,8)
+        } else {
+            panel.line(light,29,1091,16,1094,-1,1106,3)
+            panel.line(clothLight,-32,1140,-39,1172,-30,1230,5)
+        }
         panel.line(deep,-48,1246,-16,1293,40,1304,8)
         // A side shoe has a heel, toe and arch. In a rear view the ankle
         // hides the toe, leaving only the heel counter and sole visible.
@@ -323,7 +332,7 @@ private struct FigureDraft {
         let wrist=side ? (near ? -139.0+brace*3 : clearance+brace*8)+Double(shift)
             : sign*(Double(225+build)+brace*3)+Double(shift)*1.3
         let tilt=Double(shift)*shoulder/500
-        let panel=FigurePanel { v in
+        let panel=FigurePanel(nib) { v in
             let y=v.y
             let center=y<371 ? shoulder+(elbow-shoulder)*max(0,(y-72)/299)
                 : elbow+(wrist-elbow)*min(1,(y-371)/310)
@@ -348,6 +357,16 @@ private struct FigureDraft {
         panel.line(light,-29,425,-1,431,14,451,6)
         panel.line(edge,53,435,40,455,26,511,3)
         panel.line(light,-31,538,-39,597,3,610,6)
+        if comic {
+            // Follow the elbow seam, shortening the cuts as tension eases.
+            for i in 0..<5 { panel.line(edge,4+8*i,374-4*i,10+7*i,367-4*i,16+6*i,343-i,6-i) }
+        } else if ink {
+            panel.line(far ? shade : light,-24,116,-47,193,-7,281,13)
+            panel.line(shade,-25,435,21,492,3,555,16)
+        } else if !far {
+            panel.line(glint,35,410,41,440,42,474,4)
+            panel.line(light,-23,274,-20,307,1,325,4)
+        }
         if !wrap {
             panel.fill(shade,"-48 88 Q 2 113 57 86 L 57 103 Q 4 130 -49 107")
             panel.line(metal,-44,92,0,114,55,88,4)
@@ -367,7 +386,7 @@ private struct FigureDraft {
         let prefix=near ? "近" : "远"
         let arm=try panel.part(prefix+"臂",0,72,limb:chain).withFingers(fingers)
         guard arm.fingers?.count==5 else { throw DirectionFailure("全身原画 · 指根与掌面未对齐。") }
-        let cuff=FigurePanel(panel.project)
+        let cuff=FigurePanel(nib,panel.project)
         let w=hem+5
         cuff.fill(edge,"-\(w) 598 Q 3 612 \(w) 594 L \(w-4) 678 Q -3 707 -\(w-4) 675")
         cuff.fill(wrap ? accentDark : deep,"-\(w-5) 603 Q 0 617 \(w-4) 599 L \(w-8) 673 Q -2 700 -\(w-8) 670")
@@ -402,7 +421,7 @@ private struct FigureDraft {
     }
 
     func costume() throws -> [DirectorPart] {
-        let c=FigurePanel(spine)
+        let c=FigurePanel(nib,spine)
         let wrap=spec.cut == .wrap,flight=spec.cut == .flight
         let shoulder=189+build,waist=123+build/2,hip=170+build/3
         let stop=(flight ? 586 : wrap ? 901 : 727)+spec.hem*(wrap ? 16 : 6)
@@ -506,7 +525,7 @@ private struct FigureDraft {
         return result
     }
     func collar(_ seam:Int) throws -> DirectorPart {
-        let p=FigurePanel(spine)
+        let p=FigurePanel(nib,spine)
         let u=seam/2
         if spec.cut == .flight {
             // A padded standing collar with a split above the zip.
@@ -555,7 +574,7 @@ private struct FigureDraft {
     }
 
     func belt(_ seam:Int,_ y:Int,waist w:Int) throws -> DirectorPart {
-        let p=FigurePanel { v in spine(v+Vec2(0,Double(y))) }
+        let p=FigurePanel(nib) { v in spine(v+Vec2(0,Double(y))) }
         p.fill(edge,"-\(w) -27 Q 0 -11 \(w) -27 L \(w+4) 20 Q 0 49 -\(w+5) 21")
         p.fill(spec.cut == .wrap ? accentDark : boot,"-\(w-3) -22 Q 0 -7 \(w-3) -22 L \(w) 16 Q 0 41 -\(w) 17")
         p.line(spec.cut == .wrap ? accent : leather,-w+2,-16,-13,16,w-4,-14,14)

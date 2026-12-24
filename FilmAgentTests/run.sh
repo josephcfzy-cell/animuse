@@ -130,9 +130,11 @@ sed -n '/^struct ChatMessage:/,/^}/p' Animuse/App/AppModel+Chat.swift >> "$scrat
 # production reader. The review record itself is bound to an open document and
 # stays out of this host; only that one static function is compiled here.
 {
+  echo 'import Foundation'
   echo 'enum StudioReview {'
   sed -n '/^    static func request(/,/^    }/p' Animuse/AI/StudioReview.swift
   echo '}'
+  sed -n '/^enum ChatStoryAction {/,/^}/p' Animuse/UI/ChatView.swift
 } > "$scratch/StudioRequest.swift"
 sources+=(Animuse/App/ChatTaskStore.swift "$scratch/TaskContext.swift" "$scratch/StudioRequest.swift" FilmAgentTests/RecoveryChecks.swift)
 sources+=(Animuse/AI/CloudWire.swift)

@@ -18,6 +18,14 @@ c = (ui / "ContentView.swift").read_text()
 probe=r'''
 import Foundation
 
+enum DiagLog {
+    static func note(_ topic:String,_ line:String) {}
+    static func error(_ topic:String,_ line:String) {}
+}
+enum ImmediateEditorCommand {
+    case pause, clearCanvas
+    static func parse(_ text:String,previous:[String]) -> Self? { nil }
+}
 @propertyWrapper final class Box<T> {
     var wrappedValue:T
     init(wrappedValue:T) { self.wrappedValue=wrappedValue }
@@ -28,10 +36,13 @@ final class Controller {
     var pendingStudioReview: UUID?, pendingStudioHandoff: UUID?
     var documentEpoch = UUID(), activeChatSessionID = UUID()
     var chatDraft = "", chatImportKind = ""
-    var canChangeChatSession = true, sessionCapacityAvailable = true, showChatLog = false
+    var canChangeChatSession = true, sessionCapacityAvailable = true
     var toast: String?
     var chatBookUnavailable = false
-    func showToast(_ text: String) { toast = text }
+    var filmConfigurationID=UUID(), revision=0
+    var chatDirector:UUID?, editorDirector:UUID?
+    var chatMessages=[String]()
+    func showToast(_ text: String,error:Bool=false) { toast = text }
     var chatSessions: [UUID] { sessionCapacityAvailable ? [activeChatSessionID] : [activeChatSessionID, UUID()] }
     var chatSessionLimit = 2
     func newChatSession() -> Bool {
@@ -44,6 +55,9 @@ final class Controller {
     var effectivePlannerKind = Planner.builtin
     var isPlaying = false, showsToolDrawer = false
     func pause() { isPlaying = false }
+    func play() { isPlaying=true }
+    func filmDubbingOffer(basketID:UUID?) -> Offer? { nil }
+    func continueFilmDubbing(_ id:UUID) async { preconditionFailure() }
     var didSend: [String] = []
     struct Offer { let id:UUID }
     var approvedID:UUID?, approvedBasket:UUID?, retries:[UUID] = []
@@ -58,7 +72,9 @@ final class Controller {
     var panelHeight:Double = 300
     struct FilmState {var isRunning = false, hasDrawingHold = false}
     struct Desk {var width=345}
-    func sendChat(_ text: String) async {
+    func sendChat(_ text:String,standaloneReviewConfiguration:UUID?,studyStyle:String?,
+                  autoPortrait:Bool,pairedPortrait:Bool,wardrobePortrait:Bool) async {
+        precondition(standaloneReviewConfiguration == nil)
         chatDraft=""; didStart=true
         if slowReply { try? await Task.sleep(nanoseconds:2_000_000_000) }
         if !Task.isCancelled { didSend.append(text) }
@@ -108,6 +124,8 @@ struct SurfaceProbe {
     @Box var voiceObscured = false
     @Box var resumeVoicePlayback: UUID? = nil
     func resumeVoiceIfNeeded() {}
+    func closeMoreMenu() {}
+    @Box var submissionCancelling = false
     @Box var submitting = false
     @Box var submission: Task<Void, Never>? = nil
     @Box var inputFocused = true
@@ -116,9 +134,10 @@ struct SurfaceProbe {
     @Box var scenePhase=Phase.active
     func cancelVoice() {}
 '''
-probe+=p[p.index('    private var sending: Bool'):p.index('    private var workspace:')]
-probe+=p[p.index('    private func sendFromComposer'):p.index('\n}\n\n/// Only completed steps')]
+probe+=p[p.index('    private var sending: Bool'):p.index('    private var workspaceAccent:')]
+probe+=p[p.index('    private func sendFromComposer'):p.index('\n}\n',p.index('    private func toggleVoice()'))]
 probe+=r'''
+    func styled(_ text:String){sendFromComposer(text,styleConfiguration:vm.filmConfigurationID)}
     func invoke(_ text:String){sendFromComposer(text)}
     func start(){startTask()}
     func dictate(){toggleVoice()}
@@ -210,11 +229,12 @@ probe+=r'''
             let view = SurfaceProbe()
             view.vm.chatDraft = "same"
             if i == 1 {
+                view.attachments.isEmpty=false
                 view.attachments.interrupt = { vm, _ in vm.activeChatSessionID = UUID() }
             }
             if i == 2 { view.vm.slowReply = true }
             if i == 3 { view.showTasks = true }
-            if i == 4 { view.vm.showChatLog = true }
+            if i == 4 { view.vm.pendingStudioReview = UUID() }
             view.invoke("same")
             if i == 0 { view.vm.activeChatSessionID = UUID() }
             if i == 2 {
@@ -223,7 +243,7 @@ probe+=r'''
                 view.cancel()
             }
             if i == 5 { view.showTasks = true }
-            if i == 6 { view.vm.showChatLog = true }
+            if i == 6 { view.vm.pendingStudioReview = UUID() }
             await view.settle()
             precondition(view.vm.didSend.isEmpty && view.attachments.staged.isEmpty)
             precondition(view.vm.chatDraft == (i == 2 ? "" : "same"))
@@ -295,7 +315,7 @@ probe+=r'''
         print("PASS double submit, lock release, removed/changed/added attachment and edited draft")
         for action in 0..<4 {
             let v=SurfaceProbe()
-            v.attachments.isEmpty = action != 0
+            v.attachments.isEmpty = false
             v.attachments.interrupt = { vm, attachments in
                 switch action {
                 case 0: attachments.isEmpty = true    // caption must not fall through
@@ -309,6 +329,24 @@ probe+=r'''
             precondition(v.attachments.staged.isEmpty && v.vm.didSend.isEmpty)
         }
         print("PASS four changes while waiting for the importer")
+        // The style action must not run on a different model after yielding
+        // or convey any permission to upload frames for review.
+        for i in 0..<5 {
+            let v=SurfaceProbe()
+            v.vm.effectivePlannerKind = .cloud
+            v.vm.chatDraft="styled story"
+            v.styled(v.vm.chatDraft)
+            switch i {
+            case 1: v.vm.filmConfigurationID=UUID()
+            case 2: v.scenePhase = .background
+            case 3: v.vm.effectivePlannerKind = .builtin
+            case 4: v.attachments.isEmpty=false
+            default: break
+            }
+            await v.settle()
+            precondition(v.vm.didSend == (i==0 ? ["styled story"] : []))
+        }
+        print("PASS styled story submission and four stale configuration guards")
         let beforeStart=SurfaceProbe()
         beforeStart.vm.chatDraft = "untouched"
         beforeStart.invoke("untouched")

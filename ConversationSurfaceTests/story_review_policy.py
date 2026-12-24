@@ -219,7 +219,11 @@ ordered(drawing, "guard pieces.count==1,head.part==\"头\",head.paths.isEmpty",
         "return try figure.parts(spec,speaking:speaking)", "let read = pieces.map")
 ordered(asked, "let compact = attempt==1 && drawing && !groundFeet", "portrait?.figureTrial==true",
         "CloudWire.GLM54Messages.matches(wire,url,model)", "DirectorPortrait.Request.figureDirections : system",
-        'choice["custom"] as? Bool==true', "continue", "try await validate(value)")
+        "portrait?.measuredInput", "DirectorPortrait.Request.figureDocument(document)", "continue",
+        "document=expanded", "try portrait.apply", "try await validate(value)")
+ordered(read("App/DirectorPortrait.swift"), "static func figureDocument", 'raw["pieces"]==nil',
+        'raw.count==1,raw["custom"] as? Bool==true', "return nil", "Set(raw.keys).isSubset(of:allowed)",
+        "record.figure != nil", "try record.check()", 'withJSONObject:["pieces":[head]]')
 # A crown above the top of the stage moves the whole drawing down; it is not cut off.
 ordered(art, "static func stageOffset(_ contours:[String]) -> Int", "high-low <= 520", "return max(0,-520-low)-max(0,high)",
         "static func moved(_ path:String, by dy:Int) -> String")

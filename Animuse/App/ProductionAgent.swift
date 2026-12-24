@@ -1995,6 +1995,9 @@ struct DirectorBoard: Codable, Equatable {
     /// relevant beats, even for a 24-shot story. Pose and props are staged
     /// separately, so a dramatic beat must not become the neutral drawing.
     func figureBrief(_ actor:Int) -> String {
+        figureBrief(actor,measurementsOnly:false)
+    }
+    func figureBrief(_ actor:Int,measurementsOnly:Bool) -> String {
         guard let style=originalLook?.style,cast.indices.contains(actor) else { return "" }
         let relevant=shots.indices.filter { shots[$0].moves.indices.contains(actor) }
         let close=portraitShots(actor)
@@ -2005,6 +2008,7 @@ struct DirectorBoard: Codable, Equatable {
             let s=shots[i]
             return "\(i+1) \(s.lens) · \(s.moves[actor]) · \(s.beat)"
         }
+        if measurementsOnly { return "\n"+style.rawValue+" · "+cues.joined(separator:" / ") }
         let priority=close.isEmpty
             ? "Prioritize the read at full length: negative space between limbs, tapered joints and one recognizable contour break."
             : "The face is seen close. Design the profile from forehead through nose, lips and chin. For each visible open eye, arch the upper lid with a Q or C curve. Keep the tapered brow at least 4 drawing units above the white, including control points. Keep all moving iris points and handles at least 1 unit inside the convex white. Mark the specified eye rig so the light and gaze can move."
@@ -3229,9 +3233,9 @@ struct DirectorService {
             // it has chosen between a measured figure and free drawing.
             let compact = attempt==1 && drawing && !groundFeet && portrait?.figureTrial==true &&
                 CloudWire.GLM54Messages.matches(wire,url,model)
-            let directions = compact ? DirectorPortrait.Request.figureDirections : system
+            let directions = compact ? DirectorPortrait.Request.figureDirections : system+(portrait?.instructions ?? "")
             var request = CloudWire.ChatInput(provider:wire,baseURL:url,apiKey:key,model:model,
-                                               system:directions+(portrait?.instructions ?? "")+hint,user:input)
+                                               system:directions+hint,user:compact ? (portrait?.measuredInput ?? input) : input)
             request.generation = generation
             request.drawingJSON = drawing
             // A drawing is judged by its validation, not by how long it was
@@ -3281,11 +3285,13 @@ struct DirectorService {
                 guard let a = raw.firstIndex(of:"{"), let b = raw.lastIndex(of:"}"), a < b else {
                     throw DirectionFailure("模型未返回完整 JSON。")
                 }
-                let document=Data(raw[a...b].utf8)
-                if compact,let choice=try? JSONSerialization.jsonObject(with:document) as? [String:Any],
-                   choice.count==1,choice["custom"] as? Bool==true {
-                    trace.step("角色绘制 · 特殊造型改用完整路径说明")
-                    continue
+                var document=Data(raw[a...b].utf8)
+                if compact {
+                    guard let expanded=try DirectorPortrait.Request.figureDocument(document) else {
+                        trace.step("角色绘制 · 特殊造型改用完整路径说明")
+                        continue
+                    }
+                    document=expanded
                 }
                 var value:T
                 do {

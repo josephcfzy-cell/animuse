@@ -12,7 +12,7 @@ enum DirectorSetDrawing {
     far: sky (21), ridge (8, y crest baseline, size relief), town (35, y base, size tower height).
     Landscape brushes for any depth: pine (33, x,y root, size height, rise signed sideways lean), pagoda (up to 39, x,y base, size height, tiers 2..7), lake (35, y waterline). A wash, sun or other custom shape can be its own paths piece. Set field:"vertical" on a light to span the exact contour height.
     mid: paving (37, horizon<y<840), arcade (36, x,y near outside foot, y>horizon, x at least 320 from vanish on either side, size height), rail (24, y base, size height), eave (26, y lower edge at left, rise signed change at right), clock (22, x,y centre, size radius, minute 0..719 since twelve), lamp (14, x,y lit centre, size half-width), glow (1, x,y centre, size radius, own layer opacity 20–65).
-    near: shimmer (20, x aligned to light, y start on paving, size width), rain (32, opacity 25–50), or custom framing paths. For wet surfaces add {"name":"wet stone","depth":"mid","opacity":45,"paint":{"kind":"reflection","source":"exact earlier arcade name"}} (13 paths) after the arcade. glow and shimmer can take source naming an earlier lamp to align automatically. Integers x -100..2020, y 0..1080, size 8..1100, rise -500..500. Optional paint.tint overrides local colour. Omit layout for fully freehand sets.
+    near: shimmer (20, moving glints, x aligned to light, y start on paving or water, size width), rain (32, one animated curtain, opacity 25–50, rise horizontal drift per 100 down, optional y first wet ground for splashes), or custom framing paths. For wet surfaces add {"name":"wet stone","depth":"mid","opacity":45,"paint":{"kind":"reflection","source":"exact earlier arcade name"}} (13 paths) after the arcade. glow and shimmer can take source naming an earlier lamp to align automatically. Integers x -100..2020, y 0..1080, size 8..1100, rise -500..500. Optional paint.tint overrides local colour. Omit layout for fully freehand sets.
     """
 
     private enum Keys:String,CodingKey { case layout, pieces }
@@ -72,6 +72,29 @@ enum DirectorSetDrawing {
                     }
                     b.tint=b.tint ?? original.tint
                 }
+                // The footprint of the colonnade is the projection of its
+                // lower rail. A reflection must start below it, even when
+                // the director supplies the lamp's height as the waterline.
+                if b.kind == .shimmer || b.kind == .rain {
+                    let centre=b.x ?? 1400, half=(b.size ?? 160)/2
+                    let horizon=layout.horizon, v=layout.vanish
+                    var floorY=b.y ?? (b.kind == .rain ? 832 : 790)
+                    for plane in sources.values {
+                        switch plane.kind {
+                        case .paving: floorY=max(floorY,plane.y ?? horizon+114)
+                        case .lake: floorY=max(floorY,plane.y ?? horizon+40)
+                        case .arcade:
+                            let x=plane.x ?? (v>960 ? 0 : 1920)
+                            let far=v+(x-v)*1000/6250
+                            let reach=b.kind == .rain ? x : min(centre+half,max(centre-half,x))
+                            guard x != v, (min(x,far)...max(x,far)).contains(reach) else { continue }
+                            let elevation=(plane.y ?? 805)-horizon + (plane.size ?? 620)*48/1000
+                            floorY=max(floorY,horizon+elevation*(reach-v)/(x-v)+5)
+                        default: break
+                        }
+                    }
+                    b.y=min(1080,floorY)
+                }
                 sources[piece.name]=b
                 let pen=Pen(layout,b)
                 try pen.draw()
@@ -85,6 +108,8 @@ enum DirectorSetDrawing {
                 }
                 piece=Piece(name:piece.name,paths:pen.paths+piece.paths,foreground:piece.foreground,
                             lights:pen.lights.isEmpty ? nil : pen.lights,cutouts:piece.cutouts,opacity:piece.opacity,depth:piece.depth)
+                if b.kind == .rain { piece.motion = .rain }
+                if b.kind == .shimmer { piece.motion = .shimmer }
             }
             total += piece.paths.count
             guard total<=320 else { throw DirectionFailure("透视布景超过 320 条路径，合并重复景物") }
@@ -524,21 +549,162 @@ enum DirectorSetDrawing {
 
         func shimmer(_ x:Int,_ y:Int,_ width:Int) {
             let c=b.tint ?? fire
-            for n in 0..<20 {
-                let z=y+n*n*3/4+pick(-6...6)
-                let a=pick(1...max(2,width/3)),w=pick(width/5...width)+n*3
-                let u=x+a-width/6,t=pick(2...10)
-                let hue=n%3==0 ? mix(c,lit,64) : mix(c,air,pick(0...45))
-                poly(hue,u-w/2,z,u-a/2,z-2,u+w/5,z-t/2,u+w/2,z,u+a,z+2,u-w/4,z+t,u-w/3,z+3)
+            let hot=mix(c,"FFFFFF",56)
+            let length=max(72,min(370,1110-y))
+            // The underpainting stays registered to the source. The narrow
+            // highlights break into asymmetric facets toward the viewer.
+            oval(c,x,y+length/2,max(18,width*2/3),length/2)
+            lights.append(.init(path:0,to:c,angle:0,field:.pool))
+            for n in 0..<19 {
+                let z=y+6+length*n*(n+12)/580+pick(-2...2)
+                let w=max(5,width*pick(30...84)*(30+3*n)/10000)
+                let u=x+pick(-width...width)*(22+n)/160
+                let t=pick(1...3)+n/7
+                let hue=n%4==0 ? hot : mix(c,air,pick(5...42))
+                let l=u-w, r=u+w, a=u+pick(-w...w)/2
+                poly(hue,l,z,l+w/3,z-1,a,z-t,r-w/4,z-t/3,r,z-1,
+                     u+w/5,z+1,u+w/3,z+t,a,z+1,l+w/5,z+2)
+                if n%3==0 { fade(mix(c,dark,34)) }
             }
         }
 
         func rain() {
             let c=b.tint ?? lit
-            for _ in 0..<32 {
-                let x=pick(0...1920),y=pick(10...1070),l=pick(35...157)
+            // A plane stores 24 shutter streaks and eight contact arcs.
+            // Their lengths, rake and positions seed the editable animation.
+            for i in 0..<24 {
+                let x=i*80+pick(0...79),y=pick(0...882)
+                let l=pick(38...84)+(i%3)*26
                 let drift=(b.rise ?? -28)*l/100
-                poly(c,x,y,x+drift,y+l,x+drift+pick(1...3),y+l)
+                let hue=mix(c,"FFFFFF",pick(10...52))
+                poly(hue,x,y,x+drift,y+l,x+drift+(i%3==2 ? 3 : 2),y+l)
+            }
+            let ground=b.y ?? 832
+            for i in 0..<8 {
+                let x=i*240+pick(36...202),y=pick(ground...max(ground,1066))
+                let a=pick(18...38),d=pick(3...6)
+                path(mix(c,"FFFFFF",40),"\(point(x-a,y)) Q \(point(x-3,y-d)) \(point(x+a,y)) Q \(point(x,y+d+2)) \(point(x-a,y)) Q \(point(x,y+d-2)) \(point(x+a-3,y)) Q \(point(x,y-d+2)) \(point(x-a,y))")
+            }
+        }
+    }
+}
+
+extension DirectorSetDrawing {
+    /// Bake on the same timeline as the actors. Only exposed ranges get keys.
+    /// A cut to a different set neither resets the clock nor costs hidden frames.
+    static func animate(_ scene:DirectorScenery,in layers:inout [Layer],exposures:[Range<Int>],clock:FrameClock) throws {
+        // A camera cut within one location must not interrupt the water.
+        var spans=[Range<Int>]()
+        for span in exposures where !span.isEmpty {
+            if let previous=spans.last,previous.upperBound==span.lowerBound {
+                spans[spans.count-1]=previous.lowerBound..<span.upperBound
+            } else { spans.append(span) }
+        }
+        guard let first=spans.first,first.lowerBound>=0,clock.rate>0 else { return }
+        let frames=spans.reduce(0) { $0+$1.count }
+        var budget=360_000
+        for piece in scene.pieces {
+            guard let motion=piece.motion,piece.foreground != true,
+                  let slot=layers.firstIndex(where:{ $0.name==piece.name && $0.tags.contains("film-original-set") }),
+                  var art=layers[slot].art,art.shapes.count>=motion.count else { continue }
+            try Task.checkCancellation()
+            let raining=motion == .rain
+            let types=art.pointTopology
+            if raining {
+                guard types.prefix(24).allSatisfy({ $0=="MLLZ" }),
+                      types[24..<32].allSatisfy({ $0=="MQQQQZ" }) else { continue }
+                // Separate closed subpaths have no hairline bridges at high zoom.
+                // A long take uses fewer simultaneous drops to preserve cadence.
+                let streams=max(1,min(5,3000/frames))
+                for i in 0..<24 {
+                    let stroke=art.shapes[i].commands
+                    for _ in 1..<streams { art.shapes[i].commands += stroke }
+                }
+            } else {
+                guard types[0]=="MCCCCZ",types[1..<20].allSatisfy({ $0=="MLLLLLLLLZ" }) else { continue }
+            }
+            let points=PointEditing.points(in:art)
+            guard (1...4096).contains(points.count) else { continue }
+            let rest=points.map(\.position)
+            let boxes=art.shapes.prefix(motion.count).map { VectorArt.computeBounds([$0]) }
+            let maxKeys=min(budget,raining ? 288_000 : 72_000)/rest.count
+            guard maxKeys>=2*spans.count else { continue }
+            let spacing=max(raining ? 1 : 3,1+(frames-1)/(maxKeys-spans.count))
+            var track=VectorPointAnimation(art:art)
+            var bounds=art.bounds
+            for span in spans {
+                for frame in stride(from:span.lowerBound,to:span.upperBound,by:spacing) {
+                    let t=clock.seconds(frame)
+                    var pose=rest
+                    if raining {
+                        rainPose(&pose,boxes:boxes,time:t,streams:art.shapes[0].commands.count/4)
+                    } else {
+                        // Leave the diffuse pool fixed. Vary the lengths and
+                        // local slopes of individual highlights across the water.
+                        for i in 1..<20 {
+                            let centre=boxes[i].center
+                            let wave=t*(2.2+Double(i%5)*0.3)+centre.y*0.062
+                            let scale=0.79+0.24*cos(wave+Double(i)*2.4)
+                            let drift=sin(wave)*min(12,boxes[i].width*0.12)
+                            let base=13+(i-1)*9
+                            for j in base..<(base+9) {
+                                let d=rest[j]-centre
+                                pose[j]=centre+Vec2(d.x*scale+drift,d.y*scale+1.8*sin(wave+d.x*0.05))
+                            }
+                        }
+                    }
+                    bounds=bounds.union(Rect.bounding(points:pose))
+                    // No interpolation across the jump from ground to sky.
+                    track.keys.append(.init(time:t,positions:pose,easing:.linear,
+                                            hold:raining || frame+spacing>=span.upperBound))
+                }
+            }
+            try track.validate(for:art)
+            budget -= track.keys.count*rest.count
+            layers[slot].art=art
+            layers[slot].bounds=bounds
+            layers[slot].pointAnimation=track
+            layers[slot].tags.append("film-weather:"+motion.rawValue)
+        }
+    }
+
+    private static func rainPose(_ pose:inout [Vec2],boxes:[Rect],time:Double,streams:Int) {
+        for i in 0..<24 {
+            let first=i*streams*3, origin=pose[first]
+            let delta=pose[first+1]-origin
+            let rake=delta.x/max(1,delta.y)
+            let impact=boxes[24+i%8].center
+            for j in 0..<streams {
+                let k=first+3*j
+                let near=j==0 && i<8
+                let depth=Double((i+3*j)%7)/7
+                let length=min(160,max(16,delta.y*(0.38+0.64*depth)))
+                let floorY=impact.y
+                let speed=740+12*length
+                let fall=(floorY+length)/speed
+                let period=fall+(near ? 0.38 : 0)
+                guard period>0 else { continue }
+                let elapsed=time+(origin.y+Double(j*379))/speed
+                let cycle=floor(elapsed/period)
+                let age=elapsed-cycle*period
+                // A new lane for each successive drop. Keep the splash on
+                // its parent streak's actual contact point for the entire decay.
+                let lane=(near ? impact.x : origin.x)+Double(j*487)+cycle*733
+                let x=lane-floor(lane/1920)*1920
+                let y=min(floorY,age*speed)
+                let end=Vec2(x+(y-floorY)*rake,y)
+                let width=age<fall ? 0.65+depth*1.5 : 0
+                pose[k]=end-Vec2(rake,1)*max(0,min(length,(fall-age)*speed))
+                pose[k+1]=end
+                pose[k+2]=end+Vec2(width,0)
+                if near {
+                    let u=max(0,(age-fall)/0.38)
+                    let start=24*streams*3+i*9
+                    for n in start..<(start+9) {
+                        let d=pose[n]-impact
+                        pose[n]=Vec2(x+d.x*sqrt(u)*1.65,floorY+d.y*(u>0 ? 1-u*u : 0))
+                    }
+                }
             }
         }
     }

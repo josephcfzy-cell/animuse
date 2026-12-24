@@ -521,6 +521,23 @@ struct ChatView: View {
         sendFromComposer(request)
     }
 
+    private func submitStyledMovie(_ style:FilmAgentStory.FilmStyle) {
+        guard scenePhase == .active,canSubmit,!submitting,attachments.isEmpty,!attachments.isBusy,
+              vm.effectivePlannerKind == .cloud else { return }
+        prepareMenuAction()
+        let raw=vm.chatDraft.trimmingCharacters(in:.whitespacesAndNewlines)
+        guard let request=ChatStoryAction.styledMovie(raw,style:style) else {
+            if ChatStoryAction.offerSeries(raw,request:ChatStoryAction.movie(raw)) {
+                showFilmSeries=true
+            } else {
+                vm.showToast("画风直出适用于单段云端剧情。请检查预演、仅本机、审片和沿用角色等设置。",error:true)
+            }
+            return
+        }
+        vm.chatDraft=request
+        sendFromComposer(request,styleConfiguration:vm.filmConfigurationID)
+    }
+
     private func conceptGallery(_ sheet:ArtStudio.Gallery)->some View {
         let current=vm.documentEpoch==sheet.document && vm.activeChatSessionID==sheet.task && vm.filmConfigurationID==sheet.modelConfig
         return ScrollView {
@@ -574,6 +591,18 @@ struct ChatView: View {
         .accessibilityIdentifier(inMenu ? "chat.storyMovie" : "chat.story.quickMovie")
         .disabled(!canSubmit || submitting)
         if inMenu { generate } else { generate.buttonStyle(.borderedProminent) }
+        if vm.effectivePlannerKind == .cloud,attachments.isEmpty,!attachments.isBusy {
+            Menu {
+                Section("选择后立即生成，云端文本模型可能多次计费") {
+                    ForEach(FilmAgentStory.FilmStyle.allCases,id:\.rawValue) { style in
+                        Button(style.rawValue) { submitStyledMovie(style) }
+                    }
+                }
+            } label: { Label("画风直出",systemImage:"paintbrush.pointed.fill") }
+            .accessibilityIdentifier(inMenu ? "chat.story.styledMovie" : "chat.story.quickStyle")
+            .accessibilityHint("选择画风后直接生成动画。引擎在本机绘制，使用云端文本模型。")
+            .disabled(!canSubmit || submitting || vm.chatDraft.trimmingCharacters(in:.whitespacesAndNewlines).isEmpty)
+        }
         Button { submitStory(preview:true) } label: {
             Label("先看分镜",systemImage:"play.rectangle")
         }
@@ -1109,7 +1138,7 @@ struct ChatView: View {
         vm.play()
     }
 
-    private func sendFromComposer(_ text: String, continuing: UUID? = nil, resumingDubbing: UUID? = nil, reviewConfiguration: UUID? = nil, studyStyle:String?=nil,autoPortrait:Bool=false,pairedPortrait:Bool=false,wardrobePortrait:Bool=false) {
+    private func sendFromComposer(_ text: String, continuing: UUID? = nil, resumingDubbing: UUID? = nil, reviewConfiguration: UUID? = nil, styleConfiguration:UUID?=nil, studyStyle:String?=nil,autoPortrait:Bool=false,pairedPortrait:Bool=false,wardrobePortrait:Bool=false) {
         guard !submitting, !showTasks, canSubmit,
               !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || !attachments.isEmpty else { return }
         closeMoreMenu()
@@ -1157,6 +1186,13 @@ struct ChatView: View {
                 DiagLog.error("提交", "\(ticket) 提交前状态已变化")
                 vm.showToast("输入或工程状态已变化，指令未发送，请重试。", error: true)
                 return
+            }
+            if let styleConfiguration {
+                guard scenePhase == .active,media.isEmpty,vm.effectivePlannerKind == .cloud,
+                      vm.filmConfigurationID==styleConfiguration else {
+                    vm.showToast("模型或窗口状态已变化，画风直出未发送。",error:true)
+                    return
+                }
             }
             if let reviewConfiguration {
                 guard scenePhase == .active,media.isEmpty,vm.effectivePlannerKind == .cloud,
@@ -1436,6 +1472,23 @@ private struct AgentFilmCard: View {
 /// The menu supplies a header only to unmarked prose. Explicit requests keep
 /// their clocks, routing prefixes and offline restrictions.
 enum ChatStoryAction {
+    /// Only the explicit style action grants delivery intent. Preserve locked
+    /// beats. Never promote a preview or inherit a frame upload permission.
+    static func styledMovie(_ draft:String,style:FilmAgentStory.FilmStyle) -> String? {
+        let raw=draft.trimmingCharacters(in:.whitespacesAndNewlines)
+        guard !raw.isEmpty,raw.utf8.count<=FilmAgentStory.NovelEditPlan.byteLimit,
+              !DirectorRequest.requestsLocalOnly(raw),!DirectorRequest.requestsPreviewOnly(raw),
+              !StudioReview.request(raw).preview,!DirectorVisualConsent.split(raw).enabled else { return nil }
+        let controls=FilmAgentStory.productionControls(raw)
+        guard !controls.reuseCast,!controls.turnaround,!controls.story.isEmpty else { return nil }
+        let request=movie(raw)
+        let goal=DirectorRequest.explicitAgentGoal(request) ?? request
+        guard !DirectorRequest.requestsLocalOnly(goal),!DirectorRequest.requestsPreviewOnly(goal),
+              !offerSeries(controls.story,request:request) else { return nil }
+        let result=FilmAgentStory.addingProductionControl(style.marker,to:request)
+        return result.utf8.count<=FilmAgentStory.NovelEditPlan.byteLimit ? result : nil
+    }
+
     static func isProse(_ raw:String) -> Bool {
         // A cheap visual hint only. Never parse the full novel per keystroke.
         let lead = raw.prefix(256)

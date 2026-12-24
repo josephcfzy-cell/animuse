@@ -92,6 +92,82 @@ enum TurnaroundFixture {
 }
 
 extension FilmAgentTests {
+    static func pressureChecks() throws {
+        let names:[DirectorPen.Nib]=[.cel,.marker,.wash]
+        let profiles=names.map { $0.stroke(4,2,42,97,110,2,8) }
+        check(Set(profiles).count==3,"one centreline gives distinct pressure profiles")
+        for nib in names {
+            let path=nib.stroke(4,2,42,97,110,2,8)
+            let art=DirectorPart("头",0,0,"203044 M "+path+" Z").art
+            check(art.pointTopology==[nib == .wash ? "MCCCCCCCCZ" : "MCCCCZ"],"dry brush preserves a single editable contour")
+        }
+        for peak in [0.25,0.44,0.75] {
+            for y in [-110.0,-25,0,68,140] {
+                let a=Vec2(-32,-360),b=Vec2(0,y-360),c=Vec2(32,-360)
+                let stroke=DirectorPen.ribbon(a,b,c,width:6,peak:peak,lift:0.2)
+                let across=stroke[3]-stroke[9]
+                let along=(b-a).lerp(c-b,peak)
+                check(stroke[0]==a && stroke[6]==c && stroke.last==a &&
+                      abs(across.length-6)<1e-7 && abs(across.dot(along))<1e-7,"true width at the pressure maximum")
+                for i in [3,9] {
+                    let before=stroke[i]-stroke[i-1],after=stroke[i+1]-stroke[i]
+                    check(before.normalized.dot(after.normalized)>0.99999,"continuous edges at heavy pressure")
+                }
+            }
+        }
+        let prefix="132235 P -40 -415 0 -446 37 -412 4 "
+        let fine=try DirectorPen.expand(prefix+"28 1"),heavy=try DirectorPen.expand(prefix+"65 10")
+        check(fine != heavy && DirectorPart("",0,0,fine).art.pointTopology==["MCCCCZ"],"model can set pressure and release")
+        for bad in ["24 2","30 -1","50 11","76 0","45","65 0 1"] {
+            check((try? DirectorPen.expand(prefix+bad))==nil,"bad pen pressure must be corrected")
+        }
+    }
+
+    static func styledFilmChecks() async throws {
+        let prose="屋檐下，旅人回头。她看见了那盏灯。"
+        for style in FilmAgentStory.FilmStyle.allCases {
+            guard let request=ChatStoryAction.styledMovie(prose,style:style) else { throw DirectorPortrait.invalid }
+            let controls=FilmAgentStory.productionControls(request)
+            check(controls.story=="小说成片："+prose && controls.style==style && controls.originalArt &&
+                  !controls.turnaround && !DirectorVisualConsent.split(request).enabled,"one action preserves the prose and selects the art engine")
+        }
+        for rejected in ["","仅本机，"+prose,"预演："+prose,prose+"先不导出",
+                         prose+"\n"+FilmAgentStory.reuseCastMarker,prose+"\n"+FilmAgentStory.turnaroundMarker,
+                         prose+"\n"+DirectorVisualConsent.marker] {
+            check(ChatStoryAction.styledMovie(rejected,style:.ink)==nil,"never override draft scope")
+        }
+        let special=try DirectorPortrait.Request.figureDocument(Data(#"{"custom":true}"#.utf8))
+        check(special==nil,"custom silhouette falls back to the complete art request")
+        let previous=Data(TurnaroundFixture.figureReply(.ink).utf8)
+        let unchanged=try DirectorPortrait.Request.figureDocument(previous)
+        check(previous==unchanged,"legacy drawings do not enter shorthand conversion")
+        let incomplete=Data(#"{"size":82,"skin":"DEA58D","hair":"172537","iris":"273A31","features":[1,1,1,1,1,1,1]}"#.utf8)
+        do {
+            _=try DirectorPortrait.Request.figureDocument(incomplete)
+            check(false,"incomplete body record must fail")
+        } catch is DirectionFailure { check(true,"incomplete body record rejected") }
+        let data=Data(try TurnaroundFixture.setReply("glm54-rain").utf8)
+        struct Source:Decodable { let brief:String }
+        let story=try JSONDecoder().decode(Source.self,from:data)
+        guard let text=ChatStoryAction.styledMovie(story.brief,style:.anime) else { throw DirectorPortrait.invalid }
+        let vm=AppModel()
+        vm.plannerKind = .cloud
+        vm.cloudProvider = .anthropic
+        vm.cloudBaseURL=CloudWire.GLM54Messages.address
+        vm.cloudModel=CloudWire.GLM54Messages.model
+        FilmFixture.reset()
+        defer { FilmFixture.reset() }
+        // URLProtocol returns recorded text only. Stop before media export.
+        await vm.runConversationFilm(.init(brief:text),assets:.init(previewOnly:true),protocolClass:FilmFixture.self)
+        if let error=vm.filmAgent.failure { throw DirectionFailure("styled story: "+error) }
+        let calls=FilmFixture.calls
+        check(calls.filter { $0.contains("FULL HUMAN FIGURE") }.count==1 &&
+              calls.filter { $0.contains("PERSPECTIVE PAINT") }.count==1,"single model pass each for character and set")
+        check(calls.contains { $0.contains("ONE JSON measurement record") && !$0.contains("HUMAN PORTRAIT") &&
+                                !$0.contains("arch the upper lid") },"measurement route never asks for path construction")
+        check(vm.previews.count>6 && vm.commits==0 && vm.exportTask==nil,"software generates distinct poses before delivery")
+    }
+
     // Replay only the model's JSON. The board and set came from one
     // run. The actor was requested separately for the same excerpt.
     static func rainPortraitChecks() throws {
@@ -143,6 +219,18 @@ extension FilmAgentTests {
                                            roles:[:],shots:board.shots,refined:true,in:&film)
         let saved=try ProjectFile.decode(JSONEncoder().encode(film))
         let camera=saved.camera
+        guard let storm=saved.layers.first(where:{ $0.tags.contains("film-weather:rain") }),
+              let drops=storm.pointAnimation,
+              let wet=saved.layers.first(where:{ $0.tags.contains("film-weather:shimmer") }),
+              let pool=wet.pointAnimation else { throw DirectorPortrait.invalid }
+        check(drops.keys.count==144 && drops.keys.allSatisfy(\.hold) && pool.keys.count==48,
+              "native rain exposures and interpolated glints survive project decoding")
+        check(wet.bounds.minY>810 && wet.art?.shapes.first?.gradient?.isRadial==true,
+              "move the reflection below the projected arcade foot")
+        check(drops.positions(at:0) != drops.positions(at:1.0/24) &&
+              drops.positions(at:0)==drops.positions(at:0.9/24),"one exposure never sweeps a recycled drop back up")
+        check(pool.positions(at:0) != pool.positions(at:1) &&
+              pool.positions(at:0)?.prefix(13)==pool.positions(at:1)?.prefix(13),"stationary pool under changing glints")
         check(saved.layer(target)?.tags.contains("director:face-phrases:2")==true,"silent reaction carries both mouth gestures")
         guard let head=saved.layers.first(where:{ $0.name=="检票员 · 头" }) else { throw DirectorPortrait.invalid }
         for i in [1,3] {
@@ -438,6 +526,24 @@ extension FilmAgentTests {
               "stable geometry across runs, no brush dependency when reopening")
         let native=try reopened.layers()
         let original=try scene.layers()
+        var augmented=reopened
+        let extra="1755A2 M 202 15 L 275 10 L 221 200 Z"
+        var planes=augmented.pieces
+        guard let id=planes.firstIndex(where:{ $0.motion == .rain }) else { throw DirectorFigure.invalid }
+        let storm=planes[id]
+        planes[id] = .init(name:storm.name,paths:storm.paths+[extra],opacity:storm.opacity,depth:storm.depth,motion:storm.motion)
+        augmented=DirectorScenery(background:scene.background,pieces:planes,landmark:scene.landmark)
+        var moving=try augmented.layers()
+        try DirectorSetDrawing.animate(augmented,in:&moving,exposures:[0..<31,61..<93],clock:Project().frameClock)
+        guard let track=moving.first(where:{ $0.name==storm.name })?.pointAnimation,
+              let start=track.keys.first?.positions else { throw DirectorFigure.invalid }
+        check(track.keys.count==63 && track.keys.allSatisfy({ $0.positions.suffix(3)==start.suffix(3) }),
+              "skip unexposed cuts and keep hand-authored shapes still")
+        var second=try augmented.layers()
+        try DirectorSetDrawing.animate(augmented,in:&second,exposures:[61..<93],clock:Project().frameClock)
+        check(track.keys.last?.positions==second.first(where:{ $0.name==storm.name })?.pointAnimation?.keys.last?.positions,
+              "absolute timing survives extracted cuts")
+
         check(native.map(\.art)==original.map(\.art),"set pigments and fields survive reopening")
         let glow=native.first { $0.name=="余晖" }?.art?.shapes.first?.gradient
         check(glow?.isRadial==true && glow?.toHex.hasSuffix("00")==true,"transparent lamp falloff")
@@ -837,6 +943,7 @@ extension FilmAgentTests {
         }
     }
     static func turnaroundFilmChecks() async throws {
+        try await styledFilmChecks()
         try await turnaroundFilmChecks(fullFigure:true)
         try await turnaroundFilmChecks(fullFigure:false)
     }
@@ -876,6 +983,7 @@ extension FilmAgentTests {
     }
 
     static func turnaroundChecks() throws {
+        try pressureChecks()
         try quarterChecks()
         try stylePortraitChecks()
         try rainPortraitChecks()

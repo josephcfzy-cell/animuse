@@ -871,9 +871,82 @@ enum DirectorPartLayout {
 /// one closed editable contour before any indexing, rig fit or view checks.
 /// All handles go through the normal integer path and stage bounds checks.
 enum DirectorPen {
+    // Split the quadratic at peak pressure. Build both edges with cubic
+    // Hermite segments. A changing normal keeps the width perpendicular to
+    // the pen's travel, and the joined tangents stay continuous at the peak.
+    static func ribbon(_ a:Vec2,_ b:Vec2,_ c:Vec2,width:Double,peak t:Double,lift:Double) -> [Vec2] {
+        let left=b-a,right=c-b
+        let along=left.lerp(right,t)
+        let normal=along.length>0.01 ? along.normalized.perpendicular : (c-a).normalized.perpendicular
+        let centre=a.lerp(b,t).lerp(b.lerp(c,t),t)
+        let radius=width/2
+        let arc=2*along
+        // Limit the inner edge on a tight bend so it cannot reverse.
+        let curvature=(right-left).dot(normal)/max(0.01,2*along.dot(along))
+        let bend=max(-0.72,min(0.72,radius*curvature))
+        let entry=left.length>0.01 ? left.normalized.perpendicular : normal
+        let exit=right.length>0.01 ? right.normalized.perpendicular : normal
+        func side(_ sign:Double) -> [Vec2] {
+            let at=centre+normal*(sign*radius)
+            let tangent=arc*(1-sign*bend)
+            let start=a+left*(2*t/3)+entry*(sign*radius*(2.55-lift*0.9)/3)
+            let end=c-right*(2*(1-t)/3)+exit*(sign*radius*lift/3)
+            return [start,at-tangent*(t/3),at,at+tangent*((1-t)/3),end]
+        }
+        return [a]+side(1)+[c]+side(-1).reversed()+[a]
+    }
+
+    enum Nib {
+        case cel, marker, wash
+        init(comic:Bool,ink:Bool) { self=comic ? .marker : ink ? .wash : .cel }
+
+        // The native pen works at sub-pixel precision before stage projection.
+        // All three nibs keep one shape index for deformations and angle cuts.
+        func stroke(_ x:Int,_ y:Int,_ a:Int,_ b:Int,_ u:Int,_ v:Int,_ width:Int) -> String {
+            let start=Vec2(Double(x),Double(y)),end=Vec2(Double(u),Double(v))
+            let ctrl=Vec2(Double(a),Double(b))
+            let span=start.distance(to:end)
+            let lean=(ctrl-start).dot(end-start)/max(1,span*span)-0.5
+            let peak:Double,lift:Double,weight:Double
+            switch self {
+            case .cel: peak=0.43; lift=0.85; weight=0.95
+            case .marker: peak=0.54; lift=1.9; weight=1.25
+            case .wash: peak=0.30; lift=0.24; weight=1.08
+            }
+            var p=DirectorPen.ribbon(start,ctrl,end,width:min(span*0.76,Double(width)*weight),
+                                     peak:peak+max(-0.07,min(0.07,lean*0.25)),lift:lift)
+            if self == .wash,width>=6,span>Double(width)*5 {
+                // The brush splits as it lifts. Subdivide both edges
+                // at matching parameters before cutting out the dry centre.
+                func split(_ p:[Vec2],_ t:Double) -> (left:[Vec2],right:[Vec2]) {
+                    let a=p[0].lerp(p[1],t),b=p[1].lerp(p[2],t),c=p[2].lerp(p[3],t)
+                    let d=a.lerp(b,t),e=b.lerp(c,t),q=d.lerp(e,t)
+                    return ([p[0],a,d,q],[q,e,c,p[3]])
+                }
+                let upper=Array(p[3...6]),lower=Array(p[6...9].reversed())
+                let start=split(upper,0.32),end=split(lower,0.32)
+                let u=start.right,l=end.right
+                let high=split(u,0.70).left,low=split(l,0.70).left
+                p.replaceSubrange(4...8,with:Array(start.left.dropFirst())+Array(u.dropFirst())+[
+                    u[2].lerp(l[2],0.28),u[1].lerp(l[1],0.28),u[0].lerp(l[0],0.28),
+                    high[1].lerp(low[1],0.72),high[2].lerp(low[2],0.78),low[3],
+                    low[2],low[1],low[0],end.left[2],end.left[1]
+                ])
+            }
+            func number(_ d:Double)->String { String((d*100).rounded()/100) }
+            var path="\(x) \(y)"
+            for i in 1..<p.count {
+                if i%3==1 { path+=" C" }
+                path+=" "+number(p[i].x)+" "+number(p[i].y)
+            }
+            return path
+        }
+    }
+
     static let instructions = """
-    For character pieces.paths only, four compact native brushes may replace the ENTIRE M...Z path. Each quoted row still makes ONE editable contour. Six hex digits then a command and space-separated integers, no trailing Z:
+    For character pieces.paths only, five compact native brushes may replace the ENTIRE M...Z path. Each quoted row still makes ONE editable contour. Six hex digits then a command and space-separated integers, no trailing Z:
     "20283F B 23 -411 38 -425 54 -412 3" makes a double-tapered stroke along a quadratic curve. Supply start x y, control x y, end x y, middle thickness 1–24. Put the control between the ends along the stroke. Use for a curved brow, hair shine, eyelash or a fold.
+    "251B39 P 12 -416 38 -432 59 -417 4 32 2" draws a pressure stroke with tapered ends. Same seven integers as B then peak position 25–75 percent and lift 0–10. Use early pressure and light release (30 1) for an ink hair tip, 42 4 for a fine lid or crease, 55 9 for a weighted graphic cut. Put the control between the ends.
     "FFF4DC A 24 -396 52 -396 7 5" draws an almond. Give left and right corner x y, then heights above and below the chord (1–40). Vary the corner tilt. Use for an eye white, petal or leaf.
     "324160 E 39 -397 4 4" makes a smooth ellipse at cx cy with radii rx ry (2–80). Use for a single iris, rivet or catchlight. Keep the entire iris inside a separate eye white.
     "415579 S -20 -350 18 -348 36 -276 3 -248 -35 -265" interpolates a closed smooth plane through 4–12 ordered x y landmarks. Do not repeat the first. Use for organic fabric or hair masses. Keep explicit M/L/Q/C paths for sharp corners, clear profile breaks and angular shadows. Preserve eyeGroups, hair, limb and cel indices. Never use compact brushes in mouth poses or underpaint.
@@ -881,8 +954,8 @@ enum DirectorPen {
 
     static func expand(_ row:String) throws -> String {
         let words=row.split(separator:" ")
-        guard words.count>=2,["B","A","E","S"].contains(words[1]) else { return row }
-        let bad=DirectionFailure("笔触指令无效。B 需要起点、控制点、终点和中段宽度，A 需要左右端点和上下高度，E 需要中心和双半径，S 需要 4 至 12 个不重复的坐标点。也可改用闭合的 M/L/Q/C 路径。")
+        guard words.count>=2,["B","P","A","E","S"].contains(words[1]) else { return row }
+        let bad=DirectionFailure("笔触指令无效。B 需要起点、控制点、终点和中段宽度，P 在此基础上追加最粗位置 25–75 和收笔力度 0–10，A 需要左右端点和上下高度，E 需要中心和双半径，S 需要 4 至 12 个不重复的坐标点。也可改用闭合的 M/L/Q/C 路径。")
         guard row.utf8.count<=192,words[0].utf8.count==6,words[0].allSatisfy({ $0.isASCII && $0.isHexDigit }),
               words.count<=26 else { throw bad }
         let v=try words.dropFirst(2).map { word -> Double in
@@ -899,6 +972,13 @@ enum DirectorPen {
             }
         }
         switch words[1] {
+        case "P":
+            guard v.count==9,(1...24).contains(v[6]),(25...75).contains(v[7]),(0...10).contains(v[8]) else { throw bad }
+            let a=Vec2(v[0],v[1]),b=Vec2(v[2],v[3]),c=Vec2(v[4],v[5])
+            guard a.distance(to:c)>=max(4,v[6]*1.5),(b-a).dot(c-a)>0,(c-b).dot(c-a)>0 else { throw bad }
+            let p=ribbon(a,b,c,width:v[6],peak:v[7]/100,lift:0.2+v[8]*0.18)
+            try emit("M",p[0])
+            for i in stride(from:1,to:p.count,by:3) { try emit("C",p[i],p[i+1],p[i+2]) }
         case "B":
             guard v.count==7,(1...24).contains(v[6]) else { throw bad }
             let a=Vec2(v[0],v[1]),b=Vec2(v[2],v[3]),c=Vec2(v[4],v[5])
@@ -4066,7 +4146,7 @@ struct DirectorScenery: Codable, Sendable {
             let path: Int
             let to: String
             let angle: Int
-            enum Field: String, Codable, Sendable { case glow, vertical }
+            enum Field: String, Codable, Sendable { case glow, vertical, pool }
             var field: Field? = nil
         }
         let name: String
@@ -4076,7 +4156,14 @@ struct DirectorScenery: Codable, Sendable {
         var cutouts: [String]? = nil
         var opacity: Int? = nil
         var depth:Depth? = nil
-        private enum CodingKeys: String, CodingKey { case name, paths, foreground, lights, cutouts, opacity, depth }
+        // Only the leading brush contours participate. A director may add
+        // stationary ornament and lights on the very same plane.
+        enum Motion: String, Codable, Sendable {
+            case rain, shimmer
+            var count:Int { self == .rain ? 32 : 20 }
+        }
+        var motion:Motion? = nil
+        private enum CodingKeys: String, CodingKey { case name, paths, foreground, lights, cutouts, opacity, depth, motion }
         /// A contour the model wrapped in an object is the same contour.
         private enum Contour: Decodable {
             case text(String), wrapped(String?)
@@ -4220,6 +4307,10 @@ struct DirectorScenery: Codable, Sendable {
             names.insert(name)
             var settled = Piece(name: name, paths: paths, foreground: piece.foreground, lights: lightsKept.isEmpty ? nil : lightsKept)
             settled.depth = piece.depth
+            if let motion=piece.motion, piece.paths.count>=motion.count,
+               paths.prefix(motion.count).elementsEqual(piece.paths.prefix(motion.count)) {
+                settled.motion=motion
+            }
             if settled.foreground == true {
                 let bounds = DirectorPart(name, 0, 0, paths.joined(separator: "\n")).art.bounds
                 let allowed = placed < 2 && (bounds.maxX <= 400 || bounds.minX >= 1520 || bounds.minY >= 900)
@@ -4303,7 +4394,11 @@ struct DirectorScenery: Codable, Sendable {
                     throw invalid("\(which)的 lights 需要 0 起算的有效 path、0–360 的 angle 和 6 位十六进制颜色的 to")
                 }
                 let source=shapes[light.path].fillHex
-                if light.field == .glow {
+                if light.field == .pool {
+                    shapes[light.path].gradient=Gradient(stops:[.init(offset:0,hex:source+"84"),
+                        .init(offset:0.55,hex:"#"+light.to+"42"),.init(offset:1,hex:"#"+light.to+"00")],
+                        start:Vec2(0.5,0.5),end:Vec2(0.5,0.5),radial:true,radius:0.5)
+                } else if light.field == .glow {
                     // Keep a translucent wash on a plane of its own. The normal
                     // topmost-contour rule then still holds inside every layer.
                     guard shapes.count == 1 else { throw invalid("光晕需要独立图层") }
@@ -4683,6 +4778,7 @@ extension DirectorScenery.Piece {
         cutouts = (try? box.decode([Contour].self,forKey:.cutouts))?.map { $0.string ?? "" }
         opacity = try? box.decode(Int.self,forKey:.opacity)
         depth = try? box.decode(Depth.self,forKey:.depth)
+        motion = try? box.decode(Motion.self,forKey:.motion)
     }
 }
 

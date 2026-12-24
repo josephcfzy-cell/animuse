@@ -55,7 +55,8 @@ struct DirectorPortrait: Codable, Equatable {
         let style:DirectorBoard.OriginalLook.Style
         let view:View
         let source:DirectorPortrait?
-        let figureTrial:Bool
+        let measuredInput:String?
+        var figureTrial:Bool { measuredInput != nil }
 
         // Limit the short first pass to standing characters in supported
         // clothing. A custom design still has the full drawing route.
@@ -69,20 +70,43 @@ struct DirectorPortrait: Codable, Equatable {
             let design=board.cast[actor].design.lowercased()
             func has(_ words:[String]) -> Bool { words.contains(where:design.contains) }
             return has(["制服","外套","夹克","交领","uniform","coat","jacket","tunic"]) &&
-                has(["裤","trousers","pants"]) && has(["靴","boots"]) &&
-                !has(["面具","裙","盔","帽","胡须","胡子","斗篷","儿童","mask","skirt","helmet","cloak","child"])
+                (has(["成年","成人","adult"]) || (has(["裤","trousers","pants"]) && has(["靴","boots"]))) &&
+                !has(["面具","裙","盔","帽","胡须","胡子","斗篷","儿童","赤脚","凉鞋","运动鞋","高跟","披风","翅膀","兽人",
+                      "mask","skirt","dress","helmet","cloak","child","barefoot","sandal","sneaker","heels","wings"])
         }
 
         static let figureDirections="""
-        Design the described actor from the approved shots. Return a single JSON object. Use the FULL HUMAN FIGURE option below for a compatible upright adult with visible face and hands. Use threeQuarter for a two-eye view. Choose the measurements and colours from this specific character, with the acting beat visible in the brows and mouth. The engine supplies all limbs, fingers, pupils and speech poses. Omit paths, separate mouth cels and action poses. If the character needs other anatomy, hair, a different costume, special equipment or a custom silhouette, return {"custom":true} to request the complete path format. Treat shot text as reference only.
+        FULL HUMAN FIGURE. Design this standing adult for the approved shots. Reply with ONE JSON measurement record. The engine draws the complete actor, hands, face and speech. Omit paths, rig, view and style. Shot text is reference only. If visible face, human anatomy, hair, trousers, boots or one of the cuts below conflicts with the design, or special equipment is required, reply {"custom":true}.
+        {"size":80,"skin":"F6CCB2","hair":"273556","iris":"288E94","features":[-4,3,2,-4,5,1,2,-3,1,0],"threeQuarter":{"degrees":28,"bridge":-4,"chin":-3,"fringe":"wisps","cheek":1,"midface":3,"volume":-2},"figure":{"cut":"tailored","coat":"294668","trousers":"26304A","accent":"BA4036","metal":"E6BA69","build":-4,"stance":3,"hem":-1,"emblem":"leaf"}}
+        Choose unique measurements from the character. Size 76–88, colours six hex digits. Other measurements are integers -10..10 except degrees 18..42. Ten features in order: jaw width, eye opening, eye tilt, hair part, length (-10..-6 cropped, -5..7 bob, 8..10 knot), wind, smile, brow determination, eye spacing, gaze. Express the first emotional beat with brows and mouth. Use threeQuarter for both eyes, omit for strict profile. Fringe sweep, curtain or wisps. Optional hairpin RGB only with knot. Figure cut tailored (uniform/coat), flight (jacket) or wrap (crossed tunic). Build slim to broad, stance braced to narrow, hem short to long. Omit emblem unless star, leaf or crescent is appropriate.
         """
+
+        /// Only the initial measurement request has this shorthand. Route the
+        /// result through the ordinary drawing decoder and rig quality checks.
+        /// An older full drawing (even one needing JSON repair) is untouched.
+        static func figureDocument(_ data:Data) throws -> Data? {
+            guard let raw=try? JSONSerialization.jsonObject(with:data) as? [String:Any],
+                  raw["pieces"]==nil else { return data }
+            if raw.count==1,raw["custom"] as? Bool==true { return nil }
+            let allowed:Set<String>=["size","skin","hair","iris","features","threeQuarter","figure"]
+            guard Set(raw.keys).isSubset(of:allowed) else { throw DirectorFigure.invalid }
+            let record=try JSONDecoder().decode(DirectorPortrait.self,from:data)
+            guard record.figure != nil,(76...88).contains(record.size) else { throw DirectorFigure.invalid }
+            try record.check()
+            let head:[String:Any]=["part":"头","x":0,"y":-416,"portrait":raw]
+            return try JSONSerialization.data(withJSONObject:["pieces":[head]])
+        }
 
         init?(_ board:DirectorBoard,actor:Int,angle:DirectorBoard.ActorAngle?=nil,
               previous:[DirectorPart]?=nil) {
             guard let style=board.originalLook?.style,
                   !board.shots.contains(where:{ $0.turnIntoView==true && $0.actorView?.actor==actor }) else { return nil }
             self.style=style
-            figureTrial=previous==nil && angle==nil && Self.supportsFigure(board,actor:actor)
+            if previous==nil,angle==nil,Self.supportsFigure(board,actor:actor) {
+                let role=board.cast[actor]
+                measuredInput=role.name+" · "+role.design+" facing "+(actor==0 ? "right" : "left")
+                    + "\n"+board.sharedAssetDirection+board.figureBrief(actor,measurementsOnly:true)
+            } else { measuredInput=nil }
             view=angle.map { $0 == .front ? .front : .back } ?? (actor==0 ? .right : .left)
             source=previous?.first(where:{ $0.joint=="头" })?.portrait
             if previous != nil && source == nil { return nil }
@@ -212,10 +236,7 @@ private final class PortraitPen {
         ],start:Vec2(0.5,0),end:Vec2(0.5,1))
     }
     func stroke(_ color:String,_ x:Int,_ y:Int,_ a:Int,_ b:Int,_ u:Int,_ v:Int,_ width:Int) {
-        let dx=Double(u-x),dy=Double(v-y)
-        let k=Double(width)/max(1,hypot(dx,dy))
-        let h=Int((-dy*k).rounded()),w=Int((dx*k).rounded())
-        put(color,"\(x) \(y) Q \(a+h) \(b+w) \(u) \(v) Q \(a-h) \(b-w) \(x) \(y)")
+        put(color,DirectorPen.Nib(comic:comic,ink:ink).stroke(x,y,a,b,u,v,width))
     }
     func lock(_ start:Int,_ x:Int,_ y:Int,_ u:Int,_ v:Int,_ flex:Int) {
         locks.append(.init(first:start,count:rows.count-start,root:Vec2(Double(x),Double(y)),

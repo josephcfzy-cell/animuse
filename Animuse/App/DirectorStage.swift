@@ -101,6 +101,8 @@ enum DirectorStage {
                     }
                 }
             }
+            let exposures=locations.indices.compactMap { locations[$0]==name ? cuts[$0] : nil }
+            try DirectorSetDrawing.animate(drawing,in:&scene.layers,exposures:exposures,clock:p.frameClock)
             // The canvas background cannot switch at cuts. Store the sky in
             // each set so gradients also follow the exposure gates.
             if let gradient = scene.backgroundGradient {

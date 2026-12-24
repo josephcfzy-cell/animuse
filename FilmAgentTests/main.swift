@@ -45,10 +45,11 @@ final class FilmFixture: URLProtocol {
     override class func canonicalRequest(for request:URLRequest) -> URLRequest { request }
     override func stopLoading() {}
     override func startLoading() {
-        let anthropic = request.url?.absoluteString == "https://example.invalid/board-fixture/v1/messages"
+        let measurements=request.url?.absoluteString==CloudWire.GLM54Messages.address+"/messages"
+        let anthropic = measurements || request.url?.absoluteString == "https://example.invalid/board-fixture/v1/messages"
         let validKey = anthropic ? request.value(forHTTPHeaderField:"x-api-key") == "token-test-only"
             : request.value(forHTTPHeaderField:"Authorization") == "Bearer token-test-only"
-        guard let url = request.url, let client, url.host == "example.invalid", request.httpMethod == "POST", validKey else {
+        guard let url = request.url, let client, (measurements || url.host == "example.invalid"), request.httpMethod == "POST", validKey else {
             fatalError("unexpected network access")
         }
         let bytes: Data
@@ -168,6 +169,19 @@ final class FilmFixture: URLProtocol {
         // fixture routes because their instruction text also contains "pieces".
         if reviewTurn {
             content = "{\"issues\":[]}"
+        } else if measurements {
+            precondition(!body.contains("image_url") && !body.contains("base64"))
+            let text=try! TurnaroundFixture.setReply("glm54-rain")
+            let fixture=try! JSONSerialization.jsonObject(with:Data(text.utf8)) as! [String:Any]
+            let reply:Any
+            if body.contains("Location: ") {
+                reply=fixture["scene"]!
+            } else if body.contains("FULL HUMAN FIGURE") {
+                let actor=fixture["actor"] as! [String:Any]
+                let pieces=actor["pieces"] as! [[String:Any]]
+                reply=pieces[0]["portrait"]!
+            } else { reply=fixture["board"]! }
+            content=String(decoding:try! JSONSerialization.data(withJSONObject:reply),as:UTF8.self)
         } else if url.path.contains("vector-turnaround") {
             precondition(url.path.hasSuffix("/chat/completions") && !body.contains("image_url"))
             content = try! TurnaroundFixture.reply(body,fullFigure:url.path.contains("vector-turnaround-figure"))
