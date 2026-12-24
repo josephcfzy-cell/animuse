@@ -8,18 +8,18 @@ enum DirectorSetDrawing {
 
     OPTIONAL PERSPECTIVE PAINT for original sets. For architecture or landscapes prefer a shared layout and compose individual planes with paint. Keep bespoke story silhouettes in paths. Choose only elements actually in this location. Example top-level field:
     "layout":{"vanish":1350,"horizon":600,"shadow":"101A38","air":"568BC4","light":"FFF4D2","accent":"FF914C","seed":28}
-    Match the palette to this beat. Vanish x 0..1920, horizon y 380..680, optional integer seed. Set layout.lightX (integer -100..2020) to the horizontal position of the distant light. If omitted, the largest far glow sets the light, otherwise the sky is lit from the centre. On any named piece replace paths with e.g. "paint":{"kind":"arcade","x":2020,"y":800,"size":720}. May add paths over it (lights index your paths). Painter order, exact landmark and depths still apply. With layout use 3–16 pieces, max 40 contours per piece and 320 total after expansion. Approximate costs:
+    Match the palette to this beat. Vanish x 0..1920, horizon y 380..680, optional integer seed. Set layout.lightX (integer -100..2020) to the horizontal position of the distant light. If omitted, the largest far glow sets the light, otherwise the sky is lit from the centre. Set layout.wetness (0 matte to 100 rain-slick) to control paving reflections. Without it rain or a reflected arcade implies wet stone. For dry ground omit reflection and shimmer. On any named piece replace paths with e.g. "paint":{"kind":"arcade","x":2020,"y":800,"size":720}. May add paths over it (lights index your paths). Painter order, exact landmark and depths still apply. With layout use 3–16 pieces, max 40 contours per piece and 320 total after expansion. Approximate costs:
     far: sky (21, optional size for the height of cloud banks, rise for wind shear: negative drifts left, positive right, 0 holds still, omit to follow a rain brush), ridge (8, y crest baseline, size relief), town (35, y base, size tower height).
     Landscape brushes for any depth: pine (33, x,y root, size height, rise signed sideways lean), pagoda (up to 39, x,y base, size height, tiers 2..7), lake (35, y waterline, reflects the last ridge by default or name a previous ridge in source). A wash, sun or other custom shape can be its own paths piece. Set field:"vertical" on a light to span the exact contour height.
     mid: paving (37, horizon<y<840), arcade (36, x,y near outside foot, y>horizon, x at least 320 from vanish on either side, size height), rail (24, y base, size height), eave (26, y lower edge at left, rise signed change at right), clock (22, x,y centre, size radius, minute 0..719 since twelve), lamp (14, x,y lit centre, size half-width), glow (1, x,y centre, size radius, own layer opacity 20–65).
-    near: shimmer (20, moving glints, x aligned to light, y start on paving or water, size width), rain (32, one animated curtain, opacity 25–50, rise horizontal drift per 100 down, optional y first wet ground for splashes), or custom framing paths. For wet surfaces add {"name":"wet stone","depth":"mid","opacity":45,"paint":{"kind":"reflection","source":"exact earlier arcade name"}} (13 paths) after the arcade. glow and shimmer can take source naming an earlier lamp to align automatically. Integers x -100..2020, y 0..1080, size 8..1100, rise -500..500. Optional paint.tint overrides local colour. Omit layout for fully freehand sets.
+    near: shimmer (20, moving glints, x aligned to light, y start on paving or water, size width), rain (32, one animated curtain, opacity 25–50, rise horizontal drift per 100 down, optional y first wet ground for splashes), or custom framing paths. For wet surfaces add {"name":"wet stone","depth":"mid","opacity":45,"paint":{"kind":"reflection","source":"exact earlier arcade name"}} (13 paths) after the arcade. Rain breaks the window reflections into moving ripples. glow and shimmer can take source naming an earlier lamp to align automatically. Integers x -100..2020, y 0..1080, size 8..1100, rise -500..500. Optional paint.tint overrides local colour. Omit layout for fully freehand sets.
     """
 
     private enum Keys:String,CodingKey { case layout, pieces }
     private struct Layout:Decodable {
         let vanish,horizon:Int
         let shadow,air,light,accent:String
-        var seed,lightX:Int?
+        var seed,lightX,wetness:Int?
     }
     private struct Brush:Decodable {
         enum Kind:String,Decodable { case sky,ridge,pine,pagoda,lake,town,paving,arcade,reflection,rail,eave,clock,lamp,glow,shimmer,rain }
@@ -44,6 +44,9 @@ enum DirectorSetDrawing {
               [layout.shadow,layout.air,layout.light,layout.accent].allSatisfy(pigment) else {
             throw DirectionFailure("布景消失点应在 x 0–1920、y 380–680，远景光源 lightX 为 -100–2020，色板使用六位十六进制")
         }
+        guard (0...100).contains(layout.wetness ?? 0) else {
+            throw DirectionFailure("布景 layout.wetness 需要 0 到 100 的整数")
+        }
         var rows=try box.nestedUnkeyedContainer(forKey:.pieces)
         // The sky glow may follow a brush in painter order. Collect only
         // the bounded input before painting. Lamps illuminate their own
@@ -65,6 +68,10 @@ enum DirectorSetDrawing {
         }
         let rain=planes.first { $0.paint?.kind == .rain }?.paint
         let wind=rain.map { $0.rise ?? -28 }
+        if layout.wetness==nil {
+            let water=planes.contains { $0.paint?.kind == .reflection }
+            layout.wetness=rain != nil ? 94 : water ? 76 : 0
+        }
         var result=[Piece](),sources=[String:Brush](),total=0
         var ridges=[String:MountainRange]()
         var distantShore:MountainRange?
@@ -120,6 +127,9 @@ enum DirectorSetDrawing {
                 }
                 sources[piece.name]=b
                 let pen=Pen(layout,b)
+                if b.kind == .paving || b.kind == .reflection || b.kind == .arcade || b.kind == .clock || b.kind == .lamp {
+                    pen.lightBudget=8-(piece.lights?.count ?? 0)
+                }
                 if b.kind == .lake {
                     pen.shore=b.source.flatMap { ridges[$0] } ?? distantShore
                     pen.lightBudget=8-(piece.lights?.count ?? 0)
@@ -143,6 +153,7 @@ enum DirectorSetDrawing {
                     piece.motion=drift<0 ? .cloudsLeft : .cloudsRight
                 }
                 if b.kind == .rain { piece.motion = .rain }
+                if b.kind == .reflection,rain != nil { piece.motion = .rainGlass }
                 if b.kind == .shimmer { piece.motion = .shimmer }
             }
             total += piece.paths.count
@@ -171,7 +182,7 @@ enum DirectorSetDrawing {
         var shore:MountainRange?
         var lightBudget=8
         let b:Brush
-        let v,h,keyX:Int
+        let v,h,keyX,wetness:Int
         let dark,air,lit,fire:String
         var paths=[String](),lights=[Piece.Light]()
         var seed:UInt64
@@ -180,6 +191,7 @@ enum DirectorSetDrawing {
             v=layout.vanish
             h=layout.horizon
             keyX=layout.lightX ?? 960
+            wetness=layout.wetness ?? 0
             dark=layout.shadow
             air=layout.air
             lit=layout.light
@@ -664,28 +676,67 @@ enum DirectorSetDrawing {
         func paving(_ y:Int) throws {
             guard y>h else { throw DirectionFailure("铺装的远端必须低于地平线") }
             let c=b.tint ?? air
-            let glaze=mix(lit,c,62)
-            let ink=mix(c,dark,82)
-            bar(c,-260,y,2440,max(180,1170-y))
-            fade(dark)
-            bar(dark,-260,max(y+178,1168),2440,160)
+            let ink=mix(c,dark,85)
+            let horizon=mix(c,lit,wetness/5)
+            let toe=mix(dark,c,4)
+            let back=y+16,front=1190
+            let spread=max(1,front-back)
+            func ground(_ z:Int) -> String {
+                mix(horizon,toe,min(100,max(0,100*(z-y)/max(1,1170-y))))
+            }
+            bar(horizon,-260,y,2440,max(180,1170-y))
+            fade(toe)
+            bar(toe,-260,max(y+178,1168),2440,160)
             bar(ink,-250,y,2420,14)
-            bar(glaze,-250,y+12,2420,4)
+            bar(mix(c,lit,16+wetness/4),-250,y+12,2420,4)
+
+            // Paint the sky light underneath the joints. A broken patch of
+            // water can pick up the sky, but cannot erase the tile edges.
+            if wetness>0,lights.count<lightBudget {
+                let z=back+spread/4
+                let wash=mix(ground(z),mix(fire,lit,65),wetness*9/10)
+                oval(wash,keyX,z,390+wetness*3,max(35,spread/4))
+                lights.append(.init(path:paths.count-1,to:mix(c,lit,wetness/2),angle:0,field:.pool))
+            }
+            // Distribute uneven facets in depth. Avoid a screen full of
+            // identical white dashes, in particular on a dry rooftop.
+            for i in paths.count..<13 {
+                let z=back+spread*(i-3)*pick(69...93)/1000
+                let depth=max(0,z-back)
+                let x=pick(13...1900)
+                let width=pick(58...143)+depth/2
+                let d=max(1,(depth+29)/32)
+                let u=x+pick(-width...width)/3
+                let distance=min(100,abs(x-keyX)/8)
+                let reflected=mix(mix(lit,fire,28),mix(air,lit,44),distance)
+                let base=ground(z)
+                let paint=i%3==0 ? mix(base,dark,11) : mix(base,reflected,5+wetness*pick(16...45)/100)
+                let a=point(x-width,z),b=point(x+width,z-d/3)
+                path(paint,"\(a) L \(point(x-width/2,z-d/3)) L \(point(u-24,z-d)) Q \(point(u,z-d*2)) \(point(u+36,z-d)) L \(point(x+width/2,z-d/2)) L \(b) L \(point(x+width/3,z+1)) L \(point(u+29,z+d)) L \(point(u-16,z+d/2)) L \(point(x-width/3,z+d/3))")
+                if lights.count<lightBudget { fade(mix(base,paint,32)) }
+            }
+
+            // Equal intervals in reciprocal depth. A chipped highlight
+            // follows only part of a bevel, never the entire width.
             for n in -5...6 {
-                let x=960+310*n
-                let back=v+(x-v)*(y+16-h)/(1190-h)
-                poly(ink,back,y+16,x,1190,x+5,1190,back+1,y+16)
+                let x=960+350*n
+                let start=v+(x-v)*(back-h)/(front-h)
+                let t=pick(2...4)
+                poly(mix(ground(back),dark,51),start,back,x,front,x+t,front,start+1,back)
+                if lights.count<lightBudget { fade(ink) }
             }
-            for d in [24,48,87,151,252,413] where y+d<1310 {
-                let t=2+d/108
-                bar(ink,-225,y+d,2370,t)
-                bar(mix(c,lit,20),-225,y+d+t,2370,max(1,t/2))
-            }
-            // Low, irregular sky reflections broken along the joints.
-            for _ in 0..<9 {
-                let x=pick(0...1880),z=y+pick(32...285)
-                let length=pick(100...460)
-                poly(mix(c,lit,pick(8...33)),x-length/2,z,x,z-3,x+length/3,z-2,x+length/2,z+1,x,z+3)
+            for row in 1...6 {
+                let depth=max(1048,back+78)-h
+                let z=h+(back-h)*depth*6/(depth*(6-row)+(back-h)*row)
+                let t=max(1,(z-back+86)/88)
+                let x=pick(240...1680)
+                let base=ground(z)
+                poly(mix(base,dark,33),-225,z,x-75,z,x-50,z+1,x+27,z,2145,z,
+                     2145,z+t,x+22,z+t,x-49,z+t+1,x-83,z+t,-225,z+t)
+                let w=pick(82...329)+row*17
+                let a=x-w,b=x+w,d=max(1,t-1)
+                poly(mix(base,lit,10+wetness/4),a,z+t+1,x+14,z+t+1,b,z+t,
+                     x+w/2,z+t+d,x+31,z+t+d,x,z+t+2*d,x-w/2,z+t+d)
             }
         }
 
@@ -695,60 +746,108 @@ enum DirectorSetDrawing {
             guard abs(x-v)>=320,y>h else { throw DirectionFailure("拱廊近端要在地平线下，距消失点至少 320") }
             let c=b.tint ?? dark
             let edge=mix(c,air,56),trim=mix(c,fire,52)
-            func project(_ u:Int,_ elevation:Int) -> String {
+            func project(_ u:Int,_ elevation:Int,_ dx:Int=0) -> String {
                 let scale=1000+u*5
                 let px=v+(x-v)*1000/scale
                 let py=h+((y-h)*1000-height*elevation)/scale
-                return point(px,py)
+                return point(px+dx,py)
             }
             func beam(_ color:String,_ u:Int,_ a:Int,_ w:Int,_ d:Int) {
                 path(color,"\(project(u,a)) L \(project(u+w,a)) L \(project(u+w,a+d)) L \(project(u,a+d))")
             }
+            // The same pane supplies the visible window and the broken
+            // reflection on the paving. The second bay picks up cool sky.
+            func pane(_ i:Int) -> (head:String,sill:String) {
+                let head=i%2==0 ? fire : mix(fire,lit,44)
+                let sill=i==1 ? air : lit
+                return (mix(head,air,i*6),mix(sill,air,i*9))
+            }
             if b.kind == .reflection {
-                // Reverse elevation across the foot, not the image centre.
-                // Ripple edges break the reflected piers while joints show through.
-                beam(c,0,-760,1050,760)
-                fade(mix(air,c,48))
+                // Elevation -48 is the bottom of the projecting plinth.
+                // Mirror about it in each bay before projecting to the
+                // pavement. Shared screen x survives either vanishing side.
+                func image(_ u:Int,_ elevation:Int) -> String { project(u,-96-elevation) }
+                func wash(_ to:String) {
+                    lights.append(.init(path:paths.count-1,to:to,angle:90,field:.reflection))
+                }
+                beam(c,0,-832,1050,784)
+                wash(mix(air,c,48))
                 for i in 0..<4 {
                     let u=i*260
-                    let glow=i==1 ? air : mix(fire,lit,28)
-                    var line=project(u+34,-82)
-                    for k in 1...12 {
-                        line += " L "+project(u+pick(12...55),-82-k*48)
+                    let light=pane(i)
+                    let glow=mix(light.sill,light.head,32)
+                    // Ripples bend the edges across the screen. Changing
+                    // facade depth here would also move the y coordinate
+                    // and leave a row of diagonal saw teeth.
+                    func broken(_ side:Int,_ e:Int,_ dx:Int) -> String {
+                        let width=1000+(u+side)*5
+                        let scale=min(28,abs(x-v)*130/width)
+                        return project(u+side,-96-e,dx*scale/20)
                     }
-                    for k in (0...12).reversed() {
-                        line += " L "+project(u+pick(194...253),-82-k*48)
+                    var line=image(u+32,88)
+                    for k in 1...10 {
+                        let z=88+k*52-pick(2...31)
+                        let step=pick(-3...8)+k/2
+                        line += " L "+broken(32,z-8,step)+" L "+broken(32,z,pick(-3...4))
                     }
+                    line += " Q "+image(u+129,794)+" "+image(u+228,608)
+                    for k in (1...10).reversed() {
+                        let z=88+k*52-pick(3...30)
+                        let step=pick(-5...8)+k/2
+                        line += " L "+broken(228,z,pick(-3...4))+" L "+broken(228,z-7,-step)
+                    }
+                    line += " L "+image(u+228,88)
                     path(glow,line)
-                    fade(mix(air,c,48))
-                    beam(c,u+118,-640,15,560)
-                    beam(mix(glow,lit,50),u+17,-185,231,16)
+                    wash(mix(light.head,c,38))
+                    // The cross bar and the mullion meet in one contour.
+                    path(mix(c,air,18),"\(image(u+122,88)) L \(image(u+122,225)) L \(image(u+32,225)) L \(image(u+32,248)) L \(image(u+122,248)) L \(image(u+119,438)) L \(image(u+127,492)) L \(image(u+124,608)) L \(image(u+134,608)) L \(image(u+140,432)) L \(image(u+134,248)) L \(image(u+228,248)) L \(image(u+228,225)) L \(image(u+134,225)) L \(image(u+134,88))")
+                    if i<lightBudget-5 { wash(mix(air,c,48)) }
+                    let z=pick(132...210)
+                    path(mix(glow,lit,63),"\(broken(70,z,28)) L \(broken(70,z-6,4)) L \(broken(70,z-9,13)) L \(broken(70,z-7,-48)) L \(broken(70,z,-59)) L \(broken(70,z+1,-8)) L \(broken(70,z+8,4)) L \(broken(70,z+5,10))")
                 }
                 return
             }
             beam(c,0,-48,1050,52)
             beam(edge,0,0,1050,1000)
             fade(c,0)
-            beam(c,0,895,1050,105)
-            beam(trim,0,871,1050,15)
+            // Project recesses in the cornice on the same depth grid.
+            var crown=project(0,1000)+" L "+project(1050,1000)+" L "+project(1050,900)
+            for n in (0..<10).reversed() {
+                let u=n*105
+                crown+=" L "+project(u+61,900)+" L "+project(u+54,865)+" L "+project(u+34,865)+" L "+project(u+28,900)
+            }
+            path(c,crown+" L "+project(0,900))
+            beam(trim,0,853,1050,8)
             beam(c,0,765,1050,92)
             beam(edge,0,775,1050,12)
             beam(c,0,0,1050,80)
             beam(trim,0,76,1050,8)
             for i in 0..<4 {
-                let u=i*260
+                let u=i*260,light=pane(i)
                 func arch(_ color:String,_ a:Int,_ d:Int) {
                     let left=u+a,right=u+260-a
-                    path(color,"\(project(left,88)) L \(project(left,490)) C \(project(left,490+d)) \(project(right,490+d)) \(project(right,490)) L \(project(right,88))")
+                    // Split the arch before projection. Its centre has
+                    // the same depth as the central window mullion.
+                    let mid=u+130,top=490+d*3/4
+                    let shoulder=490+d/2
+                    let crown="C \(project(left,shoulder)) \(project((left+mid)/2,top)) \(project(mid,top)) C \(project((right+mid)/2,top)) \(project(right,shoulder)) \(project(right,490))"
+                    path(color,"\(project(left,88)) L \(project(left,490)) \(crown) L \(project(right,88))")
                 }
                 arch(trim,24,310)
-                arch(i%2==0 ? fire : mix(fire,lit,44),32,282)
-                fade(i==1 ? air : lit)
-                beam(c,u+122,88,12,620)
-                beam(c,u+32,421,196,19)
-                beam(c,u+28,225,208,23)
-                beam(edge,u+8,74,11,690)
-                beam(trim,u+1,32,6,730)
+                arch(light.head,32,282)
+                lights.append(.init(path:paths.count-1,to:light.sill,angle:90,field:.glass))
+                func p(_ x:Int,_ y:Int) -> String { project(u+x,y) }
+                // Branch the tracery from the centre post to the spring
+                // points. Keep the light well visible through the fan.
+                // A soft, angled image of the sky catches one side of
+                // the glass. Stop at the inner edge of the arched reveal.
+                path(mix(light.head,light.sill,62),"\(p(34,246)) L \(p(86,588)) L \(p(100,618)) L \(p(64,291)) L \(p(128,651)) L \(p(151,652)) L \(p(70,210)) L \(p(42,170))")
+                if i<lightBudget-5 { fade(light.sill) }
+                path(c,"\(p(122,88)) L \(p(122,225)) L \(p(32,225)) L \(p(32,237)) L \(p(122,237)) L \(p(122,477)) Q \(p(98,546)) \(p(33,566)) L \(p(34,582)) Q \(p(91,573)) \(p(125,510)) L \(p(125,702)) L \(p(133,702)) L \(p(133,512)) Q \(p(165,573)) \(p(226,582)) L \(p(227,566)) Q \(p(161,546)) \(p(134,477)) L \(p(134,237)) L \(p(228,237)) L \(p(228,225)) L \(p(134,225)) L \(p(134,88))")
+                beam(c,u+32,454,196,13)
+                // A cast-iron pier has a broad foot and a flared capital.
+                path(c,"\(p(0,6)) L \(p(25,6)) L \(p(25,68)) L \(p(19,83)) L \(p(15,112)) L \(p(15,556)) Q \(p(16,646)) \(p(54,712)) L \(p(54,732)) L \(p(29,732)) L \(p(29,763)) L \(p(0,763))")
+                path(trim,"\(p(3,17)) L \(p(21,17)) L \(p(21,26)) L \(p(9,29)) L \(p(9,75)) L \(p(7,85)) L \(p(6,561)) Q \(p(7,686)) \(p(44,719)) L \(p(4,713))")
             }
         }
 
@@ -778,25 +877,33 @@ enum DirectorSetDrawing {
             let metal=b.tint ?? fire,edge=mix(dark,metal,48)
             bar(dark,x-r/8,-200,max(3,r/4),y+200)
             bar(edge,x-r/8,-200,max(1,r/22),y+200)
-            oval(dark,x,y,r,r)
-            oval(metal,x,y,r*92/100,r*92/100)
+            let shell=mix(dark,air,32)
+            oval(shell,x,y,r,r)
+            if lights.count<lightBudget-2 { fade(dark) }
+            oval(mix(metal,lit,60),x,y-r/40,r*93/100,r*93/100)
             fade(edge,120)
-            oval(dark,x,y,r*88/100,r*88/100)
-            oval(lit,x,y,r*81/100,r*81/100)
+            oval(dark,x,y,r*89/100,r*89/100)
+            oval(lit,x,y+r/40,r*81/100,r*81/100)
             fade(mix(metal,lit,26),105)
-            func tick(_ a:Double,_ start:Int,_ end:Int,_ width:Int) {
+            func tick(_ a:Double,_ start:Int,_ end:Int,_ width:Int,hand:Bool=false) {
                 func polar(_ distance:Int,_ offset:Int) -> String {
                     let dx=Double(distance)*sin(a)+Double(offset)*cos(a)
                     let dy=Double(offset)*sin(a)-Double(distance)*cos(a)
                     return point(x+Int(dx),y+Int(dy))
                 }
                 let w=max(1,width)
-                path(dark,"\(polar(start,-w)) L \(polar(end,-w)) L \(polar(end,w)) L \(polar(start,w))")
+                if hand {
+                    let t=end*3/4
+                    path(dark,"\(polar(start,-2*w)) L \(polar(0,-w)) L \(polar(t,-w)) L \(polar(end,0)) L \(polar(t,w)) L \(polar(0,w)) L \(polar(start,2*w)) L \(polar(start-w,0))")
+                } else {
+                    let bevel=max(1,w/2)
+                    path(dark,"\(polar(start,-bevel)) L \(polar(end,-w)) L \(polar(end,w)) L \(polar(start,bevel))")
+                }
             }
             for i in 0..<12 { tick(Double(i)*Double.pi/6,r*(i%3==0 ? 56 : 65)/100,r*74/100,r/46) }
             let minute=Double(b.minute ?? 605)
-            tick(minute*Double.pi/360,-r/10,r*43/100,r/22)
-            tick(minute*Double.pi/30,-r/6,r*67/100,r/38)
+            tick(minute*Double.pi/360,-r/10,r*44/100,r/19,hand:true)
+            tick(minute*Double.pi/30,-r/6,r*70/100,r/34,hand:true)
             oval(dark,x,y,max(2,r/12),max(2,r/12))
             oval(metal,x,y,max(1,r/27),max(1,r/27))
         }
@@ -811,35 +918,42 @@ enum DirectorSetDrawing {
             poly(dark,x-r,y-r,x+r,y-r,x+3*r/4,y+r,x-3*r/4,y+r)
             poly(hue,x-r+thick,y-r,x+r-thick,y-r,x+2*r/3,y+r-thick,x-2*r/3,y+r-thick)
             fade(lit)
-            poly(lit,x-r/2,y-r,x+r/2,y-r,x+r/3,y+r-thick,x-r/3,y+r-thick)
+            // A white-hot core inside two amber bevels. Keep the
+            // folded roof, sill and hanging finial in silhouette.
+            func q(_ a:Int,_ d:Int) -> String { point(x+r*a/100,y+r*d/100) }
+            path(mix(lit,"FFFFFF",54),"\(q(-44,-88)) L \(q(44,-88)) L \(q(32,72)) L \(q(-32,72))")
+            if lights.count<lightBudget { fade(mix(lit,hue,49)) }
             for d in [-1,1] {
-                poly(trim,x+d*r/2,y-r,x+d*r/3,y+r,x+d*r/3+thick/2,y+r,x+d*r/2+thick/2,y-r)
+                path(trim,"\(q(d*59,-98)) L \(q(d*35,92)) L \(q(d*28,92)) L \(q(d*43,-98))")
+                if lights.count<lightBudget { fade(mix(trim,hue,62)) }
             }
-            poly(dark,x-r*4/3,y-r,x-r/3,y-7*r/5,x+r/3,y-7*r/5,x+4*r/3,y-r)
-            bar(trim,x-4*r/3,y-r,8*r/3,thick)
-            bar(dark,x-4*r/5,y+r-thick,8*r/5,thick*2)
-            bar(hue,x-r/2,y+r-thick,r,thick/2)
+            path(dark,"\(q(-136,-96)) Q \(q(-57,-119)) \(q(-31,-153)) L \(q(31,-153)) Q \(q(57,-119)) \(q(136,-96)) L \(q(113,-88)) L \(q(-113,-88))")
+            path(mix(trim,lit,19),"\(q(-126,-96)) L \(q(-29,-141)) L \(q(7,-142)) L \(q(32,-104)) L \(q(117,-97)) L \(q(116,-88)) L \(q(-121,-88))")
+            path(dark,"\(q(-86,81)) L \(q(86,81)) L \(q(81,101)) Q \(q(0,134)) \(q(-81,101))")
+            path(mix(hue,lit,47),"\(q(-79,82)) L \(q(73,82)) L \(q(22,90)) L \(q(-65,91))")
             oval(dark,x,y+r+thick,r/6,r/4)
         }
 
         func shimmer(_ x:Int,_ y:Int,_ width:Int) {
             let c=b.tint ?? fire
-            let hot=mix(c,"FFFFFF",56)
+            let hot=mix(c,"FFFFFF",72)
             let length=max(72,min(370,1110-y))
             // The underpainting stays registered to the source. The narrow
             // highlights break into asymmetric facets toward the viewer.
             oval(c,x,y+length/2,max(18,width*2/3),length/2)
             lights.append(.init(path:0,to:c,angle:0,field:.pool))
             for n in 0..<19 {
-                let z=y+6+length*n*(n+12)/580+pick(-2...2)
-                let w=max(5,width*pick(30...84)*(30+3*n)/10000)
-                let u=x+pick(-width...width)*(22+n)/160
-                let t=pick(1...3)+n/7
-                let hue=n%4==0 ? hot : mix(c,air,pick(5...42))
+                let band=n/3
+                let centre=y+8+length*band*(band+8)/100
+                let z=centre+(n%3)*(3+band)+pick(-1...1)
+                let w=max(5,width*pick(27...89)*(35+3*n)/10000)
+                let u=x+pick(-width...width)*(19+n)/160
+                let t=pick(1...3)+n/8
+                let hue=n%3==1 ? hot : mix(c,air,pick(3...38))
                 let l=u-w, r=u+w, a=u+pick(-w...w)/2
                 poly(hue,l,z,l+w/3,z-1,a,z-t,r-w/4,z-t/3,r,z-1,
                      u+w/5,z+1,u+w/3,z+t,a,z+1,l+w/5,z+2)
-                if n%3==0 { fade(mix(c,dark,34)) }
+                if n%3==0 { fade(mix(c,dark,25)) }
             }
         }
 
@@ -877,14 +991,38 @@ extension DirectorSetDrawing {
         }
         guard let first=spans.first,first.lowerBound>=0,clock.rate>0 else { return }
         let frames=spans.reduce(0) { $0+$1.count }
-        var budget=360_000
-        for piece in scene.pieces {
+        // Retain enough samples for a slow reflected wave before giving
+        // the rain and lamp streaks the rest of the same scene budget.
+        let windows=scene.pieces.filter { $0.motion == .rainGlass && $0.foreground != true }
+        let slowest=max(1,min(60,Int(clock.rate/2)))
+        let minimum=windowKeyCount(spans,step:slowest)
+        var reserved=0
+        for window in windows {
+            guard let layer=layers.first(where:{ $0.name==window.name && $0.tags.contains("film-original-set") }),
+                  let art=layer.art,layer.pointAnimation==nil,isWindowReflection(art) else { continue }
+            let count=PointEditing.points(in:art).count
+            guard (1...4096).contains(count),minimum<=(56_000-reserved)/count else { continue }
+            reserved+=minimum*count
+        }
+        var budget=360_000-reserved
+        let pieces=scene.pieces.filter { $0.motion != .rainGlass }+windows
+        for piece in pieces {
             guard let motion=piece.motion,piece.foreground != true,
                   let slot=layers.firstIndex(where:{ $0.name==piece.name && $0.tags.contains("film-original-set") }),
                   var art=layers[slot].art,art.shapes.count>=motion.count else { continue }
             try Task.checkCancellation()
             if motion == .cloudsLeft || motion == .cloudsRight {
                 try moveClouds(art,motion:motion,spans:spans,clock:clock,budget:&budget,layer:&layers[slot])
+                continue
+            }
+            if motion == .rainGlass {
+                guard layers[slot].pointAnimation==nil,isWindowReflection(art) else { continue }
+                let points=PointEditing.points(in:art)
+                guard (1...4096).contains(points.count) else { continue }
+                let share=minimum<=(reserved/points.count) ? minimum*points.count : 0
+                budget+=share
+                reserved-=share
+                try rippleWindows(art,points:points,spans:spans,clock:clock,budget:&budget,layer:&layers[slot])
                 continue
             }
             let raining=motion == .rain
@@ -945,6 +1083,62 @@ extension DirectorSetDrawing {
             layers[slot].pointAnimation=track
             layers[slot].tags.append("film-weather:"+motion.rawValue)
         }
+    }
+
+    private static func isWindowReflection(_ art:VectorArt) -> Bool {
+        let edge=String(repeating:"L",count:20)
+        let bay=["M"+edge+"Q"+edge+"LZ","M"+String(repeating:"L",count:14)+"Z","MLLLLLLLZ"]
+        return art.pointTopology.starts(with:["MLLLZ"]+Array(repeating:bay,count:4).flatMap { $0 })
+    }
+
+    // Include the terminal hold even for a span shorter than one step.
+    private static func windowKeyCount(_ spans:[Range<Int>],step:Int) -> Int {
+        spans.reduce(0) { $0+1+($1.count-1+step-1)/step }
+    }
+
+    // Reflected panes, mullions and fragments sample one travelling
+    // disturbance. The plinth and manual paths are fixed. The scale is
+    // local to each bay so distant windows are never swept away.
+    private static func rippleWindows(_ art:VectorArt,points:[ArtPoint],spans:[Range<Int>],clock:FrameClock,
+                                      budget:inout Int,layer:inout Layer) throws {
+        let rest=points.map(\.position)
+        let capacity=min(56_000,budget)/rest.count
+        let slowest=max(1,min(60,Int(clock.rate/2)))
+        guard let step=(min(2,slowest)...slowest).first(where:{ windowKeyCount(spans,step:$0)<=capacity }) else { return }
+        let panes=(0..<4).map { VectorArt.computeBounds([art.shapes[1+$0*3]]) }
+        let weights=points.map { point -> Double in
+            let index=point.ref.shape
+            guard (1..<13).contains(index) else { return 0 }
+            let box=panes[(index-1)/3]
+            return min(1,box.width/140)*min(1,max(0,(point.position.y-box.minY)/85))
+        }
+        var track=VectorPointAnimation(art:art)
+        var bounds=art.bounds
+        for span in spans {
+            var frames=Array(stride(from:span.lowerBound,to:span.upperBound,by:step))
+            if frames.last != span.upperBound-1 { frames.append(span.upperBound-1) }
+            for frame in frames {
+                try Task.checkCancellation()
+                let time=clock.seconds(frame)
+                var pose=rest
+                for i in pose.indices where weights[i]>0 {
+                    let p=rest[i]
+                    // At least four samples per cycle even when the
+                    // long-take interval reaches half a second.
+                    let u=0.18*p.y+0.021*p.x-2.96*time
+                    let v=0.061*p.y-0.012*p.x+1.64*time
+                    let drift=Vec2(3.8*sin(u)+2.2*cos(v),0.9*cos(u)+0.45*sin(v))
+                    pose[i]=p+drift*weights[i]
+                }
+                bounds=bounds.union(Rect.bounding(points:pose))
+                track.keys.append(.init(time:time,positions:pose,easing:.linear,hold:frame==span.upperBound-1))
+            }
+        }
+        try track.validate(for:art)
+        budget-=points.count*track.keys.count
+        layer.pointAnimation=track
+        layer.bounds=bounds
+        layer.tags.append("film-weather:rainGlass")
     }
 
     /// Advection in screen space. A bank's lit rim, underpainting and

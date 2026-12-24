@@ -1382,7 +1382,94 @@ extension FilmAgentTests {
         check(pose.activeSwitchChild(mouth)?.id==mouth.childIDs[3],"open mouth survives paired-eye performance")
     }
 
+    static func wetPavingChecks() throws {
+        let text=try TurnaroundFixture.setReply("platform")
+        func read(_ source:String) throws -> DirectorScenery {
+            let result=try JSONDecoder().decode(DirectorScenery.self,from:Data(source.utf8)).settled()
+            check(result.report.isEmpty,"wet architecture expands without discarding authored contours")
+            return result.scene
+        }
+        func ground(_ n:Int) -> String {
+            text.replacingOccurrences(of:"\"seed\":131",with:"\"seed\":131,\"wetness\":"+String(n))
+        }
+        for n in [-1,101] {
+            check((try? read(ground(n)))==nil,"reject wetness outside the paint range")
+        }
+        let rain=try read(text),matte=try read(ground(0)),wet=try read(ground(100))
+        func ink(_ scene:DirectorScenery,_ name:String) -> [String]? {
+            scene.pieces.first(where:{ $0.name==name })?.paths
+        }
+        check(ink(wet,"石砖") != ink(matte,"石砖") && ink(matte,"风灯")==ink(wet,"风灯") &&
+              ink(wet,"暮色玻璃拱廊")==ink(rain,"暮色玻璃拱廊"),"surface finish does not recolour the source")
+        let still=try read(text.replacingOccurrences(of:#""kind":"rain""#,with:#""kind":"rail""#))
+        check(still.pieces.first(where:{ $0.name=="窗影" })?.motion==nil,"no rain ripple on still glass reflections")
+        let stone=try wet.layers().first(where:{ $0.name=="石砖" })?.art
+        let base=try matte.layers().first(where:{ $0.name=="石砖" })?.art
+        check(stone?.shapes.contains(where:{ $0.gradient?.isRadial==true })==true &&
+              base?.shapes.contains(where:{ $0.gradient?.isRadial==true })==false,"wet sky wash leaves dry stone alone")
+        let other=try read(text.replacingOccurrences(of:"1350",with:"570").replacingOccurrences(of:"2012",with:"-92"))
+        for scene in [rain,other] {
+            let native=try scene.layers()
+            guard let wall=native.first(where:{ $0.name=="暮色玻璃拱廊" })?.art,
+                  let mirror=native.first(where:{ $0.name=="窗影" })?.art else { throw DirectorFigure.invalid }
+            let windows=PointEditing.points(in:wall),images=PointEditing.points(in:mirror)
+            for i in 0..<4 {
+                let pane=9+7*i,reflected=1+3*i
+                guard let a=windows.first(where:{ $0.ref.shape==pane })?.position,
+                      let b=images.first(where:{ $0.ref.shape==reflected })?.position else { throw DirectorFigure.invalid }
+                let scale=Double(1000+(260*i+32)*5)
+                let ground=587.0+((816-587)*1000.0+714*48)/scale
+                check(a.x==b.x && abs((a.y+b.y)*0.5-ground)<=1,"project the lower corner through the actual plinth")
+                let glass=wall.shapes[pane].gradient,light=mirror.shapes[reflected].gradient
+                check(glass?.stops?.count==5 && light?.stops?.count==4 && light?.toHex.hasSuffix("00")==true,
+                      "window shade and transparent tail stay editable on both vanishing sides")
+            }
+        }
+        // Give a reflected plane three personal touches with their own
+        // light fields. The automatic lighting must yield the three slots.
+        let extra=#""name":"窗影","paths":["533D4F M 40 903 L 142 899 L 90 910 Z","F3CD7F M 44 907 L 133 904 L 85 908 Z","885046 M 70 922 L 135 916 L 88 927 Z"],"lights":[{"path":0,"angle":60,"to":"DEF2CC"},{"path":1,"angle":100,"to":"FEC2DD"},{"path":2,"angle":270,"to":"FFAABB"}]"#
+        let custom=try read(text.replacingOccurrences(of:#""name":"窗影""#,with:extra))
+        let saved=try JSONDecoder().decode(DirectorScenery.self,from:JSONEncoder().encode(custom))
+        let pool=saved.pieces.first { $0.name=="窗影" }
+        check(pool?.lights?.map(\.path).suffix(3)==[13,14,15] && pool?.motion == .rainGlass,"authored lamps and ripples reopen")
+        var film=Project(name:"窗口")
+        film.fps=24
+        film.duration=5
+        let clock=film.frameClock
+        var layers=try saved.layers()
+        let spans=[0..<15,15..<30,60..<77,88..<89]
+        try DirectorSetDrawing.animate(saved,in:&layers,exposures:spans,clock:clock)
+        film.layers=layers
+        let reopened=try ProjectFile.decode(JSONEncoder().encode(film))
+        guard let layer=reopened.layers.first(where:{ $0.tags.contains("film-weather:rainGlass") }),
+              let track=layer.pointAnimation,let first=track.keys.first else { throw DirectorFigure.invalid }
+        check(track.keys.count*first.positions.count<=56_000 && track.key(at:clock.seconds(29))?.hold==true &&
+              track.key(at:clock.seconds(88))?.hold==true && track.key(at:clock.seconds(44))==nil,
+              "ripples fit the weather budget and stop across unexposed cuts")
+        check(track.keys.contains(where:{ $0.positions != first.positions }) && track.keys.allSatisfy {
+            $0.positions.prefix(4)==first.positions.prefix(4) && $0.positions.suffix(9)==first.positions.suffix(9)
+        },"the rain moves the image but neither the plinth nor hand-added paths")
+        var isolated=try saved.layers()
+        try DirectorSetDrawing.animate(saved,in:&isolated,exposures:[60..<77],clock:clock)
+        let cropped=isolated.first { $0.name=="窗影" }?.pointAnimation
+        check(cropped?.keys.first?.positions==track.key(at:clock.seconds(60))?.positions,"ripples keep time through a cut")
+        for rate in [24,30] {
+            film.fps=rate
+            let end=60*rate
+            var minute=try rain.layers()
+            try DirectorSetDrawing.animate(rain,in:&minute,exposures:[0..<(end/2),(end/2)..<end],clock:film.frameClock)
+            let weather=minute.compactMap(\.pointAnimation)
+            let cost=weather.reduce(0) { $0+$1.keys.count*($1.keys.first?.positions.count ?? 0) }
+            check(weather.count==4 && cost<=360_000,"a minute retains rain, clouds, glints and reflected light together")
+            guard let wet=minute.first(where:{ $0.name=="窗影" })?.pointAnimation else { throw DirectorFigure.invalid }
+            check(wet.keys.last?.time==film.frameClock.seconds(end-1) &&
+                  zip(wet.keys,wet.keys.dropFirst()).allSatisfy { $1.time-$0.time<=0.50001 },
+                  "the reflected image continues through the full minute without temporal aliasing")
+        }
+    }
+
     static func setDrawingChecks() throws {
+        try wetPavingChecks()
         let source=try TurnaroundFixture.setReply("platform")
         func read(_ text:String) throws -> DirectorScenery {
             try JSONDecoder().decode(DirectorScenery.self,from:Data(text.utf8))
@@ -2496,8 +2583,12 @@ extension FilmAgentTests {
             check(paths(left,name) != paths(right,name) && paths(right,name)==paths(glow,name),
                   "far glow and explicit light place the same key on "+name)
         }
+        let westPaving=paths(left,"石砖"),eastPaving=paths(right,"石砖")
         check(paths(left,"云岭").prefix(4)==paths(right,"云岭").prefix(4) &&
-              paths(left,"石砖")==paths(right,"石砖"),"relighting keeps the crest and the perspective grid")
+              westPaving.count==37 && eastPaving.count==37 && westPaving.prefix(4)==eastPaving.prefix(4) && westPaving.suffix(24)==eastPaving.suffix(24),
+              "relighting keeps the mountain crest, paving outline and every perspective joint")
+        check(westPaving[4] != eastPaving[4] && westPaving[5..<13].map { $0.dropFirst(6) }==eastPaving[5..<13].map { $0.dropFirst(6) } &&
+              eastPaving==paths(glow,"石砖"),"distant sky light follows the sun across fixed puddle contours")
         check(paths(left,sky)[6]==paths(right,sky)[6],"sunlight changes the cloud rim without moving the cloud")
         check((try? read(source.replacingOccurrences(of:#""seed":131"#,with:#""seed":131,"lightX":2021"#)))==nil,
               "unbounded distant lighting is rejected")

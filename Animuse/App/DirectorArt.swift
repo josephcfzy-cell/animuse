@@ -4294,7 +4294,7 @@ struct DirectorScenery: Codable, Sendable {
             let path: Int
             let to: String
             let angle: Int
-            enum Field: String, Codable, Sendable { case glow, vertical, pool }
+            enum Field: String, Codable, Sendable { case glow, vertical, pool, glass, reflection }
             var field: Field? = nil
         }
         let name: String
@@ -4307,11 +4307,12 @@ struct DirectorScenery: Codable, Sendable {
         // Only the leading brush contours participate. A director may add
         // stationary ornament and lights on the very same plane.
         enum Motion: String, Codable, Sendable {
-            case rain, shimmer, cloudsLeft, cloudsRight
+            case rain, shimmer, cloudsLeft, cloudsRight, rainGlass
             var count:Int {
                 switch self {
                 case .rain: return 32
                 case .shimmer: return 20
+                case .rainGlass: return 13
                 case .cloudsLeft,.cloudsRight: return 21
                 }
             }
@@ -4548,7 +4549,28 @@ struct DirectorScenery: Codable, Sendable {
                     throw invalid("\(which)的 lights 需要 0 起算的有效 path、0–360 的 angle 和 6 位十六进制颜色的 to")
                 }
                 let source=shapes[light.path].fillHex
-                if light.field == .pool {
+                if light.field == .glass {
+                    // An arched pane has a dark crown under the arch, a
+                    // warm band at eye level and a cooler kick at the sill.
+                    let heel="#"+light.to
+                    let tones:[GradientStop] = [
+                        .init(offset:0,hex:HexColor.darker(source,0.43)),
+                        .init(offset:0.26,hex:source),
+                        .init(offset:0.64,hex:HexColor.mix(source,heel,0.84)),
+                        .init(offset:0.86,hex:heel),
+                        .init(offset:1,hex:HexColor.mix(heel,source,0.35))]
+                    shapes[light.path].gradient=Gradient(stops:tones,start:Vec2(0.5,0),end:Vec2(0.5,1))
+                } else if light.field == .reflection {
+                    // Leave the joints and grain visible at the broken end
+                    // of each reflection, even on an opaque scenery layer.
+                    let end="#"+light.to
+                    let tones:[GradientStop] = [
+                        .init(offset:0,hex:source),
+                        .init(offset:0.24,hex:HexColor.mix(source,end,0.18)+"E8"),
+                        .init(offset:0.66,hex:HexColor.mix(source,end,0.62)+"84"),
+                        .init(offset:1,hex:end+"00")]
+                    shapes[light.path].gradient=Gradient(stops:tones,start:Vec2(0.5,0),end:Vec2(0.5,1))
+                } else if light.field == .pool {
                     shapes[light.path].gradient=Gradient(stops:[.init(offset:0,hex:source+"84"),
                         .init(offset:0.55,hex:"#"+light.to+"42"),.init(offset:1,hex:"#"+light.to+"00")],
                         start:Vec2(0.5,0.5),end:Vec2(0.5,0.5),radial:true,radius:0.5)
@@ -4675,7 +4697,7 @@ extension DirectorScenery {
 
     /// Compose depth on large, opaque planes only. Keep the small props,
     /// lamps, windows, cutouts and the artist's explicit lights intact.
-    /// All washes use the same native two-stop model as measureProduction.
+    /// The visibility check samples both plain washes and painted stops.
     static func lightSet(_ layers:[Layer],look:DirectorBoard.OriginalLook,marks:[Int]) -> [Layer] {
         guard let style=look.style,let light=DirectorCelPaint.rgb(look.light),
               let air=DirectorCelPaint.rgb(look.air),let shadow=DirectorCelPaint.rgb(look.shadow) else { return layers }
@@ -4748,6 +4770,7 @@ extension DirectorScenery {
         let end:HexColor.RGBA?
         let direction:Vec2
         let radial:Bool
+        let stops:[(Double,HexColor.RGBA)]
 
         init(_ shape:VectorShape) {
             bounds=VectorArt.computeBounds([shape])
@@ -4755,6 +4778,7 @@ extension DirectorScenery {
             base=HexColor.parse(shape.gradient?.fromHex ?? shape.fillHex)
             end=shape.gradient.map { HexColor.parse($0.toHex) }
             radial=shape.gradient?.isRadial == true
+            stops=shape.gradient?.stops?.map { ($0.offset,HexColor.parse($0.hex)) } ?? []
             let a=(shape.gradient?.angleDeg ?? 0)*Angle.deg2rad
             direction=Vec2(cos(a),sin(a))
         }
@@ -4781,8 +4805,15 @@ extension DirectorScenery {
             let v=(p.y-bounds.minY)/max(1,bounds.height)-0.5
             let t=radial ? min(1,2*hypot(u,v)) :
                 min(1,max(0,0.5+(u*direction.x+v*direction.y)/max(1,abs(direction.x)+abs(direction.y))))
-            return .init(r:base.r+(end.r-base.r)*t,g:base.g+(end.g-base.g)*t,
-                         b:base.b+(end.b-base.b)*t,a:base.a+(end.a-base.a)*t)
+            var a=base,b=end,blend=t
+            if stops.count>2,let i=stops.dropFirst().firstIndex(where:{ $0.0>=t }) {
+                let lo=stops[i-1],hi=stops[i]
+                a=lo.1
+                b=hi.1
+                blend=max(0,min(1,(t-lo.0)/max(1e-9,hi.0-lo.0)))
+            }
+            return .init(r:a.r+(b.r-a.r)*blend,g:a.g+(b.g-a.g)*blend,
+                         b:a.b+(b.b-a.b)*blend,a:a.a+(b.a-a.a)*blend)
         }
     }
 
@@ -4794,9 +4825,21 @@ extension DirectorScenery {
         let ink:[ProductionContour]
         let holes:[ProductionContour]
 
-        func hit(_ p:Vec2) -> Int? {
+        // A translucent wash can reveal opaque stone within its own
+        // layer. Composite inside the plate before applying layer opacity.
+        func hit(_ p:Vec2) -> (Int,HexColor.RGBA)? {
             guard !holes.contains(where:{ $0.contains(p) }) else { return nil }
-            return ink.indices.reversed().first { ink[$0].contains(p) }
+            var largest=0.0,slot=0
+            var r=0.0,g=0.0,b=0.0,alpha=0.0
+            for i in ink.indices.reversed() where ink[i].contains(p) {
+                let c=ink[i].color(p)
+                let weight=c.a*(1-alpha)
+                if weight>largest { slot=i; largest=weight }
+                r+=c.r*weight; g+=c.g*weight; b+=c.b*weight; alpha+=weight
+                if alpha>=1 { break }
+            }
+            guard alpha>0 else { return nil }
+            return (slot,.init(r:r/alpha,g:g/alpha,b:b/alpha,a:alpha))
         }
     }
 
@@ -4844,8 +4887,8 @@ extension DirectorScenery {
             var hits=[Hit]()
             var color=base
             for (i,plate) in plates.enumerated() {
-                guard let shape=plate.hit(point) else { continue }
-                let ink=plate.ink[shape].color(point),alpha=plate.opacity*ink.a
+                guard let (shape,ink)=plate.hit(point) else { continue }
+                let alpha=plate.opacity*ink.a
                 guard alpha>0 else { continue }
                 let q=1-alpha,contrast=delta(color,ink)
                 if alpha>=1 { hits.removeAll(keepingCapacity:true) }
