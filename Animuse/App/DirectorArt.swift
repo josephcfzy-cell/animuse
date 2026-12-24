@@ -4465,7 +4465,7 @@ struct DirectorScenery: Codable, Sendable {
             names.insert(name)
             var settled = Piece(name: name, paths: paths, foreground: piece.foreground, lights: lightsKept.isEmpty ? nil : lightsKept)
             settled.depth = piece.depth
-            if let wet=piece.pavingWetness,(1...100).contains(wet),piece.paths.count>=37,
+            if let wet=piece.pavingWetness,(0...100).contains(wet),piece.paths.count>=37,
                paths.prefix(37).elementsEqual(piece.paths.prefix(37)) {
                 settled.pavingWetness=wet
             }

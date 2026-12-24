@@ -275,6 +275,11 @@ extension FilmAgentTests {
         check(cel.vectorArt(at:saved.frameClock.seconds(phrase.peak))?.shapes==surprise[0] &&
               owner.anim.switchIndex.keys.isEmpty,"silent surprise parts the lips without inventing dialogue")
         guard let head=saved.layers.first(where:{ $0.name=="检票员 · 头" }) else { throw DirectorPortrait.invalid }
+        let opening=Pose(project:saved,time:saved.frameClock.seconds(10))
+        let shadows=saved.layers.filter { $0.tags.contains("director:cast-of:"+head.id.uuidString) }
+        check(shadows.count==1 && opening.effectiveOpacity(shadows[0])>0 &&
+              saved.layers.filter { $0.tags.contains("director:paving-reflection") }.count==2,
+              "the recorded GLM rain shot keeps the cast silhouette and both reflections through dialogue staging")
         check(head.tags.contains("film-portrait-expression"),"the GLM rain close-up opens the actual jaw on a silent gasp")
         for i in [1,3] {
             let cut=cuts[i]
@@ -1783,6 +1788,87 @@ extension FilmAgentTests {
         check(first.hold && ripples.keys.last?.time==clock.seconds(1439) && first.positions.count*ripples.keys.count<=56_000,
               "a single-frame exposure and a full minute fit the ripple budget")
 
+        let reloaded=try JSONDecoder().decode(DirectorScenery.self,from:JSONEncoder().encode(matte)).settled().scene
+        check(reloaded.pieces.compactMap(\.pavingWetness)==[0],"dry stone retains an explicit receiver after reopening")
+        func cast(_ key:DirectorBoard.OriginalLook.Key,_ places:[String],into p:inout Project,
+                  angles:[DirectorBoard.ActorView:[DirectorPart]] = [:]) throws {
+            var look=TurnaroundFixture.look
+            look.key=key
+            try DirectorStage.installPavingShadows(rig,actor:0,parts:parts,angles:angles,look:look,cuts:cuts,
+                                                  locations:places,sets:sets,in:&p)
+        }
+        var empty=original
+        try cast(.diffuse,places,into:&empty)
+        try cast(.overhead,places,into:&empty)
+        try cast(.upperLeft,["旧","旧","旧"],into:&empty)
+        check(empty.layers==original.layers,"no directional shadow without a side light and verified paving")
+        for key in [DirectorBoard.OriginalLook.Key.upperLeft,.upperRight] {
+            var draft=original
+            let cutsWithGap=["干","旧","雨"]
+            try cast(key,cutsWithGap,into:&draft)
+            try cast(key,cutsWithGap,into:&draft)
+            let result=try ProjectFile.decode(JSONEncoder().encode(draft))
+            let owner="director:cast-owner:"+result.layers[base].id.uuidString
+            let groups=result.layers.filter { $0.tags.contains(owner) }
+            guard groups.count==1,let cast=groups.first,let stencil=cast.maskStencils.first,
+                  let wash=result.layer(stencil.source) else { throw DirectorFigure.invalid }
+            check(cast.isolatedGroup==true && cast.order<result.layers[rig.shadow].order &&
+                  cast.holdOpacityShutter==true && !wash.visible &&
+                  wash.art?.shapes.first?.gradient?.toHex=="#FFFFFF00",
+                  "one fading silhouette under both feet, independent of the number of overlapping shapes")
+            check(result.bones==original.bones && result.layers.prefix(original.layers.count).elementsEqual(original.layers),
+                  "ground pass never edits the figure or duplicates its skeleton")
+            for frame in [0.0,24.5,47.99,48,95.99,96,135] {
+                let pose=Pose(project:result,time:frame/24)
+                let opacity=pose.effectiveOpacity(cast)
+                check(frame<48 ? opacity>0.6 : frame<96 ? opacity==0 : opacity>0 && opacity<0.6,
+                      "matte, missing and wet surfaces switch without a blend")
+                if opacity==0 { continue }
+                for part in ["远腿","近腿","近臂","躯干"] {
+                    guard let source=result.layers.first(where:{ $0.name=="行人 · "+part }),
+                          let image=result.layers.first(where:{ $0.tags.contains("director:cast-of:"+source.id.uuidString) }),
+                          let ink=VectorPointPose(layer:source,pose:pose)?.canvas,
+                          let shade=VectorPointPose(layer:image,pose:pose)?.canvas else { throw DirectorFigure.invalid }
+                    let a=PointEditing.points(in:ink),b=PointEditing.points(in:shade)
+                    let offset=Vec2(key == .upperLeft ? 0.74 : -0.74,0.25)
+                    check(!a.isEmpty && a.count==b.count && zip(a,b).allSatisfy { x,y in
+                        let expected=Vec2(x.position.x,floor)+offset*(floor-x.position.y)
+                        return expected.distance(to:y.position)<0.001
+                    },"project each posed control point across the same baseline even after a mirror or tilt")
+                }
+            }
+        }
+
+        // A bent wrist exposes any digit accidentally sent through the soft
+        // sleeve mesh instead of its own terminal binding.
+        var waving=original
+        guard let index=rig.joints["近臂"],let arm=parts.first(where:{ $0.joint=="近臂" }),
+              let bones=rig.drawnLimbs["近臂"],bones.count==3 else { throw DirectorFigure.invalid }
+        let board=TurnaroundFixture.board
+        try DirectorStage.bakeFingers(arm,layer:&waving.layers[index],board:board,actor:0,cuts:cuts,
+                                      owners:try board.propHolders(),carryRun:nil,matches:[:],walks:[],clock:clock,head:head)
+        try cast(.upperLeft,places,into:&waving)
+        waving.bones[bones[1]].anim.rotation.setKey(time:0,value:61)
+        waving.bones[bones[2]].anim.rotation.setKey(time:0,value:-47)
+        let handFilm=try ProjectFile.decode(JSONEncoder().encode(waving)),sourceArm=handFilm.layers[index]
+        guard let upper=handFilm.layers.first(where:{ $0.tags.contains("director:cast-of:"+sourceArm.id.uuidString) }),
+              let tips=handFilm.layers.first(where:{ $0.tags.contains("director:cast-fingers:"+sourceArm.id.uuidString) }),
+              let full=sourceArm.pointAnimation,let keys=tips.pointAnimation else { throw DirectorFigure.invalid }
+        check(upper.pointAnimation==nil && keys.keys.count==full.keys.count &&
+              (keys.keys.first?.positions.count ?? 0)<(full.keys.first?.positions.count ?? 0),
+              "the shadow retains finger timing without storing coat geometry on each key")
+        for frame in [48.0,56.5,70,86.25,95] {
+            let pose=Pose(project:handFilm,time:frame/24)
+            guard let a=VectorPointPose(layer:sourceArm,pose:pose)?.canvas,
+                  let b=VectorPointPose(layer:upper,pose:pose)?.canvas,
+                  let c=VectorPointPose(layer:tips,pose:pose)?.canvas else { throw DirectorFigure.invalid }
+            let src=PointEditing.points(in:a),dst=PointEditing.points(in:b)+PointEditing.points(in:c)
+            check(src.count==dst.count && zip(src,dst).allSatisfy { x,y in
+                let expected=Vec2(x.position.x,floor)+Vec2(0.74,0.25)*(floor-x.position.y)
+                return expected.distance(to:y.position)<0.001
+            },"all sleeve and digit controls follow the final wrist and elbow edits, including subframes")
+        }
+
         // The alternate view has its own pivot, bones and cut gates.
         var views=original,front=head
         front.view = .front
@@ -1800,7 +1886,9 @@ extension FilmAgentTests {
             views.layers[base].anim.opacity.setKey(time:start,value:i==1 ? 0:1,easing:.segmentStep)
             views.layers[second.base].anim.opacity.setKey(time:start,value:i==1 ? 1:0,easing:.segmentStep)
         }
+        views.layers[second.base].tags.append("director:angle:"+DirectorBoard.ActorAngle.front.rawValue)
         try paint(["雨","雨","雨"],into:&views)
+        try cast(.upperRight,["干","雨","干"],into:&views,angles:[.init(actor:0,angle:.front):facing])
         let pairs=views.layers.filter { $0.tags.contains("director:paving-reflection") }
         check(pairs.count==4,"one pair per angle")
         for frame in [0,47,48,95,96,143] {
@@ -1810,6 +1898,10 @@ extension FilmAgentTests {
             let ids=views.layers[actor].childIDs.map { "director:mirror-of:"+$0.uuidString }
             check(active.count==2 && active.allSatisfy { row in row.tags.contains(where:ids.contains) },
                   "show exactly the current view's feet at a cut")
+            let heads=views.layers.filter { $0.name.hasSuffix(" · 头") && $0.name.hasPrefix("影形 · ") }
+            let activeHeads=heads.filter { pose.effectiveOpacity($0)>0 }
+            check(heads.count==2 && activeHeads.map(\.name)==["影形 · "+views.layers[actor].name+" · 头"],
+                  "only the live angle may cast a silhouette")
         }
     }
 
@@ -2341,6 +2433,13 @@ extension FilmAgentTests {
         let notes=try DirectorStage.gestureNotes(board,seconds:6,in:saved)
         check(saved.layers.filter { $0.tags.contains("director:paving-reflection") }.count==2,
               "the staged wet location receives the bowing figure after stance correction")
+        guard let projected=saved.layers.first(where:{ $0.name=="影形 · 检票员 · 躯干" }),
+              let crown=saved.layers.first(where:{ $0.name=="影形 · 检票员 · 头" }),
+              let strands=saved.layers.first(where:{ $0.tags.contains("director:cast-locks") }) else {
+            throw DirectorFigure.invalid
+        }
+        check(crown.pointAnimation==nil && strands.hasPointKeys,
+              "wind moves the projected locks without duplicating eye keys")
         check(notes.count==1 && notes[0].contains("鞠躬"),"the staged bow retains the director's timing and gain")
         guard let head=saved.layers.first(where:{ $0.name=="检票员 · 头" }),let rest=head.art,
               let eyes=parts.first(where:{ $0.joint=="头" })?.eyeGroups,eyes.count==2,
@@ -2374,6 +2473,8 @@ extension FilmAgentTests {
               let apex=track.positions(at:72.0/24),let before=track.positions(at:47.0/24),let after=track.positions(at:96.0/24)
               else { throw DirectorFigure.invalid }
         let base=PointEditing.points(in:art).map(\.position)
+        check(projected.pointAnimation==track && projected.boundBoneIDs==torso.boundBoneIDs,
+              "the projected coat carries the final animated hem and torso binding")
         let drop=base.indices.filter { base[$0].y>art.bounds.maxY-20 }.map { base[$0].distance(to:apex[$0]) }
         check(before==base && after==base && (drop.max() ?? 0)>15,"the long hem hangs below the hip and resets outside the bow")
         check(base.indices.filter { base[$0].y<=torso.pivot.y }.allSatisfy { apex[$0]==base[$0] },

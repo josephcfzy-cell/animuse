@@ -8,7 +8,7 @@ enum DirectorSetDrawing {
 
     OPTIONAL PERSPECTIVE PAINT for original sets. For architecture or landscapes prefer a shared layout and compose individual planes with paint. Keep bespoke story silhouettes in paths. Choose only elements actually in this location. Example top-level field:
     "layout":{"vanish":1350,"horizon":600,"shadow":"101A38","air":"568BC4","light":"FFF4D2","accent":"FF914C","seed":28}
-    Match the palette to this beat. Vanish x 0..1920, horizon y 380..680, optional integer seed. Set layout.lightX (integer -100..2020) to the horizontal position of the distant light. If omitted, the largest far glow sets the light, otherwise the sky is lit from the centre. Set layout.wetness (0 matte to 100 rain-slick) to control paving reflections. On wet paving the engine reflects articulated boots automatically. Do not add actors or shoe reflections to the background. Without it rain or a reflected arcade implies wet stone. For dry ground omit reflection and shimmer. On any named piece replace paths with e.g. "paint":{"kind":"arcade","x":2020,"y":800,"size":720}. May add paths over it (lights index your paths). Painter order, exact landmark and depths still apply. With layout use 3–16 pieces, max 40 contours per piece and 320 total after expansion. Approximate costs:
+    Match the palette to this beat. Vanish x 0..1920, horizon y 380..680, optional integer seed. Set layout.lightX (integer -100..2020) to the horizontal position of the distant light. If omitted, the largest far glow sets the light, otherwise the sky is lit from the centre. Set layout.wetness (0 matte to 100 rain-slick) to control paving reflections. The engine casts character shadows on paving in directional light and reflects boots on wet paving. Leave actors, their shadows and shoe reflections out of the background. Without it rain or a reflected arcade implies wet stone. For dry ground omit reflection and shimmer. On any named piece replace paths with e.g. "paint":{"kind":"arcade","x":2020,"y":800,"size":720}. May add paths over it (lights index your paths). Painter order, exact landmark and depths still apply. With layout use 3–16 pieces, max 40 contours per piece and 320 total after expansion. Approximate costs:
     far: sky (21, optional size for the height of cloud banks, rise for wind shear: negative drifts left, positive right, 0 holds still, omit to follow a rain brush), ridge (8, y crest baseline, size relief), town (35, y base, size tower height).
     Landscape brushes for any depth: pine (33, x,y root, size height, rise signed sideways lean), pagoda (up to 39, x,y base, size height, tiers 2..7), lake (35, y waterline, reflects the last ridge by default or name a previous ridge in source). A wash, sun or other custom shape can be its own paths piece. Set field:"vertical" on a light to span the exact contour height.
     mid: paving (37, horizon<y<840), arcade (36, x,y near outside foot, y>horizon, x at least 320 from vanish on either side, size height), rail (24, y base, size height), eave (26, y lower edge at left, rise signed change at right), clock (22, x,y centre, size radius, minute 0..719 since twelve), lamp (14, x,y lit centre, size half-width), glow (1, x,y centre, size radius, own layer opacity 20–65).
@@ -149,7 +149,7 @@ enum DirectorSetDrawing {
                 }
                 piece=Piece(name:piece.name,paths:pen.paths+piece.paths,foreground:piece.foreground,
                             lights:pen.lights.isEmpty ? nil : pen.lights,cutouts:piece.cutouts,opacity:piece.opacity,depth:piece.depth)
-                if b.kind == .paving,pen.wetness>0 { piece.pavingWetness=pen.wetness }
+                if b.kind == .paving { piece.pavingWetness=pen.wetness }
                 if b.kind == .sky,let drift=b.rise,drift != 0 {
                     piece.motion=drift<0 ? .cloudsLeft : .cloudsRight
                 }
@@ -1226,10 +1226,9 @@ extension DirectorStage {
     /// The paint pass expands the slab to ordinary paths. Only a retained
     /// slab that actually crosses this actor's baseline can catch the boots.
     /// No inference from a location name, a rain cue or a backdrop colour.
-    private static func wetStone(_ scene:DirectorScenery?,floor:Double) -> (strength:Double,rain:Bool) {
-        guard let scene else { return (0,false) }
+    private static func pavingSurface(_ scene:DirectorScenery,floor:Double) -> (wet:Double,opacity:Double,rain:Bool)? {
         for piece in scene.pieces.reversed() {
-            guard let wet=piece.pavingWetness,(1...100).contains(wet),
+            guard let wet=piece.pavingWetness,(0...100).contains(wet),
                   piece.depth != .far,piece.foreground != true,piece.paths.count>=37,
                   let slab=piece.paths.first else { continue }
             let plate=DirectorPart(piece.name,0,0,slab).art
@@ -1238,11 +1237,11 @@ extension DirectorStage {
                   corner.y+16<=floor,1170>=floor else { continue }
             let bounds=Rect(minX:-260,minY:corner.y,maxX:2180,maxY:1170)
             guard shape.commands==Shapes.rect(bounds) else { continue }
-            let strength=Double(wet)*Double(piece.opacity ?? 100)/10_000
+            let opacity=min(1,max(0,Double(piece.opacity ?? 100)/100))
             let rain=scene.pieces.contains { $0.motion == .rain && $0.foreground != true }
-            return (min(1,max(0,strength)),rain)
+            return (Double(wet)/100,opacity,rain)
         }
-        return (0,false)
+        return nil
     }
 
     /// A moving alpha break, drawn across the reflected image, never
@@ -1311,6 +1310,186 @@ extension DirectorStage {
         return layer
     }
 
+    private static func pavingPose(_ view:Layer,parent:UUID,name:String,tag:String) -> Layer {
+        var group=Layer(name:name+" · "+view.name,kind:.group,order:view.order,
+                        pivot:view.pivot,bounds:view.bounds,tags:[LinkedScene.stackTag,tag])
+        group.parentID=parent
+        group.anim=view.anim
+        group.holdOpacityShutter=view.holdOpacityShutter
+        group.holdLocalShutter=view.holdLocalShutter
+        group.timelineBlock=view.timelineBlock
+        group.visible=view.visible
+        return group
+    }
+
+    /// A generated sleeve deforms at the elbow, but only the hand has
+    /// point keys. Split at an intact, palm-pinned suffix so the same
+    /// shoulder and cuff coordinates need not be stored on every frame.
+    private static func castFingers(_ arm:inout Layer,source:UUID) -> Layer? {
+        guard let ink=arm.art,let track=arm.pointAnimation,arm.boundBoneIDs.count==3,
+              let first=ink.shapes.firstIndex(where:{ $0.pointRig != nil }),first>0,
+              ink.shapes[first...].allSatisfy({ shape in
+                  shape.pointRig==Array(repeating:2,count:shape.commands.count)
+              }) else { return nil }
+        let sleeve=VectorArt(shapes:Array(ink.shapes[..<first]))
+        let rest=PointEditing.points(in:sleeve).map(\.position)
+        guard !rest.isEmpty,track.keys.allSatisfy({ $0.positions.starts(with:rest) }),
+              (arm.smartShapes ?? []).allSatisfy({ curve in
+                  curve.stops.allSatisfy { stop in stop.indices.allSatisfy(rest.indices.contains) }
+              }) else { return nil }
+        let inkTips=VectorArt(shapes:Array(ink.shapes[first...]))
+        var motion=VectorPointAnimation(art:inkTips)
+        motion.keys=track.keys.map { sample in
+            var key=sample
+            key.positions=Array(sample.positions.dropFirst(rest.count))
+            return key
+        }
+        guard (try? motion.validate(for:inkTips)) != nil else { return nil }
+        var tips=arm
+        tips.id=UUID()
+        tips.name+=" · 五指"
+        tips.art=inkTips
+        tips.tags=["director:cast-fingers:"+source.uuidString]
+        tips.pointAnimation=motion
+        tips.smartShapes=nil
+        tips.weightOverrides=nil // every anchor and handle uses bone slot 2
+        arm.art=sleeve
+        arm.pointAnimation=nil
+        arm.smartShapes=arm.smartShapes?.map { curve in
+            SmartShapeTrack(driver:curve.driver,topology:sleeve.pointTopology,stops:curve.stops)
+        }
+        return tips
+    }
+
+    static func installPavingShadows(_ rig:Rig,actor:Int,parts:[DirectorPart],angles:[DirectorBoard.ActorView:[DirectorPart]],
+                                     look:DirectorBoard.OriginalLook,cuts:[Range<Int>],
+                                     locations:[String],sets:[String:DirectorScenery],in p:inout Project) throws {
+        let clock=p.frameClock
+        guard look.key == .upperLeft || look.key == .upperRight,
+              let total=clock.count(seconds:p.duration),cuts.first?.lowerBound==0,cuts.last?.upperBound==total,
+              locations.count==cuts.count,cuts.allSatisfy({ !$0.isEmpty }),
+              zip(cuts,cuts.dropFirst()).allSatisfy({ $0.upperBound==$1.lowerBound }) else { return }
+
+        // A parallel light over a level floor keeps every grounded point fixed.
+        // Factor [1 -dx; 0 -dy] into rotation, signed scale, rotation. Both
+        // groups turn around the same world-space baseline. Deform first,
+        // project last, even when the character is mirrored or leaning.
+        let dx=look.key == .upperLeft ? 0.74 : -0.74
+        let dy=0.25
+        let sum=atan2(dx,1-dy),difference=atan2(-dx,1+dy)
+        let plus=hypot(1-dy,dx),minus=hypot(1+dy,dx)
+        let density=look.style == .comic ? 0.76 : look.style == .ink ? 0.51 : 0.66
+        let tint=HexColor.mix(look.shadow,"#0C1222",0.40)
+        try Task.checkCancellation()
+        guard p.layers.indices.contains(rig.base),p.layers.indices.contains(rig.shadow) else { return }
+        let base=p.layers[rig.base],ambient=p.layers[rig.shadow]
+        let owner="director:cast-owner:"+base.id.uuidString
+        guard base.parentID==nil,base.tags.contains("director:drawn-rig"),base.tags.contains(DirectorFigure.Wave.tag),
+              ambient.parentID==nil,ambient.pivot == .zero,
+              !p.layers.contains(where:{ $0.tags.contains(owner) }) else { return }
+        let floor=ambient.anim.y.value(at:0)
+        guard floor.isFinite,floor>0,floor<p.canvasHeight,
+              ambient.anim.y.keys.allSatisfy({ abs($0.value-floor)<0.001 }) else { return }
+        let tones=sets.compactMapValues { scene -> Double? in
+            guard let slab=pavingSurface(scene,floor:floor) else { return nil }
+            return density*slab.opacity*(1-0.26*slab.wet)
+        }
+        guard locations.contains(where:{ (tones[$0] ?? 0)>0 }) else { return }
+        let origin=Vec2(0,floor),order=ambient.order-5
+        var cast=Layer(name:"地面投影 · "+base.name,kind:.group,order:order,pivot:origin,
+                       bounds:base.bounds,tags:[LinkedScene.stackTag,owner])
+        var axis=Layer(name:"投影方向 · "+base.name,kind:.group,order:order,pivot:origin,
+                       bounds:base.bounds,tags:[LinkedScene.stackTag])
+        cast.isolatedGroup=true
+        cast.anim.rotation.setKey(time:0,value:(sum+difference)*0.5*Angle.rad2deg)
+        cast.anim.scaleX.setKey(time:0,value:(plus+minus)*0.5)
+        cast.anim.scaleY.setKey(time:0,value:(plus-minus)*0.5)
+        axis.anim.rotation.setKey(time:0,value:(sum-difference)*0.5*Angle.rad2deg)
+        axis.parentID=cast.id
+        cast.childIDs=[axis.id]
+        cast.holdOpacityShutter=true
+        for (i,cut) in cuts.enumerated() {
+            cast.anim.opacity.setKey(time:clock.seconds(cut.lowerBound),value:tones[locations[i]] ?? 0,easing:.segmentStep)
+        }
+        // Mask the composited silhouette once. The darks of crossing
+        // arms, hair and coat must never stack at the seams.
+        let region=Rect(minX:-260,minY:floor,maxX:2180,maxY:min(1170,floor+235))
+        let falloff=Gradient.ramp([(0,"#FFFFFFFF"),(0.36,"#FFFFFFD8"),(0.72,"#FFFFFF87"),(1,"#FFFFFF00")])
+        let wash=VectorShape(fillHex:"#FFFFFF",commands:Shapes.rect(region),gradient:falloff)
+        var fade=vector("投影衰减 · "+base.name,[wash],order)
+        fade.visible=false
+        fade.tags=["director:cast-fade"]
+        cast.installMaskStack([MaskStencil(source:fade.id)])
+
+        let viewTag="director:angle-owner:"+base.id.uuidString
+        let views=[base]+p.layers.filter { $0.tags.contains(viewTag) }
+        var images=[Layer]()
+        for view in views {
+            try Task.checkCancellation()
+            let drawing = view.id==base.id ? parts : angles.first { item in
+                item.key.actor==actor && view.tags.contains("director:angle:"+item.key.angle.rawValue)
+            }?.value
+            guard view.parentID==nil,let drawing,
+                  let head=drawing.first(where:{ $0.joint=="头" }),head.portrait?.figure != nil else { return }
+            let children=view.childIDs.compactMap { p.layer($0) }
+            var pose=pavingPose(view,parent:axis.id,name:"投影姿态",tag:"director:cast-view")
+            let required:Set<String> = ["头","近腿","远腿","近臂","远臂","躯干"]
+            guard required.isSubset(of:drawing.map(\.joint)) else { return }
+            for part in drawing {
+                guard let source=children.first(where:{ $0.name==view.name+" · "+part.joint }),
+                      source.parentID==view.id,source.kind == .vector,source.maskStencils.isEmpty,
+                      !source.boundBoneIDs.isEmpty,let art=source.art else { return }
+                // The limbs keep their original mesh bounds, hinge corrections
+                // and finger curves. No new bones or sampled pose keys.
+                var image=source
+                image.id=UUID()
+                image.name="影形 · "+source.name
+                image.parentID=pose.id
+                image.childIDs=[]
+                image.tags=["director:cast-of:"+source.id.uuidString]
+                var shapes=art.shapes.map { original in
+                    var solid=VectorShape(fillHex:tint,commands:original.commands)
+                    solid.pointRig=original.pointRig
+                    return solid
+                }
+                if part.joint=="头" {
+                    // The rigid head needs no eye, lip or expression keys.
+                    // Separate the moving locks to avoid leaving a second
+                    // frozen fringe behind them when they sway.
+                    guard art==part.art,source.boundBoneIDs.count==1 else { return }
+                    image.pointAnimation=nil
+                    if let hair=part.hair,let locks=lockPlate(hair,head:source,tint:tint),let strands=locks.art {
+                        let slots=Set(hair.compactMap { $0.slots(in:art) }.joined())
+                        shapes=shapes.indices.compactMap { slots.contains($0) ? nil : shapes[$0] }
+                        var moving=image
+                        moving.id=UUID()
+                        moving.name="影形 · "+source.name+" · 发束"
+                        moving.tags=["director:cast-locks"]
+                        moving.art=strands
+                        moving.pointAnimation=locks.pointAnimation
+                        pose.childIDs.append(moving.id)
+                        images.append(moving)
+                    }
+                }
+                image.art=VectorArt(shapes:shapes)
+                if source.tags.contains(fingerTag),let fingers=castFingers(&image,source:source.id) {
+                    pose.childIDs.append(fingers.id)
+                    images.append(fingers)
+                }
+                pose.childIDs.append(image.id)
+                images.append(image)
+            }
+            axis.childIDs.append(pose.id)
+            images.append(pose)
+        }
+        var candidate=p
+        candidate.layers += [fade,cast,axis]+images
+        do { try ProjectFile.validate(candidate) }
+        catch is CancellationError { throw CancellationError() }
+        catch { return }
+        p=candidate
+    }
+
     static func installPavingReflections(_ rigs:[Rig],look:DirectorBoard.OriginalLook,cuts:[Range<Int>],
                                          locations:[String],sets:[String:DirectorScenery],in p:inout Project) throws {
         let clock=p.frameClock
@@ -1329,7 +1508,10 @@ extension DirectorStage {
             let floor=ambient.anim.y.value(at:0)
             guard floor.isFinite,floor>0,floor<p.canvasHeight,
                   ambient.anim.y.keys.allSatisfy({ abs($0.value-floor)<0.001 }) else { continue }
-            let responses=sets.mapValues { wetStone($0,floor:floor) }
+            let responses=sets.compactMapValues { scene -> (strength:Double,rain:Bool)? in
+                guard let slab=pavingSurface(scene,floor:floor) else { return nil }
+                return (slab.wet*slab.opacity,slab.rain)
+            }
             let surfaces=locations.map { responses[$0] ?? (strength:0,rain:false) }
             guard surfaces.contains(where:{ $0.strength>0 }) else { continue }
             let order=ambient.order-12
@@ -1360,14 +1542,7 @@ extension DirectorStage {
             var images=[Layer]()
             for view in views where view.parentID==nil {
                 let children=view.childIDs.compactMap { p.layer($0) }
-                var group=Layer(name:"水中姿态 · "+view.name,kind:.group,order:view.order,
-                                pivot:view.pivot,bounds:view.bounds,tags:[LinkedScene.stackTag,"director:paving-view"])
-                group.parentID=mirror.id
-                group.anim=view.anim
-                group.holdOpacityShutter=view.holdOpacityShutter
-                group.holdLocalShutter=view.holdLocalShutter
-                group.timelineBlock=view.timelineBlock
-                group.visible=view.visible
+                var group=pavingPose(view,parent:mirror.id,name:"水中姿态",tag:"director:paving-view")
                 var legs=[Layer]()
                 for label in ["远腿","近腿"] {
                     guard let leg=children.first(where:{ $0.name==view.name+" · "+label }),

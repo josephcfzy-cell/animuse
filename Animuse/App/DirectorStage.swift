@@ -8095,6 +8095,12 @@ enum DirectorStage {
         // contact passes. Never infer a wet floor on a supplied backdrop.
         if includeScenery,let originalSets,let look=board.originalLook {
             try installPavingReflections(rigs,look:look,cuts:cuts,locations:locations,sets:originalSets,in:&p)
+            for (i,rig) in rigs.enumerated() {
+                guard case .drawing(let parts)=sources[i],
+                      p.layers[rig.base].tags.contains(where:{ $0.hasPrefix("director:foot-shadow-proof:") }) else { continue }
+                try installPavingShadows(rig,actor:i,parts:parts,angles:actorAngles,look:look,cuts:cuts,
+                                         locations:locations,sets:originalSets,in:&p)
+            }
         }
         for actor in profilePlates.keys {
             p.layers[rigs[actor].base].tags.append(FilmFootstepFoley.referenceTag)
@@ -8129,7 +8135,7 @@ enum DirectorStage {
     // Only copy explicitly identified lock contours. Keep the head's eye,
     // expression and ink tracks intact. The unshifted matte removes the
     // lock itself from the projected area, including during a swing.
-    private static func lockPlate(_ locks:[DirectorPart.HairLock],head:Layer,tint:String) -> Layer? {
+    static func lockPlate(_ locks:[DirectorPart.HairLock],head:Layer,tint:String) -> Layer? {
         guard let art=head.art,!locks.isEmpty else { return nil }
         var slots=Set<Int>()
         for lock in locks {
