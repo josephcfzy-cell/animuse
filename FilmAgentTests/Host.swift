@@ -60,11 +60,10 @@ final class FilmAgentMedia {
         let sample=try StandaloneSVG.encode(p,time:time)
         // Retain the exact bytes sent to the preview, without a second
         // render or any changes to the story, model replies or project.
-        if frame==89 {
-            let env=ProcessInfo.processInfo.environment
-            if env["ANIMUSE_SUMMIT_ONLY"]=="1",let file=env["ANIMUSE_SUMMIT_FRAME"],!file.isEmpty {
-                try sample.write(to:URL(fileURLWithPath:file),options:.withoutOverwriting)
-            }
+        let env=ProcessInfo.processInfo.environment
+        if env["ANIMUSE_SUMMIT_ONLY"]=="1",let file=env["ANIMUSE_SUMMIT_FRAME"],!file.isEmpty,
+           frame==Int(env["ANIMUSE_SUMMIT_INDEX"] ?? "89") {
+            try sample.write(to:URL(fileURLWithPath:file),options:.withoutOverwriting)
         }
         return sample
     }

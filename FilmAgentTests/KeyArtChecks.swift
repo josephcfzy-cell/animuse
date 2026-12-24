@@ -724,6 +724,38 @@ extension FilmAgentTests {
                 }
             }
         }
+        // Dark hair needs a broad connected reflection even after the
+        // part moves. Verify the same production proof before and after
+        // lighting, including the fringe most likely to split the cap.
+        var board=TurnaroundFixture.board
+        board.originalLook?.style = .anime
+        let json=Data(TurnaroundFixture.quarterReply(.anime).utf8)
+        let drawing=try JSONDecoder().decode(DirectorDrawing.self,from:json)
+        guard var model=drawing.pieces.first?.portrait,let request=DirectorPortrait.Request(board,actor:0),
+              let look=board.originalLook else { throw DirectorPortrait.invalid }
+        model.features=Array(model.features.prefix(7))+[2,-4,0,10,-10]
+        for (part,wave) in [(-4,0),(-1,0),(10,-10),(-10,10)] {
+            model.features[3]=part
+            model.threeQuarter?.hairWave=wave
+            guard let data=try DirectorPortrait.Request.figureDocument(JSONEncoder().encode(model)) else {
+                throw DirectorPortrait.invalid
+            }
+            var actor=try JSONDecoder().decode(DirectorDrawing.self,from:data)
+            try request.apply(to:&actor.pieces)
+            var parts=try actor.parts()
+            _=try DirectorDrawing.requireOriginalArtQuality(parts)
+            guard let h=parts.firstIndex(where:{ $0.joint=="头" }),
+                  let lit=try parts[h].portrait?.relit(parts[h],look:look) else { throw DirectorPortrait.invalid }
+            // The cheek shadow changes contour with the light. The
+            // animated eyes, brows and all following hair must stay bound.
+            guard let first=parts[h].eyeGroups?.first?.first else { throw DirectorPortrait.invalid }
+            let before=parts[h].art.pointTopology,after=lit.art.pointTopology
+            check(after.count<=128 && before.count==after.count && before.dropFirst(first)==after.dropFirst(first) &&
+                  lit.eyeGroups==parts[h].eyeGroups && lit.hair==parts[h].hair,
+                  "relighting preserves the animated eye and hair contours")
+            parts[h]=lit
+            _=try DirectorDrawing.requireOriginalArtQuality(parts)
+        }
     }
 
     static func curlChecks() throws {
@@ -3946,6 +3978,57 @@ extension FilmAgentTests {
         check(windows.count==3,"window pigments respond to all three art directions")
     }
 
+    static func timedPortraitChecks(_ board:DirectorBoard,brief:String,in p:Project) throws {
+        let cuts=board.cuts(6),cut=cuts[1],camera=p.camera
+        guard let head=p.layers.first(where:{ $0.tags.contains("director:body:头") }) else {
+            throw DirectorFigure.invalid
+        }
+        let notes=try DirectorStage.timedLensNotes(board,brief:brief,seconds:6,in:p)
+        check(notes==["镜 2 · 推进 · F41→F66 · 缓入缓出","镜 4 · 拉远 · F115→F140 · 渐慢"],
+              "the original GLM timing survives a portrait and a separate wide pull")
+        for channel in [camera.x,camera.y,camera.zoom] {
+            let keys=channel.keys.filter { $0.time>=36.0/24 && $0.time<72.0/24 }
+            check(keys.map(\.time)==[36,41,66,71].map { Double($0)/24 } &&
+                  keys.map(\.easing)==[.segmentStep,.easeInOut,.segmentStep,.segmentStep],
+                  "hold, timed travel, hold with no intermediate camera keys")
+        }
+        func zoom(_ frame:Double) -> Double { camera.zoom.value(at:frame/24) }
+        let start=zoom(41),end=zoom(66)
+        check(start>2 && start==zoom(36) && end>start && end==zoom(71.75) &&
+              abs(zoom(53.5)-(start+end)*0.5)<1e-8 && zoom(35.75)==1 && zoom(72)==1,
+              "the second lens changes scale only during the authored ramp")
+        check(zoom(108)==zoom(115) && zoom(115)>1 && zoom(115)<=1.24 && zoom(140)==1 && zoom(143)==1,
+              "leave the landmark pull on its original staging")
+        let centre=Pose(project:p,time:36.0/24).camera.center
+        for frame in cut {
+            let pose=Pose(project:p,time:p.frameClock.seconds(frame))
+            guard let box=EvaluatedFraming.bounds(head.id,pose:pose) else { throw DirectorFigure.invalid }
+            check(centre.distance(to:pose.camera.center)<1e-8 && box.height*pose.camera.zoom>240 &&
+                  DirectorStage.ensembleFits(box,centre:centre,zoom:pose.camera.zoom,width:1920,height:1080,safeFraction:0.91),
+                  "the moving head stays clear of the frame on a fixed portrait axis")
+        }
+        var grouped=p
+        var alternate=Layer(name:"另一角度",kind:.group)
+        alternate.tags=["director:drawn-rig","director:angle:back"]
+        grouped.layers.append(alternate)
+        let reread=try DirectorStage.timedLensNotes(board,brief:brief,seconds:6,in:grouped)
+        check(reread==notes,"an unused view rig cannot change the measured portrait")
+        guard let index=grouped.layers.firstIndex(where:{ $0.id==head.id }) else { throw DirectorFigure.invalid }
+        grouped.layers[index].parentID=nil
+        check((try? DirectorStage.timedLensNotes(board,brief:brief,seconds:6,in:grouped))==nil,
+              "a detached head cannot certify a push on another rig")
+        var shifted=p
+        for i in shifted.camera.x.keys.indices where (1.5..<3.0).contains(shifted.camera.x.keys[i].time) {
+            shifted.camera.x.keys[i].value+=5
+        }
+        check((try? DirectorStage.timedLensNotes(board,brief:brief,seconds:6,in:shifted))==nil,
+              "reject a displaced axis even when every timing key survived")
+        var dense=p
+        dense.camera.zoom.setKey(time:50.0/24,value:zoom(50))
+        check((try? DirectorStage.timedLensNotes(board,brief:brief,seconds:6,in:dense))==nil,
+              "reject hidden camera keys inside a portrait push")
+    }
+
     static func stationLandmarkChecks() throws {
         struct Summit:Decodable {
             let brief:String
@@ -3995,6 +4078,7 @@ extension FilmAgentTests {
         let film=try DirectorStage.compile(board,brief:take.brief,seconds:6,sources:[.drawing(parts)],
                     original:Project(),originalSets:sets,originalProps:[prop:fixed])
         let saved=try ProjectFile.decode(JSONEncoder().encode(film))
+        try timedPortraitChecks(board,brief:take.brief,in:saved)
         try waveRecoveryChecks(board,brief:take.brief,in:saved)
         guard let head=parts.first(where:{ $0.joint=="头" }),let portrait=head.portrait,
               let bank=portrait.restingLips(head,moods:[.happy]),

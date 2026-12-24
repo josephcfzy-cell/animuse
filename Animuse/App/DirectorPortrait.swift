@@ -1220,6 +1220,49 @@ private final class PortraitPen {
         }
     }
 
+    /// Flow follows the part across the scalp. Cut a broad reflected
+    /// light into unequal locks instead of filling the entire cap with
+    /// one colour. Coordinates are local to the turned crown surface.
+    private func crownLocks(_ section:CrownSection,main:Bool) {
+        let left=section.temple<200
+        let bend=Double(hairWave)/110
+        let slope=left ? 0.0 : 0.07
+        let light=lamp == .overhead ? -0.09 : lamp == .diffuse ? -0.04 : 0
+        let p=section.point
+        func mix(_ a:String,_ b:String,_ t:Double) -> String {
+            String(HexColor.mix(a,b,t).dropFirst())
+        }
+        let base=mix(hair,root,main ? 0.13 : 0.33)
+        let reflected=mix(sheen,sky,main ? 0.92 : 0.48)
+        let glint=mix(reflected,lustre,main ? 0.85 : 0.24)
+        // Alternate long valleys with hairline splits. A curl changes
+        // the exit tangent but never detaches the strokes from the part.
+        func lock(_ a:Double,_ b:Double,_ top:Double,_ bottom:Double,_ width:Double,_ color:String) {
+            let span=b-a,drop=bottom-top
+            let x=a+span*0.35+bend*0.18,y=b-span*0.14+bend*0.28
+            let c=top+drop*0.03,d=top+drop*0.43
+            let start=p(a,top),end=p(b,bottom)
+            put(color,"\(start) C \(p(x,c-width)) \(p(y,d-width)) \(end) C \(p(y,d+width)) \(p(x,c+width)) \(start)")
+        }
+        // Leave a connected midtone between the crown and the fringe.
+        lock(0.06,0.81,0.35,1.01,0.065,main ? hair : base)
+        lock(0.18,0.91,0.63,0.84,0.026,base)
+        // The light cuts across the fibres. Keep neighbouring tips
+        // irregular and leave gaps of untouched local colour.
+        let t=left ? 0.44 : 0.51
+        let h=0.40+slope+light
+        func shard(_ anchor:Double,_ depth:Double,_ width:Double,_ height:Double,_ color:String) {
+            func q(_ u:Double,_ v:Double) -> String {
+                p(anchor+width*(u+v*0.25),depth+height*v)
+            }
+            put(color,"\(q(-1,0)) Q \(q(-0.45,-1.1)) \(q(-0.02,-0.85)) L \(q(-0.21,-0.38)) L \(q(0.6,-1)) L \(q(0.31,-0.27)) Q \(q(0.81,-0.15)) \(q(1,0.48)) L \(q(0.42,0.14)) L \(q(0.56,0.73)) Q \(q(0.15,0.15)) \(q(-0.34,0.41)) L \(q(-0.23,-0.06))")
+        }
+        shard(t,h,0.165,0.19,reflected)
+        shard(t-0.029,h-0.062,0.116,0.113,glint)
+        lock(t-0.24,t-0.13,h-0.15,h+0.04,0.053,glint)
+        lock(t+0.14,t+0.29,h+0.05,h+0.22,0.091,mix(reflected,glint,0.48))
+    }
+
     private func facesLight(_ left:Bool) -> Bool {
         switch lamp {
         case .upperLeft,nil: return left
@@ -1292,6 +1335,11 @@ private final class PortraitPen {
                     "Q \(p(0.47,0.79)) \(p(0.22,0.96)) L \(p(0.29,0.87)) Q \(p(0.11,1.10)) \(join) 85" :
                     "Q \(p(0.43,0.90)) \(p(0.30,1.20)) Q \(p(0.14,1.16)) \(join) 96"
                 put(sheen,"\(join) 40 Q \(p(0.30,0.10)) \(p(0.59,0.26)) Q \(p(0.69,0.45)) \(p(0.77,0.73)) "+rim)
+            }
+
+            if !comic && !ink && !coil && length>=270 {
+                crownLocks(section,main:main)
+                continue
             }
 
             // The nearest reflection breaks at each clump. The opposite

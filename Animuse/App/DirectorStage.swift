@@ -5389,47 +5389,65 @@ enum DirectorStage {
         }
     }
 
-    /// Frame one quiet acting beat from the animated head, including
-    /// its hair. Use a single axis for the cut so the camera never bobs
-    /// in pursuit of the actor's nod. Keep the old shot if it cannot fit.
-    static func portraitPush(_ rig:Rig,shot:DirectorBoard.Shot,cut:Range<Int>,in p:inout Project) throws {
-        guard shot.lens=="推进",shot.faceBeat?.actor==0,shot.actorView==nil,
-              shot.cameraTiming==nil,shot.focusTiming==nil,shot.originalPerformance?.isEmpty != false,
-              shot.prop==nil,shot.listenerReaction==nil,shot.duel==nil,shot.handoff==nil,
-              let head=rig.joints["头"],cut.count>=12,cut.count<=240,
-              p.camera.useTrackCenter,p.camera.multiplane==nil,p.camera.subjectCues==nil,
-              p.camera.smartChannels==nil else { return }
-        let id=p.layers[head].id,clock=p.frameClock
+    private static let portraitRamps = "director:portrait-ramps:"
+
+    private struct PortraitLens {
+        let centre:Vec2
+        let start,end:Double
+    }
+
+    /// Measure the head and hair over the whole exposure. Use one axis for
+    /// the entire shot so that a nod does not make the camera nod with it.
+    private static func portraitLens(head:Layer,root:Layer,cut:Range<Int>,in p:Project) throws -> PortraitLens? {
+        guard (12...240).contains(cut.count),p.camera.useTrackCenter,p.camera.multiplane==nil,
+              p.camera.subjectCues==nil,p.camera.smartChannels==nil else { return nil }
         let times=try drawnWalkSampleTimes(cut,in:p,shutter:true)
-        guard !times.isEmpty,p.layers.count+p.bones.count<=180_000/times.count else { return }
+        guard !times.isEmpty,p.layers.count+p.bones.count<=180_000/times.count else { return nil }
         var envelope:Rect?
         for t in times {
             try Task.checkCancellation()
             let pose=Pose(project:p,time:t)
-            guard pose.isVisible(p.layers[head]),let box=EvaluatedFraming.bounds(id,pose:pose) else { return }
+            guard pose.isVisible(head),let box=EvaluatedFraming.bounds(head.id,pose:pose) else { return nil }
             envelope=envelope?.union(box) ?? box
         }
-        guard let box=envelope,box.height>0 else { return }
+        guard let box=envelope,box.height>0 else { return nil }
         let end=min(5.6,480/box.height)
-        guard end>=3 else { return }
-        let sign = p.layers[rig.base].anim.scaleX.value(at:clock.seconds(cut.lowerBound))<0 ? -1.0 : 1.0
+        guard end>=3 else { return nil }
+        let sign = root.anim.scaleX.value(at:p.frameClock.seconds(cut.lowerBound))<0 ? -1.0 : 1.0
         let start=end*0.70
         let cx=min(1920-960/start,max(960/start,box.center.x+sign*205/end))
         let cy=min(1080-540/start,max(540/start,box.center.y+175/end))
-        // A fixed centre keeps every intermediate zoom inside the widest
-        // canvas and every head sample inside the tightest safe frame.
+        let centre=Vec2(cx,cy)
         for zoom in [start,end] {
-            guard ensembleFits(box,centre:Vec2(cx,cy),zoom:zoom,width:p.canvasWidth,height:p.canvasHeight,
-                               safeFraction:0.91) else { return }
+            guard ensembleFits(box,centre:centre,zoom:zoom,width:p.canvasWidth,height:p.canvasHeight,
+                               safeFraction:0.91) else { return nil }
+        }
+        return PortraitLens(centre:centre,start:start,end:end)
+    }
+
+    private static func portraitPush(_ rig:Rig,shot:DirectorBoard.Shot,cut:Range<Int>,in p:inout Project) throws -> Bool {
+        guard shot.lens=="推进",shot.faceBeat?.actor==0,shot.actorView==nil,
+              shot.focusTiming==nil,shot.originalPerformance?.isEmpty != false,
+              shot.prop==nil,shot.listenerReaction==nil,shot.duel==nil,shot.handoff==nil,
+              let head=rig.joints["头"],
+              let lens=try portraitLens(head:p.layers[head],root:p.layers[rig.base],cut:cut,in:p) else { return false }
+        // The model's timing defines when to push, not the size of the
+        // actor. Replace only the values of the existing hold/travel keys.
+        if let timing=shot.cameraTiming {
+            guard let window=timing.window(cut) else { return false }
+            writeRamp(timing,window:window,cut:cut,start:lens.centre,end:lens.centre,
+                      from:lens.start,to:lens.end,camera:&p.camera)
+            return true
         }
         for frame in cut {
-            let t=clock.seconds(frame),u=Double(frame-cut.lowerBound)/Double(cut.count-1)
+            let t=p.frameClock.seconds(frame),u=Double(frame-cut.lowerBound)/Double(cut.count-1)
             let easing:Easing = frame==cut.upperBound-1 ? .segmentStep : .linear
-            let z=start+(end-start)*u*u*(3-2*u)
-            p.camera.x.setKey(time:t,value:cx,easing:easing)
-            p.camera.y.setKey(time:t,value:cy,easing:easing)
+            let z=lens.start+(lens.end-lens.start)*u*u*(3-2*u)
+            p.camera.x.setKey(time:t,value:lens.centre.x,easing:easing)
+            p.camera.y.setKey(time:t,value:lens.centre.y,easing:easing)
             p.camera.zoom.setKey(time:t,value:z,easing:easing)
         }
+        return true
     }
 
     /// Try a shallow push following the direction of the strike. Reject
@@ -5900,17 +5918,24 @@ enum DirectorStage {
         let maxX = min(1920-radius,lo-168+radius)
         guard tight > 1, minX <= maxX+1e-7 else { throw DirectionFailure("该镜头没有安全的推拉空间。") }
         let aim = min(maxX,max(minX,(lo+hi)*0.5))
-        func write(_ frame:Int, close:Bool, ease:Easing) {
-            let time = Double(frame)/24
-            camera.x.setKey(time:time,value:close ? aim : 960,easing:ease)
-            camera.y.setKey(time:time,value:540,easing:ease)
-            camera.zoom.setKey(time:time,value:close ? tight : 1,easing:ease)
-        }
         let pulling = lens == "拉远"
-        if window.lowerBound > cut.lowerBound { write(cut.lowerBound,close:pulling,ease:.segmentStep) }
-        write(window.lowerBound,close:pulling,ease:timing.curve)
-        write(window.upperBound,close:!pulling,ease:.segmentStep)
-        if window.upperBound < cut.upperBound-1 { write(cut.upperBound-1,close:!pulling,ease:.segmentStep) }
+        let wide=Vec2(960,540),close=Vec2(aim,540)
+        writeRamp(timing,window:window,cut:cut,start:pulling ? close : wide,end:pulling ? wide : close,
+                  from:pulling ? tight : 1,to:pulling ? 1 : tight,camera:&camera)
+    }
+
+    private static func writeRamp(_ timing:DirectorBoard.CameraTiming,window:ClosedRange<Int>,cut:Range<Int>,
+                                  start:Vec2,end:Vec2,from:Double,to:Double,camera:inout CameraAnimation) {
+        func write(_ frame:Int,_ point:Vec2,_ zoom:Double,_ ease:Easing) {
+            let time = Double(frame)/24
+            camera.x.setKey(time:time,value:point.x,easing:ease)
+            camera.y.setKey(time:time,value:point.y,easing:ease)
+            camera.zoom.setKey(time:time,value:zoom,easing:ease)
+        }
+        if window.lowerBound > cut.lowerBound { write(cut.lowerBound,start,from,.segmentStep) }
+        write(window.lowerBound,start,from,timing.curve)
+        write(window.upperBound,end,to,.segmentStep)
+        if window.upperBound < cut.upperBound-1 { write(cut.upperBound-1,end,to,.segmentStep) }
     }
 
     /// Re-read native camera keys after other camera passes; a storyboard or
@@ -5932,7 +5957,30 @@ enum DirectorStage {
             let first = window.lowerBound, last = window.upperBound
             let frames = Set([cut.lowerBound,first,last,cut.upperBound-1]).sorted()
             var expected = CameraAnimation()
-            try timedLens(timing,lens:shot.lens,blocking:staging[i],cut:cut,camera:&expected)
+            // Reconstruct the composition from the animated artwork, not
+            // from the camera under test. The tag stores shot indices only.
+            let shotID=String(i)
+            let heads=film.layers.filter { layer in
+                layer.tags.contains { tag in
+                    guard tag.hasPrefix(portraitRamps) else { return false }
+                    return tag.dropFirst(portraitRamps.count).split(separator:",").contains { $0==shotID }
+                }
+            }
+            if let head=heads.first {
+                // Other cuts can own additional view rigs. The measured
+                // head may also be inside a mouth or expression group.
+                let roots=film.layers.filter { layer in
+                    layer.tags.contains("director:drawn-rig") && film.descendants(ofLayer:layer.id).contains(head.id)
+                }
+                guard heads.count==1,head.tags.contains("director:body:头"),roots.count==1,let root=roots.first,
+                      board.cast.count==1,shot.lens=="推进",shot.faceBeat?.actor==0,
+                      staging[i].start==staging[i].end,!staging[i].matchCamera,
+                      let lens=try portraitLens(head:head,root:root,cut:cut,in:film) else { throw problem }
+                writeRamp(timing,window:window,cut:cut,start:lens.centre,end:lens.centre,
+                          from:lens.start,to:lens.end,camera:&expected)
+            } else {
+                try timedLens(timing,lens:shot.lens,blocking:staging[i],cut:cut,camera:&expected)
+            }
             for (track,reference) in [(camera.x,expected.x),(camera.y,expected.y),(camera.zoom,expected.zoom)] {
                 let keys = track.keys.filter { $0.time >= Double(cut.lowerBound)/24 && $0.time < Double(cut.upperBound)/24 }
                 guard !track.isMuted,!track.isDiscrete,track.modifier == nil,
@@ -5947,8 +5995,12 @@ enum DirectorStage {
             }
             let from = camera.zoom.value(at:Double(first)/24)
             let to = camera.zoom.value(at:Double(last)/24)
-            guard (shot.lens == "推进" && from == 1 && to > 1 && to <= 1.24) ||
-                  (shot.lens == "拉远" && from > 1 && from <= 1.24 && to == 1) else { throw problem }
+            if heads.isEmpty {
+                guard (shot.lens == "推进" && from == 1 && to > 1 && to <= 1.24) ||
+                      (shot.lens == "拉远" && from > 1 && from <= 1.24 && to == 1) else { throw problem }
+            } else {
+                guard from>2,to>from,to<=5.6 else { throw problem }
+            }
             notes.append("镜 \(i+1) · \(shot.lens) · F\(first)→F\(last) · \(timing.title)")
         }
         return notes
@@ -8163,12 +8215,18 @@ enum DirectorStage {
            !requestsStageFocus(brief) {
             let fixed=["固定","锁定","横移","定镜","静止机位","全身入镜","全程全景","不推近","俯拍","仰拍",
                        "locked","static camera","full body","wide shot"]
+            var ramps=[String]()
             for (i,cut) in cuts.enumerated() where !lockedCamera.contains(i) && !matchedShots.contains(i) {
                 let shot=board.shots[i]
                 guard blocking[i].start==blocking[i].end,blocking[i].recalled==nil,
                       shotRepair?.camera.contains(i) != true,
                       !fixed.contains(where:(cameraIntent+" "+shot.beat).lowercased().contains) else { continue }
-                try portraitPush(rigs[0],shot:shot,cut:cut,in:&p)
+                if try portraitPush(rigs[0],shot:shot,cut:cut,in:&p),shot.cameraTiming != nil {
+                    ramps.append(String(i))
+                }
+            }
+            if !ramps.isEmpty,let head=rigs[0].joints["头"] {
+                p.layers[head].tags.append(portraitRamps+ramps.joined(separator:","))
             }
         }
         let noEcho = ["不要残影","无残影","关闭残影","不用残影","不加残影","no afterimage"].contains(where:cameraIntent.lowercased().contains)

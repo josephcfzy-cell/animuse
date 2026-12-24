@@ -779,6 +779,13 @@ enum FilmAgentTests {
         let prose=try FilmFixture.replay("glm54-summit")
         defer { FilmFixture.reset() }
         guard let text=ChatStoryAction.styledMovie(prose,style:.anime) else { throw DirectorFigure.invalid }
+        let env=ProcessInfo.processInfo.environment
+        let output=env["ANIMUSE_SUMMIT_ONLY"]=="1" ? env["ANIMUSE_SUMMIT_FRAME"] : nil
+        if let output,!output.isEmpty {
+            guard !FileManager.default.fileExists(atPath:output) else {
+                throw DirectionFailure("请为山站预演指定尚不存在的 SVG 文件")
+            }
+        }
         let vm=AppModel()
         vm.plannerKind = .cloud
         vm.cloudProvider = .anthropic
@@ -794,6 +801,11 @@ enum FilmAgentTests {
               vm.filmAgent.steps.contains { $0.contains("接上镜落手 F108→F130") },
               "the conversation pipeline reads back both halves of the greeting")
         check(vm.previews.count>6 && vm.commits==0 && vm.exportTask==nil,"preview only")
+        if let output,!output.isEmpty {
+            guard let data=try? Data(contentsOf:URL(fileURLWithPath:output)),vm.previews.contains(data) else {
+                throw DirectionFailure("指定帧不在山站实测预演的采样中，请检查 ANIMUSE_SUMMIT_INDEX")
+            }
+        }
     }
 
     static func runAll() async throws {
