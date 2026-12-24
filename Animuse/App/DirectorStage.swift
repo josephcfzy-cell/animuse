@@ -1357,6 +1357,48 @@ enum DirectorStage {
         }
     }
 
+    /// Measure how far the visible brow can rise before the front locks
+    /// swallow the expression. Sample the rest drawing once per brow, so
+    /// moving hair never drives the actor's performance frame by frame.
+    private static func browClearance(_ brow:VectorShape,under fringe:ArraySlice<VectorShape>) -> Double? {
+        let line=LiveCloth.polygon(brow)
+        guard line.count>=3 else { return nil }
+        let box=Rect.bounding(points:line)
+        let locks=fringe.filter { $0.opacity>0.5 }.map { LiveCloth.polygon($0) }.filter { $0.count>=3 }
+        guard !locks.isEmpty else { return nil }
+        func crossings(_ ring:[Vec2],at x:Double) -> [Double] {
+            var result=[Double]()
+            var a=ring[ring.count-1]
+            for b in ring {
+                if (a.x<=x) != (b.x<=x) {
+                    result.append(a.y+(x-a.x)*(b.y-a.y)/(b.x-a.x))
+                }
+                a=b
+            }
+            return result
+        }
+        var visible=[Double]()
+        for i in 0..<24 {
+            let x=box.minX+box.width*(Double(i)+0.5)/24
+            let span=crossings(line,at:x)
+            guard let top=span.min(),let base=span.max(),base>top else { continue }
+            let mid=(top+base)*0.5
+            var room=Double.infinity
+            for lock in locks {
+                let above=crossings(lock,at:x).filter { $0<=mid }
+                // Ignore sections already covered in the neutral drawing.
+                if !above.count.isMultiple(of:2) { room=0;break }
+                if let edge=above.max() { room=min(room,mid-edge) }
+            }
+            if room>0 { visible.append(room) }
+        }
+        // Keep roughly two thirds of the exposed line, with space for
+        // brush thickness. One low wisp mustn't freeze the entire brow.
+        guard !visible.isEmpty else { return nil }
+        let room=visible.sorted()[visible.count/3]
+        return room.isFinite ? room*0.8 : nil
+    }
+
     /// Preserve painter order and combine disjoint hair and face deltas on
     /// the same editable head. Only subdivide linear native hair segments.
     static func bakeEyes(_ part:DirectorPart,body:Layer,head:inout Layer,actor:Int,
@@ -1398,6 +1440,7 @@ enum DirectorStage {
             sockets.append((group,range,eye,brow,travel))
         }
         let focus=board.originalLook == nil ? nil : PairedGaze(part)
+        let hairStart=sockets.map { $0.range.upperBound }.max() ?? art.shapes.count
         let centres=sockets.map { $0.eye.center.x }.sorted()
         for (group,range,eye,brow,travel) in sockets {
             let gap = eye.minY-brow.maxY
@@ -1412,7 +1455,16 @@ enum DirectorStage {
             let direction=focus?.travel(group)
             let inkBlink = part.portrait?.threeQuarter != nil && groups.count==2 && group.eye==5 && group.pupil==3
             let socket = inkBlink ? VectorArt(shapes:[art.shapes[group.first+1]]).bounds : eye
-            let centreY=direction == nil ? 0 : VectorArt(shapes:[art.shapes[group.first+2]]).bounds.center.y
+            // Measure the actual iris. VectorArt.bounds includes a unit
+            // of paint padding on each side, too much for a far glint.
+            let iris=direction == nil ? nil : Rect.bounding(points:points.compactMap {
+                $0.ref.shape==group.first+2 ? $0.position : nil
+            })
+            let centreY=iris?.center.y ?? 0
+            // Only the arched portrait eye registers a compact reflection
+            // as its last fill. Preserve the motion of older drawings.
+            let cornea=direction != nil && art.shapes[group.first+1].gradient?.stops?.map(\.offset)==DirectorPortrait.archedLid
+            let clearance=cornea ? browClearance(art.shapes[group.first+group.eye],under:art.shapes[hairStart...]) : nil
             // Tilt both lids around the socket, with the brow leading the
             // turn. Use projected width so the far eye doesn't go flat.
             let roll=direction == nil ? 0 : side*0.24*socket.height/socket.width
@@ -1434,8 +1486,9 @@ enum DirectorStage {
                         let scale=max(0.08,min(limit,pose.height+paired*pose.lids.opening))
                         let center=pose.lids.offset(scale:scale,height:eye.height)
                         let edge=(upper ? -0.5 : 0.5)*socket.height*(scale-1)
-                        let cap=socket.height*(upper ? 0.15 : 0.12)
-                        let dy=(center+edge)*influence+0.55*(point.x-socket.center.x)*slope(pose)*scale
+                        let fold=upper && cornea ? pose.lids.closure : 0
+                        let cap=socket.height*(upper ? 0.15+0.32*fold : 0.12)
+                        let dy=(center+edge)*influence*(1+fold)+0.55*(point.x-socket.center.x)*slope(pose)*scale
                         return point+Vec2(0,max(-cap,min(cap,dy)))
                     }))
                 }
@@ -1446,6 +1499,7 @@ enum DirectorStage {
                     let radius = travel.map { local >= $0.firstShape ? $0.radius : 0 } ?? 0
                     let fallback=min(radius,share.x*eye.width)
                     let sweep=radius>0 ? direction : nil
+                    let reflection=cornea && local==4 ? iris : nil
                     let dy=sweep?.dy ?? min(radius,share.y*eye.height)
                     // Pull the corners up around a bowed closure line.
                     // Preserve brush weight in the lash as the lit part of
@@ -1458,17 +1512,33 @@ enum DirectorStage {
                         let scale = max(0.08,min(limit,pose.height+paired*pose.lids.opening))
                         let shift=pose.lids.offset(scale:scale,height:eye.height)
                         // Compress vertical pupil travel with the socket.
-                        // Iris, pigment and glint share a single translation.
+                        // The corneal reflection travels less than the
+                        // pupil. Its entire sweep is a subset of the
+                        // certified gaze interval on both axes.
                         let y=point.y+(point.y-eye.center.y)*(scale-1)+shift
                         let dx=(pose.gaze<0 ? sweep?.left : sweep?.right) ?? fallback
-                        let horizontal=point.x+dx*pose.gaze
+                        var glance=Vec2(dx*pose.gaze,dy*pose.gazeY)
+                        if let reflection {
+                            let x=reflection.width*0.045,y=reflection.height*0.04
+                            glance.x -= max(-x,min(x,glance.x*0.37))
+                            glance.y -= max(-y,min(y,glance.y*0.37))
+                        }
+                        let horizontal=point.x+glance.x
                         let angle=(horizontal-socket.center.x)*slope(pose)*scale
                         // Reserve 0.5 stage units in PairedGaze for the
                         // moving iris. Use at most 0.32 of that inset to
                         // hold its roundness while the lids converge.
                         let v=point.y-centreY
-                        let contour=sweep == nil ? 0 : min(0.32*scale,max(-0.32*scale,v*(1-scale)))
-                        let openY=y+dy*pose.gazeY*scale+angle+contour
+                        let contour:Double
+                        if sweep==nil { contour=0 }
+                        else if cornea,let iris,iris.height>0 {
+                            // A single strain for all three fills keeps
+                            // small glints inside the limbal ring, even
+                            // at a half frame next to a full closure.
+                            let cap=0.32*scale/(iris.height*0.5)
+                            contour=v*max(-cap,min(cap,1-scale))
+                        } else { contour=min(0.32*scale,max(-0.32*scale,v*(1-scale))) }
+                        let openY=y+glance.y*scale+angle+contour
                         let closure=inkBlink ? pose.lids.closure : 0
                         let blend=closure*closure*closure
                         return Vec2(horizontal,openY+(eye.center.y+shift+closedY-openY)*blend)
@@ -1479,7 +1549,8 @@ enum DirectorStage {
                         // gaze and leaves at least 30% of the brow gap open.
                         let lift=pose.lift+paired*pose.lids.rise
                         let tilt=pose.tilt+paired*pose.lids.angle
-                        let shift = max(-up*0.6,min(gap*0.24,-lift*eye.height))
+                        var shift = max(-up*0.6,min(gap*0.24,-lift*eye.height))
+                        if shift<0,let space=clearance,space>0 { shift = -space*tanh(-shift/space) }
                         let cap = min(up*0.35,gap*0.16)
                         let shear = (point.x-brow.center.x)*side*tan(tilt*Angle.deg2rad)
                         return point+Vec2(0,shift+max(-cap,min(cap,shear)))

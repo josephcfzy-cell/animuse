@@ -1300,6 +1300,11 @@ struct DirectorDrawing:Decodable {
                 let center:Vec2
                 let edges:[Edge]
 
+                // The far eye is foreshortened. Keep the same physical
+                // paint inset but measure its extra vertical travel as
+                // a fraction of the smaller projected dimension.
+                var measuredTravel:Double { min(0.5,min(bounds.width,bounds.height)*0.022) }
+
                 init?(art:VectorArt, count:Int) {
                     guard (1...3).contains(count), count < art.shapes.count else { return nil }
                     let first = art.shapes.count-count
@@ -1360,10 +1365,13 @@ struct DirectorDrawing:Decodable {
             init?(art:VectorArt, count:Int) {
                 guard let aperture=Aperture(art:art,count:count) else { return nil }
                 let bounds=aperture.bounds
+                let white=art.shapes[art.shapes.count-count-1]
+                let projected=count==3 && white.gradient?.stops?.map(\.offset)==DirectorPortrait.archedLid
+                let required=projected ? aperture.measuredTravel : 0.5
                 var travel = min(6,bounds.width*0.14,bounds.height*0.18)
                 for edge in aperture.edges {
                     travel=min(travel,edge.room-0.5)
-                    guard travel >= 0.5 else { return nil }
+                    guard travel >= required else { return nil }
                 }
                 firstShape=art.shapes.count-count
                 radius=travel
@@ -1996,7 +2004,7 @@ struct DirectorDrawing:Decodable {
             }
             if g.isRadial,let c=g.start,c==Vec2(0.5,0.94),g.end==c,
                let r=g.radius,r==0.76 || r==0.82,let stops=g.stops,
-               [DirectorPortrait.classicLid,DirectorPortrait.projectedLid].contains(stops.map(\.offset)),
+               [DirectorPortrait.classicLid,DirectorPortrait.projectedLid,DirectorPortrait.archedLid].contains(stops.map(\.offset)),
                stops[0].hex==stops[1].hex,stops[2].hex==stops[3].hex,stops[4].hex==stops[5].hex,
                Pigment(stops[0].hex)==paint,let shadow=Pigment(stops[2].hex),let ink=Pigment(stops[4].hex) {
                 self = .lid(white:paint,shadow:shadow,ink:ink,center:c,radius:r,bands:stops.map(\.offset))

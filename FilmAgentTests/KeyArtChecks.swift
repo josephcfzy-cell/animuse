@@ -1797,6 +1797,7 @@ extension FilmAgentTests {
         try knuckleChecks()
         try anatomyChecks()
         try pairedGazeChecks()
+        try portraitEyeChecks()
         try lipActingChecks()
         try jawChecks()
         try quarterChecks()
@@ -2220,6 +2221,194 @@ extension FilmAgentTests {
         else { throw DirectorFigure.invalid }
         check(b[near].x-a[near].x>b[far].x-a[far].x && b[far].x>a[far].x,"the nearer bank moves faster downwind")
         check(original.pieces.reduce(0){ $0+$1.paths.count }==316,"the busy platform scene keeps its existing contour budget")
+    }
+
+    static func portraitEyeChecks() throws {
+        typealias Travel=DirectorDrawing.Speaking.PupilTravel
+        let pivot=Vec2(0,-350)
+        var project=Project()
+        project.fps=24
+        let clock=project.frameClock
+        func box(_ art:VectorArt,_ index:Int) -> Rect {
+            Rect.bounding(points:PointEditing.points(in:VectorArt(shapes:[art.shapes[index]])).map(\.position))
+        }
+        for style in DirectorBoard.OriginalLook.Style.allCases {
+            var board=TurnaroundFixture.board
+            board.originalLook?.style=style
+            let json=Data(TurnaroundFixture.quarterReply(style).utf8)
+            let drawing=try JSONDecoder().decode(DirectorDrawing.self,from:json)
+            guard var model=drawing.pieces.first?.portrait,let request=DirectorPortrait.Request(board,actor:0) else {
+                throw DirectorPortrait.invalid
+            }
+            check([request.instructions,DirectorPortrait.Request.figureDirections].allSatisfy {
+                $0.contains("irisSize") && $0.contains("lashWeight")
+            },"both text planning paths request independent iris and lash measurements")
+            try browChecks(model,board:board,clock:clock)
+            let old=Array(model.features.prefix(7))+[2,-4,0]
+            model.features=old+[10,-10]
+            guard let data=try DirectorPortrait.Request.figureDocument(JSONEncoder().encode(model)) else {
+                throw DirectorPortrait.invalid
+            }
+            var actor=try JSONDecoder().decode(DirectorDrawing.self,from:data)
+            try request.apply(to:&actor.pieces)
+            let parts=try actor.parts()
+            try DirectorDrawing.requireOriginalArtQuality(parts)
+            let saved=try JSONDecoder().decode([DirectorPart].self,from:JSONEncoder().encode(parts))
+            guard let retained=saved.first(where:{ $0.joint=="头" })?.portrait,
+                  let next=DirectorPortrait.Request(board,actor:0,angle:.front,previous:saved) else {
+                throw DirectorPortrait.invalid
+            }
+            var view=DirectorDrawing(pieces:[.init(part:"头",x:0,y:-416,paths:[])])
+            try next.apply(to:&view.pieces)
+            check(retained.features==model.features && view.pieces.first?.portrait?.features==model.features &&
+                  DirectorPortrait.Request.castGuide([retained]).contains("irisSize,lashWeight"),
+                  "the approved eye design survives a saved actor and a new angle")
+            for extra in [[0],[0,11],[-11,0],[0,0,0]] {
+                model.features=old+extra
+                check((try? model.check())==nil,"reject partial and out-of-range design controls")
+            }
+            model.style=style
+            model.threeQuarter = .init(degrees:42,chin:-6,cheek:-6,midface:8)
+            model.size=76
+            model.anatomy = .init(faceWidth:-10,eyeWidth:-10)
+            for view in [DirectorPortrait.View.right,.left,.front] {
+                model.view=view
+                func draw(_ controls:[Int]) throws -> DirectorPart {
+                    var spec=model
+                    spec.features=old+controls
+                    return try spec.head(at:pivot,speaking:true)
+                }
+                let small=try draw([-10,-10]),large=try draw([10,-10]),bold=try draw([10,10])
+                let legacy=try draw([]),neutral=try draw([0,0])
+                check(legacy.art==neutral.art,"ten measurements default to a neutral iris and lash")
+                guard let eyes=bold.eyeGroups,eyes.count==2,let pair=DirectorStage.PairedGaze(bold) else {
+                    throw DirectorPortrait.invalid
+                }
+                for eye in eyes {
+                    let i=eye.first,slot=i+2
+                    let dark=box(bold.art,slot),light=box(small.art,slot)
+                    let white=bold.art.shapes[i+1]
+                    check(white==small.art.shapes[i+1] && dark.width>light.width*1.14 &&
+                          dark.height>light.height*1.14 && bold.art.shapes[slot]==large.art.shapes[slot],
+                          "both projected irises keep the specified size contrast independently of the lash")
+                    check(box(bold.art,i).minY<box(large.art,i).minY &&
+                          white.commands.filter { if case .cubic = $0 { return true }; return false }.count==4,
+                          "a curved upper arch gains weight around the same opening")
+                    let ink=VectorArt(shapes:Array(bold.art.shapes[i..<(i+5)]))
+                    guard let opening=Travel.Aperture(art:ink,count:3),let sweep=pair.travel(eye) else {
+                        throw DirectorPortrait.invalid
+                    }
+                    check(opening.edges.allSatisfy { e in
+                        let horizontal=e.inward.x>0 ? sweep.left : sweep.right
+                        return e.room-abs(e.inward.x)*horizontal-abs(e.inward.y)*sweep.dy>=0.5-1e-7
+                    },"even the far eye retains half a stage unit of paper in diagonal gaze")
+                }
+                var shot=board.shots[0]
+                shot.moves=["表情","静候"]
+                shot.end=[55,25]
+                shot.faceBeat = .init(actor:0,mood:"惊讶",settle:"开心",toward:1,blink:true)
+                board.shots=[shot]
+                let cut=0..<48
+                var layer=DirectorStage.vector("头",bold.art.shapes,1)
+                try DirectorStage.bakeEyes(bold,body:Layer(name:"角色",kind:.group),head:&layer,
+                                           actor:0,board:board,cuts:[cut],clock:clock)
+                guard let phrase=FilmAgentStory.FacePhrase(actor:0,shot:shot,cut:cut,cue:""),
+                      let peak=layer.vectorArt(at:clock.seconds(phrase.peak)) else { throw DirectorPortrait.invalid }
+                for eye in eyes {
+                    let slot=eye.first+2
+                    let iris=box(peak,slot).center.x-box(bold.art,slot).center.x
+                    let glint=box(peak,slot+2).center.x-box(bold.art,slot+2).center.x
+                    check(iris<glint && glint<0,"the corneal reflection moves less than the pupil under a fixed lamp")
+                }
+                func containsEyePaint(_ source:Layer,frames:Range<Int>) throws {
+                    var count=0
+                    for half in stride(from:0.5,through:Double(frames.count)-1.5,by:1.0) {
+                        guard let art=source.vectorArt(at:half/24) else { throw DirectorPortrait.invalid }
+                        for eye in eyes {
+                            let i=eye.first
+                            let white=VectorArt(shapes:[art.shapes[i+1]])
+                            let visible=DirectorDrawing.Retouch.paintCoverage(white,tolerance:0)
+                            let pupil=VectorArt(shapes:Array(art.shapes[(i+2)...(i+4)]))
+                            let disk=VectorArt(shapes:[art.shapes[i+2]])
+                            let inside=DirectorDrawing.Retouch.paintCoverage(disk,tolerance:0)
+                            let glint=VectorArt(shapes:[art.shapes[i+4]])
+                            guard PointEditing.points(in:pupil).allSatisfy({ visible($0.position) }),
+                                  PointEditing.points(in:glint).allSatisfy({ inside($0.position) }) else {
+                                throw DirectionFailure("虹膜或反光越界 \(style) \(view) \(half)")
+                            }
+                            count+=1
+                        }
+                    }
+                    check(count==(frames.count-1)*2,"the entire reflection stays on both irises between blink frames")
+                }
+                try containsEyePaint(layer,frames:cut)
+                // Regression for the padded bounds of a narrow far eye.
+                // The upper-left glint is at its limit on a rightward look.
+                var narrow=model
+                narrow.features=[-3,-10,-10,1,2,-6,-5,4,0,-10,-10,10]
+                let draft=try narrow.head(at:pivot,speaking:true)
+                guard let side=try narrow.relit(draft,look:board.originalLook!),side.eyeGroups==eyes else {
+                    throw DirectorPortrait.invalid
+                }
+                var alternate=board
+                alternate.shots[0].end=[50,82]
+                var second=DirectorStage.vector("窄眼",side.art.shapes,1)
+                try DirectorStage.bakeEyes(side,body:Layer(name:"演员",kind:.group),head:&second,
+                                           actor:0,board:alternate,cuts:[0..<32],clock:clock)
+                try containsEyePaint(second,frames:0..<32)
+                check(layer.vectorArt(at:clock.seconds(47))==bold.art,
+                      "the blink and the displaced reflection return to their exact rest ink")
+            }
+        }
+    }
+
+    private static func browChecks(_ source:DirectorPortrait,board input:DirectorBoard,clock:FrameClock) throws {
+        var board=input,model=source
+        guard let look=board.originalLook else { throw DirectorPortrait.invalid }
+        model.style=look.style
+        model.view = .right
+        model.features=Array(model.features.prefix(7))+[0,0,0,6,-3]
+        let draft=try model.head(at:Vec2(0,-350),speaking:true)
+        guard let head=try model.relit(draft,look:look),let eyes=head.eyeGroups,eyes.count==2 else {
+            throw DirectorPortrait.invalid
+        }
+        let cut=0..<48
+        var shot=board.shots[0]
+        shot.moves=["表情","静候"]
+        shot.end=[56,26]
+        shot.faceBeat = .init(actor:0,mood:"惊讶",settle:"开心",toward:1,blink:true)
+        board.shots=[shot]
+        var layer=DirectorStage.vector("头",head.art.shapes,1)
+        try DirectorStage.bakeEyes(head,body:Layer(name:"演员",kind:.group),head:&layer,
+                                   actor:0,board:board,cuts:[cut],clock:clock)
+        guard let phrase=FilmAgentStory.FacePhrase(actor:0,shot:shot,cut:cut,cue:""),
+              let peak=layer.vectorArt(at:clock.seconds(phrase.peak)) else { throw DirectorPortrait.invalid }
+        // Check the actual ink against all later paint, independently of
+        // the centreline and rest-state estimate used for the motion.
+        func exposure(_ art:VectorArt,_ i:Int) -> (fraction:Double,y:Double) {
+            let brow=VectorArt(shapes:[art.shapes[i]])
+            let stroke=DirectorDrawing.Retouch.paintCoverage(brow,tolerance:0)
+            let later=VectorArt(shapes:Array(art.shapes[(i+1)...]))
+            let covered=DirectorDrawing.Retouch.paintCoverage(later,tolerance:0)
+            let box=Rect.bounding(points:PointEditing.points(in:brow).map(\.position))
+            var total=0,visible=0
+            for y in 0..<14 {
+                for x in 0..<24 {
+                    let p=Vec2(box.minX+box.width*(Double(x)+0.5)/24,box.minY+box.height*(Double(y)+0.5)/14)
+                    if stroke(p) {
+                        total+=1
+                        if !covered(p) { visible+=1 }
+                    }
+                }
+            }
+            return (Double(visible)/Double(max(1,total)),box.center.y)
+        }
+        for eye in eyes {
+            let i=eye.first+eye.eye
+            let rest=exposure(head.art,i),lift=exposure(peak,i)
+            check(rest.fraction>0.4 && lift.fraction>=rest.fraction*0.5 && lift.y<rest.y,
+                  "surprise lifts each brow without losing its visible stroke under the fringe")
+        }
     }
 
     static func jawChecks() throws {

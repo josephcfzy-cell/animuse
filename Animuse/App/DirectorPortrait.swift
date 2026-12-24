@@ -12,8 +12,11 @@ struct DirectorPortrait: Codable, Equatable {
     var iris:String
     // Narrow to broad jaw, eye opening, tilt, parting, bob length, curl,
     // lip curvature. Optional acting controls add brow angle, eye spacing
-    // and a shared direction of gaze. Seven-value saved designs stay valid.
+    // and a shared direction of gaze. The last pair describes identity,
+    // independent of gaze and expression. Keep both older layouts valid.
     var features:[Int]
+    var irisSize:Int { features.count==12 ? features[10] : 0 }
+    var lashWeight:Int { features.count==12 ? features[11] : 0 }
     var figure:DirectorFigure? = nil
     // Stable construction measurements. These belong to the actor, never
     // to a particular angle, facial expression, garment or motion track.
@@ -49,9 +52,9 @@ struct DirectorPortrait: Codable, Equatable {
     }
     var threeQuarter:ThreeQuarter? = nil
 
-    static let invalid=DirectionFailure("人像参数无效。size 取 76–132，skin、hair、iris 为六位 RGB，features 为七个或十个 -10 至 10 的整数。头部仅填 portrait 或手绘 paths 其中一项。")
+    static let invalid=DirectionFailure("人像参数无效。size 取 76–132，skin、hair、iris 为六位 RGB，features 为七个、十个或十二个 -10 至 10 的整数。头部仅填 portrait 或手绘 paths 其中一项。")
     func check() throws {
-        guard (76...132).contains(size),[7,10].contains(features.count),features.allSatisfy({ (-10...10).contains($0) }),
+        guard (76...132).contains(size),[7,10,12].contains(features.count),features.allSatisfy({ (-10...10).contains($0) }),
               [skin,hair,iris].allSatisfy({ $0.utf8.count==6 && $0.allSatisfy { $0.isASCII && $0.isHexDigit } })
         else { throw Self.invalid }
         if let q=threeQuarter {
@@ -86,7 +89,7 @@ struct DirectorPortrait: Codable, Equatable {
                 guard (try? other.check()) != nil else { return nil }
                 let a=other.anatomy
                 let face=[other.size,other.features[0],a?.faceWidth ?? 0,a?.eyeWidth ?? 0,
-                          a?.browWeight ?? 0,a?.mouthWidth ?? 0,other.features[4]]
+                          a?.browWeight ?? 0,a?.mouthWidth ?? 0,other.features[4],other.irisSize,other.lashWeight]
                 guard let figure=other.figure else { return String(describing:face) }
                 let body=[figure.build,a?.legs ?? 0,a?.reach ?? 0,a?.hips ?? 0,a?.shoulderSlope ?? 0,a?.fingerLength ?? 0]
                 var row=String(describing:face)+" "+String(describing:body)
@@ -99,7 +102,7 @@ struct DirectorPortrait: Codable, Equatable {
             guard !lines.isEmpty else { return "" }
             return """
 
-            Earlier cast silhouettes in this drawing pass [size,jaw,faceWidth,eyeWidth,browWeight,mouthWidth,hairLength] then optional [build,legs,reach,hips,shoulderSlope,fingerLength] and [longHair 1 loose/2 ponytail/3 braid,length,volume,wave].
+            Earlier cast silhouettes in this drawing pass [size,jaw,faceWidth,eyeWidth,browWeight,mouthWidth,hairLength,irisSize,lashWeight] then optional [build,legs,reach,hips,shoulderSlope,fingerLength] and [longHair 1 loose/2 ponytail/3 braid,length,volume,wave].
             \(lines.joined(separator:" / "))
             Respect the story first, including intentional doubles or family resemblance. For unrelated actors vary both a facial proportion and the overall silhouette. They should read distinctly even in matching uniforms. Keep anatomy consistent across their shots.
             """
@@ -124,8 +127,8 @@ struct DirectorPortrait: Codable, Equatable {
 
         static let figureDirections="""
         FULL HUMAN FIGURE. Design this standing adult for the approved shots. Reply with ONE JSON measurement record. The engine draws the complete actor, hands, face and speech. Omit paths, rig, view and style. Shot text is reference only. If visible face, human anatomy, hair, trousers, boots or one of the cuts below conflicts with the design, or special equipment is required, reply {"custom":true}.
-        {"size":80,"skin":"F6CCB2","hair":"273556","iris":"288E94","features":[-4,3,2,-4,5,1,2,-3,1,0],"threeQuarter":{"degrees":28,"bridge":-4,"chin":-3,"fringe":"wisps","cheek":1,"midface":3,"volume":-2},"anatomy":{"faceWidth":-5,"eyeWidth":4,"browWeight":-3,"mouthWidth":2,"legs":5,"reach":1,"hips":-3,"shoulderSlope":4,"fingerLength":2},"figure":{"cut":"tailored","coat":"294668","trousers":"26304A","accent":"BA4036","metal":"E6BA69","build":-4,"stance":3,"hem":-1,"emblem":"leaf"}}
-        Choose unique measurements from the character. Size 76–88, colours six hex digits. Other measurements are integers -10..10 except degrees 18..42. Ten features in order: jaw width, eye opening, eye tilt, hair part, length (-10..-6 cropped, -5..7 bob, 8..10 knot), wind, smile, brow determination, eye spacing, gaze (-10 looking back, 0 centred, 10 looking forward). For a faceBeat, design relaxed eyes, brows and lips at rest. Keep gaze near 0 when looking at a partner. The engine animates the emotional change from that resting drawing. Use threeQuarter for both eyes, omit for strict profile. Fringe sweep, curtain or wisps. Optional hairpin RGB only with knot. Figure cut tailored (uniform/coat), flight (jacket) or wrap (crossed tunic). Build slim to broad, stance braced to narrow, hem short to long. Omit emblem unless star, leaf or crescent is appropriate.
+        {"size":80,"skin":"F6CCB2","hair":"273556","iris":"288E94","features":[-4,3,2,-4,5,1,2,-3,1,0,4,-2],"threeQuarter":{"degrees":28,"bridge":-4,"chin":-3,"fringe":"wisps","cheek":1,"midface":3,"volume":-2},"anatomy":{"faceWidth":-5,"eyeWidth":4,"browWeight":-3,"mouthWidth":2,"legs":5,"reach":1,"hips":-3,"shoulderSlope":4,"fingerLength":2},"figure":{"cut":"tailored","coat":"294668","trousers":"26304A","accent":"BA4036","metal":"E6BA69","build":-4,"stance":3,"hem":-1,"emblem":"leaf"}}
+        Choose unique measurements from the character. Size 76–88, colours six hex digits. Other measurements are integers -10..10 except degrees 18..42. Twelve features in order: jaw width, eye opening, eye tilt, hair part, length (-10..-6 cropped, -5..7 bob, 8..10 knot), wind, smile, brow determination, eye spacing, gaze (-10 looking back, 0 centred, 10 looking forward), irisSize (-10 small to 10 large), lashWeight (-10 fine upper lash to 10 heavy ink). Keep the last two stable across expressions and views. For a faceBeat, design relaxed eyes, brows and lips at rest. Keep gaze near 0 when looking at a partner. The engine animates the emotional change from that resting drawing. Use threeQuarter for both eyes, omit for strict profile. Fringe sweep, curtain or wisps. Optional hairpin RGB only with knot. Figure cut tailored (uniform/coat), flight (jacket) or wrap (crossed tunic). Build slim to broad, stance braced to narrow, hem short to long. Omit emblem unless star, leaf or crescent is appropriate.
         """ + Anatomy.directions + DirectorFigure.LongHair.directions
 
         /// Only the initial measurement request has this shorthand. Route the
@@ -175,10 +178,10 @@ struct DirectorPortrait: Codable, Equatable {
             return """
 
             HUMAN PORTRAIT. For a visible human face with cropped, bobbed, flowing or tied hair prefer this head construction. Draw the body, clothing, hands and story-specific accessories in up to 56 other contours. Example head piece:
-            {"part":"头","x":0,"y":-360,"portrait":{"size":86,"skin":"F6CCB2","hair":"273556","iris":"288E94","features":[-4,3,2,-4,5,1,2,-3,1,0]}}
+            {"part":"头","x":0,"y":-360,"portrait":{"size":86,"skin":"F6CCB2","hair":"273556","iris":"288E94","features":[-4,3,2,-4,5,1,2,-3,1,0,4,-2]}}
             Prefer a three-quarter face for human leads, especially reaction shots and dialogue. Add "threeQuarter":{"degrees":30,"bridge":-2,"chin":-3,"fringe":"curtain"} INSIDE portrait, also with figure. Degrees 18–42 from camera show both eyes. Pick different constructions for different actors. Choose bridge -10 short/subtle to 10 long/defined and chin -10 fine taper to 10 broad/flat. Choose fringe sweep, curtain or wisps for medium or gathered hair. Cropped hair has its own hairline. For a strict one-eye side profile omit threeQuarter. The engine owns facing, front and rear views.
             Give leads distinct proportions inside threeQuarter. Pick cheek (-10 lean to 10 full), midface (-10 compact to 10 long below the eyes) and volume (-10 sleek to 10 full hair) as independent integers from the character description. Keep these stable across emotions. Only for a story calling for a hairpin on gathered hair (fifth feature 8–10), add "hairpin":"D8A952" inside threeQuarter with the requested six-digit metal colour. No other ornament is implied.
-            Design the RGB colours and ten integers from the role and its first readable acting beat. Each runs from -10 to 10 in this order: narrow to square jaw, narrowed to open eyes, lowered to raised outer corners, left to right hair parting, cut (-10 to -6 cropped, -5 to 7 progressively longer bob, 8 to 10 gathered with a knot), wind left to right, frown to smile, worried raised inner brow to determined lowered inner brow, close to wide eye spacing, gaze back to forward (0 centred). When a faceBeat is planned, give the actor a relaxed resting expression so the lids and mouth can change together. Keep gaze near 0 for animated dialogue. Do not copy the example.
+            Design the RGB colours and twelve integers from the role and its first readable acting beat. Each runs from -10 to 10 in this order: narrow to square jaw, narrowed to open eyes, lowered to raised outer corners, left to right hair parting, cut (-10 to -6 cropped, -5 to 7 progressively longer bob, 8 to 10 gathered with a knot), wind left to right, frown to smile, worried raised inner brow to determined lowered inner brow, close to wide eye spacing, gaze back to forward (0 centred), irisSize (small to large), lashWeight (fine to heavy upper lashes). Choose the last two from the character design, independent of gaze, emotion and how far the eyes open. When a faceBeat is planned, give the actor a relaxed resting expression so the lids and mouth can change together. Keep gaze near 0 for animated dialogue. Do not copy the example.
             Size 76–132 is neck to crown in stage units. For an adult use 76–88 at 455–495 units tall unless the story specifies other proportions. Keep the shoulders relaxed, offset rib cage and pelvis, wrap folds around the supporting leg. Give the hands a palm, opposing thumb and unequal curled fingers. Put the neck pivot inside torso paint, 8–14 units below shoulder top. Allow another 15 units above the crown for a knot. Keep the top of a high collar within 8 units of the pivot.
             The engine draws facial planes, ears, hair, lashes, moving irises, brows, and any requested dialogue mouths. For this head omit paths, eye groups, faceInk, mouth cels and separate bangs. Keep hats and earrings on their own layers. For creatures, masks, baldness, facial hair or other hairstyles draw the full head manually with the normal path and speech instructions.
             """ + DirectorFigure.instructions + Anatomy.directions
@@ -209,6 +212,7 @@ struct DirectorPortrait: Codable, Equatable {
 private final class PortraitPen {
     let comic,ink,side,back:Bool
     let jaw,opening,tilt,part,length,curl,smile,brow,spacing,gaze:Int
+    let irisSize,lashWeight:Int
     let edge,skin,shade,blush,lip,pearl,hair,root,sheen,shine,iris,deep,glow,line,wash:String
     var rows=[String]()
     var cheekRange:Range<Int>?
@@ -261,6 +265,8 @@ private final class PortraitPen {
         anatomy=p.anatomy
         construction=p.threeQuarter
         turn=side ? Double(p.threeQuarter?.degrees ?? 0)*Angle.deg2rad : 0
+        irisSize=p.irisSize
+        lashWeight=p.lashWeight
         let f=p.features
         jaw=f[0]+(comic ? 6 : 0)
         opening=max(-7,f[1]/2-(ink ? 4 : comic ? 5 : 0))
@@ -271,9 +277,9 @@ private final class PortraitPen {
         } else { length=311+f[4]*8 }
         curl=f[5]*3+(ink ? 13 : 0)
         smile=f[6]
-        brow=f.count==10 ? f[7] : (comic ? 6 : -2)
-        spacing=f.count==10 ? f[8]*2/3 : 0
-        gaze=f.count==10 ? f[9]/2 : 0
+        brow=f.count>=10 ? f[7] : (comic ? 6 : -2)
+        spacing=f.count>=10 ? f[8]*2/3 : 0
+        gaze=f.count>=10 ? f[9]/2 : 0
         func tint(_ a:String,_ b:String,_ weight:Int) -> String {
             let x=Int(a,radix:16) ?? 0,y=Int(b,radix:16) ?? 0
             var v=0
@@ -735,6 +741,77 @@ private final class PortraitPen {
         }
     }
 
+    /// Place the high point of the upper lid towards the bridge and
+    /// the low point of the lower lid towards the temple. The white is
+    /// also the convex aperture used to certify a moving iris.
+    private func lid(_ x:Int,_ sign:Int,_ w:Int,inner:Int,outer:Int,top:Int,base:Int) {
+        func X(_ dx:Int) -> Int { x+sign*dx }
+        let peak = -3+tilt/4
+        let trough=6+tilt/5
+        let weight=top-(comic ? 5 : ink ? 4 : 3)-lashWeight*3/10
+        let tail=outer+3
+        // An unbroken pressure edge flows from the tear duct, gaining
+        // weight on the outer third. Leave a gap in the lower contour.
+        let crown="\(X(-w-1)) \(inner+2) C \(X(-w+2)) \(top+5) \(X(-w/2)) \(weight+2) \(X(peak)) \(weight) "
+        let end="C \(X(w-14)) \(base+2) \(X(trough+8)) \(base+3) \(X(trough)) \(base+2) Q \(X(w-9)) \(base-1) \(X(w-8)) \(tail-1) Q \(X(0)) \(top-1) \(X(-w-1)) \(inner+2)"
+        if comic {
+            put(edge,"\(X(-w-2)) \(inner+4) L \(X(-w+4)) \(top+6) L \(X(-14)) \(weight+2) Q \(X(5)) \(weight-4) \(X(18)) \(weight+1) L \(X(w+9)) \(outer-4) L \(X(w-2)) \(base-1) L \(X(5)) \(base+4) L \(X(18)) \(base-1) L \(X(w-5)) \(outer-2) L \(X(-6)) \(top+4)")
+        } else if ink {
+            let tailInk="C \(X(18)) \(weight-4) \(X(w-6)) \(outer-7) \(X(w+1)) \(outer-8) Q \(X(w+12)) \(outer-11) \(X(w+18)) \(outer-19) Q \(X(w+4)) \(outer+5) \(X(w-4)) \(tail+6) "
+            put(edge,crown+tailInk+end)
+        } else {
+            let tailInk="C \(X(14)) \(weight-4) \(X(w-8)) \(top+1) \(X(w-1)) \(outer-8) Q \(X(w+7)) \(outer-11) \(X(w+11)) \(outer-20) Q \(X(w+11)) \(outer-13) \(X(w+6)) \(outer-7) Q \(X(w+13)) \(outer-8) \(X(w+18)) \(outer-14) Q \(X(w+16)) \(outer-6) \(X(w+7)) \(outer-2) L \(X(w+14)) \(outer-2) Q \(X(w+5)) \(outer+2) \(X(w+1)) \(tail+5) "
+            put(edge,crown+tailInk+end)
+        }
+        let arch="\(X(-w)) \(inner) C \(X(-w+4)) \(top+2) \(X(-w/2)) \(top) \(X(peak)) \(top) C \(X(w/2)) \(top) \(X(w-6)) \(top+1) \(X(w)) \(tail) "
+        let lower="C \(X(w-6)) \(base-1) \(X(w/2+2)) \(base+1) \(X(trough)) \(base+1) C \(X(-9)) \(base+1) \(X(-w+8)) \(base) \(X(-w)) \(inner)"
+        put(ink ? "FFFBF2" : "FFF9F3",arch+lower)
+    }
+
+    /// The dark limbal ring, exposed pigment and one corneal reflection
+    /// are the three movable fills. Nothing depends on a raster texture.
+    private func projectedIris(_ x:Int,_ sign:Int,top:Int,base:Int) {
+        let radius=comic ? 15 : ink ? 17 : 21
+        let half=Double(base+1-top)*0.5
+        let centre=Double(top)+half
+        let rx=Double(radius+opening/3+(side && sign>0 ? 1 : 0))
+        let ry=half*(comic ? 0.80 : ink ? 0.88 : 0.92)
+        func point(_ u:Double,_ v:Double) -> String {
+            let a=((Double(x)+rx*u)*100).rounded()/100
+            let b=((centre+ry*v)*100).rounded()/100
+            return "\(a) \(b)"
+        }
+        // Splitting the ellipse at the shoulders keeps its control
+        // handles within the aperture at the large angles of a turn.
+        let left="\(point(-1,0)) Q \(point(-1,-0.49)) \(point(-0.72,-0.78)) Q \(point(-0.51,-1)) \(point(-0.21,-1)) L \(point(0.21,-1)) Q \(point(0.51,-1)) \(point(0.72,-0.78)) Q \(point(1,-0.49)) \(point(1,0)) "
+        let right="Q \(point(1,0.42)) \(point(0.71,0.71)) Q \(point(0.42,1)) \(point(0,1)) Q \(point(-0.42,1)) \(point(-0.71,0.71)) Q \(point(-1,0.42)) \(point(-1,0))"
+        put(deep,left+right)
+        // The pupil opens into the upper shadow. At the bottom the two
+        // crescents meet in a wider pool of reflected light.
+        let irisEdge="\(point(-0.86,-0.03)) Q \(point(-0.84,-0.62)) \(point(-0.30,-0.66)) "
+        let core="C \(point(-0.49,-0.42)) \(point(-0.52,0.28)) \(point(-0.15,0.39)) Q \(point(0,0.45)) \(point(0.15,0.39)) C \(point(0.52,0.28)) \(point(0.49,-0.42)) \(point(0.30,-0.66)) "
+        let lower="Q \(point(0.84,-0.62)) \(point(0.86,-0.03)) C \(point(0.87,0.43)) \(point(0.48,0.88)) \(point(0,0.88)) C \(point(-0.48,0.88)) \(point(-0.87,0.43)) \(point(-0.86,-0.03))"
+        put(iris,irisEdge+core+lower)
+        lights[rows.count-1]=DirectorPortrait.irisLight("#"+iris,graphic:comic)
+        let dx:Double
+        switch lamp {
+        case .upperRight: dx=0.48
+        case .overhead,.diffuse: dx=0
+        default: dx = -0.48
+        }
+        let dy=lamp == .overhead ? -0.38 : -0.23
+        func light(_ a:Double,_ b:Double) -> String {
+            point(dx+(dx>0 ? -a : a),dy+b)
+        }
+        if comic {
+            put(catchInk,"\(light(-0.18,-0.04)) L \(light(0.08,-0.23)) L \(light(0.22,0.05)) L \(light(-0.04,0.23))")
+        } else if ink {
+            put(catchInk,"\(light(-0.26,0.04)) Q \(light(-0.09,-0.34)) \(light(0.25,-0.10)) Q \(light(0.15,0.23)) \(light(-0.06,0.19))")
+        } else {
+            put(catchInk,"\(light(-0.26,0.02)) C \(light(-0.25,-0.19)) \(light(-0.06,-0.31)) \(light(0.15,-0.23)) L \(light(0.22,-0.13)) L \(light(0.13,-0.04)) L \(light(0.26,-0.06)) Q \(light(0.18,0.29)) \(light(-0.13,0.22)) Q \(light(-0.27,0.19)) \(light(-0.26,0.02))")
+        }
+    }
+
     // Exactly five eye contours and one brow. Pressure line and sclera
     // blink together. The last three remain a movable iris, arc and glint.
     func eye(_ x:Int,_ sign:Int) {
@@ -746,73 +823,40 @@ private final class PortraitPen {
         let up=22+opening+(projected ? (comic ? 2 : ink ? -1 : 4) : 0)
         let down=12+opening/2+(projected ? 1 : 0)
         let inner=y+(washStyle ? 6 : 8),outer=y-tilt/2-(ink ? 7 : 5),top=y-up,base=y+down
-        let weight=top-(comic ? 6 : 4)
+        let weight=top-(comic ? 6 : 4)-(projected ? 0 : lashWeight*3/10)
         // The stage couples these two skin strokes to the upper and
         // lower lids. Only the lash below them closes with the sclera.
         stroke(lip,X(-w+7),inner-13,X(-4),weight-16,X(w-5),outer-13,comic ? 3 : 2)
         stroke(shade,X(-22),base+1,X(7),base+11,X(w+1),outer+10,3)
         let start=rows.count
-        let flick=comic ? "L \(X(w+8)) \(outer-7)" :
-            "Q \(X(w+9)) \(outer-9) \(X(w+15)) \(outer-19) L \(X(w+7)) \(outer-6) L \(X(w+19)) \(outer-12)"
-        let lower=projected ?
-            "Q \(X(w-6)) \(base+3) \(X(11)) \(base+1) L \(X(-13)) \(base-1) Q \(X(-28)) \(base-1) \(X(-w)) \(inner)" :
-            "Q \(X(26)) \(base-1) \(X(8)) \(base+1) L \(X(-10)) \(base-2) Q \(X(-26)) \(base-4) \(X(-w)) \(inner)"
-        if washStyle {
-            // Long, single pressure stroke from the tear duct into the
-            // upturned tail. Leave the lower lid open near the bridge.
-            put(edge,"\(X(-w-1)) \(inner+1) Q \(X(-w+3)) \(top+1) \(X(-12)) \(top-2) C \(X(-2)) \(top-5) \(X(16)) \(weight-3) \(X(w-6)) \(outer-8) Q \(X(w+8)) \(outer-9) \(X(w+18)) \(outer-18) Q \(X(w+2)) \(outer+4) \(X(w-5)) \(outer+10) Q \(X(w-18)) \(base+3) \(X(8)) \(base+1) Q \(X(w-10)) \(base-3) \(X(w-5)) \(outer) Q \(X(2)) \(top-6) \(X(-w-1)) \(inner+1)")
-        } else if projected && comic {
-            put(edge,"\(X(-w-3)) \(inner+5) L \(X(-w+4)) \(top+5) L \(X(-18)) \(weight) Q \(X(-1)) \(weight-4) \(X(14)) \(weight-1) L \(X(w+10)) \(outer-4) L \(X(w-3)) \(base) L \(X(4)) \(base+4) L \(X(22)) \(base-2) L \(X(w-3)) \(outer) L \(X(-9)) \(top+3)")
-        } else if projected {
-            put(edge,"\(X(-w-2)) \(inner+2) Q \(X(-w+2)) \(top+2) \(X(-13)) \(top-2) C \(X(-6)) \(top-4) \(X(7)) \(weight-2) \(X(16)) \(weight) Q \(X(w-5)) \(weight+3) \(X(w+1)) \(outer-7) \(flick) L \(X(w+4)) \(outer+5) \(lower)")
+        if projected {
+            lid(x,sign,w,inner:inner,outer:outer,top:top,base:base)
         } else {
+            let flick=comic ? "L \(X(w+8)) \(outer-7)" :
+                "Q \(X(w+9)) \(outer-9) \(X(w+15)) \(outer-19) L \(X(w+7)) \(outer-6) L \(X(w+19)) \(outer-12)"
+            let lower="Q \(X(26)) \(base-1) \(X(8)) \(base+1) L \(X(-10)) \(base-2) Q \(X(-26)) \(base-4) \(X(-w)) \(inner)"
             put(edge,"\(X(-w-3)) \(inner+3) C \(X(-w+6)) \(top+3) \(X(-13)) \(weight) \(X(4)) \(weight) Q \(X(25)) \(weight-1) \(X(w+1)) \(outer-7) \(flick) L \(X(w+4)) \(outer+5) \(lower)")
+            put(ink ? "FFFBF2" : "FFF9F3","\(X(-w)) \(inner) Q \(X(-27)) \(top) \(X(-14)) \(top) L \(X(14)) \(top) Q \(X(27)) \(top) \(X(w)) \(outer+3) Q \(X(28)) \(base) \(X(13)) \(base) L \(X(-13)) \(base) Q \(X(-28)) \(base) \(X(-w)) \(inner)")
         }
-        // A turn exposes more white under the medial arch than a
-        // straight chord to the tear duct would leave for the iris.
-        let arch=projected ? w-4 : 27
-        let crown=projected ? 16 : 14
-        let medial=projected ? top+1 : top
-        put(ink ? "FFFBF2" : "FFF9F3","\(X(-w)) \(inner) Q \(X(-arch)) \(medial) \(X(-crown)) \(top) L \(X(crown)) \(top) Q \(X(arch)) \(top) \(X(w)) \(outer+3) Q \(X(28)) \(base) \(X(13)) \(base) L \(X(-13)) \(base) Q \(X(-28)) \(base) \(X(-w)) \(inner)")
         // A curved lid and narrow penumbra, in the same local box as the
         // white. Radii compress with it during a blink.
         let white="#"+rows[rows.count-1].prefix(6)
         let center=Vec2(0.5,0.94)
         let penumbra=comic ? "#AD8782" : ink ? "#CCBBB5" : "#BAB1C8"
-        let bands=projected ? DirectorPortrait.projectedLid : DirectorPortrait.classicLid
+        let bands=projected ? DirectorPortrait.archedLid : DirectorPortrait.classicLid
         let colors=[white,white,penumbra,penumbra,"#"+deep,"#"+deep]
-        lights[rows.count-1]=Gradient.ramp(Array(zip(bands,colors)),from:center,to:center,radius:ink ? 0.76 : 0.82)
-        // Draw an iris partly hidden by the upper lid. A shallow top arc
-        // and an open horseshoe of light surround a distinct dark pupil.
-        // The far iris rounds the eyeball and foreshortens less than the lid.
-        let radius=comic ? 13 : ink ? (projected ? 15 : 16) : 17
-        let r=radius+opening/3+(projected && side && sign>0 ? 1 : 0)
-        let cx=projected ? x : x+(side ? 3 : -sign*2)+gaze
-        let a=top+(projected ? 6 : 7),b=base-(projected ? 6 : 4),mid=(a+b)/2
-        let shoulder=projected ? min(mid-2,a+7) : a+4
-        put(deep,"\(cx-r) \(mid-2) Q \(cx-r) \(shoulder) \(cx-r/2) \(a) L \(cx+r/2) \(a) Q \(cx+r) \(shoulder) \(cx+r) \(mid-2) C \(cx+r) \(b-7) \(cx+r/2) \(b) \(cx) \(b) C \(cx-r/2) \(b) \(cx-r) \(b-7) \(cx-r) \(mid-2)")
-        let t=r-3,u=max(4,r/3)
-        put(iris,"\(cx-t) \(mid-1) Q \(cx-t) \(a+4) \(cx-u+1) \(a+3) C \(cx-u-5) \(mid) \(cx-u) \(mid+5) \(cx) \(mid+5) C \(cx+u) \(mid+5) \(cx+u+4) \(mid) \(cx+u-1) \(a+3) Q \(cx+t) \(a+4) \(cx+t) \(mid-1) C \(cx+t) \(b-6) \(cx+u) \(b-2) \(cx) \(b-2) C \(cx-u) \(b-2) \(cx-t) \(b-6) \(cx-t) \(mid-1)")
+        lights[rows.count-1]=Gradient.ramp(Array(zip(bands,colors)),from:center,to:center,radius:ink && !projected ? 0.76 : 0.82)
         if projected {
-            lights[rows.count-1]=DirectorPortrait.irisLight("#"+iris,graphic:comic)
-            // Keep the catchlight inside the moving group. A clipped
-            // window, a brush taper and a hard facet read differently
-            // even when there are only a few pixels left in the eye.
-            let offset:Int
-            switch lamp {
-            case .upperRight: offset=r/2
-            case .overhead,.diffuse: offset=0
-            default: offset = -r/2
-            }
-            let gx=cx+offset,gy=mid-(lamp == .overhead ? 4 : 3)
-            if comic {
-                put(catchInk,"\(gx-3) \(gy-1) L \(gx+2) \(gy-3) L \(gx+3) \(gy+1) L \(gx-1) \(gy+3)")
-            } else if washStyle {
-                put(catchInk,"\(gx-5) \(gy-1) Q \(gx+1) \(gy-6) \(gx+4) \(gy) Q \(gx+1) \(gy+5) \(gx-2) \(gy+2)")
-            } else {
-                put(catchInk,"\(gx-5) \(gy) Q \(gx-4) \(gy-5) \(gx+3) \(gy-5) L \(gx+5) \(gy-2) L \(gx+3) \(gy-1) L \(gx+5) \(gy) Q \(gx+2) \(gy+6) \(gx-4) \(gy+3)")
-            }
+            projectedIris(x,sign,top:top,base:base)
         } else {
+            let radius=comic ? 13 : ink ? 16 : 17
+            let r=radius+opening/3+irisSize/4
+            let cx=x+(side ? 3 : -sign*2)+gaze
+            let a=top+7,b=base-4,mid=(a+b)/2
+            let shoulder=a+4
+            put(deep,"\(cx-r) \(mid-2) Q \(cx-r) \(shoulder) \(cx-r/2) \(a) L \(cx+r/2) \(a) Q \(cx+r) \(shoulder) \(cx+r) \(mid-2) C \(cx+r) \(b-7) \(cx+r/2) \(b) \(cx) \(b) C \(cx-r/2) \(b) \(cx-r) \(b-7) \(cx-r) \(mid-2)")
+            let t=r-3,u=max(4,r/3)
+            put(iris,"\(cx-t) \(mid-1) Q \(cx-t) \(a+4) \(cx-u+1) \(a+3) C \(cx-u-5) \(mid) \(cx-u) \(mid+5) \(cx) \(mid+5) C \(cx+u) \(mid+5) \(cx+u+4) \(mid) \(cx+u-1) \(a+3) Q \(cx+t) \(a+4) \(cx+t) \(mid-1) C \(cx+t) \(b-6) \(cx+u) \(b-2) \(cx) \(b-2) C \(cx-u) \(b-2) \(cx-t) \(b-6) \(cx-t) \(mid-1)")
             cel(glow,0.8)
             oval("FFFEF9",cx-r/2,mid-3,comic ? 3 : 5,comic ? 2 : 4)
         }
@@ -1348,6 +1392,7 @@ extension DirectorPortrait {
     // The drawing pen and visibility checks recognize the same lid tones.
     static let classicLid=[0.0,0.71,0.73,0.88,0.896,1]
     static let projectedLid=[0.0,0.755,0.775,0.90,0.916,1]
+    static let archedLid=[0.0,0.767,0.787,0.89,0.906,1]
     // Anchor reflections in iris space for both the far eye and a blink.
     static let irisCenter=Vec2(0.5,0.18)
     static let irisRadius=0.82
@@ -1370,8 +1415,8 @@ extension DirectorPortrait {
         typealias Opening=DirectorDrawing.Speaking.PupilTravel.Aperture
         let turn=(view == .front ? 0 : Double(threeQuarter?.degrees ?? 0))*Angle.deg2rad
         let direction=view == .left ? -1.0 : 1.0
-        let aim=0.065*sin(turn)+Double(features.count==10 ? features[9] : 0)*0.012
-        let reserve=0.14
+        let aim=0.065*sin(turn)+Double(features.count>=10 ? features[9] : 0)*0.012
+        let reserve=0.088
         var span=reserve
         var fits=[(slots:Range<Int>,eye:Opening,scale:Double)]()
         for group in groups {
@@ -1380,18 +1425,22 @@ extension DirectorPortrait {
             guard let eye=Opening(art:ink,count:group.pupil) else { throw Self.invalid }
             let offset=eye.bounds.center-eye.center
             var neutral=1.0,sweep=1.0
-            // Leave a half-unit paper margin and at least another
-            // half-unit of animation travel, as required by PupilTravel.
+            // Retain the same half-unit paper margin at every scale.
+            // The remaining sweep is relative to the projected opening.
+            let margin=0.501+eye.measuredTravel
             for edge in eye.edges where edge.reach>1e-8 {
-                let space=edge.room+edge.reach+offset.dot(edge.inward)-1.001
+                let space=edge.room+edge.reach+offset.dot(edge.inward)-margin
                 let x=abs(edge.inward.x)*eye.bounds.width
                 neutral=min(neutral,space/edge.reach)
                 sweep=min(sweep,(space-reserve*x)/edge.reach)
             }
-            let factor=max(neutral*0.82,sweep)
+            // Fit the maximum drawing once. Applying the actor's intended
+            // iris size afterwards keeps small and large irises distinct
+            // even when a narrow far eye sets the tightest clearance.
+            let factor=max(neutral*0.82,sweep)*(0.93+Double(irisSize)*0.007)
             guard factor>0 else { throw Self.invalid }
             for edge in eye.edges where abs(edge.inward.x)>1e-8 {
-                let space=edge.room+edge.reach*(1-factor)+offset.dot(edge.inward)-1.001
+                let space=edge.room+edge.reach*(1-factor)+offset.dot(edge.inward)-margin
                 span=min(span,max(0,space)/(abs(edge.inward.x)*eye.bounds.width))
             }
             fits.append(((end-group.pupil)..<end,eye,factor))

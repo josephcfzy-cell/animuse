@@ -16,6 +16,8 @@
 | [Animation Mentor 的面部表演课](https://www.animationmentor.com/blog/tutorial-organic-facial-animation/)与[表情分解课](https://www.animationmentor.com/blog/facial-animation-101/) | 先确定角色心里的变化，再安排眉眼、下眼睑和脸颊的呼应。 | 对比认出朋友前后的眼神，确认眨眼时眼白和高光都收住，说话不会挪动整张脸。 |
 | [Proko 的挤压褶课程介绍](https://www.proko.com/course-lesson/intro-to-compression-half-lock-folds)、[CLIP STUDIO 的关节衣褶教程](https://www.clipstudio.net/oekaki/archives/151672)和[漫画家 Miyuli 的面料与褶皱示范](https://www.clipstudio.net/how-to-draw/archives/157926) | 先找支撑点和多出的布。弯肘时内侧受挤压，外侧沿肘尖拉紧。袖宽和面料会改变折痕的形状。 | 对比垂手、抬手中途和完全抬起的袖子。检查弯曲方向反转后，折痕与受拉的轮廓能否交换位置。 |
 | [Animator Island 的视线校准](https://www.animatorisland.com/making-eyes-that-see/)、[CLIP STUDIO 的眼球与透视](https://www.clipstudio.net/oekaki/archives/156114)和[Animation Mentor 的转眼与眨眼课](https://www.animationmentor.com/blog/tutorial-animate-blinks-eye-movement/) | 两只眼睛要看向同一目标。脸部转向会改变远眼的投影，视线通常先于头部移动。 | 固定头部角度，让对方换到画面另一边。分别观察近眼、远眼，再检查眨眼前后能否看出同一个注视目标。 |
+| [Proko 眼睛结构课](https://www.proko.com/course-lesson/how-to-draw-eyes-anatomy-and-structure)和[CLIP STUDIO 动漫眼睛教程](https://www.clipstudio.net/how-to-draw/archives/162395) | 上下眼睑绕眼球转折，最高和最低处可以错开。眼睑在虹膜上部投下阴影，下半部可接反光。 | 先看眼形和暗部，再开眼神光。把画面缩到实际景别，确认亮缝或白点没有改变视线。 |
+| [CLIP STUDIO 官方指南的眼睛和头发上色示范](https://www.clipstudio.net/oekaki/archives/153050)与[虹膜分层上色课](https://www.clipstudio.net/how-to-draw/archives/159611) | 区分虹膜本色、反射光和最后的高光，调整边缘硬度。 | 固定色样和灯位，比较斜侧脸的近眼和远眼。上睫线加重时应保留虹膜颜色。 |
 | [Miyuli 的手足作画教程](https://www.clipstudio.net/how-to-draw/archives/156318)、[Proko 的手骨结构课](https://www.proko.com/course-lesson/how-to-draw-hand-bones-anatomy-for-artists/)和[手部构思示范](https://www.proko.com/course-lesson/how-to-draw-hands-from-imagination-step-by-step/) | 四指的根部和指节错落成弧。拇指沿独立方向转动，掌侧指腹和手背骨点的轮廓各有软硬。先确定能看到哪一面，再决定哪里要留出指缝。 | 同一个人张手、指向、伸出两指和握拳时，检查指缝、拇指的前后遮挡和手腕连接。替换服装后再比较指长。 |
 | [CLIP STUDIO 的背景作画课](https://www.clipstudio.net/oekaki/archives/151260)和[以剪影组织风景](https://www.clipstudio.net/how-to-draw/archives/163026) | 远处的形状要能分层辨认。山体和建筑先组织成大小不同的剪影，再决定受光面和局部细节。 | 只改变光源横坐标，核对山脊、楼顶和透视地砖的位置。亮窗要在楼体之内。 |
 | [大都会博物馆的中国绘画解读](https://www.metmuseum.org/exhibitions/listings/2008/anatomy-of-a-masterpiece/photo-gallery)和[王翚山水画馆藏说明](https://www.metmuseum.org/art/collection/search/49150) | 山石的轮廓、皴笔和层层淡染共同表现体积。云气可使山脚消融，前后两道山脊仍需错落。 | 查看不同山峰的坡向和笔触长短，检查渐变在相邻区域的接缝。 |
@@ -42,6 +44,16 @@
 4. 对斜侧脸来说，近眼和远眼移动的像素数不同。角色组翻转时，在画面空间检查两眼最终落点。测试再取眨眼过程中半帧的插值，检查高光是否穿出眼睑。
 
 这里使用二维投影和同场演员的横向站位。近距离物体的三维深度、视线沿景深变化时的双眼会聚仍需单独处理。
+
+### 眼部原画和转眼
+
+试着给检票员和站长穿上相同的外套，画出两人从平静到惊讶的近景。第一遍只比较眼部剪影，第二遍再看瞳孔和亮部的位置。这样可以区分两件事，观众能否认出角色，以及能否看出角色望向哪里。
+
+- **角色设定**　例如 `features` 为 `[-4,3,2,-4,5,1,2,-3,1,0,7,-5]`，末两项表示虹膜较大、上睫线较细。第 10 项仍表示初始视线。第 11、12 项成对提供，范围均为 −10 到 10，缺省时取 0。旧版 7 项也保留原先的眉毛和视线默认值。全身测量和单独人像两条文字请求都能传递这两个参数。
+- **眼形**　`DirectorPortrait` 用四段三次贝塞尔曲线围出双眼角色的眼白。上眼睑的高点靠近鼻侧，下眼睑的低点偏向外侧。日漫把提按留给分叉的睫毛，美漫以折线压住眼尾，国漫用一笔长挑。眼眶开度由表演改变，虹膜的设定随人设保留。先算当前脸部投影能容纳的最大虹膜，再按角色的比例收小，避免不同人设都挤到同一个尺寸。
+- **光和运动**　虹膜上部与睑影衔接，下部留弧形反光。角膜高光单独绘制。[Tobii 对瞳孔和角膜反光的说明](https://www.tobii.com/resource-center/learn-articles/how-do-eye-trackers-work)解释了视线改变时两者的相对位置变化。软件用二维近似，转眼时让高光少走一小段，限幅取决于虹膜的宽高。镜头切回静止时，瞳孔和高光都复位。单眼侧脸及旧版画稿保持原有的高光运动。
+- **刘海下的抬眉**　先沿每条眉毛取 24 个位置，估计可见笔画离上方发丝还有多远。遮住的部分保持遮挡，只有抬眉的幅度随空间缩小。测量用静止原画，避免刘海一动眉毛就跟着抖。复测时改用笔画覆盖面积，分别确认左右眉毛确实抬起，且惊讶样例的可见比例至少保留静止时的一半。
+- **复测**　`portraitEyeChecks` 检查人设往返、正面和左右斜侧视角、虹膜大小、上睫线粗细和反光轨迹。测试在最小头型及 42 度转角下核对眼白的每条边。视线移动到极限时，虹膜锚点和控制柄仍需留出至少 0.5 个舞台单位。眨眼时眼白会缩小，另按半帧抽查所有控制点是否留在开口内。
 
 ## 口型原画与表情
 

@@ -1471,11 +1471,12 @@ wired("Animuse/App/FilmAgentStory.swift",'open.tags.contains("film-face-phrase")
       "weights(frame,lead:1)", "weights(frame,lead:2)", "let gaze=phrase.sample(",
       "cues[k] = slot.acting", "if refined", "phrase.sample(frame,facing:facing)", "measuredHead?.art==ink",
       "try keyMouth(owner,cuts:cuts")
-wired("Animuse/App/DirectorStage.swift","dy*pose.gazeY*scale",
+wired("Animuse/App/DirectorStage.swift","Vec2(dx*pose.gaze,dy*pose.gazeY)",
+      "if let reflection", "glance.y*scale+angle+contour",
       "FilmAgentStory.FacePhrase(", "gazeY:pose.gaze.y")
 wired("Animuse/App/AppModel+FilmAgent.swift","func stageFaces(",
       "refined:board.originalLook != nil", 'measuredHead:parts.first { $0.joint=="头" }',
-      "look:board.originalLook", "let reviewVersion = 9",
+      "look:board.originalLook", "let reviewVersion = 10",
       "saved?.faceReviewVersion == reviewVersion",
       "try stageFaces([:],in:&posed)", "progress?.faceReviewVersion = reviewVersion",
       "try stageFaces(prepared,in:&film)",
@@ -1661,7 +1662,8 @@ wired("Animuse/App/FilmAgentStory.swift","struct LidMotion","let blink=min(compr
 wired("Animuse/App/DirectorStage.swift","if groups.count==2,board.originalLook != nil",
       "radius=travel?.radius ?? 0","min(share.x,radius/eye.width)","min(share.y,radius/eye.height)",
       "sockets.map { $0.eye.center.x }.sorted()","paired:Double","pose.height+paired*pose.lids.opening",
-      "pose.lids.offset","dx*pose.gaze","dy*pose.gazeY*scale+angle+contour","let closure=inkBlink ? pose.lids.closure : 0",
+      "pose.lids.offset","dx*pose.gaze","dy*pose.gazeY","glance.x -=","glance.y -=",
+      "glance.y*scale+angle+contour","let closure=inkBlink ? pose.lids.closure : 0",
       "eye.center.y+shift+closedY-openY","pose.lift+paired*pose.lids.rise",
       "pose.tilt+paired*pose.lids.angle","frontDrawing:board.shots[i].actorView?.angle == .front",
       "lids:pose.lids","refined:board.originalLook != nil")
