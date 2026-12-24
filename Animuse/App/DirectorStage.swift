@@ -7957,6 +7957,11 @@ enum DirectorStage {
                 }
             }
         }
+        // Reuse the final skin and angle gates, after stance repairs and
+        // contact passes. Never infer a wet floor on a supplied backdrop.
+        if includeScenery,let originalSets,let look=board.originalLook {
+            try installPavingReflections(rigs,look:look,cuts:cuts,locations:locations,sets:originalSets,in:&p)
+        }
         for actor in profilePlates.keys {
             p.layers[rigs[actor].base].tags.append(FilmFootstepFoley.referenceTag)
         }

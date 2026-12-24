@@ -4318,7 +4318,10 @@ struct DirectorScenery: Codable, Sendable {
             }
         }
         var motion:Motion? = nil
-        private enum CodingKeys: String, CodingKey { case name, paths, foreground, lights, cutouts, opacity, depth, motion }
+        // Only perspective paving carries a ground response. Old, fully
+        // expanded sets and arbitrary painted paths remain matte by default.
+        var pavingWetness:Int? = nil
+        private enum CodingKeys: String, CodingKey { case name, paths, foreground, lights, cutouts, opacity, depth, motion, pavingWetness }
         /// A contour the model wrapped in an object is the same contour.
         private enum Contour: Decodable {
             case text(String), wrapped(String?)
@@ -4462,6 +4465,10 @@ struct DirectorScenery: Codable, Sendable {
             names.insert(name)
             var settled = Piece(name: name, paths: paths, foreground: piece.foreground, lights: lightsKept.isEmpty ? nil : lightsKept)
             settled.depth = piece.depth
+            if let wet=piece.pavingWetness,(1...100).contains(wet),piece.paths.count>=37,
+               paths.prefix(37).elementsEqual(piece.paths.prefix(37)) {
+                settled.pavingWetness=wet
+            }
             if let motion=piece.motion, piece.paths.count>=motion.count,
                paths.prefix(motion.count).elementsEqual(piece.paths.prefix(motion.count)) {
                 settled.motion=motion
@@ -4976,6 +4983,7 @@ extension DirectorScenery.Piece {
         opacity = try? box.decode(Int.self,forKey:.opacity)
         depth = try? box.decode(Depth.self,forKey:.depth)
         motion = try? box.decode(Motion.self,forKey:.motion)
+        pavingWetness = try? box.decode(Int.self,forKey:.pavingWetness)
     }
 }
 

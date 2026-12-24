@@ -1382,7 +1382,125 @@ extension FilmAgentTests {
         check(pose.activeSwitchChild(mouth)?.id==mouth.childIDs[3],"open mouth survives paired-eye performance")
     }
 
+    static func bootReflectionChecks() throws {
+        let text=try TurnaroundFixture.setReply("platform")
+        let rain=try JSONDecoder().decode(DirectorScenery.self,from:Data(text.utf8)).settled().scene
+        let wet=try JSONDecoder().decode(DirectorScenery.self,from:JSONEncoder().encode(rain)).settled().scene
+        check(wet.pieces.compactMap(\.pavingWetness)==[94],"rain register survives expansion and reload")
+        let dry=text.replacingOccurrences(of:"\"seed\":131",with:"\"seed\":131,\"wetness\":0")
+        let matte=try JSONDecoder().decode(DirectorScenery.self,from:Data(dry.utf8)).settled().scene
+        let source=try JSONDecoder().decode(DirectorDrawing.self,from:Data(TurnaroundFixture.quarterReply(.anime).utf8))
+        guard var head=source.pieces.first?.portrait,let figure=head.figure else { throw DirectorFigure.invalid }
+        head.style = .anime
+        head.view = .right
+        let parts=try figure.parts(head,speaking:false)
+        var film=Project()
+        film.fps=24
+        film.duration=6
+        film.canvasWidth=1920
+        film.canvasHeight=1080
+        let rig=try DirectorStage.install(.drawing(parts),name:"行人",index:0,original:Project(),into:&film)
+        let base=rig.base,floor=869.0
+        film.layers[base].anim.x.setKey(time:0,value:960)
+        film.layers[base].anim.y.setKey(time:0,value:floor)
+        film.layers[base].anim.y.setKey(time:1,value:floor-68)
+        film.layers[base].anim.rotation.setKey(time:1,value:8)
+        film.layers[base].anim.scaleX.setKey(time:0,value:1,easing:.segmentStep)
+        film.layers[base].anim.scaleX.setKey(time:4,value:-1)
+        film.layers[rig.shadow].anim.y.setKey(time:0,value:floor)
+        let original=film
+        let cuts=[0..<48,48..<96,96..<144]
+        let quiet=DirectorScenery(background:wet.background,pieces:wet.pieces.filter { $0.motion != .rain })
+        var legacy=wet.pieces
+        for i in legacy.indices { legacy[i].pavingWetness=nil }
+        let historic=DirectorScenery(background:wet.background,pieces:legacy)
+        let sets=["雨":wet,"干":matte,"旧":historic,"雨后":quiet]
+        func paint(_ places:[String],into p:inout Project) throws {
+            try DirectorStage.installPavingReflections([rig],look:TurnaroundFixture.look,cuts:cuts,
+                                                     locations:places,sets:sets,in:&p)
+        }
+        try paint(["干","旧","干"],into:&film)
+        check(film.layers.count==original.layers.count,"no reflected feet on dry ground")
+        let places=["雨","干","雨后"]
+        try paint(places,into:&film)
+        try paint(places,into:&film)
+        check(Array(film.layers.prefix(original.layers.count))==original.layers && film.bones==original.bones,
+              "the character and its original linework are intact")
+        var saved=try ProjectFile.decode(JSONEncoder().encode(film))
+        let images=saved.layers.filter { $0.tags.contains("director:paving-reflection") }
+        check(images.count==2 && saved.bones.count==original.bones.count,"one reflected pair shares the rig")
+        let clock=saved.frameClock
+        guard let mask=saved.layers.first(where:{ $0.tags.contains("director:paving-ripples") }),
+              let rest=mask.art,let track=mask.pointAnimation,
+              let fade=saved.layers.first(where:{ $0.tags.contains("director:paving-fade") }) else { throw DirectorFigure.invalid }
+        check(!mask.visible && !fade.visible && fade.art?.shapes.first?.gradient?.toHex=="#FFFFFF00",
+              "stencils affect the reflection alone, fading away from the contact")
+        check(track.key(at:clock.seconds(47))?.hold==true && track.key(at:clock.seconds(48))==nil &&
+              track.positions(at:clock.seconds(96))==PointEditing.points(in:rest).map(\.position) &&
+              track.positions(at:0) != track.positions(at:clock.seconds(24)),"rain stops at the cut and calm water resets")
+        guard let id=images.first?.boundBoneIDs.last,let foot=saved.bones.firstIndex(where:{ $0.id==id }) else { throw DirectorFigure.invalid }
+        saved.bones[foot].anim.rotation.setKey(time:0,value:0)
+        saved.bones[foot].anim.rotation.setKey(time:1,value:32)
+        for image in images {
+            guard let leg=saved.layers.first(where:{ image.tags.contains("director:mirror-of:"+$0.id.uuidString) }) else {
+                throw DirectorFigure.invalid
+            }
+            check(image.boundBoneIDs==leg.boundBoneIDs && image.weightOverrides==leg.weightOverrides &&
+                  image.maskStencils.map(\.operation)==[.add,.subtract],"soft skin preserved, mask only the reflection")
+            for frame in [0,24,47,48,95,96,135] {
+                let pose=Pose(project:saved,time:clock.seconds(frame))
+                let opacity=pose.effectiveOpacity(image)
+                check((48..<96).contains(frame) ? opacity==0 : opacity>0.5,"water response switches without cross-fading")
+                guard let a=VectorPointPose(layer:leg,pose:pose)?.canvas,
+                      let b=VectorPointPose(layer:image,pose:pose)?.canvas else { throw DirectorFigure.invalid }
+                let left=PointEditing.points(in:a),right=PointEditing.points(in:b)
+                check(!left.isEmpty && left.count==right.count && zip(left,right).allSatisfy { x,y in
+                    abs(x.position.x-y.position.x)<0.001 && abs(x.position.y+y.position.y-2*floor)<0.001
+                },"the reflected contour follows every skinned point after a foot edit")
+            }
+        }
+        var minute=original
+        minute.duration=60
+        let spans=[0..<1,1..<960,960..<1440]
+        try DirectorStage.installPavingReflections([rig],look:TurnaroundFixture.look,cuts:spans,
+                                                 locations:["雨","雨","雨"],sets:sets,in:&minute)
+        guard let ripples=minute.layers.first(where:{ $0.tags.contains("director:paving-ripples") })?.pointAnimation,
+              let first=ripples.keys.first else { throw DirectorFigure.invalid }
+        check(first.hold && ripples.keys.last?.time==clock.seconds(1439) && first.positions.count*ripples.keys.count<=56_000,
+              "a single-frame exposure and a full minute fit the ripple budget")
+
+        // The alternate view has its own pivot, bones and cut gates.
+        var views=original,front=head
+        front.view = .front
+        let facing=try figure.parts(front,speaking:false)
+        let second=try DirectorStage.install(.drawing(facing),name:"行人 · 正面",index:0,original:Project(),
+                                            into:&views,reusingShadow:rig.shadow,angle:.front)
+        let angle="director:angle-owner:"+views.layers[base].id.uuidString
+        views.layers[second.base].tags.append(angle)
+        let bottom=views.layers[second.base].bounds.maxY
+        views.layers[second.base].pivot=Vec2(0,bottom)
+        views.layers[second.base].anim.x.setKey(time:0,value:855)
+        views.layers[second.base].anim.y.setKey(time:0,value:floor-bottom)
+        for i in cuts.indices {
+            let start=clock.seconds(cuts[i].lowerBound)
+            views.layers[base].anim.opacity.setKey(time:start,value:i==1 ? 0:1,easing:.segmentStep)
+            views.layers[second.base].anim.opacity.setKey(time:start,value:i==1 ? 1:0,easing:.segmentStep)
+        }
+        try paint(["雨","雨","雨"],into:&views)
+        let pairs=views.layers.filter { $0.tags.contains("director:paving-reflection") }
+        check(pairs.count==4,"one pair per angle")
+        for frame in [0,47,48,95,96,143] {
+            let pose=Pose(project:views,time:clock.seconds(frame))
+            let active=pairs.filter { pose.effectiveOpacity($0)>0 }
+            let actor=(48..<96).contains(frame) ? second.base : base
+            let ids=views.layers[actor].childIDs.map { "director:mirror-of:"+$0.uuidString }
+            check(active.count==2 && active.allSatisfy { row in row.tags.contains(where:ids.contains) },
+                  "show exactly the current view's feet at a cut")
+        }
+    }
+
     static func wetPavingChecks() throws {
+        try bootReflectionChecks()
         let text=try TurnaroundFixture.setReply("platform")
         func read(_ source:String) throws -> DirectorScenery {
             let result=try JSONDecoder().decode(DirectorScenery.self,from:Data(source.utf8)).settled()
@@ -1860,6 +1978,8 @@ extension FilmAgentTests {
             sources:[.drawing(parts)],original:Project(),originalSets:["雨站":scene])
         let saved=try ProjectFile.decode(JSONEncoder().encode(film))
         let notes=try DirectorStage.gestureNotes(board,seconds:6,in:saved)
+        check(saved.layers.filter { $0.tags.contains("director:paving-reflection") }.count==2,
+              "the staged wet location receives the bowing figure after stance correction")
         check(notes.count==1 && notes[0].contains("鞠躬"),"the staged bow retains the director's timing and gain")
         guard let head=saved.layers.first(where:{ $0.name=="检票员 · 头" }),let rest=head.art,
               let eyes=parts.first(where:{ $0.joint=="头" })?.eyeGroups,eyes.count==2,
