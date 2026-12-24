@@ -1321,6 +1321,29 @@ enum DirectorStage {
                        lids:.init(closure:refined ? shut : 0))
     }
 
+    /// Read the staged turn so retakes and reflected profiles share the
+    /// same eye timing. The glance anticipates the bend. The upper lids
+    /// settle with the body and stay partly open at the lowest point.
+    private static func bowEyes(_ shot:DirectorBoard.Shot,actor:Int,body:Layer,cut:Range<Int>,
+                                frame:Int,clock:FrameClock) -> EyePose? {
+        guard cut.count>=7,shot.moves.indices.contains(actor),shot.moves[actor]=="鞠躬",
+              body.tags.contains(DirectorFigure.Wave.tag),shot.faceBeat?.actor != actor,
+              shot.listenerReaction?.actor != actor,shot.originalPerformance?.contains(where:{ $0.actor==actor }) != true
+              else { return nil }
+        let timing=shot.gestureTiming?.first { $0.actor==actor }
+        let span=timing?.window(cut) ?? cut.lowerBound...(cut.upperBound-1)
+        guard frame>span.lowerBound,frame<span.upperBound else { return .init() }
+        func lean(_ f:Int) -> Double {
+            min(1,abs(body.anim.rotation.value(at:clock.seconds(f)))/24)
+        }
+        let now=lean(frame)
+        let lead=min(3,span.count/6)
+        let advance=lean(min(span.upperBound,frame+lead))
+        let fade=min(1,Double(frame-span.lowerBound)/Double(lead))
+        let glance=min(1,advance*2.3)*fade
+        return EyePose(height:1-0.59*now,lift:-0.07*now,gazeY:0.94*glance,lids:.init(bias:0.32))
+    }
+
     /// A projected pair uses the intersection of the two eyes' safe
     /// travel ranges, expressed in fractions of each visible white. The
     /// short axis of a narrowed eye shouldn't limit a sideways glance.
@@ -1617,6 +1640,9 @@ enum DirectorStage {
                     }
                     return EyePose(height:height,lift:pose.lift,tilt:pose.tilt,
                                    gaze:pose.gaze.x,gazeY:pose.gaze.y,lids:pose.lids)
+                }
+                if focus != nil,let bow=bowEyes(board.shots[i],actor:actor,body:body,cut:cut,frame:frame,clock:clock) {
+                    return bow
                 }
                 if body.tags.contains(DirectorFigure.Wave.tag),board.shots[i].listenerReaction?.actor != actor,
                    let wave=waveBeat(board.shots[i],actor:actor,span:span,frame:frame) {
@@ -5278,6 +5304,85 @@ enum DirectorStage {
         return results
     }
 
+    /// The director keys the inclination on the actor group. Its origin is
+    /// on the floor, so move the rotation centre to the actual hip midpoint.
+    /// Each thigh cancels that rotation in the torso's local coordinates.
+    private struct PlantedBow {
+        let hips,offset:Vec2
+        let localDegrees,follow:Double
+
+        init?(_ rig:Rig,in p:Project,degrees:Double,facing:Double,reflection:Double,phase:Double) {
+            guard p.layers[rig.base].tags.contains(DirectorFigure.Wave.tag),
+                  let near=rig.joints["近腿"],let far=rig.joints["远腿"],
+                  rig.drawnLimbs["近腿"]?.count==3,rig.drawnLimbs["远腿"]?.count==3 else { return nil }
+            hips=p.layers[near].pivot.lerp(p.layers[far].pivot,0.5)
+            let v=(hips-p.layers[rig.base].pivot)*rig.scale
+            let scaled=Vec2(reflection*v.x,v.y)
+            let turn=facing*degrees
+            offset=scaled-scaled.rotated(by:turn*Angle.deg2rad)
+            localDegrees=turn*reflection
+            // Arms trail the descent, then continue briefly as the body rises.
+            follow=localDegrees*0.26*sin(2*Double.pi*phase)
+        }
+
+        func plant(_ upper:inout Bone,at joint:Vec2,time:Double) {
+            let radius=joint-hips
+            let move=radius.rotated(by:-localDegrees*Angle.deg2rad)-radius
+            upper.anim.x.setKey(time:time,value:move.x,easing:.linear)
+            upper.anim.y.setKey(time:time,value:move.y,easing:.linear)
+            upper.anim.rotation.setKey(time:time,value:-localDegrees,easing:.linear)
+        }
+    }
+
+    /// Let a long coat fall over the stationary legs. The collar and
+    /// belt keep the torso turn. The entire hem, including ink, piping
+    /// and the opening, follows one continuous bend below the belt.
+    static func bakeBowHem(_ rig:Rig,cuts:[Range<Int>],in p:inout Project) throws {
+        guard !cuts.isEmpty,p.layers[rig.base].tags.contains(DirectorFigure.Wave.tag),
+              let torso=rig.joints["躯干"],let near=rig.joints["近腿"],let far=rig.joints["远腿"],
+              let thigh=rig.drawnLimbs["近腿"]?.first,let art=p.layers[torso].art,
+              p.layers[torso].pointAnimation==nil,!p.layers[torso].hasSmartShapes else { return }
+        let hip=p.layers[near].pivot.lerp(p.layers[far].pivot,0.5)
+        let base=PointEditing.points(in:art).map(\.position)
+        guard let plan=Drape.sampling(cuts,points:base.count) else { return }
+        let weights=base.map { point -> Double in
+            let u=min(1,max(0,(point.y-hip.y+28)/62))
+            return u*u*(3-2*u)
+        }
+        let clock=p.frameClock,leg=p.bones[thigh].anim.rotation
+        var track=VectorPointAnimation(art:art),box=p.layers[torso].bounds,moved=false
+        for cut in cuts where !cut.isEmpty {
+            for frame in cut {
+                let end=frame==cut.upperBound-1
+                guard end || (frame-cut.lowerBound).isMultiple(of:plan.step) else { continue }
+                try Task.checkCancellation()
+                // The planted thigh gives the gravity direction in local
+                // space even after mirroring. Limit lag to this bow so a
+                // preceding gait cannot affect its first exposure.
+                let time=clock.seconds(frame)
+                let now=leg.value(at:time)
+                let past=leg.value(at:clock.seconds(max(cut.lowerBound,frame-2)))
+                let limit=abs(now)*0.35
+                let lag=min(limit,max(-limit,0.45*(past-now)))
+                let turn=(0.91*now+lag)*Angle.deg2rad
+                var points=base
+                if !end,frame>cut.lowerBound,abs(turn)>1e-6 {
+                    for i in weights.indices where weights[i]>0 {
+                        points[i]=hip+(base[i]-hip).rotated(by:turn*weights[i])
+                    }
+                    guard let ink=art.replacingPositions(points) else { return }
+                    box=box.union(ink.bounds)
+                    moved=true
+                }
+                track.keys.append(VectorPointKey(time:time,positions:points,easing:.linear,hold:end))
+            }
+        }
+        guard moved else { return }
+        try track.validate(for:art)
+        p.layers[torso].pointAnimation=track
+        p.layers[torso].bounds=box
+    }
+
     /// Neutral gesture gain. `gestureGain:` must be spelled out below: without it
     /// the call resolves to this wrapper itself and recurses until the stack ends.
     static func act(_ rig:Rig,_ action:String,_ actor:Int,_ x:Double,_ u:Double,_ t:Double,_ p:inout Project, travel:Double = 0, screenFacing:Double? = nil, sprintFacing:Double? = nil) {
@@ -5328,6 +5433,8 @@ enum DirectorStage {
         let wave = waving ? gestureGain * min(1,gesture*2.5) * (119 + 17*sin(6*Double.pi*u)) :
             ["抛出","接住"].contains(action) ? 91*reach*reach*(3-2*reach) : 0
         let bow = action == "鞠躬" ? accent * 24 : 0
+        let planted = action=="鞠躬" && !run && !pairedProfile && sprint==nil
+            ? PlantedBow(rig,in:p,degrees:bow,facing:facing,reflection:reflection,phase:u) : nil
         let lean = (evade ? -10*pulse : strike ? 11*hit : 0)+3*crouch+bow
         let ground = 869.0 + Double(actor)*11
         let pivot = p.layers[rig.base].pivot
@@ -5335,8 +5442,9 @@ enum DirectorStage {
         let px = x*19.2 + facing*(strike ? 92*hit : 0)
         let sy = rig.scale*(1-0.16*crouch-0.06*hit*(evade ? 1 : 0))
         var a = p.layers[rig.base].anim
-        a.x.setKey(time:t,value:px-pivot.x,easing:.linear)
-        a.y.setKey(time:t,value:ground-pivot.y-jump+bob,easing:.linear)
+        let centreShift=planted?.offset ?? .zero
+        a.x.setKey(time:t,value:px-pivot.x+centreShift.x,easing:.linear)
+        a.y.setKey(time:t,value:ground-pivot.y-jump+bob+centreShift.y,easing:.linear)
         a.rotation.setKey(time:t,value:facing*lean,easing:.linear)
         a.scaleX.setKey(time:t,value:reflection*rig.scale*(1+0.05*crouch),easing:.linear)
         a.scaleY.setKey(time:t,value:sy,easing:.linear)
@@ -5416,6 +5524,24 @@ enum DirectorStage {
                 continue
             }
             if let chain = rig.drawnLimbs[label],chain.count >= 2 {
+                if let planted,leg {
+                    let joint=p.layers[i].pivot
+                    planted.plant(&p.bones[chain[0]],at:joint,time:t)
+                    articulatedSupport.append(i)
+                    for j in chain.dropFirst() {
+                        p.bones[j].anim.rotation.setKey(time:t,value:0,easing:.linear)
+                    }
+                    continue
+                }
+                if let planted,chain.count==3,label.hasSuffix("臂") {
+                    let upper=label=="近臂" ? 0.70 : 0.78
+                    let angle=planted.localDegrees
+                    let angles=[-upper*angle+planted.follow,-0.29*angle,0.12*angle+planted.follow*0.35]
+                    for (bone,value) in zip(chain,angles) {
+                        p.bones[bone].anim.rotation.setKey(time:t,value:value,easing:.linear)
+                    }
+                    continue
+                }
                 if label=="近臂",chain.count==3,let greeting {
                     let angles=greeting.rotations(chain.map { p.bones[$0] },actor:actor)
                     for (bone,angle) in zip(chain,angles) {
@@ -5472,7 +5598,9 @@ enum DirectorStage {
             // Measure the native deformed vector contour, including the
             // group scale/lean and authored layer lift, before leveling.
             let pose = Pose(project:p,time:t)
-            let baselineY = p.layers[rig.base].anim.y.value(at:t)+pivot.y
+            // The rotating group's origin moves during a bow. Keep its hip
+            // compensation separate from the contour's distance to the floor.
+            let baselineY = p.layers[rig.base].anim.y.value(at:t)+pivot.y-centreShift.y
             for i in articulatedSupport {
                 let layer = p.layers[i]
                 if let ink = VectorPointPose(layer:layer,pose:pose) {
@@ -5488,7 +5616,7 @@ enum DirectorStage {
             // bottom of a costume is not an alternate ground anchor.
             p.layers[rig.base].anim.y.setKey(time:t,value:ground,easing:.linear)
         } else if lowest.isFinite && jump < 1 {
-            let corrected = ground-pivot.y-jump-min(48,max(-18,lowest))
+            let corrected = ground-pivot.y-jump+centreShift.y-min(48,max(-18,lowest))
             p.layers[rig.base].anim.y.setKey(time:t,value:corrected,easing:.linear)
         }
     }
@@ -7733,6 +7861,15 @@ enum DirectorStage {
             let joins: [Int] = walks.filter { $0.actor == actor }.flatMap { Array($0.shots.dropFirst()) }
             try bakeDrapes(rig,actor:actor,cuts:visible,joining:Set(joins),in:&p,
                            portrait:parts.first { $0.joint=="头" }?.portrait)
+            if let figure=parts.first(where:{ $0.joint=="头" })?.portrait?.figure,figure.cut != .flight {
+                let bows=visible.indices.compactMap { k -> Range<Int>? in
+                    let shot=board.shots[k]
+                    guard !visible[k].isEmpty,shot.moves[actor]=="鞠躬",
+                          shot.originalPerformance?.contains(where:{ $0.actor==actor }) != true else { return nil }
+                    return visible[k]
+                }
+                try bakeBowHem(rig,cuts:bows,in:&p)
+            }
             try applyHair(parts,rig:rig,cuts:visible.filter { !$0.isEmpty },in:&p)
             try applyEyes(parts,rig:rig,actor:actor,board:board,cuts:visible,repair:shotRepair,
                           matches:matched,walks:walks,in:&p)

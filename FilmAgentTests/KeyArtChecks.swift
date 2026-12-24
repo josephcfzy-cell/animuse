@@ -1682,7 +1682,130 @@ extension FilmAgentTests {
         print("PASS full figure matrix: \(count) views")
     }
 
+    static func supportChecks() throws {
+        for style in DirectorBoard.OriginalLook.Style.allCases {
+            let reply=Data(TurnaroundFixture.quarterReply(style).utf8)
+            let source=try JSONDecoder().decode(DirectorDrawing.self,from:reply)
+            guard var model=source.pieces.first?.portrait,let base=model.figure else { throw DirectorFigure.invalid }
+            model.style=style
+            for stance in [-10,0,10] {
+                let figure=DirectorFigure(cut:base.cut,coat:base.coat,trousers:base.trousers,accent:base.accent,
+                    metal:base.metal,build:base.build,stance:stance,hem:base.hem,emblem:base.emblem)
+                model.figure=figure
+                for view in [DirectorPortrait.View.right,.front,.left,.back] {
+                    model.view=view
+                    let parts=try figure.parts(model,speaking:false)
+                    guard let near=parts.first(where:{ $0.joint=="近腿" }),let far=parts.first(where:{ $0.joint=="远腿" }),
+                          let a=parts.first(where:{ $0.joint=="近臂" }),let b=parts.first(where:{ $0.joint=="远臂" }),
+                          let n=near.limb,let f=far.limb else { throw DirectorFigure.invalid }
+                    let mid=near.pivot.lerp(far.pivot,0.5)
+                    let shoulder=(a.pivot.y-b.pivot.y)/(a.pivot.x-b.pivot.x)
+                    let hips=(near.pivot.y-far.pivot.y)/(near.pivot.x-far.pivot.x)
+                    check(n.end?.y==0 && f.end?.y==0,"each weight shift leaves both soles planted")
+                    if stance==0 {
+                        check(abs(mid.x)<1e-7 && abs(hips)+abs(shoulder)<1e-7,"neutral stance has level shoulders and pelvis")
+                        continue
+                    }
+                    let direction:Double = view == .left || view == .back ? -1 : 1
+                    check(mid.x*direction*Double(stance)>100 && hips*shoulder < -0.008,
+                          "the pelvis leads the weight shift and opposes the shoulder slope in every view")
+                    let nearBend=n.hinge.distance(to:near.pivot.lerp(n.tip,0.5))
+                    let farBend=f.hinge.distance(to:far.pivot.lerp(f.tip,0.5))
+                    check(stance>0 ? nearBend*3<farBend : farBend*3<nearBend,
+                          "the carrying knee straightens while the free knee relaxes")
+                }
+            }
+
+            model.figure=base
+            model.view = style == .ink ? .left : .right
+            let parts=try base.parts(model,speaking:false)
+            let actor=style == .ink ? 1 : 0
+            let facing:Double = style == .anime ? 1 : -1
+            var p=Project(name:"行礼")
+            p.fps=24
+            p.duration=2
+            let rig=try DirectorStage.install(.drawing(parts),name:"旅客",index:actor,original:Project(),into:&p)
+            DirectorStage.act(rig,"静候",actor,50,0,0,&p,screenFacing:facing)
+            for frame in 0...24 {
+                DirectorStage.act(rig,"鞠躬",actor,50,Double(frame)/24,Double(frame+1)/24,&p,screenFacing:facing)
+            }
+            DirectorStage.act(rig,"静候",actor,50,0,26.0/24,&p,screenFacing:facing)
+            let saved=try ProjectFile.decode(JSONEncoder().encode(p))
+            guard let head=rig.joints["头"],let arm=rig.joints["近臂"] else { throw DirectorFigure.invalid }
+            func ink(_ i:Int,_ frame:Double) throws -> VectorArt {
+                let pose=Pose(project:saved,time:frame/24)
+                guard let art=VectorPointPose(layer:saved.layers[i],pose:pose)?.canvas else { throw DirectorFigure.invalid }
+                return art
+            }
+            let rest=try ink(head,0).bounds.center,low=try ink(head,13).bounds.center
+            check((low.x-rest.x)*facing>45 && low.y>rest.y+4,"the head travels forward and down about the hips")
+            let down=try ink(arm,7).bounds.center,up=try ink(arm,19).bounds.center
+            check(down.distance(to:up)>3,"hands trail the torso through equal angles on the return")
+            for label in ["近腿","远腿"] {
+                guard let i=rig.joints[label] else { throw DirectorFigure.invalid }
+                let reference=PointEditing.points(in:try ink(i,0)).map(\.position)
+                var peak=0.0,between=0.0
+                for tick in 1...52 {
+                    let points=PointEditing.points(in:try ink(i,Double(tick)/2))
+                    guard points.count==reference.count else { throw DirectorFigure.invalid }
+                    let delta=points.indices.map { reference[$0].distance(to:points[$0].position) }.max() ?? .infinity
+                    if tick.isMultiple(of:2) { peak=max(peak,delta) } else { between=max(between,delta) }
+                }
+                check(peak<1e-6 && between<0.18,"full leg stays planted through the cut, including subframes \(peak), \(between)")
+            }
+        }
+        try bowFilmChecks()
+    }
+
+    static func bowFilmChecks() throws {
+        var board=TurnaroundFixture.board
+        board.originalLook?.style = .ink
+        board.shots[1].moves=["鞠躬"]
+        board.shots[1].beat="检票员向旅客鞠躬"
+        board.shots[1].gestureTiming=[.init(actor:0,start:10,end:90,strength:80)]
+        let source=try JSONDecoder().decode(DirectorDrawing.self,from:Data(TurnaroundFixture.quarterReply(.ink).utf8))
+        guard var model=source.pieces.first?.portrait,let figure=model.figure else { throw DirectorFigure.invalid }
+        model.style = .ink
+        model.view = .right
+        let parts=try figure.parts(model,speaking:false)
+        let scene=try JSONDecoder().decode(DirectorScenery.self,from:Data(TurnaroundFixture.setReply("platform").utf8)).settled().scene
+        let film=try DirectorStage.compile(board,brief:"雨站。检票员向旅客鞠躬，起身静候。全身入镜。",seconds:6,
+            sources:[.drawing(parts)],original:Project(),originalSets:["雨站":scene])
+        let saved=try ProjectFile.decode(JSONEncoder().encode(film))
+        let notes=try DirectorStage.gestureNotes(board,seconds:6,in:saved)
+        check(notes.count==1 && notes[0].contains("鞠躬"),"the staged bow retains the director's timing and gain")
+        guard let head=saved.layers.first(where:{ $0.name=="检票员 · 头" }),let rest=head.art,
+              let eyes=parts.first(where:{ $0.joint=="头" })?.eyeGroups,eyes.count==2,
+              let motion=head.pointAnimation else { throw DirectorFigure.invalid }
+        for eye in eyes {
+            func read(_ frame:Int) throws -> (height:Double,aim:Double) {
+                guard let points=motion.positions(at:Double(frame)/24),
+                      let ink=rest.replacingPositions(points) else { throw DirectorFigure.invalid }
+                func box(_ i:Int) -> Rect {
+                    let shape=VectorArt(shapes:[ink.shapes[eye.first+i]])
+                    return Rect.bounding(points:PointEditing.points(in:shape).map(\.position))
+                }
+                let white=box(1),iris=box(2)
+                return (white.height,(iris.center.y-white.center.y)/white.height)
+            }
+            let start=try read(49),early=try read(58),low=try read(72),late=try read(85),end=try read(94)
+            check(start==end && low.height<start.height*0.65 && low.height>start.height*0.4,
+                  "both eyes lower with the bow, staying open and returning to rest within the cue")
+            check(early.aim>late.aim && early.height>low.height,
+                  "the glance leads the torso at matching angles on descent and recovery")
+        }
+        guard let torso=saved.layers.first(where:{ $0.name=="检票员 · 躯干" }),let art=torso.art,let track=torso.pointAnimation,
+              let apex=track.positions(at:72.0/24),let before=track.positions(at:47.0/24),let after=track.positions(at:96.0/24)
+              else { throw DirectorFigure.invalid }
+        let base=PointEditing.points(in:art).map(\.position)
+        let drop=base.indices.filter { base[$0].y>art.bounds.maxY-20 }.map { base[$0].distance(to:apex[$0]) }
+        check(before==base && after==base && (drop.max() ?? 0)>15,"the long hem hangs below the hip and resets outside the bow")
+        check(base.indices.filter { base[$0].y<=torso.pivot.y }.allSatisfy { apex[$0]==base[$0] },
+              "the coat bend cannot distort a collar or lapel")
+    }
+
     static func figureChecks() throws {
+        try supportChecks()
         if ProcessInfo.processInfo.environment["ANIMUSE_FIGURE_MATRIX"]=="1" {
             try figureMatrix(DirectorBoard.OriginalLook.Style.allCases)
         }

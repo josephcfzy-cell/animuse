@@ -9,11 +9,13 @@
 | 资料 | 对这场戏有用的原则 | 在引擎里如何检查 |
 | --- | --- | --- |
 | [东映动画制作流程](https://recruit.toei-anim.co.jp/recruit_grad/production/)与[动作原画和中割示范](https://www.clipstudio.net/oekaki/archives/151955) | 先从分镜决定构图，画出决定动作含义的姿势。中间画也承担下沉、发力、腾空等作用。 | 在动作起点、停顿和终点分别检查剪影。转腕时，伸出的一指应维持到换指时刻。 |
+| [萧冰、李雅、叶赟《动画美术设计基础》](https://xuanshu.hep.com.cn/front/book/findBookDetails?bookId=59cf9e24ba9eb884cf823ff4) | 结合角色造型、受力和动作节奏来表现人物性格。 | 固定角色、镜头和服装，比较立正、守在原地和准备向前时的剪影。 |
 | [Richard Williams《The Animator’s Survival Kit》](https://www.faber.co.uk/product/9780571238347-the-animators-survival-kit/)与[袁晓黎、张园园《动画运动规律》第二版](https://xuanshu.hep.com.cn/front/book/findBookDetails?bookId=6859887ce119ac9729fe51eb) | 将动作的节奏、预备、重叠和跟随分开考虑。 | 固定导演选定的时刻，逐帧核对指尖和曲线控制点。收指时小指先行，放开时拇指先起。 |
 | [许盛《动画场景设计》第 2 版](https://www.tup.tsinghua.edu.cn/booksCenter/book_09441902.html)与[迪士尼动画视觉开发](https://disneyanimation.com/process/visual-development/) | 场景色调、构图和人物造型共同支持叙事。 | 让角色借用分镜已有的灯位和色样。人物换朝向后，画面中灯的位置仍然一致。 |
 | [James Gurney 的 Light and Form](https://gurneyjourney.blogspot.com/2010/02/light-and-form-part-1_15.html)与[60枚的光源和人物阴影教程](https://www.clipstudio.net/oekaki/archives/149908) | 面随体积转入暗处。头发和眼睑还会遮挡下方的光，暗部的反光应弱于亮面。 | 对照额头、眼窝、颧骨和下颌四处。主光换边时，同一头型的明暗面应交换，高光保持在朝光一侧。 |
 | [日式赛璐璐上色](https://www.clipstudio.net/oekaki/archives/152004)和[影色选择](https://www.clipstudio.net/oekaki/archives/151736) | 先分清底色与阴影的面积，再控制不同材质的影色。 | 保留皮肤本色。美漫用硬边暗面，日漫和国漫保留局部暖反光。单独比较柔散光与直射光的对比度。 |
 | [Animation Mentor 的面部表演课](https://www.animationmentor.com/blog/tutorial-organic-facial-animation/)与[表情分解课](https://www.animationmentor.com/blog/facial-animation-101/) | 先确定角色心里的变化，再安排眉眼、下眼睑和脸颊的呼应。 | 对比认出朋友前后的眼神，确认眨眼时眼白和高光都收住，说话不会挪动整张脸。 |
+| [60枚的人物重心课](https://www.clipstudio.net/oekaki/archives/149943)与[Proko 的躯干结构课](https://www.proko.com/course-lesson/how-to-simplify-the-motion-of-the-torso-the-bean) | 从重心向下看哪只脚承重。分别判断胸腔和骨盆的方向，观察腰部哪侧压缩、哪侧拉长。 | 同一人设切换站姿，比较肩线、腰带、两膝和鞋底。鞠躬时逐帧核对脚跟与脚尖的位置。 |
 | [Proko 的挤压褶课程介绍](https://www.proko.com/course-lesson/intro-to-compression-half-lock-folds)、[CLIP STUDIO 的关节衣褶教程](https://www.clipstudio.net/oekaki/archives/151672)和[漫画家 Miyuli 的面料与褶皱示范](https://www.clipstudio.net/how-to-draw/archives/157926) | 先找支撑点和多出的布。弯肘时内侧受挤压，外侧沿肘尖拉紧。袖宽和面料会改变折痕的形状。 | 对比垂手、抬手中途和完全抬起的袖子。检查弯曲方向反转后，折痕与受拉的轮廓能否交换位置。 |
 | [Animator Island 的视线校准](https://www.animatorisland.com/making-eyes-that-see/)、[CLIP STUDIO 的眼球与透视](https://www.clipstudio.net/oekaki/archives/156114)和[Animation Mentor 的转眼与眨眼课](https://www.animationmentor.com/blog/tutorial-animate-blinks-eye-movement/) | 两只眼睛要看向同一目标。脸部转向会改变远眼的投影，视线通常先于头部移动。 | 固定头部角度，让对方换到画面另一边。分别观察近眼、远眼，再检查眨眼前后能否看出同一个注视目标。 |
 | [Proko 的 Loomis 多角度头部结构课](https://www.proko.com/course-lesson/how-to-draw-the-head-from-any-angle)与[角色面部结构及表情](https://www.clipstudio.net/how-to-draw/archives/157239) | 把颅骨和下颌分开构造。先找眉线、鼻底和下巴，再沿侧面找下颌的转折。 | 固定头部大小和眼睛，只改变下颌宽度。转面时观察远眼能否留在轮廓内，下颌角是否有突然的凹陷。 |
@@ -37,6 +39,30 @@
 再看人物和环境的光向。对照灯、鼻影和眼神光，检查转头后灯有没有跟着脸一起翻转。颜色很接近时，可以单看亮面和暗面的轮廓，确认投影交代了脸颊和下颌的体积。
 
 最后放大关节。垂手、抬手中途、挥手停顿、放回原位各看一次。肘部要保留厚度，外侧的受力线要连贯，内侧的褶皱不能挤穿袖筒。把袖口和指尖一起放在画面里，能看出局部修形有没有误伤手势。
+
+## 从站姿到鞠躬
+
+把“检票员在旅客面前停住，俯身行礼，再抬头”分成站定、下俯、最低点、起身、站直五张原画。先遮住服装细节，比较五张剪影中鞋跟、腰带、肩头和手腕的相对位置。
+
+1. **先找承重脚。** [60枚的站姿示范](https://www.clipstudio.net/oekaki/archives/149943)用重心线和相反的肩胯倾角表现重量。模型用 `figure.stance` 描述角色平时的姿态，范围为 −10 到 10。引擎把骨盆移向承重侧，使这条腿的膝盖接近髋踝连线。另一膝稍屈。零值保持肩胯水平。侧面角色翻转或改画背面时，承重关系跟着角色走。
+2. **再画腰部的转折。** [Proko 的躯干课](https://www.proko.com/course-lesson/how-to-simplify-the-motion-of-the-torso-the-bean)把胸腔和骨盆看成两个有各自倾角的体块。`DirectorFigure` 固定颈根，让胸腔向髋部反方向偏移，肩缝、腋下、腰封和裤腿共用相连的轮廓。交领按侧面衣宽收进肋部，保留可见的上衣主色。检查浅色和深色外套时也要画上袖子，再看明暗面是否连在一起。
+3. **行礼时固定双脚。** 过去角色组绕脚下的原点旋转。整组最低点能贴地，另一只靴子仍会离地。现在用双髋的中点补偿角色组的位置，两条大腿分别抵消上身转角和髋关节位移。分镜仍控制动作时段和强度。手腕在俯身和起身经过同一个躯干角度时，位置略有不同。
+4. **视线先行。** [Animation Mentor 的转眼示范](https://www.animationmentor.com/blog/tutorial-animate-blinks-eye-movement/)提醒作画者留意视线和头部的先后关系。双眼角色行礼时，先看向下方，再随着俯身收低上眼睑。起身时先移回视线。眼睑高度读取分镜实际施加的躯干角度。模型指定表情或已有自主表演时保留原指令。
+5. **最后检查衣摆。** [Miyuli 的布料课](https://www.clipstudio.net/how-to-draw/archives/157926)讲解重力和支撑位置怎样影响布料，[Animation Mentor 的跟随动作示范](https://www.animationmentor.com/blog/tutorial-animate-overlap-and-follow-through/)先定主动部位，再错开随动部位。引擎根据当前和前两帧的髋部相对转角，让下摆向下垂落。滚边、暗面和开衩共用这次弯曲。每镜首尾回到原稿，前一镜的走路动作不会带进来。
+
+### 同一人设的行礼校样
+
+上排是日漫制服，下排是国漫交领长衫。两版使用相同的 `TurnaroundFixture.quarterReply` 人设和 24° 最大倾角，每隔 12 帧取一张。用引擎的 `VectorPointPose` 读取姿势，按图层顺序排入同一张 SVG，省去场景和相机。中间一列最容易看出差异。
+
+**[修改前](figure-bow-before.png)**　最低点时，日漫和国漫样本两只靴子的下缘高度分别相差 25.42 和 26.84 个画布单位。俯身时角色整体前倾，长袍也随身体翘起。
+
+**修改后**　五个取样位置的双靴下缘都在各自的地面上。对照第二和第四列，手腕沿不同的路径经过腰带。中间一列可以看到眼睑下垂和长衫下摆回落。
+
+![日漫制服与国漫长衫在站定、下俯、最低点、起身、站直时的矢量原画](figure-bow.png)
+
+这套处理适用于新绘制的参数化全身角色。原地鞠躬使用带双腿骨骼的主视角。制服和交领长衫保留下摆点动画，短飞行夹克不加这条轨道。站姿是人设的一部分，每一镜的行动由分镜另行指定。这里采用二维关节和轮廓约束，尚未求解任意服装与身体之间的三维碰撞。
+
+`KeyArtChecks.supportChecks` 在三种画风、四个视角、三种站姿下比较肩胯和膝踝。再保存重开鞠躬工程，检查从静候进入和退出动作时双腿所有矢量控制点的偏移。24 帧行礼样本在整帧要求偏移小于 0.000001 个画布单位，在半帧要求小于 0.18。`bowFilmChecks` 用三镜分镜、80% 强度和指定起止时间，核对重开后的表演时段、眼睑、视线、衣领和衣摆。运行 `ANIMUSE_KEY_ART_ONLY=1 ANIMUSE_FIGURE_MATRIX=1 bash FilmAgentTests/run.sh` 还会检查 135 张不同衣型、尺寸与角度的原画。
 
 ## 相同发型下怎样区分脸型
 

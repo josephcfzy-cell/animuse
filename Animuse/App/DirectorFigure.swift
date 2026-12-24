@@ -44,7 +44,7 @@ struct DirectorFigure: Codable, Equatable {
 
     FULL HUMAN FIGURE. For an upright adult in trousers and boots, prefer this option when the design calls for a tailored uniform or coat, short flight jacket or crossed wrap tunic. In this case the ENTIRE pieces array has just the portrait head. Add "figure" INSIDE portrait. This replaces the manual body/limb, hand, layered garment and mouth instructions. Use x=0 y=-416, head size 76–88. Example complete response:
     {"pieces":[{"part":"头","x":0,"y":-416,"portrait":{"size":80,"skin":"F6CCB2","hair":"273556","iris":"288E94","features":[-4,3,2,-4,5,1,2,-3,1,0],"threeQuarter":{"degrees":28,"bridge":-4,"chin":-3,"fringe":"wisps"},"anatomy":{"faceWidth":-5,"eyeWidth":4,"browWeight":-3,"mouthWidth":2,"legs":5,"reach":1,"hips":-3,"shoulderSlope":4},"figure":{"cut":"tailored","coat":"294668","trousers":"26304A","accent":"BA4036","metal":"E6BA69","build":-4,"stance":3,"hem":-1,"emblem":"leaf"}}}]}
-    Choose cut ("tailored", "flight", "wrap"), four six-digit RGB colours, build (slender to broad shoulders), stance (-10 braced wide with weight back, 0 balanced, +10 narrow with weight forward) and hem (short to long within that cut). The three measurements are integers from -10 to 10. Optional emblem is star, leaf or crescent, only if appropriate. Use the story, palette, era and occupation. No extra pieces. The engine constructs both fully articulated arms with five independent fingers, legs, boots, cuffs and the whole outfit in every view. For other silhouettes, custom props worn on the body, complex outfits, concealed hands or nonhuman anatomy, omit figure and draw separate pieces as instructed.
+    Choose cut ("tailored", "flight", "wrap"), four six-digit RGB colours, build (slender to broad shoulders), stance (-10 braced wide with weight back, 0 balanced, +10 narrow with weight forward) and hem (short to long within that cut). The three measurements are integers from -10 to 10. Optional emblem is star, leaf or crescent, only if appropriate. Choose stance for the resting beat: negative for holding ground, zero for standing at attention, positive for leaning into an approach. The shoulders, belt and supporting leg follow this choice. Use the story, palette, era and occupation. No extra pieces. The engine constructs both fully articulated arms with five independent fingers, legs, boots, cuffs and the whole outfit in every view. For other silhouettes, custom props worn on the body, complex outfits, concealed hands or nonhuman anatomy, omit figure and draw separate pieces as instructed.
     """ + LongHair.directions
 
     func parts(_ portrait:DirectorPortrait,speaking:Bool) throws -> [DirectorPart] {
@@ -272,7 +272,8 @@ private struct FigureDraft {
     let side,back,comic,ink:Bool
     let coat,shade,light,glint,edge,deep,cloth,clothLight,boot,leather:String
     let metal,gold,bronze,accent,accentDark,accentLight,skin,skinShade,skinLight,skinLine:String
-    let shift,build,fingerLength:Int
+    let build,fingerLength:Int
+    let load:Double
     let hipLift,reach,hipScale,shoulderDrop:Double
 
     init(_ spec:DirectorFigure,_ head:DirectorPortrait) {
@@ -282,7 +283,7 @@ private struct FigureDraft {
         back=head.view == .back
         comic=head.style == .comic
         ink=head.style == .ink
-        shift=spec.stance*(back ? -3 : 3)
+        load=Double(spec.stance)*(back ? -0.1 : 0.1)
         build=spec.build*3
         fingerLength=head.anatomy?.fingerLength ?? 0
         hipLift=Double(head.anatomy?.legs ?? 0)*8
@@ -324,8 +325,23 @@ private struct FigureDraft {
         skinLine=mix(skin,"48202C",65)
     }
 
-    // The neck stays centred. A weight shift turns the shoulder line
-    // against the pelvis, tapering back to zero at each planted sole.
+    // A signed stance selects the support side in drawing coordinates.
+    // The rib cage counters the pelvis. Keep the neck socket fixed, then
+    // carry the displacement through the belt and the coat tails.
+    var hipShift:Double { load*56 }
+    func settle(_ y:Double,_ start:Double,_ end:Double) -> Double {
+        let t=min(1,max(0,(y-start)/(end-start)))
+        return t*t*(3-2*t)
+    }
+    func centre(_ y:Double) -> Double {
+        let down=settle(y,118,634)
+        return hipShift*down-load*16*settle(y,0,173)*(1-down)
+    }
+    func roll(_ y:Double) -> Double {
+        let tilt=0.102-0.246*settle(y,130,524)
+        return load*tilt*(1-0.62*settle(y,640,1020))
+    }
+
     func stage(_ x:Double,_ y:Double) -> Vec2 {
         Vec2(x,y-1664)*(height/1664)
     }
@@ -341,29 +357,34 @@ private struct FigureDraft {
         return 1+hipScale*t*t*(3-2*t)
     }
     func spine(_ v:Vec2) -> Vec2 {
-        let s=min(1,max(0,v.y/610))
-        let x=v.x*(side ? 0.79 : 1)*pelvis(v.y)+Double(shift)*s
+        let x=v.x*(side ? 0.79 : 1)*pelvis(v.y)+centre(v.y)
         // The collar occupies the first 113 drafting units on either side.
         // Slope begins at its outside edge, never under the chin.
         let shoulder=min(1,max(0,(abs(v.x)-113)/Double(59+build)))
         let drop=shoulderDrop*shoulder*min(1,max(0,(318-v.y)/220))
-        let y=stature(v.y)+drop+Double(shift)*v.x*(1-2*s)/500
+        let y=stature(v.y)+drop+roll(v.y)*v.x
         return stage(x,y)
     }
     func leg(_ near:Bool) throws -> DirectorPart {
         let sign:Double=near != back ? 1 : -1
-        let hip=Double(shift)+sign*(side ? 52 : 77)*pelvis(634)
-        // Open the free leg as the weight goes back. Keep a shoe's
-        // length of clearance in profile, including at the narrowest step.
+        let joint=sign*(side ? 52 : 77)
+        let hip=hipShift+joint*pelvis(634)
         let spread=Double(10-spec.stance)
-        let knee=sign*((side ? 59 : 68)+spread*1.45)+Double(shift)*0.38+(side ? 14+spread : 0)
-        let ankle=sign*((side ? 111 : 83)+spread*3.5)-Double(shift)*0.55
+        // The supporting knee stays close to the hip-to-ankle line.
+        // Let the free knee soften forward in profile and turn inward in
+        // a frontal view. Preserve clearance between the two boot soles.
+        let ankle=sign*((side ? 126 : 86)+spread*3.5)-load*16.5
+        let carrying=max(0,sign*load),free=max(0,-sign*load)
+        let axis=(hip+ankle)*0.5
+        let bend=side ? 27+spread*0.55+free*45 : -sign*(13+free*22)
+        let knee=axis+bend*(1-0.84*carrying)
         let panel=FigurePanel(nib) { v in
             let y=v.y
             let center=y<1100 ? hip+(knee-hip)*max(0,(y-634)/466)
                 : knee+(ankle-knee)*min(1,(y-1100)/462)
             let thigh=1+hipScale*min(1,max(0,(1100-y)/466))
-            return stage(center+v.x*(side ? 1 : sign)*thigh,stature(y))
+            let rise=roll(634)*joint*min(1,max(0,(1562-y)/928))
+            return stage(center+v.x*(side ? 1 : sign)*thigh,stature(y)+rise)
         }
         let wide=83+build/4+(spec.cut == .flight ? 8 : 0)
         let fill=side && !near ? deep : cloth
@@ -531,13 +552,16 @@ private struct FigureDraft {
 
     func sleeve(_ near:Bool) -> (panel:FigurePanel,folds:[Range<Int>]) {
         let sign:Double=near != back ? 1 : -1
-        let shoulder=side ? (near ? -106.0 : 117.0) : sign*Double(172+build)
+        let socket=side ? (near ? -106.0 : 117.0) : sign*Double(172+build)
+        let shoulder=socket+centre(72)
         let brace=Double(max(0,-spec.stance))
-        let elbow=side ? (near ? -163.0 : 163.0+brace*3)+Double(shift)/2 : sign*Double(210+build)+Double(shift)/2
+        let open=max(0,-sign*load)
+        let elbow=side ? (near ? -163.0 : 163.0+brace*3)+centre(371)
+            : sign*(Double(210+build)+open*34)+centre(371)
         let clearance=spec.cut == .wrap ? 234.0 : 201.0
-        let wrist=side ? (near ? -139.0+brace*3 : clearance+brace*8)+Double(shift)
-            : sign*(Double(225+build)+brace*3)+Double(shift)*1.3
-        let tilt=Double(shift)*shoulder/500+shoulderDrop
+        let wrist=side ? (near ? -139.0+brace*3 : clearance+brace*8)+hipShift
+            : sign*(Double(225+build)+brace*3)+hipShift*1.1
+        let tilt=roll(72)*socket+shoulderDrop
         let panel=FigurePanel(nib) { v in
             let y=v.y
             let center=y<371 ? shoulder+(elbow-shoulder)*max(0,(y-72)/299)
@@ -682,8 +706,21 @@ private struct FigureDraft {
             // bring the fold forward as the hem rises, so the shadow
             // still wraps around the hip below the belt.
             let tailored=side && !wrap
-            let fold=tailored ? -20+max(0,-spec.hem)*2 : side ? 22 : -14
-            let rim=tailored ? 19 : 0
+            // The sleeve covers more of the turned plane when bracing.
+            // Carry the pleat towards the fastening instead of crowding
+            // the lit side with a second band of reflected light.
+            let brace=max(0,-spec.stance)
+            let fold:Int, rim:Int
+            if tailored {
+                fold = -20+max(0,-spec.hem)*2+brace*3
+                rim = 19
+            } else if side {
+                fold = 22+brace*2
+                rim = brace*2
+            } else {
+                fold = wrap ? -14 : (170-hip)*2
+                rim = 0
+            }
             c.fill(shade,"-\(waist-3) 434 L \(fold-20) 450 Q \(fold+9) 495 \(fold) 554 L \(fold+18) 523 Q \(fold) 625 \(fold-34) \(stop-10) Q -116 \(stop-10) -\(flare-7) \(stop-34) Q -\(hip) 589 -\(waist-3) 434")
             c.fill(light,"\(waist-33+rim) 475 L \(waist+2) 480 L \(flare-24) \(stop-59) L \(flare-64+rim) \(stop-49) L \(waist-12+rim/2) 560 L \(waist-37+rim) 603")
             c.line(deep,-91,497,-107,610,49-flare,stop-35,9)
@@ -710,10 +747,13 @@ private struct FigureDraft {
             c.line(light,6,222,4,324,6,400,4)
             badge(c,0,133)
         } else if wrap {
-            c.fill(shade,"-125 21 Q -78 129 \(seam+123) 373 L \(seam+131) 283 L 37 81")
-            c.fill(deep,"-112 8 Q -43 164 \(seam+94) 330 L \(seam+119) 254 L 60 43")
-            c.fill(accent,"-98 11 Q -31 168 \(seam+116) 286 L \(seam+119) 271 L 53 34")
-            c.fill(shade,"114 17 Q 54 185 -139 350 L -124 424 Q 100 244 138 80")
+            // In profile the far end wraps out of sight around the
+            // rib cage. Keep a wedge of the coat dye above the sash.
+            let cross=side ? waist+24 : 123
+            c.fill(side ? coat : shade,"-125 21 Q -78 129 \(cross) 373 L \(cross+8) 283 L 37 81")
+            c.fill(deep,"-112 8 Q -43 164 \(cross-29) 330 L \(cross-4) 254 L 60 43")
+            c.fill(accent,"-98 11 Q -31 168 \(cross-7) 286 L \(cross-4) 271 L 53 34")
+            c.fill(side ? coat : shade,"114 17 Q 54 185 -139 350 L -124 424 Q 100 244 138 80")
             c.fill(deep,"104 12 Q 48 178 -145 339 L -133 394 Q 56 248 142 60")
             c.line(metal,126,42,64,206,-133,371,7)
             c.line(light,-100,401,25,319,88,238,8)
