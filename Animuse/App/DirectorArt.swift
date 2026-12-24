@@ -4047,6 +4047,8 @@ struct DirectorScenery: Codable, Sendable {
             let path: Int
             let to: String
             let angle: Int
+            enum Field: String, Codable, Sendable { case glow, vertical }
+            var field: Field? = nil
         }
         let name: String
         let paths: [String]
@@ -4118,7 +4120,8 @@ struct DirectorScenery: Codable, Sendable {
             "\n"+$0.setting+" Dedicate the sharpest edges to the landmark outside the actor corridor. Keep high-contrast trim, posts and horizon tangencies away from the actors' heads above the listed marks."
         } ?? ""
         return "Location: \(name)\nShared art direction: \(board.sharedAssetDirection)\(layout)\nStory data: \(context)\nShots staging here: " +
-            beats.joined(separator:" / ")+floor+focus.directions
+            beats.joined(separator:" / ")+floor+focus.directions +
+            (board.originalLook?.style == nil ? "" : DirectorSetDrawing.instructions)
     }
 
     static let focusInstructions = "\nThis location is used for rack focus. Include at least one separate foreground:true layer visibly inside the canvas, narrow along an edge or low along the bottom."
@@ -4181,7 +4184,7 @@ struct DirectorScenery: Codable, Sendable {
                 guard let path = retainedIndices[light.path], (0...360).contains(light.angle),
                       light.to.range(of: #"^[A-Fa-f0-9]{6}$"#, options: .regularExpression) != nil,
                       seen.insert(path).inserted else { return nil }
-                return .init(path: path, to: light.to, angle: light.angle)
+                return .init(path: path, to: light.to, angle: light.angle, field: light.field)
             }
             let lightsKept = Array(validLights.prefix(8))
             lights += originalLights.count - lightsKept.count
@@ -4280,7 +4283,22 @@ struct DirectorScenery: Codable, Sendable {
                       light.to.range(of:#"^[A-Fa-f0-9]{6}$"#,options:.regularExpression) != nil else {
                     throw invalid("\(which)的 lights 需要 0 起算的有效 path、0–360 的 angle 和 6 位十六进制颜色的 to")
                 }
-                shapes[light.path].gradient = Gradient(fromHex:shapes[light.path].fillHex,toHex:"#"+light.to,angleDeg:Double(light.angle))
+                let source=shapes[light.path].fillHex
+                if light.field == .glow {
+                    // Keep a translucent wash on a plane of its own. The normal
+                    // topmost-contour rule then still holds inside every layer.
+                    guard shapes.count == 1 else { throw invalid("光晕需要独立图层") }
+                    let centre=Vec2(0.5,0.5)
+                    shapes[light.path].gradient=Gradient(stops:[.init(offset:0,hex:source),
+                        .init(offset:1,hex:"#"+light.to+"00")],start:centre,end:centre,radial:true,radius:0.5)
+                } else if light.field == .vertical {
+                    // A free-angle gradient spans the diagonal. These bands
+                    // must meet exactly even on an extremely wide canvas.
+                    shapes[light.path].gradient=Gradient(stops:[.init(offset:0,hex:source),
+                        .init(offset:1,hex:"#"+light.to)],start:Vec2(0.5,0),end:Vec2(0.5,1))
+                } else {
+                    shapes[light.path].gradient=Gradient(fromHex:source,toHex:"#"+light.to,angleDeg:Double(light.angle))
+                }
             }
             let foreground = piece.foreground == true
             if foreground {
@@ -4342,7 +4360,7 @@ extension DirectorScenery {
     }
 
     static let productionInstructions = """
-    For original art refinement, design ONE distinct establishing composition for this location's cited beats, not a generic background. Add top-level "landmark", the exact title of one visually dominant mid piece, an identifiable story-specific place feature. Put "depth":"far", "mid" or "near" on EVERY piece. Arrange the three depths far to near; render distinct overlapping readable silhouette, material detail and smaller distant values, with all three still visible after compositing. The landmark must have several visible differently painted facets, not a flat screen-filling field. Build a believable surface behind the listed actor foot marks around y=870–890; preserve open silhouette space above them. Only a near piece may have foreground:true; keep any such piece clear of the actor's mark corridor and use real openings if needed. A near piece below the action may remain behind the actors. Follow the shot light cues and shared visual design, carrying these into native contour gradients and shadow/highlight planes. Do not manufacture text or repeated clones to satisfy layer counts.
+    For original art refinement, design ONE distinct establishing composition for this location's cited beats, not a generic background. Add top-level "landmark", the exact title of one visually dominant mid piece, an identifiable story-specific place feature. Put "depth":"far", "mid" or "near" on EVERY piece. Arrange the three depths far to near; render distinct overlapping readable silhouette, material detail and smaller distant values, with all three still visible after compositing. The landmark must have several visible differently painted facets, not a flat screen-filling field. Build a believable surface behind the listed actor foot marks around y=870–890; preserve open silhouette space above them. Only a near piece may have foreground:true; keep any such piece clear of the actor's mark corridor and use real openings if needed. A near piece below the action may remain behind the actors. Follow the shot light cues and shared visual design, carrying these into native contour gradients and shadow/highlight planes. Do not manufacture text or repeated clones to satisfy layer counts. When the optional perspective layout is offered, prefer the layout vocabulary for suitable scenery. Its expanded budgets supersede the freehand counts.
     """
 
     /// Each original set receives only the shots referring to it. Start,
@@ -4372,7 +4390,7 @@ extension DirectorScenery {
             guard var art=result[i].art else { continue }
             for j in art.shapes.indices {
                 var shape=art.shapes[j]
-                // Generated sets use opaque fills and two-stop gradients.
+                // Preserve explicit fields including the transparent rim of a glow.
                 if var gradient=shape.gradient {
                     guard gradient.stops == nil else { continue }
                     gradient.fromHex=mix(gradient.fromHex)
@@ -4461,12 +4479,14 @@ extension DirectorScenery {
         let base:HexColor.RGBA
         let end:HexColor.RGBA?
         let direction:Vec2
+        let radial:Bool
 
         init(_ shape:VectorShape) {
             bounds=VectorArt.computeBounds([shape])
             lines=HTMExport.flatten(shape.commands)
             base=HexColor.parse(shape.gradient?.fromHex ?? shape.fillHex)
             end=shape.gradient.map { HexColor.parse($0.toHex) }
+            radial=shape.gradient?.isRadial == true
             let a=(shape.gradient?.angleDeg ?? 0)*Angle.deg2rad
             direction=Vec2(cos(a),sin(a))
         }
@@ -4491,8 +4511,10 @@ extension DirectorScenery {
             // This deliberately does not claim a Metal gradient/pixel match.
             let u=(p.x-bounds.minX)/max(1,bounds.width)-0.5
             let v=(p.y-bounds.minY)/max(1,bounds.height)-0.5
-            let t=min(1,max(0,0.5+(u*direction.x+v*direction.y)/max(1,abs(direction.x)+abs(direction.y))))
-            return .init(r:base.r+(end.r-base.r)*t,g:base.g+(end.g-base.g)*t,b:base.b+(end.b-base.b)*t,a:1)
+            let t=radial ? min(1,2*hypot(u,v)) :
+                min(1,max(0,0.5+(u*direction.x+v*direction.y)/max(1,abs(direction.x)+abs(direction.y))))
+            return .init(r:base.r+(end.r-base.r)*t,g:base.g+(end.g-base.g)*t,
+                         b:base.b+(end.b-base.b)*t,a:base.a+(end.a-base.a)*t)
         }
     }
 
@@ -4555,7 +4577,8 @@ extension DirectorScenery {
             var color=base
             for (i,plate) in plates.enumerated() {
                 guard let shape=plate.hit(point) else { continue }
-                let ink=plate.ink[shape].color(point),alpha=plate.opacity
+                let ink=plate.ink[shape].color(point),alpha=plate.opacity*ink.a
+                guard alpha>0 else { continue }
                 let q=1-alpha,contrast=delta(color,ink)
                 if alpha>=1 { hits.removeAll(keepingCapacity:true) }
                 else {
@@ -4624,7 +4647,8 @@ extension DirectorScenery {
         let box = try decoder.container(keyedBy: CodingKeys.self)
         background = try box.decode(String.self, forKey: .background)
         landmark = try? box.decode(String.self,forKey:.landmark)
-        if let flat = try? box.decode([Piece].self, forKey: .pieces) { pieces = flat }
+        if let painted=try DirectorSetDrawing.expand(decoder) { pieces=painted }
+        else if let flat = try? box.decode([Piece].self, forKey: .pieces) { pieces = flat }
         else { pieces = try box.decode([[Piece]].self, forKey: .pieces).flatMap { $0 } }
     }
 }

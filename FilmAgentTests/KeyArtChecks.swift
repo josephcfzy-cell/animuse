@@ -18,8 +18,15 @@ enum TurnaroundFixture {
         return b
     }
 
+    static func setReply(_ name:String) throws -> String {
+        let dir=URL(fileURLWithPath:#filePath).deletingLastPathComponent().appendingPathComponent("sets")
+        return try String(contentsOf:dir.appendingPathComponent(name+".json"),encoding:.utf8)
+    }
+
     static func reply(_ text:String,fullFigure:Bool=false) throws -> String {
-        if text.contains("Location: ") { return OriginalArtAcceptanceFixture.scenery }
+        if text.contains("Location: ") {
+            return fullFigure && text.contains("PERSPECTIVE PAINT") ? try setReply("platform") : OriginalArtAcceptanceFixture.scenery
+        }
         if !text.contains("pieces") {
             return FilmFixture.amendedBoard(String(decoding:try JSONEncoder().encode(board),as:UTF8.self))
         }
@@ -68,6 +75,102 @@ enum TurnaroundFixture {
 }
 
 extension FilmAgentTests {
+    static func setDrawingChecks() throws {
+        let source=try TurnaroundFixture.setReply("platform")
+        func read(_ text:String) throws -> DirectorScenery {
+            try JSONDecoder().decode(DirectorScenery.self,from:Data(text.utf8))
+        }
+        let (scene,report)=try read(source).settled()
+        let count=scene.pieces.reduce(0){ $0+$1.paths.count }
+        check(report.isEmpty && count>250 && count<=320,"layout needs no contour repair")
+        let encoder=JSONEncoder()
+        encoder.outputFormatting = .sortedKeys
+        let saved=try encoder.encode(scene)
+        let reopened=try JSONDecoder().decode(DirectorScenery.self,from:saved)
+        let rebuilt=try encoder.encode(read(source).settled().scene)
+        check(saved==rebuilt && !String(decoding:saved,as:UTF8.self).contains("\"paint\""),
+              "stable geometry across runs, no brush dependency when reopening")
+        let native=try reopened.layers()
+        let original=try scene.layers()
+        check(native.map(\.art)==original.map(\.art),"set pigments and fields survive reopening")
+        let glow=native.first { $0.name=="余晖" }?.art?.shapes.first?.gradient
+        check(glow?.isRadial==true && glow?.toHex.hasSuffix("00")==true,"transparent lamp falloff")
+        let marks=[34,43,53]
+        var board=TurnaroundFixture.board
+        func directions() -> String {
+            DirectorScenery.input(name:"雨站",brief:TurnaroundFixture.story,board:board,marks:marks)
+        }
+        check(!directions().contains("PERSPECTIVE PAINT"),"preserve the ordinary set route")
+        for style in DirectorBoard.OriginalLook.Style.allCases {
+            board.originalLook?.style=style
+            guard let look=board.originalLook else { throw DirectorFigure.invalid }
+            let graded=DirectorScenery.lightSet(native,look:look,marks:marks)
+            let evidence=try reopened.measureProduction(graded,marks:marks)
+            check(directions().contains("PERSPECTIVE PAINT") && evidence.markCount==3 && evidence.landmark>=12,
+                  "local brief, depth, landmark and three foot marks in \(style)")
+        }
+        func paths(_ name:String,in set:DirectorScenery) -> [String]? {
+            set.pieces.first { $0.name==name }?.paths
+        }
+        let moved=try read(source.replacingOccurrences(of:"1237",with:"1340")
+            .replacingOccurrences(of:"613",with:"165"))
+        for name in ["铜钟","风灯","余晖","碎金"] {
+            check(paths(name,in:scene) != paths(name,in:moved),"story time and lamp registration for \(name)")
+        }
+        check(paths("窗影",in:scene)==paths("窗影",in:moved),"unrelated planes keep their registration")
+        let mirrored=try read(source.replacingOccurrences(of:"1350",with:"570")
+            .replacingOccurrences(of:"2012",with:"-92"))
+        for name in ["暮色玻璃拱廊","窗影","石砖"] {
+            check(paths(name,in:scene) != paths(name,in:mirrored),"vanish on opposite side updates \(name)")
+        }
+        let mixed=try read(source
+            .replacingOccurrences(of:#""name":"沿线铁栏""#,
+                                  with:#""name":"沿线铁栏","lights":[{"path":0,"angle":20,"to":"CBFFCC"}]"#))
+        let rail=mixed.pieces.first { $0.name=="沿线铁栏" }
+        check(rail?.lights?.last?.path==24 && rail?.paths[24].hasPrefix("20284D")==true,
+              "hand-drawn paths retain their own light indices")
+        let bad=[("1350","9223372036854775807"),("2012","1351"),("613","720"),("FF873B","zzzzzz"),
+                 (#""source":"风灯""#,#""source":"碎金""#),(#""source":"暮色玻璃拱廊""#,#""source":"铜钟""#),
+                 (#""kind":"clock""#,#""kind":"town""#),(#""kind":"lamp""#,#""kind":"unknown""#)]
+        for (old,replacement) in bad {
+            check((try? read(source.replacingOccurrences(of:old,with:replacement)))==nil,
+                  "reject unsafe, unbound or over-budget layout \(replacement)")
+        }
+
+        let lakeSource=try TurnaroundFixture.setReply("lake")
+        let (lake,cleanup)=try read(lakeSource).settled()
+        let tower=try read(lakeSource.replacingOccurrences(of:#""tiers":5"#,with:#""tiers":7"#))
+        check(cleanup.isEmpty && paths("寒钟塔",in:tower)?.count==39 && paths("寒钟塔",in:lake)?.count==29,
+              "tier count changes silhouette and keeps seven tiers within budget")
+        check((try? read(lakeSource.replacingOccurrences(of:#""tiers":5"#,with:#""tiers":100"#)))==nil,
+              "reject excessive architectural repeats before expansion")
+        let (city,repair)=try read(TurnaroundFixture.setReply("city")).settled()
+        check(repair.isEmpty,"city contours need no cleanup")
+        for (name,setting,style) in [("lake",lake,DirectorBoard.OriginalLook.Style.ink),("city",city,.comic)] {
+            var ink=TurnaroundFixture.look
+            ink.style=style
+            let background=try setting.layers()
+            let washed=DirectorScenery.lightSet(background,look:ink,marks:marks)
+            _=try setting.measureProduction(background,marks:marks)
+            _=try setting.measureProduction(washed,marks:marks)
+            var p=Project(name:name)
+            p.canvasWidth=1920
+            p.canvasHeight=1080
+            p.fps=24
+            p.layers=washed
+            let stored=try ProjectFile.decode(JSONEncoder().encode(p))
+            let svg=try StandaloneSVG.encode(stored,time:0)
+            let xml=String(decoding:svg,as:UTF8.self)
+            check(xml.contains("radialGradient") && xml.contains("stop-opacity") && !xml.contains("<image"),
+                  "portable landscape keeps the mist and carries no external images")
+            if let path=ProcessInfo.processInfo.environment["ANIMUSE_SET_EXPORT"] {
+                let directory=URL(fileURLWithPath:path,isDirectory:true)
+                try FileManager.default.createDirectory(at:directory,withIntermediateDirectories:true)
+                try svg.write(to:directory.appendingPathComponent(name+".svg"))
+            }
+        }
+    }
+
     /// Inspect the posed skeleton in canvas space. A matching set of angle
     /// keys alone cannot tell whether a hand waves or points at the horizon.
     static func figureWaveChecks(_ parts:[DirectorPart],actor:Int) throws {
@@ -120,11 +223,12 @@ extension FilmAgentTests {
 
     /// Exercise the same material, rig, scene and export path as a film.
     /// Reopening is intentional: the test must catch lost point and bone keys.
-    static func exportFigureWave(_ source:[DirectorPart],board:DirectorBoard,into directory:URL) throws {
+    static func exportFigureWave(_ source:[DirectorPart],board:DirectorBoard,into directory:URL,
+                                 setting:String=OriginalArtAcceptanceFixture.scenery,frames:Range<Int>=48..<96) throws {
         var timed=board
         timed.shots[1].gestureTiming=[.init(actor:0,start:0,end:100,strength:100)]
         guard let look=board.originalLook else { throw DirectorFigure.invalid }
-        let scenery=try JSONDecoder().decode(DirectorScenery.self,from:Data(OriginalArtAcceptanceFixture.scenery.utf8))
+        let scenery=try JSONDecoder().decode(DirectorScenery.self,from:Data(setting.utf8)).settled().scene
         let material=try DirectorDrawing.finishMaterials(source,look:look)
         let volume=try DirectorDrawing.finishFaceVolume(material.parts,look:look)
         let portrait=try DirectorDrawing.finishPortrait(volume.parts,look:look)
@@ -151,7 +255,7 @@ extension FilmAgentTests {
         check(eyeDelta(48)<1e-6 && eyeDelta(51)>0.01 && eyeDelta(95)<1e-6,
               "eyes engage during anticipation and reset at the cut")
         try FileManager.default.createDirectory(at:directory,withIntermediateDirectories:true)
-        for frame in 48..<96 {
+        for frame in frames {
             let data=try StandaloneSVG.encode(saved,time:Double(frame)/24)
             try data.write(to:directory.appendingPathComponent("f\(frame).svg"))
         }
@@ -254,6 +358,10 @@ extension FilmAgentTests {
             guard let look=board.originalLook else { throw DirectorFigure.invalid }
             if style == .anime,let path=ProcessInfo.processInfo.environment["ANIMUSE_WAVE_EXPORT"] {
                 try exportFigureWave(partsByAngle[0],board:board,into:URL(fileURLWithPath:path,isDirectory:true))
+            }
+            if style == .anime,let path=ProcessInfo.processInfo.environment["ANIMUSE_SET_EXPORT"] {
+                try exportFigureWave(partsByAngle[0],board:board,into:URL(fileURLWithPath:path,isDirectory:true),
+                                     setting:TurnaroundFixture.setReply("platform"),frames:68..<69)
             }
             let project=try DirectorStage.turnaround(name:"检票员",primary:partsByAngle[0],front:partsByAngle[1],
                 back:partsByAngle[2],look:look,allowOverlays:true)
@@ -402,6 +510,7 @@ extension FilmAgentTests {
         }
         let calls=FilmFixture.calls
         if fullFigure {
+            check(calls.filter { $0.contains("PERSPECTIVE PAINT") }.count==1,"one layout reply stages the full figure")
             check(calls.filter { $0.contains("FULL HUMAN FIGURE") }.count==1 &&
                   !calls.contains { $0.contains("true front view") || $0.contains("true rear view") },
                   "one text design supplies the entire measured turnaround")
@@ -421,6 +530,7 @@ extension FilmAgentTests {
     }
 
     static func turnaroundChecks() throws {
+        try setDrawingChecks()
         try figureChecks()
         try portraitChecks()
         let style=FilmAgentStory.FilmStyle.anime

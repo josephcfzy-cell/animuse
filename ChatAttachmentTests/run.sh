@@ -31,7 +31,7 @@ film="${FILM_DIR:-Animuse/App}"
 } > "$work/Methods.swift"
 sources=( Animuse/Core/{Geometry,Keyframes,Scene,Project,RigSets,Multiplane,PathTools,VectorPointAnimation,Editing,Pose,IK,TimelineEditing,CelExposure,ZipWriter,ZipReader,PropFactory,HTMExport,LinkedScenes,AnimatedLayerIndex,LayerTransfer,StudioMotionGeometry,PortableMedia,MouthTrack,AutoRigger,MaskAnalyzer,FilmReferenceRig,FilmExposureRenderer,SVGParser,PhotographicDepthEdit,PerspectiveTurn}.swift
   Animuse/Audio/{AudioMixEngine,VoiceSamples,AudioEnvelope}.swift Animuse/IO/{PortableMediaFiles,ChatAttachmentImporter,DocumentLibrary}.swift
-  Animuse/App/{ChatAttachment,ChatAttachmentDraft}.swift "$film"/{DirectorArt,DirectorStage,FilmAgentStory,FilmSceneContinuity,FilmActionMatch,FilmDialogueOverlap}.swift
+  Animuse/App/{ChatAttachment,ChatAttachmentDraft}.swift "$film"/{DirectorArt,DirectorPortrait,DirectorFigure,DirectorSetDrawing,DirectorStage,FilmAgentStory,FilmSceneContinuity,FilmActionMatch,FilmDialogueOverlap}.swift
   ChatAttachmentTests/Host.swift "$work/Methods.swift" ChatAttachmentTests/{StockStory,Checks,ProfileChecks,StoryPlateChecks}.swift
   # The neutral two-actor drawing for a named actor without an attachment.
   StudioChatTests/DirectorFixture.swift )

@@ -1,0 +1,41 @@
+{
+ "background":"11203C","landmark":"暮色玻璃拱廊",
+ "layout":{"vanish":1350,"horizon":587,"shadow":"0E172F","air":"477EC5","accent":"FF873B","light":"FFFAD5","seed":131},
+ "pieces":[
+  {"name":"晚霞云隙","depth":"far","paint":{"kind":"sky","tint":"457DCE"}},
+  {"name":"天际余晖","depth":"far","paint":{"kind":"glow","x":925,"y":500,"size":480,"tint":"FFE4A3"},"opacity":85},
+  {"name":"云岭","depth":"far","paint":{"kind":"ridge","y":550,"size":73,"tint":"BA7396"}},
+  {"name":"江岸","depth":"far","paint":{"kind":"ridge","y":579,"size":90,"tint":"61568E"}},
+  {"name":"城南灯火","depth":"far","paint":{"kind":"town","y":589,"size":71,"tint":"2D3674"}},
+  {"name":"沿线铁栏","depth":"mid","paint":{"kind":"rail","y":658,"size":106},"paths":[
+   "20284D M 526 652 L 533 280 L 542 280 L 544 653 Z",
+   "223456 M 481 305 L 591 305 L 591 313 L 481 313 Z",
+   "1C2A52 M 494 294 L 503 294 L 503 307 L 494 307 Z",
+   "25385E M 570 294 L 579 294 L 579 307 L 570 307 Z",
+   "2C3864 M -110 112 Q 251 302 500 292 Q 1068 422 1576 268 L 1576 270 Q 1068 428 500 295 Q 251 305 -110 116 Z",
+   "2C3864 M -60 161 Q 176 279 575 292 Q 1087 390 1600 213 L 1600 215 Q 1087 394 575 294 Q 176 282 -60 166 Z"
+  ]},
+  {"name":"石砖","depth":"mid","paint":{"kind":"paving","y":652,"tint":"91B4FF"}},
+  {"name":"暮色玻璃拱廊","depth":"mid","paint":{"kind":"arcade","x":2012,"y":816,"size":714,"tint":"16274A"}},
+  {"name":"窗影","depth":"mid","paint":{"kind":"reflection","source":"暮色玻璃拱廊"},"opacity":53},
+  {"name":"深檐","depth":"mid","paint":{"kind":"eave","y":246,"rise":-116}},
+  {"name":"铜钟","depth":"mid","paint":{"kind":"clock","x":373,"y":352,"size":101,"minute":613}},
+  {"name":"风灯","depth":"mid","paint":{"kind":"lamp","x":1237,"y":277,"size":42}},
+  {"name":"余晖","depth":"mid","paint":{"kind":"glow","source":"风灯","size":181},"opacity":54},
+  {"name":"碎金","depth":"near","paint":{"kind":"shimmer","source":"风灯","y":838,"size":208},"opacity":72},
+  {"name":"飘雨","depth":"near","paint":{"kind":"rain","rise":-23,"tint":"C5EDFF"},"opacity":43},
+  {"name":"铆接廊柱","depth":"near","foreground":true,"paths":[
+   "0A1127 M -160 -250 L 153 -250 L 153 1220 L -160 1220 Z",
+   "263351 M 117 -150 L 153 -150 L 153 1200 L 117 1200 Z",
+   "B78E7A M 150 230 L 153 233 L 153 1200 L 150 1190 Z",
+   "162441 M 42 -150 L 97 -150 L 97 1200 L 42 1200 Z",
+   "0C142D M 50 -150 L 88 -150 L 88 1200 L 50 1200 Z",
+   "0B152A M 122 218 L 325 212 L 317 232 Q 174 261 153 427 L 120 434 Z",
+   "2A4061 M 126 429 Q 159 257 280 231 Q 166 280 132 450 Z",
+   "1C2E4A M -60 924 L 178 924 L 191 1230 L -64 1230 Z",
+   "384967 M -60 896 L 175 908 L 181 926 L -64 914 Z",
+   "384967 M -60 424 L 169 420 L 174 436 L -64 442 Z",
+   "0C162E M -60 437 L 164 432 L 166 458 L -62 463 Z",
+   "0C162E M 5 939 L 121 945 L 128 1220 L 0 1220 Z"
+  ]}
+ ]}
