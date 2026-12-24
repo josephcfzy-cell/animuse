@@ -76,6 +76,9 @@ private struct CloudServiceForm: View {
                 Menu("使用服务商预设") {
                     Button("OpenAI") { preset("OpenAI","https://api.openai.com/v1",.openAI) }
                     Button("Anthropic") { preset("Anthropic","https://api.anthropic.com",.anthropic) }
+                    Button("智谱 GLM-5.4 · Anthropic") {
+                        preset("智谱 GLM-5.4",CloudWire.GLM54Messages.address,.anthropic,model:CloudWire.GLM54Messages.model)
+                    }
                     Button("智谱 GLM") { preset("智谱 GLM","https://open.bigmodel.cn/api/coding/paas/v4",.openAI,model:"glm-5.3-flash") }
                     Button("DeepSeek") { preset("DeepSeek","https://api.deepseek.com",.openAI,model:"deepseek-flash") }
                     Button("自定义服务商") { preset("","",.auto) }
@@ -301,7 +304,7 @@ struct CloudModelRow: View {
         let model = vm.cloudModel.trimmingCharacters(in:.whitespacesAndNewlines)
         if CloudProvider.resolved(vm.cloudProvider,baseURL:vm.cloudBaseURL) == .anthropic,
            !model.isEmpty, vm.cloudModelInfo[model]?.maxTokens == nil {
-            TextField("服务商公布的最大输出 token（自动获取）",text:Binding(
+            TextField("最大输出 token（留空自动获取）",text:Binding(
                 get:{ vm.cloudModelLimits[model].map(String.init) ?? "" },
                 set:{ text in
                     if text.isEmpty { vm.cloudModelLimits.removeValue(forKey:model) }

@@ -627,7 +627,7 @@ ordered(art, "struct EyeGroup:", "first <= art.shapes.count-eye-brow", "func wit
 ordered(stage, "func duelEyes(", "let phase = beat.sample(frame)", "func eyePose(",
         "FilmAgentStory.listening(", "func bakeEyes(", "part.withEyes(groups)",
         "head.tags.contains(hairTag)", "PupilTravel(", "min(share.x,radius/eye.width)",
-        "min(radius,share.x*eye.width)", "point.x+dx*pose.gaze", "dy*pose.gazeY*scale",
+        "min(radius,share.x*eye.width)", "dy*pose.gazeY*scale", "let blend=closure*closure*closure", "point.x+dx*pose.gaze",
         "hair.keys.allSatisfy", "hair?.positions(at:time)", "key.positions[edit.slot]",
         "try track.validate(for:art)", "head.tags += [eyeTag", "try applyHair(parts",
         "try applyEyes(parts", "try applyHair(drawing", "if view.angle == .front",

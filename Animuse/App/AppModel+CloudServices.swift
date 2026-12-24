@@ -74,8 +74,11 @@ extension AppModel {
         let cleanName = name.trimmingCharacters(in:.whitespacesAndNewlines)
         let cleanAddress = address.trimmingCharacters(in:.whitespacesAndNewlines)
         guard !cleanName.isEmpty, CloudWire.chatURL(provider:provider,baseURL:cleanAddress) != nil else { return false }
-        let new = CloudServiceProfile(id:UUID().uuidString,name:cleanName,provider:provider,address:cleanAddress,
+        var new = CloudServiceProfile(id:UUID().uuidString,name:cleanName,provider:provider,address:cleanAddress,
                                       model:model.trimmingCharacters(in:.whitespacesAndNewlines))
+        if CloudWire.GLM54Messages.matches(provider,cleanAddress,new.model) {
+            new.modelLimits[new.model]=CloudWire.GLM54Messages.outputBudget
+        }
         let credential = key.trimmingCharacters(in:.whitespacesAndNewlines)
         guard credential.isEmpty || Keychain.save(key:new.credentialKey,value:credential) else { return false }
         var profiles = CloudServiceProfile.read(.standard)

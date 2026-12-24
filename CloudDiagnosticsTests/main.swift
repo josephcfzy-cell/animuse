@@ -36,6 +36,21 @@ require(CloudWire.trimmedBase(open + "/v1/responses") == open + "/v1/responses",
 // Construct the actual app request, but never hand a request to a URLSession.
 func checkZhipuArtWire() throws {
     let base = "https://open.bigmodel.cn/api/anthropic"
+    typealias Preset = CloudWire.GLM54Messages
+    require(Preset.matches(.anthropic,base,"glm-5.4") &&
+            Preset.matches(.auto,Preset.address+"/messages","GLM-5.4"),"GLM Messages accepts base and endpoint")
+    require(!Preset.matches(.anthropic,"https://example.invalid/api/anthropic/v1",Preset.model) &&
+            !Preset.matches(.openAI,Preset.address,Preset.model) &&
+            !Preset.matches(.anthropic,Preset.address,"another-model") &&
+            !Preset.matches(.anthropic,Preset.address+"/proxy",Preset.model),"scope GLM defaults to the selected service")
+    var probe=CloudWire.ChatInput(provider:.anthropic,baseURL:Preset.address,apiKey:"dummy-offline-only",
+                                  model:Preset.model,system:"test",user:"测绘")
+    probe.generation = .init(reasoning:.standard,requiredMaxTokens:Preset.outputBudget)
+    let message=CloudWire.chatRequest(probe)
+    let content=try JSONSerialization.jsonObject(with:message.httpBody ?? Data()) as? [String:Any]
+    require(message.url?.absoluteString==base+"/v1/messages" &&
+            content?["model"] as? String=="glm-5.4" && content?["max_tokens"] as? Int==16384 &&
+            message.value(forHTTPHeaderField:"x-api-key")=="dummy-offline-only","GLM Messages preset sends an explicit request budget")
     let contract = "Return one editable native art block as JSON."
     let brief = "画一片石壁。"
     let drawing = ##"{"id":"cliff","name":"石壁","marks":[{"path":"M 4 8 L 24 5 L 19 21 Z","fill":"#736655"}]}"##

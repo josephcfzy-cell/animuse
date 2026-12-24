@@ -210,15 +210,23 @@ assert "原创动作的位移必须精确等于相邻镜头站位差" not in ser
 # units under an ornament, a trail written as a bare array, a toe past the foot,
 # one contour that did not parse; and three of six actor drawings longer than the
 # 4096 tokens the route allowed them.
-drawing = between(art, "func parts() throws -> [DirectorPart] {", "\n    }\n")
+drawing = between(art, "func parts(speaking:Bool=false) throws -> [DirectorPart] {", "\n    }\n")
 assert "static let jointTolerance = 48.0" in art and "static let mostContours = 144" in art
+# Only an engine-drawn figure receives the full costume allowance.
+ordered(art, "static func contourLimit(", "$0.portrait?.figure != nil }) { return 352 }",
+        "return mostContours+min(48,max(0,count-80))")
+ordered(drawing, "guard pieces.count==1,head.part==\"头\",head.paths.isEmpty",
+        "return try figure.parts(spec,speaking:speaking)", "let read = pieces.map")
+ordered(asked, "let compact = attempt==1 && drawing && !groundFeet", "portrait?.figureTrial==true",
+        "CloudWire.GLM54Messages.matches(wire,url,model)", "DirectorPortrait.Request.figureDirections : system",
+        'choice["custom"] as? Bool==true', "continue", "try await validate(value)")
 # A crown above the top of the stage moves the whole drawing down; it is not cut off.
 ordered(art, "static func stageOffset(_ contours:[String]) -> Int", "high-low <= 520", "return max(0,-520-low)-max(0,high)",
         "static func moved(_ path:String, by dy:Int) -> String")
 assert "func contoursAsWritten(_ value: String) -> [String]" in art
 ordered(drawing, "let paths = piece.paths.flatMap(contoursAsWritten)",
         "let offset = Self.stageOffset(read.flatMap(\\.paths))", "let standing = Self.onStage(read, by:offset)",
-        "let paths = piece.paths.filter(Self.usableContour)", "(14...Self.mostContours).contains(n)",
+        "let paths = piece.paths.filter(Self.usableContour)", "(14...Self.contourLimit(portraitHead.map { [$0] } ?? [])).contains(n)",
         "Self.attached(Vec2(Double(p.x), Double(p.y)), to: bounds, tolerance: Self.jointTolerance)",
         "Self.optionalPieces.contains(p.part)", "withHair(p.locks(offset:offset))",
         "Self.chain(coordinates, from: part.pivot, in: bounds)")

@@ -1,0 +1,304 @@
+{
+  "brief": "剧情成片：6秒，【雨站】黄昏，檐下的灯在湿砖上拉出一道金色倒影。站台上只有一名成年检票员，深蓝齐颈短发，青蓝眼睛，穿深蓝制服、长裤和黑靴，红领巾下有一枚星形铜徽。她斜向远处的车窗，镜头能看见两只眼睛。她认出故人，眉头还皱着，嘴角先笑了。她抬手挥别，慢慢放下。无对白。",
+  "board": {
+    "artDirection": "日式赛璐璐动画：细而收尖的轮廓线，面部两段式硬边阴影，头发成组发束、带一道窄反光带。青灰雨幕与湿砖的镜面反光铺底，檐下灯的暖金是唯一暖源，把深蓝制服、红领巾与星形铜徽从冷调站台里分离出来；铜徽与灯珠用利落的斜切高光，制服呢料哑光、皮靴与湿砖带光泽。人物修长写实约八头身，短发凝成整齐发束；中景雨柱与站台立柱层次分明，远景车影低对比虚化。主光自左上方檐灯斜落。",
+    "title": "雨站挥别",
+    "setting": "雨站",
+    "cast": [
+      {
+        "name": "检票员",
+        "design": "成年女检票员，八头身修长挺直；深蓝齐颈短发分成整齐发束、发梢凝着雨珠，青蓝眼睛，常以四分之三侧脸示人；深蓝立领呢料制服、同色长裤、黑亮皮靴；红领巾在左肩打结，压一枚星形铜徽；左袖一道与徽章同斜度的缝线"
+      }
+    ],
+    "propDesigns": {},
+    "shots": [
+      {
+        "beat": "黄昏雨站，檐灯在湿砖上拉出长长金色倒影；检票员立在檐下，身体斜向右侧远处的车窗，雨丝斜织",
+        "lens": "全景",
+        "moves": [
+          "静候"
+        ],
+        "end": [
+          34
+        ],
+        "weight": 2,
+        "location": "雨站"
+      },
+      {
+        "beat": "推近她的四分之三侧脸：她认出故人，眉头还皱着，嘴角先一步弯起笑意，青蓝眼里映出灯光",
+        "lens": "推进",
+        "moves": [
+          "表情"
+        ],
+        "end": [
+          34
+        ],
+        "weight": 3,
+        "faceBeat": {
+          "actor": 0,
+          "mood": "惊讶",
+          "settle": "开心",
+          "peak": 34,
+          "blink": true
+        }
+      },
+      {
+        "beat": "她抬手向远处的车窗挥别，手掌在金色灯影里缓缓摆动，随后手臂慢慢放低",
+        "lens": "全景",
+        "moves": [
+          "挥手"
+        ],
+        "end": [
+          34
+        ],
+        "weight": 4
+      },
+      {
+        "beat": "近景：笑意漫开后温了下来，青蓝眼睛一路追着车窗移动，睫毛上挂着一粒雨珠",
+        "lens": "推进",
+        "moves": [
+          "表情"
+        ],
+        "end": [
+          34
+        ],
+        "weight": 2,
+        "faceBeat": {
+          "actor": 0,
+          "mood": "开心",
+          "settle": "平静",
+          "peak": 32
+        }
+      },
+      {
+        "beat": "手已垂回身侧，她立在原地目送，湿砖上的金色倒影被雨点打碎又缓缓合拢",
+        "lens": "全景",
+        "moves": [
+          "静候"
+        ],
+        "end": [
+          34
+        ],
+        "weight": 2
+      },
+      {
+        "beat": "镜头缓推：暮色雨雾里深蓝身影静立，星形铜徽闪过一点暖光，车窗没入远处雨幕",
+        "lens": "推进",
+        "moves": [
+          "静候"
+        ],
+        "end": [
+          34
+        ],
+        "weight": 2,
+        "cameraTiming": {
+          "start": 10,
+          "end": 95,
+          "curve": "easeInOut"
+        }
+      }
+    ],
+    "originalLook": {
+      "key": "upperLeft",
+      "shadow": "#232C3A",
+      "mid": "#4C5D74",
+      "light": "#C7D3DC",
+      "accent": "#E0A93E",
+      "air": "#8FA0AC",
+      "motif": "雨丝把檐灯在湿砖上拉成竖长金线，铜徽、车窗高光与她眼中的光点同呈细长水滴形"
+    }
+  },
+  "scene": {
+    "background": "1B2533",
+    "landmark": "platform canopy",
+    "layout": {
+      "vanish": 1350,
+      "horizon": 600,
+      "shadow": "131B26",
+      "air": "7E8F9E",
+      "light": "C7D3DC",
+      "accent": "E0A93E",
+      "seed": 9
+    },
+    "pieces": [
+      {
+        "name": "dusk sky",
+        "depth": "far",
+        "paint": {
+          "kind": "sky"
+        }
+      },
+      {
+        "name": "distant town roofs",
+        "depth": "far",
+        "paint": {
+          "kind": "town",
+          "y": 600,
+          "size": 80
+        }
+      },
+      {
+        "name": "receding train",
+        "depth": "far",
+        "opacity": 80,
+        "paths": [
+          "46566A M 1150 500 L 1495 524 L 1495 610 L 1150 646 Z",
+          "5A6B80 M 1150 500 L 1495 524 L 1495 536 L 1150 514 Z",
+          "26313F M 1150 622 L 1495 592 L 1495 610 L 1150 646 Z",
+          "0F1620 M 1150 648 L 1500 606 L 1500 618 L 1150 660 Z",
+          "EFD08A M 1172 524 L 1190 523 L 1187 574 L 1176 575 Z",
+          "F6E4AE M 1179 528 L 1183 528 L 1181 568 L 1178 568 Z",
+          "D9B368 M 1226 529 L 1241 528 L 1239 568 L 1230 569 Z",
+          "CFA95F M 1274 533 L 1287 532 L 1285 566 L 1277 567 Z",
+          "C19E58 M 1317 537 L 1328 536 L 1327 566 L 1320 567 Z",
+          "B39252 M 1356 541 L 1365 540 L 1364 566 L 1358 567 Z",
+          "A5874E M 1391 544 L 1399 543 L 1398 566 L 1393 567 Z",
+          "96794A M 1423 547 L 1430 546 L 1429 566 L 1424 567 Z",
+          "8A6E44 M 1452 550 L 1458 549 L 1457 566 L 1453 567 Z",
+          "16202C M 1168 638 L 1226 634 L 1226 654 L 1168 658 Z",
+          "18222E M 1396 616 L 1444 612 L 1444 628 L 1396 632 Z",
+          "8FA0AC M 1400 512 L 1500 518 L 1500 612 L 1400 616 Z"
+        ]
+      },
+      {
+        "name": "platform paving",
+        "depth": "mid",
+        "paint": {
+          "kind": "paving"
+        }
+      },
+      {
+        "name": "platform canopy",
+        "depth": "mid",
+        "paint": {
+          "kind": "arcade",
+          "x": 180,
+          "y": 880,
+          "size": 520
+        }
+      },
+      {
+        "name": "wet eave reflection",
+        "depth": "mid",
+        "opacity": 45,
+        "paint": {
+          "kind": "reflection",
+          "source": "platform canopy"
+        }
+      },
+      {
+        "name": "eave lantern",
+        "depth": "mid",
+        "paint": {
+          "kind": "lamp",
+          "x": 540,
+          "y": 515,
+          "size": 24
+        }
+      },
+      {
+        "name": "eave lamp glow",
+        "depth": "mid",
+        "opacity": 35,
+        "paint": {
+          "kind": "glow",
+          "source": "eave lantern",
+          "size": 140
+        }
+      },
+      {
+        "name": "near wet bricks",
+        "depth": "near",
+        "paths": [
+          "26313D M -60 816 L 1980 816 L 1980 1110 L -60 1110 Z",
+          "1D2733 M -60 948 L 1980 948 L 1980 956 L -60 956 Z",
+          "1B2430 M -60 1032 L 1980 1032 L 1980 1042 L -60 1042 Z",
+          "1C2530 M 486 1110 L 500 1110 L 640 820 L 632 820 Z",
+          "1C2530 M 1236 1110 L 1250 1110 L 1310 820 L 1302 820 Z",
+          "1C2530 M -60 980 L -46 982 L 420 822 L 414 820 Z",
+          "32404E M 940 872 L 1210 868 L 1250 928 L 972 934 Z",
+          "2E3B49 M 1560 850 L 1780 846 L 1810 892 L 1590 898 Z"
+        ]
+      },
+      {
+        "name": "gold reflection streak",
+        "depth": "near",
+        "paint": {
+          "kind": "shimmer",
+          "source": "eave lantern",
+          "y": 700,
+          "size": 120
+        }
+      },
+      {
+        "name": "rain curtain",
+        "depth": "near",
+        "opacity": 32,
+        "paint": {
+          "kind": "rain"
+        }
+      },
+      {
+        "name": "canopy fringe",
+        "depth": "near",
+        "foreground": true,
+        "paths": [
+          "111925 M -60 -60 L 520 -60 L 520 8 C 392 66 226 92 62 80 C 8 74 -36 56 -60 34 Z",
+          "38434F M 62 80 C 226 92 392 66 520 8 L 520 20 C 396 80 228 104 64 92 Z",
+          "6B5326 M 296 84 C 356 74 428 52 500 20 L 506 28 C 436 62 360 84 300 92 Z",
+          "0B111A M 92 74 L 100 74 L 104 168 L 96 168 Z",
+          "4C5D74 M 98 168 L 106 176 L 98 186 L 90 176 Z",
+          "77879A M 180 90 L 184 90 L 186 132 L 182 132 Z"
+        ]
+      }
+    ]
+  },
+  "actor": {
+    "pieces": [
+      {
+        "part": "头",
+        "x": 0,
+        "y": -416,
+        "portrait": {
+          "size": 80,
+          "skin": "F4C6A8",
+          "hair": "1F2C4E",
+          "iris": "2F97A6",
+          "features": [
+            -2,
+            2,
+            1,
+            -3,
+            4,
+            2,
+            6,
+            5,
+            0,
+            3
+          ],
+          "threeQuarter": {
+            "degrees": 28,
+            "bridge": -3,
+            "chin": -3,
+            "fringe": "sweep",
+            "cheek": 1,
+            "midface": 2,
+            "volume": -2
+          },
+          "figure": {
+            "cut": "tailored",
+            "coat": "2B466F",
+            "trousers": "1E3050",
+            "accent": "B8352C",
+            "metal": "C98F4A",
+            "build": -3,
+            "stance": 2,
+            "hem": 1,
+            "emblem": "star"
+          }
+        }
+      }
+    ]
+  },
+  "malformedActor": "{\"pieces\":[{\"part\":\"头\",\"x\":0,\"y\":-416,\"portrait\":{\"size\":80,\"skin\":\"F3C9AF\",\"hair\":\"1E2C49\",\"iris\":\"3C93B0\",\"features\":[-4,3,-1,2,-4,0,5,3,0,0],\"threeQuarter\":{\"degrees\":32,\"bridge\":3,\"chin\":-4,\"fringe\":\"sweep\",\"cheek\":-4,\"midface\":2,\"volume\":-2},\"figure\":{\"cut\":\"tailored\",\"coat\":\"2A3C5C\",\"trousers\":\"2A3C5C\",\"accent\":\"C4402F\",\"metal\":\"C68B3F\",\"build\":-5,\"stance\":0,\"hem\":-1,\"emblem\":\"star\"}}]}"
+}

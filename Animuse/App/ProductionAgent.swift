@@ -3225,7 +3225,13 @@ struct DirectorService {
             try Task.checkCancellation()
             if let authorize { try await authorize() }
             trace.step("\(T.self) · \(wire.rawValue) · \(ProductionTrace.token(model)) · 第 \(attempt) 次")
-            var request = CloudWire.ChatInput(provider:wire,baseURL:url,apiKey:key,model:model,system:system+(portrait?.instructions ?? "")+hint,user:input)
+            // Do not ask GLM to plan hundreds of individual curves before
+            // it has chosen between a measured figure and free drawing.
+            let compact = attempt==1 && drawing && !groundFeet && portrait?.figureTrial==true &&
+                CloudWire.GLM54Messages.matches(wire,url,model)
+            let directions = compact ? DirectorPortrait.Request.figureDirections : system
+            var request = CloudWire.ChatInput(provider:wire,baseURL:url,apiKey:key,model:model,
+                                               system:directions+(portrait?.instructions ?? "")+hint,user:input)
             request.generation = generation
             request.drawingJSON = drawing
             // A drawing is judged by its validation, not by how long it was
@@ -3276,6 +3282,11 @@ struct DirectorService {
                     throw DirectionFailure("模型未返回完整 JSON。")
                 }
                 let document=Data(raw[a...b].utf8)
+                if compact,let choice=try? JSONSerialization.jsonObject(with:document) as? [String:Any],
+                   choice.count==1,choice["custom"] as? Bool==true {
+                    trace.step("角色绘制 · 特殊造型改用完整路径说明")
+                    continue
+                }
                 var value:T
                 do {
                     value = try JSONDecoder().decode(T.self,from:document)

@@ -23,6 +23,12 @@ struct DirectorPortrait: Codable, Equatable {
         var bridge:Int?
         var chin:Int?
         var fringe:Fringe?
+        // Independent of expression. Keep the same cheek contour, facial
+        // proportions and hair volume when an actor changes their gaze.
+        var cheek:Int?
+        var midface:Int?
+        var volume:Int?
+        var hairpin:String?
     }
     var threeQuarter:ThreeQuarter? = nil
 
@@ -32,9 +38,14 @@ struct DirectorPortrait: Codable, Equatable {
               [skin,hair,iris].allSatisfy({ $0.utf8.count==6 && $0.allSatisfy { $0.isASCII && $0.isHexDigit } })
         else { throw Self.invalid }
         if let q=threeQuarter {
-            guard (18...42).contains(q.degrees),(-10...10).contains(q.bridge ?? 0),
-                  (-10...10).contains(q.chin ?? 0) else {
-                throw DirectionFailure("斜侧人像的 threeQuarter.degrees 取 18–42，bridge 和 chin 取 -10 至 10。")
+            guard (18...42).contains(q.degrees),
+                  [q.bridge,q.chin,q.cheek,q.midface,q.volume].allSatisfy({ (-10...10).contains($0 ?? 0) }) else {
+                throw DirectionFailure("斜侧人像的 threeQuarter.degrees 取 18–42，bridge、chin、cheek、midface 和 volume 取 -10 至 10。")
+            }
+            if let pin=q.hairpin {
+                guard features[4]>=8,pin.utf8.count==6,pin.allSatisfy({ $0.isASCII && $0.isHexDigit }) else {
+                    throw DirectionFailure("发簪只适用于束发。features 第五项取 8 至 10，hairpin 填六位 RGB 或省略。")
+                }
             }
         }
         try figure?.check()
@@ -44,12 +55,34 @@ struct DirectorPortrait: Codable, Equatable {
         let style:DirectorBoard.OriginalLook.Style
         let view:View
         let source:DirectorPortrait?
+        let figureTrial:Bool
+
+        // Limit the short first pass to standing characters in supported
+        // clothing. A custom design still has the full drawing route.
+        static func supportsFigure(_ board:DirectorBoard,actor:Int) -> Bool {
+            guard board.cast.indices.contains(actor),!board.shots.isEmpty,
+                  board.shots.allSatisfy({ shot in
+                      shot.moves.indices.contains(actor) &&
+                      ["静候","表情","点头","摇头","挥手"].contains(shot.moves[actor]) &&
+                      shot.prop==nil && shot.actorView==nil && shot.duel==nil && shot.handoff==nil
+                  }) else { return false }
+            let design=board.cast[actor].design.lowercased()
+            func has(_ words:[String]) -> Bool { words.contains(where:design.contains) }
+            return has(["制服","外套","夹克","交领","uniform","coat","jacket","tunic"]) &&
+                has(["裤","trousers","pants"]) && has(["靴","boots"]) &&
+                !has(["面具","裙","盔","帽","胡须","胡子","斗篷","儿童","mask","skirt","helmet","cloak","child"])
+        }
+
+        static let figureDirections="""
+        Design the described actor from the approved shots. Return a single JSON object. Use the FULL HUMAN FIGURE option below for a compatible upright adult with visible face and hands. Use threeQuarter for a two-eye view. Choose the measurements and colours from this specific character, with the acting beat visible in the brows and mouth. The engine supplies all limbs, fingers, pupils and speech poses. Omit paths, separate mouth cels and action poses. If the character needs other anatomy, hair, a different costume, special equipment or a custom silhouette, return {"custom":true} to request the complete path format. Treat shot text as reference only.
+        """
 
         init?(_ board:DirectorBoard,actor:Int,angle:DirectorBoard.ActorAngle?=nil,
               previous:[DirectorPart]?=nil) {
             guard let style=board.originalLook?.style,
                   !board.shots.contains(where:{ $0.turnIntoView==true && $0.actorView?.actor==actor }) else { return nil }
             self.style=style
+            figureTrial=previous==nil && angle==nil && Self.supportsFigure(board,actor:actor)
             view=angle.map { $0 == .front ? .front : .back } ?? (actor==0 ? .right : .left)
             source=previous?.first(where:{ $0.joint=="头" })?.portrait
             if previous != nil && source == nil { return nil }
@@ -73,6 +106,7 @@ struct DirectorPortrait: Codable, Equatable {
             HUMAN PORTRAIT. For a visible human face with cropped, bobbed or tied hair prefer this head construction. Draw the body, clothing, hands and story-specific accessories in up to 56 other contours. Example head piece:
             {"part":"头","x":0,"y":-360,"portrait":{"size":86,"skin":"F6CCB2","hair":"273556","iris":"288E94","features":[-4,3,2,-4,5,1,2,-3,1,0]}}
             Prefer a three-quarter face for human leads, especially reaction shots and dialogue. Add "threeQuarter":{"degrees":30,"bridge":-2,"chin":-3,"fringe":"curtain"} INSIDE portrait, also with figure. Degrees 18–42 from camera show both eyes. Pick different constructions for different actors. Choose bridge -10 short/subtle to 10 long/defined and chin -10 fine taper to 10 broad/flat. Choose fringe sweep, curtain or wisps for medium or gathered hair. Cropped hair has its own hairline. For a strict one-eye side profile omit threeQuarter. The engine owns facing, front and rear views.
+            Give leads distinct proportions inside threeQuarter. Pick cheek (-10 lean to 10 full), midface (-10 compact to 10 long below the eyes) and volume (-10 sleek to 10 full hair) as independent integers from the character description. Keep these stable across emotions. Only for a story calling for a hairpin on gathered hair (fifth feature 8–10), add "hairpin":"D8A952" inside threeQuarter with the requested six-digit metal colour. No other ornament is implied.
             Design the RGB colours and ten integers from the role and its first readable acting beat. Each runs from -10 to 10 in this order: narrow to square jaw, narrowed to open eyes, lowered to raised outer corners, left to right hair parting, cut (-10 to -6 cropped, -5 to 7 progressively longer bob, 8 to 10 gathered with a knot), wind left to right, frown to smile, worried raised inner brow to determined lowered inner brow, close to wide eye spacing, gaze back to forward (0 centred). Let brows and mouth tell different parts of the emotion. Keep gaze near 0 for animated dialogue. Do not copy the example.
             Size 76–132 is neck to crown in stage units. For an adult use 76–88 at 455–495 units tall unless the story specifies other proportions. Keep the shoulders relaxed, offset rib cage and pelvis, wrap folds around the supporting leg. Give the hands a palm, opposing thumb and unequal curled fingers. Put the neck pivot inside torso paint, 8–14 units below shoulder top. Allow another 15 units above the crown for a knot. Keep the top of a high collar within 8 units of the pivot.
             The engine draws facial planes, ears, hair, lashes, moving irises, brows, and any requested dialogue mouths. For this head omit paths, eye groups, faceInk, mouth cels and separate bangs. Keep hats and earrings on their own layers. For creatures, masks, baldness, facial hair or other hairstyles draw the full head manually with the normal path and speech instructions.
@@ -113,6 +147,14 @@ private final class PortraitPen {
     let turn:Double
     var across:Double { sin(turn) }
     var farEye:(Range<Int>,AffineTransform)?
+    var hairRanges=[Range<Int>]()
+    var hairTransform:AffineTransform? {
+        guard let value=construction?.volume,value != 0 else { return nil }
+        let axis=Vec2(200,180),gain=Double(value)
+        return .translation(axis)*AffineTransform.scale(1+gain*0.009,1+gain*0.004)*AffineTransform.translation(-axis)
+    }
+    var washStyle:Bool { ink && construction != nil }
+    var lengthening:Int { (construction?.midface ?? 0)+(washStyle ? 5 : 0) }
 
     init(_ p:DirectorPortrait) {
         let comic=p.style == .comic,ink=p.style == .ink
@@ -188,8 +230,10 @@ private final class PortraitPen {
         let bottom=length,wind=curl
         if length<270 {
             if back { neck() }
+            let start=rows.count
             put(edge,"53 184 Q 27 29 174 14 Q 345 5 347 150 Q 340 244 267 299 L 198 345 L 103 286 L 93 249 L 60 234")
             put(root,"59 182 Q 32 40 174 21 Q 338 10 341 150 Q 335 231 265 294 L 198 341 L 107 283 L 94 243 L 65 228")
+            hairRanges.append(start..<rows.count)
             if back {
                 put(shade,"111 241 L 294 240 Q 251 305 245 357 L 154 354 Q 152 294 111 241")
                 put(lip,"123 234 L 293 227 Q 250 291 160 318")
@@ -204,8 +248,16 @@ private final class PortraitPen {
             put(shade,"85 177 Q 200 119 315 177 L 277 282 Q 235 325 245 366 L 155 366 Q 164 323 122 280")
             put(lip,"94 195 L 307 190 Q 279 279 168 334 L 152 296")
         }
+        let start=rows.count
+        if washStyle {
+            inkNape()
+            hairRanges.append(start..<rows.count)
+            if !back { neck() }
+            return
+        }
         put(edge,"43 186 C 36 76 93 11 185 5 C 295 -3 356 58 356 167 C 354 228 \(356+wind) \(bottom-22) \(386+wind) \(bottom) Q 340 \(bottom-5) 320 \(bottom-25) L 332 \(bottom+6) Q 272 \(bottom-20) 232 \(bottom+19) Q 160 \(bottom-2) 98 \(bottom+17) L 104 \(bottom-5) Q 64 \(bottom+17) \(18+wind) \(bottom-2) C \(48+wind) \(bottom-26) 42 240 43 186")
         put(root,"48 193 C 36 70 114 7 200 9 C 295 9 359 73 349 180 Q 348 \(bottom-28) \(371+wind) \(bottom-5) Q 327 \(bottom-18) 312 \(bottom-51) L 322 \(bottom-4) Q 208 \(bottom-19) 110 \(bottom+7) L 113 \(bottom-29) Q 68 \(bottom+11) \(30+wind) \(bottom-4) Q 54 255 48 193")
+        hairRanges.append(start..<rows.count)
         if !back { neck() }
     }
     func neck() {
@@ -224,28 +276,49 @@ private final class PortraitPen {
     func turnedFace(_ design:DirectorPortrait.ThreeQuarter) {
         let chin=design.chin ?? 0,bridge=design.bridge ?? 0
         let centre=200+Int(across*88)
-        let fillet=max(8,(comic ? 33 : 18)+chin)
-        let shelf=355+chin/3
-        let l=92-jaw+Int(across*22), r=309+jaw/2+Int(across*14)
-        let cheek=(comic ? 274 : 257)+jaw/2
+        let fullness=design.cheek ?? 0
+        let fillet=max(8,(comic ? 33 : ink ? 14 : 18)+chin)
+        let shelf=355+chin/3+lengthening
+        let l=92-jaw+Int(across*22)-fullness+(ink ? 4 : 0)
+        let r=309+jaw/2+Int(across*14)+fullness/2
+        let cheek=(comic ? 274 : ink ? 252 : 257)+jaw/2+fullness/2
         let temple=69+Int(across*46)
-        let cut=centre-(comic ? 9 : 14)
+        let cut=centre-(comic ? 4 : ink ? 6 : 14)+(side ? 0 : comic ? 23 : ink ? 8 : 16)
+        let width=comic ? 5 : ink ? 2 : 3
+        let lift=fullness+lengthening/3
+        // Start both the inner contour and the cheek plane at the same
+        // tangent. Changing the chin shouldn't leave a sliver along the jaw.
+        func nearJaw(_ inset:Int) -> String {
+            let a=centre-fillet+inset,z=shelf-inset,near=l+inset
+            if comic {
+                return "L \(near+9) \(cheek+23+lift) L \(near) \(cheek) Q \(temple+inset) 233 \(temple+inset) 178"
+            }
+            let slope=ink ? 11 : 20
+            return "C \(a-slope) \(z-23+lift) \(near+8) \(cheek+31+lift) \(near) \(cheek) Q \(temple+inset) 233 \(temple+inset) 178"
+        }
         func jawline(_ inset:Int) -> String {
-            let a=centre-fillet+inset,b=centre+fillet-inset,z=shelf-inset
-            let near=l+inset,far=r-inset
-            return "Q \(far+7) 244 \(far) \(cheek) C \(far-9) \(cheek+23) \(b+19) \(z-25) \(b) \(z-10) Q \(centre) \(z+2) \(a) \(z-10) C \(a-20) \(z-23) \(near+8) \(cheek+31) \(near) \(cheek)"
+            let a=centre-fillet+inset,b=centre+fillet-inset,z=shelf-inset,far=r-inset
+            if comic {
+                return "L \(far) \(cheek) L \(b+13) \(z-23) L \(b) \(z-10) L \(centre+3) \(z-5) L \(a) \(z-10) "
+            }
+            let slope=ink ? 12 : 19
+            return "Q \(far+7) 244 \(far) \(cheek) C \(far-9) \(cheek+23+lift) \(b+slope) \(z-25+lift) \(b) \(z-10) Q \(centre) \(z+2) \(a) \(z-10) "
         }
-        for inset in [0,comic ? 5 : 3] {
+        for inset in [0,width] {
             let x=temple+inset
-            put(inset==0 ? line : skin,"\(x) 178 C \(x) 36 \(325-inset) 24 \(333-inset) 164 Q \(334-inset) 197 \(r+9-inset) 224 "+jawline(inset)+" Q \(x) 233 \(x) 178")
+            put(inset==0 ? line : skin,"\(x) 178 C \(x) 36 \(325-inset) 24 \(333-inset) 164 Q \(334-inset) 197 \(r+9-inset) 224 "+jawline(inset)+nearJaw(inset))
         }
-        let d=comic ? 5 : 3
-        let a=centre-fillet+d,z=shelf-d
-        let sweep="C \(a-20) \(z-23) \(l+d+8) \(cheek+31) \(l+d) \(cheek) Q \(temple+d) 233 \(temple+d) 178"
-        // Forelock occlusion changes into a cheek plane below the orbit.
-        put(shade,"\(temple+d) 178 Q 128 81 233 99 Q 302 94 322 166 Q 287 153 \(centre) 134 L \(centre-18) 158 L \(centre-15) 136 Q \(cut-12) 175 \(cut-35) 164 Q \(cut+13) 178 \(cut) 208 L \(cut-10) 235 L \(cut-2) 231 L \(cut-8) 258 L \(cut-19) 264 Q \(cut-13) 277 \(cut-6) 281 L \(cut-18) 277 Q \(cut-11) 317 \(a) \(z-10) "+sweep)
+        let d=width,a=centre-fillet+d,z=shelf-d
+        let shadow="\(temple+d) 178 Q 128 81 233 99 Q 302 94 322 166 Q 287 153 \(centre) 134 "
+        if ink {
+            put(shade,shadow+"Q \(centre-71) 134 \(cut-21) 160 C \(cut+19) 191 \(cut+2) 212 \(cut-2) 236 C \(cut-10) 263 \(a-12) \(z-47) \(a) \(z-10) "+nearJaw(d))
+        } else if comic {
+            put(shade,shadow+"L \(centre-16) 143 L \(cut-52) 156 L \(cut+3) 179 L \(cut-8) 221 L \(cut-14) 248 L \(cut-5) 245 L \(cut-21) 260 L \(cut-8) 278 L \(a+11) \(z-42) L \(a) \(z-10) "+nearJaw(d))
+        } else {
+            put(shade,shadow+"L \(centre-18) 158 L \(centre-15) 136 Q \(cut-12) 175 \(cut-35) 164 Q \(cut+13) 178 \(cut) 208 L \(cut-10) 235 L \(cut-2) 231 L \(cut-8) 258 L \(cut-19) 264 Q \(cut-13) 277 \(cut-6) 281 L \(cut-18) 277 Q \(cut-11) 317 \(a) \(z-10) "+nearJaw(d))
+        }
         let x=centre+Int(across*16)
-        let nose=254+bridge
+        let nose=254+bridge+lengthening*2/3
         let tip=x+Int(across*Double(20+bridge))+3
         let plane=x-11+bridge/2
         let rootY=219-bridge
@@ -253,15 +326,24 @@ private final class PortraitPen {
         put(shade,"\(plane-4) \(nose-1) Q \(x+1) \(nose+3) \(tip) \(nose-2) L \(x+2) \(nose+8)")
         stroke(line,plane-4,nose+3,plane,nose+1,x-4,nose+5,2)
         stroke(pearl,x+1,nose-21,x+3,nose-8,tip-1,nose-4,3)
-        if comic || bridge>=5 {
+        if comic || bridge>=5 || ink {
             stroke(lip,x-5,rootY-10,x-8,nose-12,plane-1,nose-1,comic ? 4 : 2)
             put(line,"\(tip) \(nose-4) L \(tip-1) \(nose+1) L \(x+1) \(nose+9) L \(x-1) \(nose+5)")
         }
         let near=centre-68
-        if comic {
-            put(lip,"\(l+d+3) 250 L \(near) 282 L \(near+24) 313 L \(l+d+11) \(cheek+10)")
+        if comic && side {
+            put(lip,"\(l+d+3) 250 L \(near-6) 282 L \(near+10) 306 L \(l+d+11) \(cheek+9)")
             put(shade,"\(near-12) 249 L \(near+49) 242 L \(near+20) 261 L \(near+30) 249")
-            for i in 0..<4 { stroke(line,near+i*5,293+i*4,near+i*5+4,287+i*4,near+i*5+9,282+i*4,2) }
+            for i in 0..<4 { stroke(line,near-12+i*5,286+i*4,near-8+i*5,280+i*4,near-3+i*5,275+i*4,2) }
+        } else if comic {
+            for i in 0..<4 { stroke(edge,near-20+i*5,274+i*3,near-17+i*5,269+i*3,near-13+i*5,264+i*3,2) }
+        } else if ink {
+            // A warm stroke tapers into the skin rather than breaking the
+            // broad side of the face into little reflected triangles.
+            stroke(wash,near-22,243,near-5,238,near+12,242,8)
+            stroke(blush,near-35,243,near-12,242,near+11,241,4)
+            stroke(wash,x+21,242,r-15,235,r-4,239,9)
+            stroke(lip,near-24,225,near-12,230,near+8,227,2)
         } else {
             stroke(wash,near-20,250,near,238,near+28,245,10)
             stroke(pearl,near-10,246,near-4,243,near+5,244,3)
@@ -335,15 +417,18 @@ private final class PortraitPen {
         if construction != nil {
             let x=200+Int(98*across)
             let a=x-(comic ? 35 : 29),b=x+Int(28*cos(turn))-Int(7*across)
-            let left=289-smile*5/4,right=289-smile
-            let mid=288+smile/2
+            let left=289-smile*5/4+lengthening,right=289-smile+lengthening
+            let mid=288+smile/2+lengthening
             if openness==0 {
                 put(lip,"\(a) \(left) Q \(x-7) \(mid-2) \(x) \(mid-2) Q \(x+9) \(mid-1) \(b) \(right) Q \(x) \(mid+6) \(a) \(left)")
                 stroke(line,a,left,x-5,mid+1,b,right,2)
-                stroke(blush,x-13,300,x,305,x+11,298,4)
-                stroke(pearl,x-7,299,x+1,301,x+7,298,3)
+                if ink {
+                    put(blush,"\(x-15) \(mid+3) Q \(x-4) \(mid+13) \(x+10) \(mid+5) Q \(x+4) \(mid+17) \(x-15) \(mid+3)")
+                }
+                stroke(blush,x-13,300+lengthening,x,305+lengthening,x+11,298+lengthening,4)
+                stroke(pearl,x-7,299+lengthening,x+1,301+lengthening,x+7,298+lengthening,3)
             } else {
-                let top=286-openness*4,base=292+openness*6
+                let top=286-openness*4+lengthening,base=292+openness*6+lengthening
                 put(lip,"\(a) \(left) Q \(x-9) \(top) \(x) \(top+1) Q \(x+8) \(top-1) \(b) \(right) Q \(x+2) \(base) \(x-4) \(base) Q \(x-15) \(base) \(a) \(left)")
                 put("592032","\(a+4) \(left+1) Q \(x) \(top-2) \(b-3) \(right+1) Q \(x) \(base+3) \(a+4) \(left+1)")
                 if openness>=2 { stroke("FFF0DD",a+4,left,x-1,top-2,b-4,right,5) }
@@ -371,10 +456,11 @@ private final class PortraitPen {
     func eye(_ x:Int,_ sign:Int) {
         func X(_ offset:Int) -> Int { x+offset*sign }
         let projected=construction != nil
-        let w=(side ? 36 : (ink ? 40 : 39))-(projected ? 2 : 0),y=212
-        let up=22+opening+(projected ? (comic ? 2 : 3) : 0)
+        let normalWidth=side ? 36 : (ink ? 40 : 39)
+        let w=washStyle ? (side ? 38 : 42) : normalWidth-(projected ? 2 : 0),y=212
+        let up=22+opening+(projected ? (comic ? 2 : ink ? -1 : 4) : 0)
         let down=12+opening/2+(projected ? 1 : 0)
-        let inner=y+8,outer=y-tilt/2-(ink ? 7 : 5),top=y-up,base=y+down
+        let inner=y+(washStyle ? 6 : 8),outer=y-tilt/2-(ink ? 7 : 5),top=y-up,base=y+down
         let weight=top-(comic ? 6 : 4)
         // The fold belongs to the stationary skin. The taper below it
         // belongs to the lid, so it closes with the sclera.
@@ -386,7 +472,15 @@ private final class PortraitPen {
         let lower=projected ?
             "Q \(X(w-6)) \(base+3) \(X(11)) \(base+1) L \(X(-13)) \(base-1) Q \(X(-28)) \(base-1) \(X(-w)) \(inner)" :
             "Q \(X(26)) \(base-1) \(X(8)) \(base+1) L \(X(-10)) \(base-2) Q \(X(-26)) \(base-4) \(X(-w)) \(inner)"
-        put(edge,"\(X(-w-3)) \(inner+3) C \(X(-w+6)) \(top+3) \(X(-13)) \(weight) \(X(4)) \(weight) Q \(X(25)) \(weight-1) \(X(w+1)) \(outer-7) \(flick) L \(X(w+4)) \(outer+5) \(lower)")
+        if washStyle {
+            // Long, single pressure stroke from the tear duct into the
+            // upturned tail. Leave the lower lid open near the bridge.
+            put(edge,"\(X(-w-2)) \(inner+2) C \(X(-22)) \(top-15) \(X(2)) \(weight-2) \(X(w-6)) \(outer-8) Q \(X(w+8)) \(outer-9) \(X(w+18)) \(outer-18) Q \(X(w+2)) \(outer+4) \(X(w-5)) \(outer+10) Q \(X(w-18)) \(base+3) \(X(8)) \(base+1) Q \(X(w-10)) \(base-3) \(X(w-5)) \(outer) Q \(X(2)) \(top-6) \(X(-w-2)) \(inner+2)")
+        } else if projected && comic {
+            put(edge,"\(X(-w-3)) \(inner+5) L \(X(-w+4)) \(top+5) L \(X(-18)) \(weight) Q \(X(-1)) \(weight-4) \(X(14)) \(weight-1) L \(X(w+10)) \(outer-4) L \(X(w-3)) \(base) L \(X(4)) \(base+4) L \(X(22)) \(base-2) L \(X(w-3)) \(outer) L \(X(-9)) \(top+3)")
+        } else {
+            put(edge,"\(X(-w-3)) \(inner+3) C \(X(-w+6)) \(top+3) \(X(-13)) \(weight) \(X(4)) \(weight) Q \(X(25)) \(weight-1) \(X(w+1)) \(outer-7) \(flick) L \(X(w+4)) \(outer+5) \(lower)")
+        }
         put(ink ? "FFFBF2" : "FFF9F3","\(X(-w)) \(inner) Q \(X(-27)) \(top) \(X(-14)) \(top) L \(X(14)) \(top) Q \(X(27)) \(top) \(X(w)) \(outer+3) Q \(X(28)) \(base) \(X(13)) \(base) L \(X(-13)) \(base) Q \(X(-28)) \(base) \(X(-w)) \(inner)")
         // A curved lid and narrow penumbra, in the same local box as the
         // white. Radii compress with it during a blink.
@@ -410,10 +504,13 @@ private final class PortraitPen {
             lights[rows.count-1]=Gradient.ramp([(0,base),(0.702,base),(0.718,light),
                 (0.922,light),(0.938,base),(1,base)],from:Vec2(0.5,0),to:Vec2(0.5,1))
         } else { cel(glow,0.8) }
-        oval("FFFEF9",cx-r/2,mid-3,comic ? 3 : 5,comic ? 2 : 4)
-        let by=min(weight-1,outer-19)-(construction == nil ? 22 : 25)-max(0,brow-4)
+        oval("FFFEF9",cx-r/2,mid-3,comic ? 3 : washStyle ? 4 : 5,comic ? 2 : washStyle ? 3 : 4)
+        let lidTop=washStyle ? min(top-15,outer-18) : min(weight-1,outer-19)
+        let by=lidTop-(projected ? 25 : 22)-max(0,brow-4)
         let bridge=by+brow,tail=by-brow/2
-        if comic {
+        if washStyle {
+            put(line,"\(X(-34)) \(bridge+4) Q \(X(-31)) \(bridge-4) \(X(-18)) \(bridge-4) C \(X(4)) \(bridge-5) \(X(22)) \(tail-22) \(X(55)) \(tail+2) Q \(X(35)) \(tail-7) \(X(20)) \(tail-2) Q \(X(-10)) \(bridge+6) \(X(-34)) \(bridge+4)")
+        } else if comic {
             put(edge,"\(X(-38)) \(bridge+4) L \(X(-43)) \(bridge-8) L \(X(10)) \(tail-12) L \(X(45)) \(tail) L \(X(14)) \(tail-3) L \(X(-29)) \(bridge+4)")
         } else {
             put(line,"\(X(-35)) \(bridge) C \(X(-17)) \(bridge-2) \(X(9)) \(tail-20) \(X(47)) \(tail+3) C \(X(11)) \(tail-10) \(X(-12)) \(bridge+7) \(X(-29)) \(bridge+7) Q \(X(-35)) \(bridge+6) \(X(-35)) \(bridge)")
@@ -426,6 +523,14 @@ private final class PortraitPen {
     // A short cut exposes the ears and hairline. Gathered lengths turn
     // around a tied crown, with two gravity-driven loose tips at the temples.
     func cropped() {
+        if washStyle {
+            inkCrop()
+            return
+        }
+        if comic,construction != nil {
+            comicCrown()
+            return
+        }
         let x=part
         if back {
             put(hair,"51 161 Q 32 12 \(x) 7 Q 360 21 345 172 L 327 218 L 314 194 L 290 256 L 279 219 L 261 265 L 247 236 L 210 267 L 193 240 L 167 262 L 145 239 L 136 259 L 113 199 L 106 232 L 75 181 L 76 219")
@@ -465,8 +570,183 @@ private final class PortraitPen {
             }
         }
     }
+    func inkCrop() {
+        let p=part,w=curl
+        put(edge,"48 183 Q 28 107 92 68 L 48 92 C 89 9 168 6 \(p) 5 Q 338 -6 373 99 L 336 85 Q 377 142 346 193 Q 338 89 \(p+8) 116 Q 153 140 110 202 L 115 171 L 80 221")
+        put(hair,"53 185 Q 29 108 126 56 L 63 86 Q 129 4 \(p) 9 Q 326 -5 365 91 L 314 66 Q 366 116 347 166 Q 330 91 \(p+8) 107 Q 166 134 113 184 L 125 149 L 86 204")
+        if back {
+            put(hair,"53 174 Q 99 48 \(p) 42 Q 333 29 345 168 Q 308 205 278 270 L 271 226 L 247 261 L 249 246 Q 210 279 \(181+w) 261 L 176 278 Q 152 235 112 214 L 111 242")
+            for j in 0..<5 {
+                stroke(root,92+j*55,105,96+j*43,166,121+j*38,248-abs(j-2)*11,8)
+            }
+        } else {
+            put(root,"\(p+42) 53 Q \(p-43) 98 131 179 Q 148 131 184 89 Q 147 107 89 167 Q 128 73 \(p+42) 53")
+            put(hair,"\(p+41) 44 C \(p+22) 96 151 119 135 171 Q 146 137 182 106 Q 144 119 110 152 Q 119 87 \(p+41) 44")
+            stroke(edge,241,80,154,145,168,183,3)
+            stroke(shine,171,125,192,89,p+29,76,5)
+            stroke(hair,105,160,68,178,113+w/2,248,10)
+        }
+        put(sheen,"61 133 C 94 92 121 9 233 15 Q 299 14 351 79 Q 280 32 219 63 L 239 47 Q 180 64 98 113 L 119 86")
+        stroke(shine,100,96,133,57,201,43,4)
+        stroke(shine,144,67,183,36,224,38,2)
+        stroke(edge,114,74,189,-39,293,24,3)
+        stroke(root,318,73,378,145,346,194,4)
+    }
+
+    // Reserve unbroken black pools along the temples. Chisel the light
+    // out in tapered strips, with its long axis following the hair part.
+    func comicCrown() {
+        let p=part
+        if length<270 {
+            let temple=76+Int(across*72)
+            put(edge,"47 198 L 31 137 L 52 70 L 86 52 L 74 43 L \(p-58) 7 L \(p-22) 13 L \(p-16) -4 L 309 1 L 366 44 L 381 98 L 348 157 L 314 128 L 274 137 L \(temple+58) 111 L \(temple+24) 156 L \(temple+4) 222 L 83 186")
+            put(hair,"52 172 L 42 129 L 69 65 L 121 56 L 89 45 L \(p-57) 16 L \(p+4) 25 L \(p-3) 5 L 299 9 Q 362 29 368 90 L 343 139 L 314 113 L 274 128 L \(temple+51) 95 L \(temple+10) 157 L \(temple) 200 L 62 169")
+            if back {
+                put(edge,"50 144 L 345 117 L 282 247 L 258 225 L 234 267 L 187 246 L 155 263 L 83 186")
+                put(hair,"68 146 L 333 99 L 289 204 L 274 187 L 219 236 L 204 201 L 164 228 L 156 192 L 139 201")
+            } else {
+                put(edge,"\(p+58) 60 Q 331 42 334 148 L 309 129 L 285 154 L 293 134 L 258 146 L 272 123 L 204 113 L 173 140 L 177 121 L \(temple+4) 174")
+                stroke(sheen,temple+4,148,173,71,p+77,63,10)
+            }
+        }
+        if back {
+            put(edge,"54 135 Q 162 35 348 107 L 326 216 L 295 174 L 281 207 L 245 172 L 217 205 L 208 176 L 137 214 L 149 172 L 81 229 L 85 162 L 54 186")
+            put(edge,"53 121 C 53 45 135 4 209 10 Q 316 2 344 113 L 301 91 L 307 109 L 233 81 L 246 99 L 193 98 L 99 147 L 109 109 L 55 168")
+            put(sheen,"52 117 Q 92 18 190 12 L 167 26 Q 265 -8 331 76 L 290 59 L 255 64 L 267 56 L 195 84 L 210 64 L 117 108 L 135 82 L 65 139")
+            put(sheen,"69 135 L 118 58 L 105 106 L 156 77 L 141 102 L 220 72 L 192 92 L 291 73 L 321 101 L 270 98 L 282 110 L 212 106 L 164 149 L 172 120 L 126 145 L 128 118 L 82 161")
+            stroke(shine,102,71,147,26,232,32,8)
+            return
+        }
+        put(edge,"45 165 Q 53 53 176 25 L 147 37 Q 286 -14 349 113 L 283 77 L 306 104 Q 234 71 199 111 L 208 79 L 142 121 L 156 83 L 74 176 L 98 117")
+        put(sheen,"47 142 Q 80 22 168 22 L 125 60 L 198 19 L 182 38 Q 300 -5 341 93 Q 294 50 230 61 L 272 41 Q 180 54 122 112 L 145 73 L 79 144 L 97 94")
+        put(shine,"83 83 L 149 32 L 128 56 L 141 49 L 106 87 L 114 65")
+        put(shine,"189 53 L 240 26 L 234 33 L 271 31 L 230 44 L 238 38")
+        stroke(edge,151,65,190,24,p+66,12,5)
+        for i in 0..<5 { stroke(edge,57+i*6,150+i*3,67+i*6,115+i*3,82+i*6,96+i*4,3) }
+        stroke(edge,287,48,331,73,343,128,8)
+    }
+
+    // A gathered coil has a narrow neck behind the ears. Carry the ends
+    // into a pair of long strokes instead of cutting a bob under the knot.
+    func inkNape() {
+        let e=length,w=curl
+        let waist=length>370 ? 45 : 0
+        put(edge,"46 164 C 38 34 131 12 185 13 C 280 2 355 63 351 169 C \(350-waist) 253 \(310+w) \(e-35) \(385+w) \(e) Q \(293+w) \(e-16) \(282-waist) \(e-69) Q 260 \(e-31) 247 \(e-6) Q 204 \(e-49) 113 \(e+3) Q 108 \(e-6) 115 \(e-28) C 89 \(e-8) \(58+w) \(e+7) \(9+w) \(e-9) C \(77+w) \(e-32) \(46+waist) 254 46 164")
+        put(root,"49 166 C 39 41 130 15 189 14 C 290 5 352 70 347 167 C \(348-waist) 257 \(302+w) \(e-46) \(369+w) \(e-6) Q \(290+w) \(e-21) \(282-waist) \(e-78) Q 259 \(e-37) 247 \(e-11) Q 206 \(e-51) 116 \(e-3) Q 112 \(e-10) 120 \(e-39) Q 74 \(e+12) \(24+w) \(e-10) C \(89+w) \(e-40) \(48+waist) 251 49 166")
+        put(hair,"344 144 C 329 236 \(343+w-waist) \(e-11) \(401+w) \(e-17) Q \(315+w) \(e-4) 308 \(e-103) L 313 \(e-28) Q 268 \(e-82) 292 152")
+        stroke(sheen,334,156,306,e-65,354+w,e-27,4)
+        stroke(edge,346,128,321-waist/2,e-32,381+w,e+9,2)
+    }
+
+    func inkHair() {
+        let e=length,w=curl
+        let split=min(258,max(149,part+Int(across*49)))
+        if back {
+            let n=length>370 ? 230 : e-31
+            put(hair,"50 192 C 12 74 120 3 201 5 C 302 -1 382 93 339 218 C 317 \(n+19) 289 \(e-3) \(357+w) \(e+2) C \(257+w) \(e-13) 248 \(n-14) 219 \(n) L 194 \(e-12) Q 148 \(e-64) 171 \(n) C 131 \(n+55) \(122+w) \(e+12) \(25+w) \(e-4) Q 84 \(e-18) 50 192")
+            for j in 0..<9 {
+                let u=61+j*34,d=u-200
+                let v=200+d/3+w/3
+                put(j%3==0 ? edge : root,"\(u) \(67+abs(d)/3) C \(u+d/5) 185 \(v) \(n-37) \(v) \(n+19) Q \(u+d/4) 177 \(u) \(67+abs(d)/3)")
+                stroke(sheen,u+6,66+abs(d)/3,u+d/3,164,v+7,n-16,j%3==0 ? 9 : 4)
+            }
+            put(sheen,"46 153 C 56 35 139 13 201 13 C 284 13 331 67 348 137 Q 323 96 265 99 L 276 86 Q 205 110 163 88 L 173 101 Q 119 83 79 134 L 92 100 Q 61 122 46 153")
+            stroke(shine,61,122,100,33,179,44,4)
+            stroke(shine,224,40,292,43,328,117,3)
+            return
+        }
+        let t=106+Int(across*49)
+        put(edge,"39 178 C 23 53 122 -6 \(split) 5 C 299 -1 386 83 345 207 C 334 163 \(split+47) 152 \(split) 113 C \(split-52) 152 \(t) 132 \(t-11) 220 L 61 247")
+        put(hair,"42 175 C 21 61 123 -2 \(split) 9 C 298 0 374 78 345 189 Q 331 142 \(split) 99 C \(split-45) 136 \(t+5) 114 \(t-17) 218 L 61 236")
+        let start=rows.count
+        let rootX=side ? 67 : 55
+        put(edge,"\(rootX) 117 C 5 183 \(72+w) \(e-34) \(4+w) \(e+4) C \(80+w) \(e-20) 61 228 88 163")
+        put(hair,"\(rootX) 120 C 9 191 \(70+w) \(e-38) \(15+w) \(e-3) C \(72+w) \(e-31) 57 220 87 152")
+        stroke(sheen,rootX-9,149,29,208,41+w,e-47,6)
+        stroke(shine,rootX-14,153,34,176,40,202,2)
+        lock(start,rootX,145,25+w,e-16,54)
+        put(hair,"51 127 C 30 209 \(124+w) \(e-62) \(61+w) \(e+11) C \(143+w) \(e-52) 64 199 107 123")
+        stroke(root,74,143,56,231,101+w,e-38,9)
+        stroke(edge,50,138,16,242,19+w,e-12,2)
+        stroke(sheen,90,170,79,227,114+w,e-50,3)
+        if side {
+            temple(-1,root:t+7,tip:t+w/3,bottom:326)
+        } else {
+            for s in [-1,1] { temple(s,root:200+s*92,tip:200+s*93+w/3,bottom:e-4) }
+        }
+        // The two broad strokes tuck around the parted roots. A few
+        // independent filaments cross the forehead below the hairline.
+        put(root,"\(split) 50 C \(split-20) 129 \(t-13) 147 \(t-24) 217 C \(t-69) 108 \(split-116) 119 \(split) 50")
+        put(hair,"\(split+3) 36 C \(split-11) 129 \(t-34) 144 \(t-32) 212 Q \(t-28) 147 \(t+4) 126 Q \(t-42) 148 \(t-55) 192 C \(t-61) 105 \(split-65) 65 \(split+3) 36")
+        put(root,"\(split-3) 65 Q \(split+30) 153 344 175 Q 314 156 307 128 L 329 142 Q 318 69 \(split-3) 65")
+        put(hair,"\(split-3) 56 Q \(split+26) 144 328 166 Q 297 137 280 106 Q 306 129 339 135 Q 320 49 \(split-3) 56")
+        switch construction?.fringe {
+        case .wisps:
+            for j in 0..<5 {
+                let d=(j-2)*21,u=split+d/2,v=split+d+d/2
+                let y=[173,155,179,140,152][j]
+                put(j%2==0 ? edge : hair,"\(u-9) 79 C \(u+12) 117 \(v-9) 140 \(v+10) \(y) C \(v+2) 139 \(u+23) 104 \(u+8) 77")
+                stroke(sheen,u,83,u+9,113,v,y-8,3)
+            }
+        case .curtain:
+            stroke(edge,split+6,86,split-24,147,t-7,170,4)
+            stroke(hair,split,74,split-7,151,t+1,181,2)
+            stroke(edge,split-2,84,split+1,137,split+51,154,3)
+        default:
+            put(hair,"\(split+13) 67 Q \(split+11) 160 \(t-3) 173 Q \(split-19) 144 \(split-23) 74")
+            stroke(root,split+8,81,split+3,170,t-14,184,3)
+        }
+        put(hair,"47 134 C 47 80 125 14 186 11 C 313 0 360 105 344 180 Q 321 130 \(split+7) 93 L \(split-38) 121 Q \(split-33) 114 \(split-27) 96 C \(t+19) 133 \(t-13) 127 \(t-23) 175 L \(t-40) 150 Q 76 179 82 226")
+        put(sheen,"42 176 Q 39 24 190 10 C 283 7 343 79 343 135 Q 298 95 257 95 L 266 103 Q \(split-28) 69 \(split-80) 114 Q 170 95 183 83 Q 132 103 87 157 L 104 127 Q 63 162 45 218")
+        put(sheen,"40 169 Q 45 32 \(split-16) 10 C \(split-92) 44 142 56 72 150 Q 83 116 110 84 Q 70 113 40 169")
+        put(sheen,"\(split-2) 41 C \(split+29) 9 317 32 340 119 Q 309 70 253 65 Q 283 66 304 86 Q 266 63 \(split-2) 41")
+        stroke(edge,52,140,55,10,split-9,2,2)
+        // Keep one continuous ribbon of reflected sky over the roots.
+        // Fine brush streaks taper out before crossing the full band.
+        put(sheen,"50 157 Q 73 28 216 21 Q 310 21 336 118 Q 302 103 258 108 L 270 117 Q 236 95 209 99 Q 166 105 137 130 L 149 112 Q 99 133 72 184 L 75 157 Q 58 189 55 213")
+        put(hair,"56 199 C 74 109 149 89 204 85 Q 289 57 338 164 Q 293 139 \(split+3) 100 C 183 128 120 139 97 182 L 103 161 Q 75 185 68 242")
+        stroke(shine,58,112,97,48,161,52,4)
+        stroke(shine,66,107,84,67,122,63,3)
+        stroke(shine,96,104,137,54,191,45,2)
+        stroke(sheen,118,108,141,74,split-19,34,3)
+        stroke(sheen,t-18,156,t,98,split-14,76,6)
+        stroke(shine,split+9,57,272,60,311,97,3)
+        stroke(edge,311,68,367,111,355,229,2)
+        stroke(hair,split-48,16,306,-28,344,120,2)
+    }
+
+    var knotX:Int { side ? (washStyle ? 166-Int(64*across) : 135) : 200 }
+    func inkKnot() {
+        let x=knotX
+        put(edge,"\(x-84) 74 C \(x-111) 38 \(x-62) -49 \(x-13) -28 C \(x+53) -52 \(x+91) 23 \(x+61) 54 Q \(x+6) 19 \(x-84) 74")
+        put(hair,"\(x-82) 68 C \(x-103) 32 \(x-49) -43 \(x-15) -22 C \(x+51) -45 \(x+86) 23 \(x+58) 48 Q \(x-1) 9 \(x-82) 68")
+        put(root,"\(x-69) 53 C \(x-23) -19 \(x+37) -10 \(x+61) 46 Q \(x-9) 14 \(x-69) 53")
+        put(sheen,"\(x-82) 50 Q \(x-49) -41 \(x-14) -21 L \(x+6) -25 Q \(x+32) -25 \(x+48) 7 Q \(x+21) -12 \(x+6) -4 Q \(x+4) -25 \(x-82) 50")
+        stroke(shine,x-66,23,x-34,-17,x-7,-15,3)
+        stroke(sheen,x-43,46,x+5,-21,x+53,26,5)
+        stroke(edge,x-72,48,x-30,-72,x+36,-5,2)
+        stroke(root,x-80,80,x-16,19,x+64,55,9)
+        stroke(glow,x-80,78,x-16,15,x+64,54,4)
+        stroke(shine,x-74,73,x-48,53,x-15,50,2)
+    }
+
+    // Metal is an explicit story colour. Anchor the pin to the coil and
+    // carry the head of the pin around to the other side on a rear view.
+    func hairpin(_ metal:String) {
+        let x=knotX,dir=back ? -1 : 1
+        func X(_ n:Int) -> Int { x+n*dir }
+        put(edge,"\(X(-113)) 22 L \(X(100)) 59 L \(X(-115)) 34")
+        put(metal,"\(X(-112)) 25 L \(X(94)) 58 L \(X(-114)) 31")
+        put(metal,"\(X(-86)) 32 Q \(X(-118)) 33 \(X(-110)) 2 Q \(X(-84)) 6 \(X(-86)) 32 Q \(X(-72)) 3 \(X(-57)) 18 Q \(X(-60)) 38 \(X(-86)) 32 Q \(X(-80)) 59 \(X(-108)) 56 Q \(X(-107)) 35 \(X(-86)) 32")
+        oval(edge,X(-86),31,11,11)
+        oval(pearl,X(-86),31,8,8)
+        stroke(metal,X(-109),28,X(-110),70,X(-96),107,5)
+        oval(metal,X(-96),109,5,8)
+        oval(pearl,X(-97),107,2,3)
+    }
+
     func knot() {
-        let x=side ? 135 : 200
+        let x=knotX
         put(edge,"\(x-75) 66 C \(x-110) 27 \(x-70) -24 \(x-18) -24 C \(x+48) -37 \(x+87) 24 \(x+68) 61 Q \(x-10) 10 \(x-75) 66")
         put(hair,"\(x-72) 60 C \(x-104) 21 \(x-62) -22 \(x-14) -20 C \(x+67) -23 \(x+66) 47 \(x+62) 54 Q \(x-13) 7 \(x-72) 60")
         put(sheen,"\(x-77) 37 C \(x-72) -22 \(x+1) -37 \(x+43) -1 Q \(x+7) -19 \(x-11) -8 L \(x+7) -9 Q \(x-31) 0 \(x-52) 31 L \(x-46) 14")
@@ -586,6 +866,7 @@ private final class PortraitPen {
 
     func hairMass() {
         if length<270 { cropped(); return }
+        if washStyle { inkHair(); return }
         let a=part,w=curl,end=length
         if back {
             put(hair,"49 184 C 32 77 115 4 \(a) 10 Q 341 6 348 159 C 342 225 \(337+w) \(end-10) \(360+w) \(end-8) Q 319 \(end-20) 310 \(end-68) L 308 \(end-11) L 268 \(end-43) Q 251 \(end-3) 231 \(end+8) Q 230 \(end-18) 218 \(end-21) L 194 \(end+4) L 167 \(end-35) L 122 \(end+6) L 127 \(end-57) Q 86 \(end+3) \(36+w) \(end-7) Q 62 \(end-46) 49 184")
@@ -597,6 +878,7 @@ private final class PortraitPen {
                 put(i%2==0 ? root : sheen,"\(u) 131 Q \(u+d*2) 220 \(u+w+d) \(tip) Q \(u+d) 212 \(u) 131")
                 stroke(edge,u+7,164,u+d+7,261,u+w+d+12,tip+10,comic ? 5 : 2)
             }
+            if comic,construction != nil { comicCrown() }
             stroke(shine,86,119,118,57,185,69,6)
             stroke(shine,190,68,216,66,242,79,4)
             stroke(sheen,248,209,276,274,262,end-20,5)
@@ -638,7 +920,7 @@ private final class PortraitPen {
         } else {
             sweptFringe(split,templeX)
         }
-        reflection()
+        if comic,construction != nil { comicCrown() } else { reflection() }
         let loose=rows.count
         put(root,"45 143 C 40 221 \(72+w) \(end-39) \(12+w) \(end+7) C \(49+w) \(end-37) 34 229 38 178 Q 37 152 45 143")
         put(hair,"44 147 C 40 223 \(67+w) \(end-35) \(15+w) \(end+2) C \(58+w) \(end-41) 30 194 44 147")
@@ -658,7 +940,10 @@ private final class PortraitPen {
 
     func drawEyes() {
         if side,construction != nil {
-            let mid=200+Int(84*across),distance=Int(Double(57+spacing)*cos(turn))
+            let mid=200+Int(84*across)
+            // Reserve the combined inner corners plus the stage-space
+            // clearance of both eyes, even on a 76-unit head at 42°.
+            let distance=max(ink ? 39 : 37,Int(Double(57+spacing)*cos(turn)))
             let far=mid+distance
             eye(mid-distance,-1)
             let start=rows.count
@@ -679,8 +964,13 @@ private final class PortraitPen {
             if !speaking { mouth(0) }
             if construction != nil { drawEyes() }
         }
+        let start=rows.count
         hairMass()
-        if length>370 { knot() }
+        if length>370 {
+            if washStyle { inkKnot() } else { knot() }
+            if let pin=construction?.hairpin { hairpin(pin) }
+        }
+        hairRanges.append(start..<rows.count)
         // Legacy speech guides address the final contours of the head.
         if !back,construction==nil { drawEyes() }
     }
@@ -696,6 +986,11 @@ extension DirectorPortrait {
 
     private func contours(_ pen:PortraitPen,at pivot:Vec2) throws -> VectorArt {
         var draft=DirectorPart("头",0,0,pen.rows.joined(separator:"\n")).art
+        if let map=pen.hairTransform,draft.shapes.count==pen.rows.count {
+            for range in pen.hairRanges {
+                for i in range { draft.shapes[i].commands=VectorArt.transformed(draft.shapes[i].commands,by:map) }
+            }
+        }
         if let (indices,map)=pen.farEye, draft.shapes.count==pen.rows.count {
             for i in indices {
                 draft.shapes[i].commands=VectorArt.transformed(draft.shapes[i].commands,by:map)
@@ -717,6 +1012,19 @@ extension DirectorPortrait {
         pen.paint(speaking:speaking)
         var art=try contours(pen,at:pivot)
         for (slot,gradient) in pen.lights { art.shapes[slot].gradient=gradient }
+        // Reserve close-up clearance in stage units, after projection.
+        // A low inner brow on a small far eye can otherwise fail the
+        // same detail check even when redrawn from identical measurements.
+        if threeQuarter != nil {
+            for group in pen.eyes {
+                guard let (eye,brow)=group.boxes(in:art) else { throw Self.invalid }
+                let lift=1.6-(eye.minY-brow.maxY)
+                if lift>0 {
+                    let i=group.first+group.eye
+                    art.shapes[i].commands=VectorArt.transformed(art.shapes[i].commands,by:.translation(Vec2(0,-lift)))
+                }
+            }
+        }
         var head=DirectorPart("头",pivot.x,pivot.y,"").withArt(art)
         if !pen.eyes.isEmpty {
             let groups=pen.eyes
@@ -743,7 +1051,7 @@ extension DirectorPortrait {
             guard head.eyeGroups==groups else { throw DirectionFailure("虹膜超出可动范围，请减少眼角倾斜或增大头部尺寸。") }
             if speaking,view != .front,groups.count==1 { head=head.withProfileEye(head.eyeGroups?.first) }
         }
-        let transform=placement(pivot)
+        let transform=placement(pivot)*(pen.hairTransform ?? .identity)
         let locks=pen.locks.map { $0.transformed(transform) }.filter { $0.slots(in:head.art) != nil }
         head=head.withHair(locks)
         head.portrait=self

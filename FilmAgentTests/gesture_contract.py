@@ -1656,7 +1656,8 @@ wired("Animuse/App/FilmAgentStory.swift","struct LidMotion","let blink=min(compr
 wired("Animuse/App/DirectorStage.swift","if groups.count==2,board.originalLook != nil",
       "radius=travel?.radius ?? 0","min(share.x,radius/eye.width)","min(share.y,radius/eye.height)",
       "sockets.map { $0.eye.center.x }.sorted()","paired:Double","pose.height+paired*pose.lids.opening",
-      "pose.lids.offset","dx*pose.gaze","dy*pose.gazeY*scale","pose.lift+paired*pose.lids.rise",
+      "pose.lids.offset","dy*pose.gazeY*scale","let closure=inkBlink ? pose.lids.closure : 0",
+      "dx*pose.gaze","eye.center.y+shift+closedY-openY","pose.lift+paired*pose.lids.rise",
       "pose.tilt+paired*pose.lids.angle","frontDrawing:board.shots[i].actorView?.angle == .front",
       "lids:pose.lids","refined:board.originalLook != nil")
 

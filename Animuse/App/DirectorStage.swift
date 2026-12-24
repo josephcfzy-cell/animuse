@@ -1153,18 +1153,32 @@ enum DirectorStage {
             let originalSide = (eye.center.x > art.bounds.center.x ? 1.0 : -1.0)*(groups.count==2 ? -1 : 1)
             let side = board.originalLook != nil && paired != 0 ? -paired : originalSide
             let up = max(0,brow.minY-art.bounds.minY)
+            // Only the paired portrait pen guarantees outline, white and
+            // three iris fills in that order. Keep custom groups affine.
+            let inkBlink = part.portrait?.threeQuarter != nil && groups.count==2 && group.eye==5 && group.pupil==3
+            let socket = inkBlink ? VectorArt(shapes:[art.shapes[group.first+1]]).bounds : eye
             for j in points.indices where range.contains(points[j].ref.shape) {
                 let local = points[j].ref.shape-group.first,point = rest[j]
                 if local < group.eye {
                     let radius = travel.map { local >= $0.firstShape ? $0.radius : 0 } ?? 0
                     let dx=min(radius,share.x*eye.width),dy=min(radius,share.y*eye.height)
+                    // Pull the corners up around a bowed closure line.
+                    // Preserve brush weight in the lash as the lit part of
+                    // the eye disappears. Use the foreshortened white's
+                    // own axis so the two arcs also work under reflection.
+                    let u = (point.x-socket.center.x)/max(1,socket.width*0.5)
+                    let arc = (0.07-0.16*min(1.65,u*u))*eye.height
+                    let closedY = local==0 ? arc+0.22*(point.y-eye.center.y) : 0
                     edits.append((j,{ pose in
                         let scale = max(0.08,min(limit,pose.height+paired*pose.lids.opening))
                         let shift=pose.lids.offset(scale:scale,height:eye.height)
                         // Compress vertical pupil travel with the socket.
                         // The pre-blink displacement stays in the safe disc.
                         let y=point.y+(point.y-eye.center.y)*(scale-1)+shift
-                        return Vec2(point.x+dx*pose.gaze,y+dy*pose.gazeY*scale)
+                        let openY=y+dy*pose.gazeY*scale
+                        let closure=inkBlink ? pose.lids.closure : 0
+                        let blend=closure*closure*closure
+                        return Vec2(point.x+dx*pose.gaze,openY+(eye.center.y+shift+closedY-openY)*blend)
                     }))
                 } else {
                     edits.append((j,{ pose in
@@ -4676,6 +4690,49 @@ enum DirectorStage {
         }
     }
 
+    /// Frame one quiet acting beat from the animated head, including
+    /// its hair. Use a single axis for the cut so the camera never bobs
+    /// in pursuit of the actor's nod. Keep the old shot if it cannot fit.
+    static func portraitPush(_ rig:Rig,shot:DirectorBoard.Shot,cut:Range<Int>,in p:inout Project) throws {
+        guard shot.lens=="推进",shot.faceBeat?.actor==0,shot.actorView==nil,
+              shot.cameraTiming==nil,shot.focusTiming==nil,shot.originalPerformance?.isEmpty != false,
+              shot.prop==nil,shot.listenerReaction==nil,shot.duel==nil,shot.handoff==nil,
+              let head=rig.joints["头"],cut.count>=12,cut.count<=240,
+              p.camera.useTrackCenter,p.camera.multiplane==nil,p.camera.subjectCues==nil,
+              p.camera.smartChannels==nil else { return }
+        let id=p.layers[head].id,clock=p.frameClock
+        let times=try drawnWalkSampleTimes(cut,in:p,shutter:true)
+        guard !times.isEmpty,p.layers.count+p.bones.count<=180_000/times.count else { return }
+        var envelope:Rect?
+        for t in times {
+            try Task.checkCancellation()
+            let pose=Pose(project:p,time:t)
+            guard pose.isVisible(p.layers[head]),let box=EvaluatedFraming.bounds(id,pose:pose) else { return }
+            envelope=envelope?.union(box) ?? box
+        }
+        guard let box=envelope,box.height>0 else { return }
+        let end=min(5.6,480/box.height)
+        guard end>=3 else { return }
+        let sign = p.layers[rig.base].anim.scaleX.value(at:clock.seconds(cut.lowerBound))<0 ? -1.0 : 1.0
+        let start=end*0.70
+        let cx=min(1920-960/start,max(960/start,box.center.x+sign*205/end))
+        let cy=min(1080-540/start,max(540/start,box.center.y+175/end))
+        // A fixed centre keeps every intermediate zoom inside the widest
+        // canvas and every head sample inside the tightest safe frame.
+        for zoom in [start,end] {
+            guard ensembleFits(box,centre:Vec2(cx,cy),zoom:zoom,width:p.canvasWidth,height:p.canvasHeight,
+                               safeFraction:0.91) else { return }
+        }
+        for frame in cut {
+            let t=clock.seconds(frame),u=Double(frame-cut.lowerBound)/Double(cut.count-1)
+            let easing:Easing = frame==cut.upperBound-1 ? .segmentStep : .linear
+            let z=start+(end-start)*u*u*(3-2*u)
+            p.camera.x.setKey(time:t,value:cx,easing:easing)
+            p.camera.y.setKey(time:t,value:cy,easing:easing)
+            p.camera.zoom.setKey(time:t,value:z,easing:easing)
+        }
+    }
+
     /// Try a shallow push following the direction of the strike. Reject
     /// the whole camera edit if either actor loses safe framing at any ray.
     private static func duelCamera(_ rigs:[Rig],shot:Int,cut:Range<Int>,beats:[DirectorBoard.Shot.Duel.Beat],
@@ -7193,6 +7250,19 @@ enum DirectorStage {
                           matches:matched,walks:walks,in:&p)
         }
         let lockedCamera = FilmSceneContinuity.cameraLocks(blocking)
+        if rigs.count==1,board.originalLook != nil,case .drawing(let parts)=sources[0],
+           parts.contains(where:{ $0.joint=="头" && $0.portrait?.figure != nil }),
+           !requestsStageFocus(brief) {
+            let fixed=["固定","锁定","横移","定镜","静止机位","全身入镜","全程全景","不推近","俯拍","仰拍",
+                       "locked","static camera","full body","wide shot"]
+            for (i,cut) in cuts.enumerated() where !lockedCamera.contains(i) && !matchedShots.contains(i) {
+                let shot=board.shots[i]
+                guard blocking[i].start==blocking[i].end,blocking[i].recalled==nil,
+                      shotRepair?.camera.contains(i) != true,
+                      !fixed.contains(where:(cameraIntent+" "+shot.beat).lowercased().contains) else { continue }
+                try portraitPush(rigs[0],shot:shot,cut:cut,in:&p)
+            }
+        }
         let noEcho = ["不要残影","无残影","关闭残影","不用残影","不加残影","no afterimage"].contains(where:cameraIntent.lowercased().contains)
         for (i,cut) in cuts.enumerated() where board.shots[i].duel != nil {
             let shot = board.shots[i],beats = shot.duelBeats(cut)

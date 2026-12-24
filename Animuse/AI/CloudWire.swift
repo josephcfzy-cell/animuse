@@ -64,6 +64,18 @@ enum AnimuseTaskManual {
 
 /// Wire formats for chat and model listing. Pure functions so they are unit-tested off-device.
 public enum CloudWire {
+    enum GLM54Messages {
+        static let address="https://open.bigmodel.cn/api/anthropic/v1"
+        static let model="glm-5.4"
+        // An editable starting budget for a new service, not a claim
+        // about model capacity. Existing services keep their own limits.
+        static let outputBudget=16384
+        static func matches(_ provider:CloudProvider,_ baseURL:String,_ name:String) -> Bool {
+            guard name.lowercased()==model,CloudProvider.resolved(provider,baseURL:baseURL) == .anthropic else { return false }
+            return CloudWire.chatURL(provider:provider,baseURL:baseURL)?.absoluteString == address+"/messages"
+        }
+    }
+
     // Bound the decoded network envelope independently of the model's output budget.
     static let responseByteLimit = 8 * 1024 * 1024
 

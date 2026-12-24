@@ -53,8 +53,12 @@ enum FilmCloudPlanner {
         config.httpCookieStorage = nil
         config.urlCredentialStorage = nil
         let thorough = input.generation.reasoning == .deep || input.generation.reasoning == .maximum
-        config.timeoutIntervalForRequest = thorough ? max(budget.idle,180) : budget.idle
-        config.timeoutIntervalForResource = thorough ? max(budget.total,600) : budget.total
+        // A six-shot board took 177 s to arrive as a single Messages
+        // response. Allow that gateway the full artwork window to start.
+        let messages = CloudWire.GLM54Messages.matches(input.provider,input.baseURL,input.model)
+        let wait = messages ? Budget.artwork.total : budget.idle
+        config.timeoutIntervalForRequest = thorough ? max(wait,180) : wait
+        config.timeoutIntervalForResource = thorough ? max(budget.total,600) : max(budget.total,wait)
         let session = URLSession(configuration: config)
         // Fixtures use complete JSON responses. Avoid cancelling a
         // completed URLProtocol callback while its continuation unwinds.

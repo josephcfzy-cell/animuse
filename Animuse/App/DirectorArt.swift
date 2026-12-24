@@ -3737,6 +3737,7 @@ struct DirectorDrawing:Decodable {
         var stack=[Unicode.Scalar]()
         var previous:Unicode.Scalar?
         var quoted=false,escaped=false,changes=0
+        var closedPiece=false
         for scalar in text.unicodeScalars {
             guard changes<=64 else { return nil }
             if quoted {
@@ -3773,7 +3774,17 @@ struct DirectorDrawing:Decodable {
                 guard stack.count<32 else { return nil }
                 stack.append(token)
             case "}": guard stack.popLast()=="{" else { return nil }
-            case "]": guard stack.popLast()=="[" else { return nil }
+            case "]":
+                // A complete portrait can end with ...figure}}]}.
+                // The array end and outer object must both be present.
+                // Never infer a missing value or close anything at EOF.
+                if previous=="}",stack==["{","[","{"],!closedPiece {
+                    stack.removeLast()
+                    output.append("}")
+                    changes+=1
+                    closedPiece=true
+                }
+                guard stack.popLast()=="[" else { return nil }
             default: break
             }
             previous=token
@@ -3782,7 +3793,14 @@ struct DirectorDrawing:Decodable {
         guard !quoted,stack.isEmpty,(1...64).contains(changes) else { return nil }
         let data=Data(String(output).utf8)
         guard let root=try? JSONSerialization.jsonObject(with:data) as? [String:Any],
-              root["pieces"] is [[String:Any]] else { return nil }
+              let pieces=root["pieces"] as? [[String:Any]] else { return nil }
+        if closedPiece {
+            guard changes==1,root.count==1,pieces.count==1,pieces[0]["part"] as? String=="头",
+                  let portrait=pieces[0]["portrait"] as? [String:Any],portrait["figure"] is [String:Any],
+                  let drawing=try? JSONDecoder().decode(DirectorDrawing.self,from:data),
+                  let spec=drawing.pieces.first?.portrait,spec.figure != nil,
+                  (try? spec.check()) != nil else { return nil }
+        }
         return data
     }
 
