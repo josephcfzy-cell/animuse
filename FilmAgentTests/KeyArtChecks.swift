@@ -3973,9 +3973,68 @@ extension FilmAgentTests {
             guard let houses=styled.first(where:{ $0.name=="谷底小镇" })?.art else { throw DirectorFigure.invalid }
             check(houses.pointTopology==town.pointTopology && (houses.shapes[20].gradient != nil)==(style == .anime),
                   "style-specific tiled roofs retain the director's editable topology")
+            guard let weather=styled.first(where:{ $0.name=="鎏金积云天" })?.art,
+                  let sun=weather.shapes[4].gradient else { throw DirectorFigure.invalid }
+            let position=VectorArt.computeBounds([weather.shapes[4]]).center
+            check(sun.isRadial && position.x==1560 && HexColor.parse(sun.toHex).a==0 &&
+                  weather.shapes[2].gradient?.toHex==weather.shapes[3].fillHex,
+                  "the glow stays on the authored bearing and the final sky wash meets the horizon")
+            if style == .anime {
+                let ranges=styled.filter { $0.tags.contains("film-design-mountain") }
+                check(ranges.count==2 && ranges.allSatisfy { layer in
+                    guard let art=layer.art else { return false }
+                    return art.shapes.dropFirst(4).allSatisfy {
+                        guard let g=$0.gradient else { return false }
+                        return HexColor.parse(g.fromHex).a==1 && HexColor.parse(g.toHex).a==0
+                    }
+                },"the ridge crest keeps its pigment as the lower ribs dissolve into valley haze")
+                let trail=weather.shapes[5].gradient
+                check(trail?.stops?.count==4 && trail?.toHex.suffix(2)=="00",
+                      "distant streaks fade out instead of cutting across the close-up")
+            }
             windows.insert(houses.shapes[21].fillHex)
         }
         check(windows.count==3,"window pigments respond to all three art directions")
+    }
+
+    static func cloudLiftChecks(_ scene:DirectorScenery,in project:Project) throws {
+        guard let sky=project.layers.first(where:{ $0.tags.contains("film-weather:cloudsRight") }),
+              let art=sky.art,let track=sky.pointAnimation,let first=track.keys.first,let last=track.keys.last else {
+            throw DirectorFigure.invalid
+        }
+        let points=PointEditing.points(in:art)
+        let clock=project.frameClock
+        check(track.keys.map(\.time)==[0,48,96,143].map(clock.seconds) &&
+              first.positions==points.map(\.position),"the cumulus starts on its ink and spans the three cuts")
+        var low=0.0,high=0.0,shared=0
+        for key in track.keys {
+            var joined=true,stationary=true,clear=true
+            var mapped=[Int:[Vec2:Vec2]]()
+            for j in points.indices {
+                let shape=points[j].ref.shape
+                let p=points[j].position,q=key.positions[j]
+                if shape<5 { stationary = stationary && p==q }
+                if (5..<13).contains(shape) { stationary = stationary && p.y==q.y }
+                guard (13..<21).contains(shape) else { continue }
+                let bank=(shape-5)/4
+                if let other=mapped[bank,default:[:]].updateValue(q,forKey:p) {
+                    joined = joined && other==q
+                    shared+=1
+                }
+                clear = clear && q.y>=200+q.x*46/1920
+                low=min(low,q.y-p.y)
+                high=max(high,q.y-p.y)
+            }
+            check(stationary && clear && joined,"fixed skylight, level high streaks and registered moving cloud edges")
+        }
+        check(shared>0 && low < -2 && high>2 && max(-low,high)<16,
+              "different parts of the same sky rise and settle within the lift envelope")
+        var layers=try scene.layers()
+        try DirectorSetDrawing.animate(scene,in:&layers,exposures:[0..<25,96..<144],clock:clock)
+        let returning=layers.first { $0.tags.contains("film-weather:cloudsRight") }?.pointAnimation
+        check(returning?.keys.last?.positions==last.positions &&
+              returning?.positions(at:clock.seconds(96))==track.positions(at:clock.seconds(96)),
+              "leaving the station and returning does not reset the updraft")
     }
 
     static func timedPortraitChecks(_ board:DirectorBoard,brief:String,in p:Project) throws {
@@ -4119,6 +4178,7 @@ extension FilmAgentTests {
         let film=try DirectorStage.compile(board,brief:take.brief,seconds:6,sources:[.drawing(parts)],
                     original:Project(),originalSets:sets,originalProps:[prop:fixed])
         let saved=try ProjectFile.decode(JSONEncoder().encode(film))
+        try cloudLiftChecks(scene,in:saved)
         try timedPortraitChecks(board,brief:take.brief,in:saved)
         try waveRecoveryChecks(board,brief:take.brief,in:saved)
         guard let head=parts.first(where:{ $0.joint=="头" }),let portrait=head.portrait,

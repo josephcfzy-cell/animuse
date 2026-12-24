@@ -294,6 +294,7 @@ enum DirectorSetDrawing {
         var railing:Brush?
         let b:Brush
         let v,h,keyX,wetness:Int
+        let hasSolarKey:Bool
         let dark,air,lit,fire:String
         var paths=[String](),lights=[Piece.Light]()
         var seed:UInt64
@@ -301,6 +302,7 @@ enum DirectorSetDrawing {
             b=brush
             v=layout.vanish
             h=layout.horizon
+            hasSolarKey=layout.lightX != nil
             keyX=layout.lightX ?? 960
             wetness=layout.wetness ?? 0
             dark=layout.shadow
@@ -373,13 +375,32 @@ enum DirectorSetDrawing {
                 bar(start,-280,y,2480,height)
                 if lights.count<lightBudget { fade(end) }
             }
-            let zenith=canopy==nil ? top : mix(air,top,22)
-            wash(dark,zenith,-280,h+22)
-            wash(zenith,violet,h-260,99)
-            wash(violet,mix(fire,lit,24),h-163,85)
-            wash(mix(fire,lit,24),edge,h-80,84)
-            bar(edge,-280,h+2,2480,660)
             let weather=b.clouds ?? .cumulus
+            if weather == .cumulus,hasSolarKey,lightBudget>=4 {
+                // Put the warm sky around the distant light, not along
+                // the entire horizon. Three connected washes and a foot
+                // leave the fifth stationary plate for scattered light.
+                let high=mix(air,top,canopy==nil ? 46 : 14)
+                let middle=mix(mix(air,fire,65),lit,78)
+                let foot=mix(fire,lit,27)
+                wash(dark,high,-280,h-22)
+                wash(high,middle,h-304,128)
+                wash(middle,foot,h-178,180)
+                bar(foot,-280,h,2480,662)
+                // A bounded, transparent radial wash. Its bearing comes
+                // from the layout even when the sun is behind a mountain.
+                let y=h-94
+                let r=min(840,keyX+300,2220-keyX,y+300,1380-y)
+                bar(mix(lit,"FFFFFF",43),keyX-r,y-r,2*r,2*r)
+                lights.append(.init(path:paths.count-1,to:lit,angle:0,field:.pool))
+            } else {
+                let zenith=canopy==nil ? top : mix(air,top,22)
+                wash(dark,zenith,-280,h+22)
+                wash(zenith,violet,h-260,99)
+                wash(violet,mix(fire,lit,24),h-163,85)
+                wash(mix(fire,lit,24),edge,h-80,84)
+                bar(edge,-280,h+2,2480,660)
+            }
             let storm=weather == .storm
             let veil=weather == .veil
             guard weather != .clear else { return }
@@ -532,55 +553,84 @@ enum DirectorSetDrawing {
                 let depth=y-ridge[i]
                 let cast=pick(48...79)
                 let heat=max(0,100-abs(x(i)-keyX)/14)
-                // Each facet is a ribbon between two height profiles.
-                // Both edges have the same x samples as the crest. Even a
-                // sharp reversal cannot draw over the sky or the next peak.
-                func facet(_ dir:Int,_ steps:Int,_ edges:(Int,Int)->(Int,Int)) -> (String,Int) {
+                // A shoulder projects a long rib into the valley. A
+                // saddle between two shoulders exposes a short gully.
+                // Both passes on a flank share the same erosion profile.
+                func relief(_ dir:Int,_ steps:Int) -> [Int] {
+                    (0...steps).map { j in
+                        let k=i+dir*j
+                        let drop=ridge[max(0,k-1)]+ridge[min(count,k+1)]-2*ridge[k]
+                        let spur=drop*166/max(32,depth)
+                        return min(113,max(62,pick(72...104)+spur))
+                    }
+                }
+                let lee=relief(-side,shade),sunward=relief(side,sun)
+                // Trace the skyline at its original samples. Spend the
+                // remaining line segments on tapered, uneven cuts along
+                // the downhill edge. Interpolate each cut on this slope
+                // so even its deepest notch cannot cross the skyline.
+                func facet(_ dir:Int,_ ribs:[Int],_ amount:Int,
+                           _ edges:(Int,Int,Int)->(Int,Int)) -> (String,Int) {
                     var outer=[String](),inner=[String]()
-                    var bottom=ridge[i]
-                    for j in 0...steps {
+                    let n=ribs.count-1
+                    var bottom=ridge[i],spare=47-2*n
+                    var previous=(x:x(i),top:ridge[i],foot:ridge[i])
+                    for j in 0...n {
                         let k=i+dir*j,z=ridge[k]
-                        let (lo,hi)=edges(j,steps)
+                        let (lo,hi)=edges(j,n,ribs[j])
                         let a=min(floor-1,z+max(0,lo))
                         let b=min(floor,max(a+1,z+hi))
                         outer.append(point(x(k),a))
+                        if j>0,spare>=2,min(b-a,previous.foot-previous.top)>5,pick(0...99)<amount {
+                            // A stroke travels down the slope before
+                            // returning towards the ridge. Preserve the
+                            // narrow tip even when the surface tilts.
+                            let t=pick(8...12)
+                            let edge=(previous.foot*(14-t)+b*t+7)/14
+                            inner.append(point(previous.x+dir*t,edge))
+                            let back=t-pick(3...7)
+                            let roof=(previous.top*(14-back)+a*back+13)/14
+                            let toe=(previous.foot*(14-back)+b*back)/14
+                            let cut=max(1,(toe-roof)*pick(47...78)/100)
+                            inner.append(point(previous.x+dir*back,roof+cut))
+                            spare-=2
+                        }
                         inner.append(point(x(k),b))
+                        previous=(x(k),a,b)
                         bottom=max(bottom,b)
                     }
                     return ((outer+inner.reversed()).joined(separator:" L "),bottom)
                 }
-                let ink=mix(haze(ridge[i]),dark,39-distance/5)
-                let (face,foot)=facet(-side,shade) { j,n in
-                    // An asymmetric buttress, widest near its head, runs
-                    // obliquely into the valley. Break it at a secondary spur.
+                let ink=mix(haze(ridge[i]),dark,51-distance/4)
+                let (face,foot)=facet(-side,lee,32) { j,n,spur in
                     let t=j*100/n
                     let flank=t<32 ? 3+t*3 : 100-(t-32)*7/5
-                    let breakAt=t>52 && t<74 ? 14 : 0
-                    return (0,max(2,depth*cast*(flank-breakAt)/10000))
+                    let wall=depth*cast*flank/10000
+                    return (0,max(2,wall*(154+spur)/240))
                 }
                 path(ink,face)
                 if lights.count<lightBudget { fade(haze(foot)) }
                 let reflected=mix(fire,lit,42+heat/3)
-                let (plane,_)=facet(side,sun) { j,n in
+                let (plane,_)=facet(side,sunward,53) { j,n,spur in
                     let t=j*100/n
-                    let thickness=max(1,depth*min(100-t,14+3*t)/144)
-                    return (0,thickness*pick(58...100)/100)
+                    let thickness=depth*min(100-t,6+4*t)/144
+                    return (0,max(1,thickness*spur/100))
                 }
-                let wash=mix(haze(ridge[i]+depth/4),reflected,11+heat/6+distance/15)
+                let wash=mix(haze(ridge[i]+depth/4),reflected,19+heat/4+distance/14)
                 glints.append("\(wash) M \(plane) Z")
-                let (fold,_)=facet(-side,shade) { j,n in
+                let (fold,_)=facet(-side,lee,56) { j,n,spur in
                     let t=j*100/n
-                    let start=depth*t/240
-                    let width=depth*min(t,100-t)/305
+                    let start=depth*t/320
+                    let width=depth*min(t,100-t)*spur/18300
                     return (start,start+width)
                 }
-                let reflectedShade=mix(haze(ridge[i]+depth/2),dark,14)
+                let reflectedShade=mix(haze(ridge[i]+depth/2),dark,32-distance/6)
                 folds.append("\(reflectedShade) M \(fold) Z")
-                let (rim,_)=facet(side,min(sun,7)) { j,n in
+                let (rim,_)=facet(side,sunward,83) { j,n,spur in
                     let t=j*100/n
-                    return (0,max(1,(100-t)*depth/2150))
+                    return (0,max(1,(100-t)*depth*max(10,spur-45)/61000))
                 }
-                let light=mix(wash,lit,13+heat/4)
+                let light=mix(wash,lit,30+heat/3)
                 folds.append("\(light) M \(rim) Z")
             }
             accents=glints+folds
@@ -1403,7 +1453,7 @@ extension DirectorSetDrawing {
         // the rain and lamp streaks the rest of the same scene budget.
         let windows=scene.pieces.filter { $0.motion == .rainGlass && $0.foreground != true }
         let slowest=max(1,min(60,Int(clock.rate/2)))
-        let minimum=windowKeyCount(spans,step:slowest)
+        let minimum=sampledKeyCount(spans,step:slowest)
         var reserved=0
         for window in windows {
             guard let layer=layers.first(where:{ $0.name==window.name && $0.tags.contains("film-original-set") }),
@@ -1500,7 +1550,7 @@ extension DirectorSetDrawing {
     }
 
     // Include the terminal hold even for a span shorter than one step.
-    private static func windowKeyCount(_ spans:[Range<Int>],step:Int) -> Int {
+    private static func sampledKeyCount(_ spans:[Range<Int>],step:Int) -> Int {
         spans.reduce(0) { $0+1+($1.count-1+step-1)/step }
     }
 
@@ -1512,7 +1562,7 @@ extension DirectorSetDrawing {
         let rest=points.map(\.position)
         let capacity=min(56_000,budget)/rest.count
         let slowest=max(1,min(60,Int(clock.rate/2)))
-        guard let step=(min(2,slowest)...slowest).first(where:{ windowKeyCount(spans,step:$0)<=capacity }) else { return }
+        guard let step=(min(2,slowest)...slowest).first(where:{ sampledKeyCount(spans,step:$0)<=capacity }) else { return }
         let panes=(0..<4).map { VectorArt.computeBounds([art.shapes[1+$0*3]]) }
         let weights=points.map { point -> Double in
             let index=point.ref.shape
@@ -1578,6 +1628,16 @@ extension DirectorSetDrawing {
                 // Let the tiles catch the warm sky at their upper edges.
                 if roof { fade(HexColor.mix(pigment,look.light,0.19),pigment) }
                 if window { shape.fillHex=HexColor.mix(pigment,look.light,0.33) }
+                if range && !base {
+                    // Let the valley's continuous haze show through the
+                    // lower slopes. Sharp breaks in the light belong to
+                    // the crest. Reflect the cool sky on the shaded side.
+                    let peak=HexColor.mix(pigment,lit ? look.light : look.shadow,edge ? 0.53 : lit ? 0.25 : 0.10)
+                    let toe=HexColor.mix(pigment,look.air,0.30)
+                    let middle=lit ? "B4" : "C8"
+                    shape.gradient = .ramp([(0,peak),(edge ? 0.27 : 0.18,pigment+"EA"),
+                                            (0.49,pigment+middle),(0.81,toe+"48"),(1,toe+"00")])
+                }
             case .comic:
                 if base,let gradient=shape.gradient {
                     fade(HexColor.mix(pigment,ink,0.28),HexColor.mix(gradient.toHex,ink,0.28))
@@ -1606,8 +1666,48 @@ extension DirectorSetDrawing {
     /// Style only the four known banks. Older skies, freehand art, the
     /// backing gradient and any appended lights keep the usual set grade.
     static func finishClouds(_ art:inout VectorArt,look:DirectorBoard.OriginalLook) {
-        guard let style=look.style,style != .anime,art.shapes.count>=21,
+        guard let style=look.style,art.shapes.count>=21,
               let weather=Clouds.match(art.pointTopology) else { return }
+        let sunlight=weather == .cumulus && art.shapes[4].gradient?.isRadial==true
+        if sunlight,let horizon=art.shapes[2].gradient?.toHex {
+            // Aerial perspective also grades large solid planes. Match
+            // the last wash exactly on open skies without a foreground.
+            art.shapes[3].fillHex=horizon
+            art.shapes[3].gradient=nil
+        }
+        if style == .anime {
+            guard sunlight else { return }
+            // Split the light at the top of each cloud and soften the
+            // spreading streaks below. Keep the wind rig and hand-drawn
+            // suffix unchanged. The static halo shines through the gaps.
+            for i in 0..<4 {
+                let first=5+4*i
+                for j in 0..<4 {
+                    var shape=art.shapes[first+j]
+                    let base=shape.fillHex
+                    if i<2 || j==0 {
+                        let tint=HexColor.mix(base,look.light,j==0 ? 0.37 : 0.15)
+                        let opacity=i==0 ? "42" : j==0 ? "74" : "C0"
+                        shape.gradient = .ramp([(0,tint+"00"),(0.42,tint+opacity),(0.72,base+opacity),(1,base+"00")],
+                                               from:Vec2(0,0.5),to:Vec2(1,0.5))
+                    } else if j==1 {
+                        let shade=HexColor.mix(base,look.shadow,0.12)
+                        let underside=shape.gradient.map { String($0.toHex.prefix(7)) } ?? HexColor.mix(base,look.light,0.26)
+                        shape.gradient = .ramp([(0,base),(0.52,shade),(0.87,underside+"EA"),(1,underside+"88")])
+                    } else if j==2 {
+                        let foot=shape.gradient.map { String($0.toHex.prefix(7)) } ?? base
+                        let warm=HexColor.mix(base,look.light,0.52)
+                        shape.gradient = .ramp([(0,HexColor.mix(warm,"#FFFFFF",0.27)),(0.23,warm),
+                                                (0.72,foot),(1,foot+"86")])
+                    } else {
+                        let shadow=HexColor.mix(base,look.shadow,0.18)
+                        shape.gradient = .ramp([(0,base),(0.66,shadow),(1,base+"99")])
+                    }
+                    art.shapes[first+j]=shape
+                }
+            }
+            return
+        }
         let black=HexColor.darker(look.shadow,0.42)
         let wash=HexColor.mix(look.air,look.light,0.46)
         func value(_ colour:String) -> Double {
@@ -1646,8 +1746,8 @@ extension DirectorSetDrawing {
 
     /// Advection in screen space. A bank's lit rim, underpainting and
     /// shelf follow the same wind field, even on interpolated exposures.
-    /// The five sky bands and any added ink stay fixed. Linear motion
-    /// needs just the first and last exposed frames in each location run.
+    /// The five sky plates and any added ink stay fixed. For sunlit
+    /// cumulus, sample the changing lift as it crosses the landscape.
     private static func moveClouds(_ art:VectorArt,motion:Piece.Motion,spans:[Range<Int>],clock:FrameClock,
                                    budget:inout Int,layer:inout Layer) throws {
         let bank=["MLQQLCCQQQLQLLZ","MLQQLCCQQQLQLLZ","MQQQCQLQZ","MQLLLQLZ"]
@@ -1662,24 +1762,53 @@ extension DirectorSetDrawing {
         let weather=Clouds.match(topology)
         guard legacy || weather != nil else { return }
         let points=PointEditing.points(in:art)
-        let frames=spans.flatMap { $0.count==1 ? [$0.lowerBound] : [$0.lowerBound,$0.upperBound-1] }
-        guard (1...4096).contains(points.count),frames.count<=min(24_000,budget)/points.count else { return }
+        guard (1...4096).contains(points.count) else { return }
+        let limit=min(24_000,budget)/points.count
+        let billows=weather == .cumulus && art.shapes[4].gradient?.isRadial==true
+        var frames=[Int]()
+        for span in spans {
+            frames.append(span.lowerBound)
+            if span.count>1 { frames.append(span.upperBound-1) }
+        }
+        guard frames.count<=limit else { return }
+        if billows {
+            let step=Int(min(240,max(1,(clock.rate*2).rounded())))
+            if sampledKeyCount(spans,step:step)<=limit {
+                for span in spans {
+                    var f=span.lowerBound
+                    while span.upperBound-1-f>step { f+=step; frames.append(f) }
+                }
+                frames.sort()
+            }
+        }
         let sign=motion == .cloudsLeft ? -1.0 : 1.0
         let bases=(0..<4).map { VectorArt.computeBounds([art.shapes[6+4*$0]]).maxY }
         let wind=weather == .storm ? 1.38 : weather == .veil ? 0.68 : 1.0
-        let velocity=points.map { point -> Double in
+        let drift=points.map { point -> Vec2 in
             let shape=point.ref.shape
-            guard (5..<motion.count).contains(shape) else { return 0 }
+            guard (5..<motion.count).contains(shape) else { return .zero }
             let i=(shape-5)/4
             let height=max(0,bases[i]-point.position.y)
-            return sign*wind*(1.2+0.9*Double(i)+height*0.003)
+            let speed=sign*wind*(1.2+0.9*Double(i)+height*0.003)
+            // A level cloud base and a changing crown. All paint at a
+            // given point in a bank uses exactly the same displacement.
+            let amplitude=billows && i>=2 ? min(8,height*0.052) : 0
+            return Vec2(speed,amplitude)
         }
         var track=VectorPointAnimation(art:art)
         var bounds=art.bounds
         let ends=Set(spans.map { $0.upperBound-1 })
         for frame in frames {
             let time=clock.seconds(frame)
-            let pose=points.indices.map { points[$0].position+Vec2(time*velocity[$0],0) }
+            let pose=points.indices.map { j -> Vec2 in
+                let p=points[j].position,d=drift[j]
+                let x=p.x+time*d.x
+                guard d.y>0 else { return Vec2(x,p.y) }
+                // Integrate a spatially varying updraft from the original
+                // position. Returning to this set uses absolute film time.
+                let lift=sign*d.y*(sin(x/38)-sin(p.x/38))
+                return Vec2(x,p.y-lift)
+            }
             bounds=bounds.union(Rect.bounding(points:pose))
             track.keys.append(.init(time:time,positions:pose,easing:.linear,hold:ends.contains(frame)))
         }
