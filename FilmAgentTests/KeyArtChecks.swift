@@ -163,6 +163,11 @@ extension FilmAgentTests {
         let calls=FilmFixture.calls
         check(calls.filter { $0.contains("FULL HUMAN FIGURE") }.count==1 &&
               calls.filter { $0.contains("PERSPECTIVE PAINT") }.count==1,"single model pass each for character and set")
+        check(calls.contains { $0.contains("PERSPECTIVE PAINT") && $0.contains("paint.clouds") &&
+                                $0.contains("Location: ") && $0.contains("Shots staging here:") &&
+                                !$0.contains("No SVG markup") && !$0.contains("OPTIONAL PERSPECTIVE PAINT") &&
+                                $0.contains("cumulus") && $0.contains("storm") && $0.contains("veil") && $0.contains("clear") },
+              "the location request gives the story director all four sky treatments")
         check(calls.contains { $0.contains("ONE JSON measurement record") && $0.contains("anatomy") && !$0.contains("HUMAN PORTRAIT") &&
                                 !$0.contains("arch the upper lid") },"measurement route never asks for path construction")
         check(vm.previews.count>6 && vm.commits==0 && vm.exportTask==nil,"software generates distinct poses before delivery")
@@ -254,6 +259,27 @@ extension FilmAgentTests {
         _=try DirectorDrawing.requireOriginalArtQuality(parts)
         try board.requirePerformanceArt(0,parts:parts,checkTurn:true)
         let scene=rain.scene.settled().scene
+        let planes=try scene.layers()
+        guard let sky=planes[1].art,var look=board.originalLook else { throw DirectorFigure.invalid }
+        for style in DirectorBoard.OriginalLook.Style.allCases {
+            look.style=style
+            let graded=DirectorScenery.lightSet(planes,look:look,marks:[34])
+            guard let clouds=graded[1].art else { throw DirectorFigure.invalid }
+            check(clouds.pointTopology==sky.pointTopology && clouds.shapes.count==21,
+                  "rain cloud grading preserves the recorded GLM geometry")
+            let pigment=clouds.shapes[5..<21]
+            switch style {
+            case .anime:
+                check(clouds.shapes[19].gradient==sky.shapes[19].gradient && clouds.shapes[19].gradient != nil,
+                      "cel sky keeps the directional break in the cloud")
+            case .comic:
+                check(pigment.allSatisfy { $0.gradient==nil && $0.opacity==1 } && clouds.shapes[18].fillHex != sky.shapes[18].fillHex,
+                      "graphic sky separates flat light and ink")
+            case .ink:
+                check(pigment.allSatisfy { $0.gradient?.stops?.count==2 } && clouds.shapes[6].opacity<clouds.shapes[18].opacity,
+                      "ink lets more air show through distant clouds")
+            }
+        }
         var film=try DirectorStage.compile(board,brief:rain.brief,seconds:6,sources:[.drawing(parts)],
                                            original:Project(),originalSets:[board.setting:scene])
         let cuts=board.cuts(6),name=board.cast[0].name
@@ -3880,7 +3906,123 @@ extension FilmAgentTests {
         }
     }
 
+    static func stationLandmarkChecks() throws {
+        struct Summit:Decodable {
+            let brief:String
+            var board:DirectorBoard
+            let scene:DirectorScenery
+        }
+        let document=try TurnaroundFixture.setReply("glm54-summit")
+        var take=try JSONDecoder().decode(Summit.self,from:Data(document.utf8))
+        take.board.originalLook?.style = .anime
+        let board=take.board
+        let scene=take.scene.settled().scene
+        let sets=[board.setting:scene]
+        let places=try FilmAgentStory.locations(take.brief,board:board)
+        let marks=try DirectorScenery.productionMarks(board:board,places:places,brief:take.brief)
+        guard let x=marks[board.setting],let prop=board.shots[0].prop,
+              let dial=scene.pieces.first(where:{ $0.name==scene.landmark }) else { throw DirectorFigure.invalid }
+        let proof=try scene.productionEvidence(marks:x)
+        check(proof.landmark>=12 && (23...40).contains(dial.paths.count) && scene.pieces[0].motion == .cloudsRight,
+              "the GLM station clock reads at the requested radius and the cumulus drifts right")
+        check(scene.pieces.first(where:{ $0.name=="落日光晕" })?.opacity==40,
+              "translucent paint honors the opacity next to tint")
+        check(scene.showsLandmark(prop) && !scene.showsLandmark("钟") && !scene.showsLandmark("火车"),
+              "only the qualified fixture name identifies a set prop")
+        let ridges=scene.pieces.filter { $0.name.contains("山脊") }
+        check(ridges.count==2 && ridges[0].paths[0].dropFirst(6) != ridges[1].paths[0].dropFirst(6),
+              "two ranges with no hand-positioned baseline do not share a silhouette")
+        let layers=try scene.layers()
+        guard let town=layers.first(where:{ $0.name=="谷底小镇" })?.art else { throw DirectorFigure.invalid }
+        check(town.bounds.maxY>=838,"the valley wash reaches the paving under the rail")
+        let fixed=DirectorPropDrawing.fixedLandmark(prop,board:board,brief:take.brief,sets:sets)
+        check(fixed?.paths.count==dial.paths.count,"reuse every contour from the real clock")
+        check(DirectorPortrait.Request(board,actor:0)?.figureTrial==true,"a set reveal leaves the hand free")
+        var carried=board
+        carried.shots[0].carry=0
+        check(DirectorPropDrawing.fixedLandmark(prop,board:carried,brief:take.brief,sets:sets)==nil &&
+              DirectorPortrait.Request(carried,actor:0)?.figureTrial==false,"never bind a held item to the background")
+    }
+
+    static func cloudBrushChecks() throws {
+        let source=try TurnaroundFixture.setReply("platform")
+        func read(_ variant:String,_ input:String) throws -> DirectorScenery {
+            let text=input.replacingOccurrences(of:#""kind":"sky""#,with:#""kind":"sky","clouds":"\#(variant)""#)
+            return try JSONDecoder().decode(DirectorScenery.self,from:Data(text.utf8))
+        }
+        let system=DirectorScenery.instructions+"\n"+DirectorScenery.productionInstructions
+        let location="Location: 雨站\nStory data: 檐下的风灯"
+        let request=location+DirectorSetDrawing.instructions
+        check(DirectorSetDrawing.brushBrief(system:system,input:request)==location &&
+              DirectorSetDrawing.brushBrief(system:system,input:location)==nil &&
+              DirectorSetDrawing.brushBrief(system:system+DirectorScenery.focusInstructions,input:request)==nil,
+              "only replace the optional brush suffix on a regular refined set")
+        let inferred=try JSONDecoder().decode(DirectorScenery.self,from:Data(source.utf8))
+        let dry=source.replacingOccurrences(of:#""kind":"rain""#,with:#""kind":"shimmer""#)
+        let fair=try JSONDecoder().decode(DirectorScenery.self,from:Data(dry.utf8))
+        let sun=try read("cumulus",dry)
+        check(fair.pieces[0].paths==sun.pieces[0].paths && fair.pieces[0].motion==nil,
+              "a dry sky defaults to still cumulus")
+        check((try? read("unknown",source))==nil,"reject unsupported cloud profiles")
+        var film=Project(name:"云隙")
+        film.canvasWidth=1920
+        film.canvasHeight=1080
+        film.duration=60
+        film.fps=24
+        let cuts=(0..<24).map { i in (i*60)..<(i*60+30) }
+        var topologies=Set<[String]>()
+        var speeds=[String:Double]()
+        for mode in ["cumulus","storm","veil","clear"] {
+            let scene=try read(mode,source)
+            let piece=scene.pieces[0]
+            let open=mode=="clear"
+            check(piece.paths.count==(open ? 5 : 21) && (piece.lights?.count ?? 0)<=8 &&
+                  scene.settled().report.isEmpty,"all sky strokes survive set validation for "+mode)
+            if mode=="storm" {
+                check(piece.paths==inferred.pieces[0].paths,"unspecified rainy sky selects the same storm")
+            }
+            let layers=try scene.layers()
+            guard let sky=layers[1].art else { throw DirectorFigure.invalid }
+            topologies.insert(sky.pointTopology)
+            film.layers=Array(layers.prefix(4))
+            try DirectorSetDrawing.animate(scene,in:&film.layers,exposures:cuts,clock:film.frameClock)
+            let reopened=try ProjectFile.decode(JSONEncoder().encode(film))
+            let layer=reopened.layers[1]
+            if open {
+                check(piece.motion==nil && layer.pointAnimation==nil,"clear sky holds even under a rain brush")
+                continue
+            }
+            guard let track=layer.pointAnimation,let first=track.keys.first,let last=track.keys.last,
+                  let foot=PointEditing.points(in:sky).firstIndex(where:{ $0.ref.shape==5 }) else { throw DirectorFigure.invalid }
+            check(track.keys.count==48 && track.keys.count*first.positions.count<=24_000 &&
+                  last.time==film.frameClock.seconds(1409),"24 visits to "+mode+" fit a minute and reopen")
+            speeds[mode]=(first.positions[foot].x-last.positions[foot].x)/last.time
+            let near=VectorArt.computeBounds([sky.shapes[18]])
+            let far=VectorArt.computeBounds([sky.shapes[6]])
+            check(near.height>far.height && near.maxY<far.maxY,"near clouds project higher and larger in "+mode)
+        }
+        check(topologies.count==4,"weather changes the contours, not just the palette")
+        guard let veil=speeds["veil"],let bank=speeds["cumulus"],let rain=speeds["storm"] else { throw DirectorFigure.invalid }
+        check(0<veil && veil<bank && bank<rain,"thin streaks drift more slowly than the storm ceiling")
+
+        let legacy=try TurnaroundFixture.setReply("legacy-sky")
+        let old=try JSONDecoder().decode(DirectorScenery.Piece.self,from:Data(legacy.utf8))
+        let previous=DirectorScenery(background:inferred.background,pieces:[old]+Array(inferred.pieces.dropFirst().prefix(2)))
+        var layers=try previous.layers()
+        try DirectorSetDrawing.animate(previous,in:&layers,exposures:[0..<48],clock:film.frameClock)
+        guard let archived=layers[1].art else { throw DirectorFigure.invalid }
+        check(layers[1].pointAnimation?.keys.count==2 && PointEditing.points(in:archived).count==298,
+              "previously expanded skies keep the original ink and wind")
+        let custom=source.replacingOccurrences(of:#""name":"晚霞云隙""#,
+            with:#""name":"晚霞云隙","paths":["AABDCE M 20 10 L 45 54 L 48 72 Z"],"lights":[{"path":0,"to":"CCEEFF","angle":30}]"#)
+        let annotated=try read("cumulus",custom)
+        check(annotated.pieces[0].lights?.last?.path==21 && annotated.settled().report.isEmpty,
+              "hand painted sky light gets its own slot after the generated ink")
+    }
+
     static func skylineChecks() throws {
+        try stationLandmarkChecks()
+        try cloudBrushChecks()
         func read(_ text:String) throws -> DirectorScenery {
             try JSONDecoder().decode(DirectorScenery.self,from:Data(text.utf8))
         }

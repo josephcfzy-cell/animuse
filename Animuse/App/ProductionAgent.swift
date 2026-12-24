@@ -3266,17 +3266,20 @@ struct DirectorService {
         // back once: both get a third attempt.
         let drawing = type == DirectorDrawing.self || type == DirectorDrawing.Speaking.self
         let attempts = type == DirectorBoard.self || drawing ? 3 : 2
+        let glm=CloudWire.GLM54Messages.matches(wire,url,model)
+        var brushBrief=scenery && glm ? DirectorSetDrawing.brushBrief(system:system,input:input) : nil
         for attempt in 1...attempts {
             try Task.checkCancellation()
             if let authorize { try await authorize() }
             trace.step("\(T.self) · \(wire.rawValue) · \(ProductionTrace.token(model)) · 第 \(attempt) 次")
             // Do not ask GLM to plan hundreds of individual curves before
             // it has chosen between a measured figure and free drawing.
-            let compact = attempt==1 && drawing && !groundFeet && portrait?.figureTrial==true &&
-                CloudWire.GLM54Messages.matches(wire,url,model)
+            let compact = attempt==1 && drawing && !groundFeet && portrait?.figureTrial==true && glm
             let directions = compact ? DirectorPortrait.Request.figureDirections : system+(portrait?.instructions ?? "")
+            let contract=brushBrief==nil ? directions : DirectorSetDrawing.brushCommission
+            let brief=compact ? (portrait?.measuredInput ?? input) : (brushBrief ?? input)
             var request = CloudWire.ChatInput(provider:wire,baseURL:url,apiKey:key,model:model,
-                                               system:directions+hint,user:compact ? (portrait?.measuredInput ?? input) : input)
+                                               system:contract+hint,user:brief)
             request.generation = generation
             request.drawingJSON = drawing
             // A drawing is judged by its validation, not by how long it was
@@ -3327,6 +3330,13 @@ struct DirectorService {
                     throw DirectionFailure("模型未返回完整 JSON。")
                 }
                 var document=Data(raw[a...b].utf8)
+                if brushBrief != nil,attempt<attempts,
+                   let answer=try? JSONSerialization.jsonObject(with:document) as? [String:Bool],
+                   answer==["custom":true] {
+                    brushBrief=nil
+                    trace.step("场景 · 特殊景物改用完整路径说明")
+                    continue
+                }
                 if compact {
                     guard let expanded=try DirectorPortrait.Request.figureDocument(document) else {
                         trace.step("角色绘制 · 特殊造型改用完整路径说明")

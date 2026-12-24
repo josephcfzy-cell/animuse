@@ -2333,6 +2333,10 @@ extension AppModel {
                        (try? existing.drawing.art()) != nil {
                         drawing = existing.drawing
                         filmAgent.steps.append("复用道具 · " + name)
+                    } else if !isEpisode,!assets.hasBackdrop,
+                              let fixture=DirectorPropDrawing.fixedLandmark(name,board:board,brief:brief,sets:originalSets) {
+                        drawing=fixture
+                        filmAgent.steps.append("复用布景地标 · " + name)
                     } else {
                         let propArtRule = board.originalLook == nil ? "" : "\n" + DirectorPropDrawing.originalArtInstructions
                         drawing = try await client.ask(DirectorPropDrawing.self,system:DirectorPropDrawing.instructions+propArtRule,

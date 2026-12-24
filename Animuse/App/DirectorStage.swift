@@ -7472,7 +7472,10 @@ enum DirectorStage {
                         possessions[prop]!.moments.append(.init(shot:k,holder:sender,receiver:receiver,arc:shot.throwArc,
                                                                  handoff:shot.handoff,turnHandoff:shot.hasTurnHandoff))
                     }
-                } else if possessions[prop] == nil {
+                } else if possessions[prop] == nil &&
+                            !(includeScenery && originalSets?[locations[k]]?.showsLandmark(prop)==true) {
+                    // A prop already painted as this location's landmark
+                    // stays on the set instead of floating past the actor.
                     // Decorative props keep the old fleeting reveal. An
                     // existing physical prop never spawns a decorative duplicate.
                     let art = try propArt(prop,color:"#FFDB73")

@@ -9,13 +9,33 @@ enum DirectorSetDrawing {
     OPTIONAL PERSPECTIVE PAINT for original sets. For architecture or landscapes prefer a shared layout and compose individual planes with paint. Keep bespoke story silhouettes in paths. Choose only elements actually in this location. Example top-level field:
     "layout":{"vanish":1350,"horizon":600,"shadow":"101A38","air":"568BC4","light":"FFF4D2","accent":"FF914C","seed":28}
     Match the palette to this beat. Vanish x 0..1920, horizon y 380..680, optional integer seed. Set layout.lightX (integer -100..2020) to the horizontal position of the distant light. If omitted, the largest far glow sets the light, otherwise the sky is lit from the centre. Set layout.wetness (0 matte to 100 rain-slick) to control paving reflections. The engine casts character shadows on paving in directional light and reflects boots on wet paving. Leave actors, their shadows and shoe reflections out of the background. Without it rain or a reflected arcade implies wet stone. For dry ground omit reflection and shimmer. On any named piece replace paths with e.g. "paint":{"kind":"arcade","x":2020,"y":800,"size":720}. May add paths over it (lights index your paths). Painter order, exact landmark and depths still apply. With layout use 3–16 pieces, max 40 contours per piece and 320 total after expansion. Approximate costs:
-    far: sky (21, optional size for the height of cloud banks, rise for wind shear: negative drifts left, positive right, 0 holds still, omit to follow a rain brush), ridge (8, y crest baseline, size relief), town (35, y base, size tower height).
+    far: sky (21, clear costs 5), ridge (8, y crest baseline, size relief), town (35, y base, size tower height).
+    Choose paint.clouds on sky for the story, e.g. "paint":{"kind":"sky","clouds":"veil","rise":24}. Use "cumulus" for sunlit billows, "storm" for a dark ceiling, "veil" for high thin streaks or "clear" for open sky. Omit clouds to infer storm with rain or cumulus otherwise. Use layout.accent for the horizon hue. Optional size controls cloud height, rise for wind shear (negative drifts left, positive right, 0 holds still, omit to follow rain).
     Landscape brushes for any depth: pine (33, x,y root, size height, rise signed sideways lean), pagoda (up to 39, x,y base, size height, tiers 2..7), lake (35, y waterline, reflects the last ridge by default or name a previous ridge in source). A wash, sun or other custom shape can be its own paths piece. Set field:"vertical" on a light to span the exact contour height.
     mid: paving (37, horizon<y<840), arcade (36, x,y near outside foot, y>horizon, x at least 320 from vanish on either side, size height), rail (24, y base, size height), eave (26, y lower edge at left, rise signed change at right), clock (22, x,y centre, size radius, minute 0..719 since twelve), lamp (14, x,y lit centre, size half-width), glow (1, x,y centre, size radius, own layer opacity 20–65).
     near: shimmer (20, moving glints, x aligned to light, y start on paving or water, size width), rain (32, one animated curtain, opacity 25–50, rise horizontal drift per 100 down, optional y first wet ground for splashes), or custom framing paths. For wet surfaces add {"name":"wet stone","depth":"mid","opacity":45,"paint":{"kind":"reflection","source":"exact earlier arcade name"}} (13 paths) after the arcade. Rain breaks the window reflections into moving ripples. glow and shimmer can take source naming an earlier lamp to align automatically. Integers x -100..2020, y 0..1080, size 8..1100, rise -500..500. Optional paint.tint overrides local colour. Omit layout for fully freehand sets.
     """
 
-    private enum Keys:String,CodingKey { case layout, pieces }
+    // A brush commission gives the model one composition task. Sending
+    // both the full contour grammar and every brush rule made GLM spend
+    // its entire drawing budget before it could return a scene.
+    static let brushCommission = """
+    PERSPECTIVE PAINT. 为当前地点设计原创动画背景。只返回一个短 JSON，用画笔参数交给本机作画。无需计算轮廓、节点数、采样格或阴影，勿输出 paths、人物、文字或解释。若主要物件无法用下列笔刷表达，只回 {"custom":true} 申请自由绘制。
+    顶层字段 background（底色）、landmark（一件醒目的中景物件的准确名称）、layout、pieces。颜色均为六位十六进制无 #。layout 含 vanish（消失点 x 0–1920）、horizon（地平线 y 380–680）、shadow、air、light、accent（天际色）、lightX（远光 x）、seed（整数）。
+    pieces 按远中近顺序，三种深度都要清楚可见，共约 6–10 件。每件格式 {"name":"独立名称","depth":"far","paint":{"kind":"笔刷名"}}。画面 1920×1080，向下为正，用整数。关键物件留足面积，避开演员头脸，站位 y=880 要有地面。按剧情选笔刷，省略无关参数。可用 paint.tint 指定局部色。
+    far 远景 sky（paint.clouds 选 cumulus 积云、storm 雨云、veil 薄云、clear 无云，rise 正数右漂负数左漂，size 云高 16–150），ridge 山脉、town 城镇（y 底线，size 高度）。
+    mid 中景 paving 地面（y 在地平线和 840 之间）、arcade 拱廊（x 靠边，距消失点至少 320，y 为近端地面，size 高）、rail 栏杆（y 底线，size 高）、clock 钟（x,y 中心，size 半径，minute 当日分钟数 0–719）、lamp 灯（x,y 中心，size 半宽）、lake 水面（y 水线）。
+    near 近景 eave 屋檐（y 左下沿，rise 右侧高差）、rain 雨幕（rise 风向）、shimmer 碎光（x,y 起点）。pine 松树、pagoda 塔（x,y 根部，size 高）、glow 光晕（x,y 中心，size 半径）可选任意深度。雨幕、碎光和光晕可在该件用 opacity 25–60。
+    """
+
+    static func brushBrief(system:String,input:String) -> String? {
+        // Preserve focus instructions, correction requests and unstyled art.
+        guard system==DirectorScenery.instructions+"\n"+DirectorScenery.productionInstructions,
+              input.hasSuffix(instructions) else { return nil }
+        return String(input.dropLast(instructions.count))
+    }
+
+    private enum Keys:String,CodingKey { case layout, pieces, landmark }
     private struct Layout:Decodable {
         let vanish,horizon:Int
         let shadow,air,light,accent:String
@@ -24,8 +44,9 @@ enum DirectorSetDrawing {
     private struct Brush:Decodable {
         enum Kind:String,Decodable { case sky,ridge,pine,pagoda,lake,town,paving,arcade,reflection,rail,eave,clock,lamp,glow,shimmer,rain }
         let kind:Kind
-        var x,y,size,rise,minute,tiers:Int?
+        var x,y,size,rise,minute,tiers,opacity:Int?
         var tint,source:String?
+        var clouds:Clouds?
     }
     private struct Plane:Decodable {
         let piece:Piece
@@ -51,6 +72,7 @@ enum DirectorSetDrawing {
         // The sky glow may follow a brush in painter order. Collect only
         // the bounded input before painting. Lamps illuminate their own
         // pools and must not steer the mountains or the entire skyline.
+        let landmark=try? box.decode(String.self,forKey:.landmark)
         var planes=[Plane]()
         while !rows.isAtEnd {
             guard planes.count<16 else { throw DirectionFailure("透视布景最多 16 层") }
@@ -68,6 +90,7 @@ enum DirectorSetDrawing {
         }
         let rain=planes.first { $0.paint?.kind == .rain }?.paint
         let wind=rain.map { $0.rise ?? -28 }
+        let paving=planes.first { $0.paint?.kind == .paving && $0.piece.foreground != true }?.paint
         if layout.wetness==nil {
             let water=planes.contains { $0.paint?.kind == .reflection }
             layout.wetness=rain != nil ? 94 : water ? 76 : 0
@@ -75,10 +98,14 @@ enum DirectorSetDrawing {
         var result=[Piece](),sources=[String:Brush](),total=0
         var ridges=[String:MountainRange]()
         var distantShore:MountainRange?
+        var clockTrim:(index:Int,brush:Brush)?
         for row in planes {
             var piece=row.piece
             if var b=row.paint {
-                if b.kind == .sky,b.rise==nil { b.rise=wind }
+                if b.kind == .sky {
+                    if b.rise==nil { b.rise=wind }
+                    if b.clouds==nil { b.clouds=rain==nil ? .cumulus : .storm }
+                }
                 guard (-100...2020).contains(b.x ?? 0),(0...1080).contains(b.y ?? 0),
                       (8...1100).contains(b.size ?? 80),(-500...500).contains(b.rise ?? 0),
                       (0...719).contains(b.minute ?? 0),
@@ -127,7 +154,21 @@ enum DirectorSetDrawing {
                 }
                 sources[piece.name]=b
                 let pen=Pen(layout,b)
-                if b.kind == .paving || b.kind == .reflection || b.kind == .arcade || b.kind == .clock || b.kind == .lamp {
+                pen.landmark=piece.depth == .mid && piece.name==landmark
+                // A stack of ridges with no elevation at one horizon must not
+                // retrace the same peaks. Explicit relief still wins.
+                if b.kind == .ridge,b.y==nil,!ridges.isEmpty {
+                    pen.seed &+= UInt64(ridges.count) &* 0x9e3779b97f4a7c15
+                    pen.defaultRelief=max(65,150-ridges.count*36)
+                }
+                if b.kind == .town,piece.depth == .far,let paving {
+                    pen.pavingEdge=paving.y ?? layout.horizon+114
+                }
+                // GLM sometimes puts the translucent brush's opacity next
+                // to tint. The layer's explicit setting always wins.
+                if piece.opacity==nil,b.kind == .glow || b.kind == .rain || b.kind == .shimmer,
+                   let opacity=b.opacity,(10...100).contains(opacity) { piece.opacity=opacity }
+                if b.kind == .sky || b.kind == .paving || b.kind == .reflection || b.kind == .arcade || b.kind == .clock || b.kind == .lamp {
                     pen.lightBudget=8-(piece.lights?.count ?? 0)
                 }
                 if b.kind == .lake {
@@ -139,6 +180,7 @@ enum DirectorSetDrawing {
                     ridges[piece.name]=profile
                     if piece.foreground != true { distantShore=profile }
                 }
+                if b.kind == .clock,pen.landmark,piece.paths.isEmpty { clockTrim=(result.count,b) }
                 let count=pen.paths.count
                 guard b.kind != .glow || piece.paths.isEmpty,
                       count+piece.paths.count<=40,pen.lights.count+(piece.lights?.count ?? 0)<=8 else {
@@ -150,7 +192,7 @@ enum DirectorSetDrawing {
                 piece=Piece(name:piece.name,paths:pen.paths+piece.paths,foreground:piece.foreground,
                             lights:pen.lights.isEmpty ? nil : pen.lights,cutouts:piece.cutouts,opacity:piece.opacity,depth:piece.depth)
                 if b.kind == .paving { piece.pavingWetness=pen.wetness }
-                if b.kind == .sky,let drift=b.rise,drift != 0 {
+                if b.kind == .sky,b.clouds != .clear,let drift=b.rise,drift != 0 {
                     piece.motion=drift<0 ? .cloudsLeft : .cloudsRight
                 }
                 if b.kind == .rain { piece.motion = .rain }
@@ -160,6 +202,17 @@ enum DirectorSetDrawing {
             total += piece.paths.count
             guard total<=320 else { throw DirectionFailure("透视布景超过 320 条路径，合并重复景物") }
             result.append(piece)
+        }
+        // Reserve authored contours and the entire set before spending
+        // spare paths on hardware. Do not cover over hand-painted marks.
+        if let (index,brush)=clockTrim {
+            let pen=Pen(layout,brush)
+            pen.clockTrim(brush.x ?? 300,brush.y ?? 300,brush.size ?? 96)
+            let old=result[index]
+            if !pen.paths.isEmpty,total+pen.paths.count<=320,old.paths.count+pen.paths.count<=40 {
+                result[index]=Piece(name:old.name,paths:old.paths+pen.paths,foreground:old.foreground,
+                                    lights:old.lights,cutouts:old.cutouts,opacity:old.opacity,depth:old.depth)
+            }
         }
         return result
     }
@@ -182,6 +235,9 @@ enum DirectorSetDrawing {
     private final class Pen {
         var shore:MountainRange?
         var lightBudget=8
+        var landmark=false
+        var defaultRelief=150
+        var pavingEdge:Int?
         let b:Brush
         let v,h,keyX,wetness:Int
         let dark,air,lit,fire:String
@@ -225,7 +281,7 @@ enum DirectorSetDrawing {
         func draw() throws {
             switch b.kind {
             case .sky: sky()
-            case .ridge: ridge(b.y ?? h,b.size ?? 150)
+            case .ridge: ridge(b.y ?? h,b.size ?? defaultRelief)
             case .pine: pine(b.x ?? 1800,b.y ?? 980,b.size ?? 820,b.rise ?? -190)
             case .pagoda: pagoda(b.x ?? 440,b.y ?? 774,b.size ?? 510,b.tiers ?? 4)
             case .lake: lake(b.y ?? h+40)
@@ -249,86 +305,78 @@ enum DirectorSetDrawing {
         func sky() {
             let top=b.tint ?? air
             let edge=mix(fire,lit,66)
-            let violet=mix(top,fire,44)
+            let violet=mix(top,mix(lit,fire,24),46)
             // Overlap adjacent bands by two pixels to keep antialiasing
             // from exposing the backing sky at fractional camera zoom.
-            bar(dark,-280,-280,2480,h+22)
-            fade(top)
-            bar(top,-280,h-260,2480,99)
-            fade(violet)
-            bar(violet,-280,h-163,2480,85)
-            fade(mix(fire,lit,24))
-            bar(mix(fire,lit,24),-280,h-80,2480,84)
-            fade(edge)
+            func wash(_ start:String,_ end:String,_ y:Int,_ height:Int) {
+                bar(start,-280,y,2480,height)
+                if lights.count<lightBudget { fade(end) }
+            }
+            wash(dark,top,-280,h+22)
+            wash(top,violet,h-260,99)
+            wash(violet,mix(fire,lit,24),h-163,85)
+            wash(mix(fire,lit,24),edge,h-80,84)
             bar(edge,-280,h+2,2480,660)
-            // Build up banks of increasing apparent size away from the
-            // horizon. Let sunlit edges break before they reach the shadow
-            // side. Wind shears the crown, leaving the lower shelf level.
-            let depth=min(150,max(16,b.size ?? 81))
-            let shear=min(125,max(-125,b.rise ?? -36))
-            for i in 0..<4 {
-                let z=h-[94,128,194,264][i]+pick(-19...19)
-                let w=pick(500...780)+i*61
-                let x=[363,1500,582,1420][i]+pick(-186...186)
-                let amp=depth*[26,48,96,133][i]/100
-                let dir=i.isMultiple(of:2) ? 1 : -1
-                let heat=max(0,100-abs(keyX-x)/13)
-                let shade=mix(top,dark,pick(6...28))
-                let dusk=mix(top,fire,57-i*9)
-                let body=mix(shade,dusk,81-i*22)
-                let rim=mix(fire,lit,37+heat/3)
-                let glow=mix(dusk,rim,36+heat/3)
-                func p(_ u:Int,_ a:Int) -> String {
-                    let dy=amp*a/100
-                    return point(x+dir*(u-500)*w/1000+dy*shear/100,z-dy)
+            let weather=b.clouds ?? .cumulus
+            let storm=weather == .storm
+            let veil=weather == .veil
+            guard weather != .clear else { return }
+            // A tint close to the light colour is common at sunset. Keep
+            // the cool air in the occluded planes even in a golden sky.
+            let reflectedAir=mix(top,air,76)
+            let mirror=pick(0...1)==0 ? 1 : -1
+            // The two closest masses enter from opposite edges. Keep a
+            // break near the centre instead of lining up four peaks.
+            let scale=min(150,max(16,b.size ?? 81))
+            let shear=min(85,max(-85,b.rise ?? -18))
+            let gaps=veil ? [324,417,636,618] : [352,490,731,storm ? 457 : 674]
+            let widths=veil ? [672,911,1210,1520] : [790,1040,1310,storm ? 1880 : 1380]
+            let levels=veil ? [136,261,450,646] : [149,241,storm ? 443 : 343,storm ? 535 : 404]
+            let sizes=veil ? [61,94,164,245] : storm ? [93,161,316,699] : [94,167,364,528]
+            for (i,bank) in CloudBank.banks(weather).enumerated() {
+                let dir=(i.isMultiple(of:2) ? 1 : -1)*mirror
+                let x=960-dir*(gaps[i]+pick(-123...123))
+                let w=widths[i]+pick(-117...117)
+                let z=h-(levels[i]+pick(-31...31))*h/1000
+                let amp=max(15,min(z+180,h*sizes[i]*scale/81000))
+                // Alter relative spacing and height inside the silhouette.
+                // Both sides of a shared arc must call exactly this map.
+                let shift=Double(pick(-81...81)),tilt=Double(pick(-19...19))
+                let phase=Double(pick(0...628))/100
+                func project(_ u:Int,_ a:Int) -> String {
+                    let t=Double(u)/1000
+                    let along=Double(u)+shift*sin(t * .pi)+23*sin(8*t+phase)
+                    let up=Double(a)*(1+tilt*(t-0.5)/100+0.12*sin(10*t+phase))
+                    let dy=Int((Double(amp)*up/100).rounded())
+                    let dx=Int((Double(w)*(along-500)/1000).rounded())
+                    return point(x+dir*dx+dy*shear/100,z-dy)
                 }
-                // The summit and its smaller lobes share tangent arcs.
-                // Reuse them on the underpainting for a tapering silver edge.
-                let height=pick(88...123),shoulder=pick(29...57)
-                let crest=pick(502...642)
-                func bank(_ offset:Int) -> String {
-                    func q(_ u:Int,_ a:Int) -> String {
-                        let facing=(keyX-x)*dir>0 ? u : 1000-u
-                        return p(u,a+offset*max(0,min(100,(facing-188)/3))/100)
-                    }
-                    if i==0 || i==3 {
-                        return q(-36,5)+" L "+q(204,12)+" Q "+q(253,30)+" "+q(369,29) +
-                            " Q "+q(417,55)+" "+q(463,41)+" L "+q(520,44) +
-                            " C "+q(539,69)+" "+q(584,49)+" "+q(603,58) +
-                            " C "+q(661,height+7)+" "+q(722,height)+" "+q(759,67) +
-                            " Q "+q(820,79)+" "+q(846,49)+" Q "+q(886,57)+" "+q(907,27) +
-                            " Q "+q(946,6)+" "+q(1058,3)+" L "+q(863,2) +
-                            " Q "+q(832,-7)+" "+q(709,-3)+" L "+q(752,2)+" L "+q(343,0)
-                    }
-                    return q(0,0)+" Q "+q(80,3)+" "+q(152,12) +
-                        " C "+q(191,31)+" "+q(238,16)+" "+q(277,26) +
-                        " Q "+q(crest-182,shoulder+17)+" "+q(crest-137,shoulder) +
-                        " C "+q(crest-124,height-19)+" "+q(crest-70,height-4)+" "+q(crest-44,height-18) +
-                        " C "+q(crest-5,height+21)+" "+q(crest+87,height)+" "+q(crest+91,height-40) +
-                        " Q "+q(crest+146,height-34)+" "+q(crest+156,32) +
-                        " C "+q(837,49)+" "+q(852,25)+" "+q(917,12) +
-                        " L "+q(996,4)+" Q "+q(662,-8)+" "+q(294,0)
-                }
-                path(glow,bank(7))
-                path(body,bank(0))
-                fade(mix(dusk,glow,49))
-                let plane:String
-                if i==0 || i==3 {
-                    plane=p(163,9)+" Q "+p(295,18)+" "+p(462,22) +
-                        " Q "+p(502,37)+" "+p(541,31)+" Q "+p(594,60)+" "+p(651,41) +
-                        " C "+p(716,49)+" "+p(716,74)+" "+p(785,53) +
-                        " Q "+p(819,56)+" "+p(848,24)+" L "+p(807,28)+" Q "+p(705,7)+" "+p(408,11)
-                } else {
-                    plane=p(126,5)+" Q "+p(284,12)+" "+p(355,28) +
-                    " Q "+p(423,52)+" "+p(crest-38,40) +
-                    " C "+p(crest+39,64)+" "+p(crest+84,43)+" "+p(crest+101,27) +
-                    " Q "+p(crest+136,33)+" "+p(809,18) +
-                    " L "+p(949,8)+" L "+p(677,10)+" L "+p(760,5)+" L "+p(431,4)
-                }
-                path(mix(body,shade,36),plane)
-                path(mix(glow,lit,17),p(515,-6)+" Q "+p(753,0)+" "+p(933,0) +
-                     " L "+p(1124,-2)+" L "+p(916,-4)+" L "+p(971,-7) +
-                     " Q "+p(745,-4)+" "+p(703,-10)+" L "+p(797,-5))
+                let heat=max(0,100-abs(keyX-x)/15)
+                let facing=min(100,max(0,50+(keyX-x)*dir/13))
+                // Keep the local air colour in the shadows. Only the
+                // sunward planes and the bounce below take the horizon hue.
+                let mist=mix(top,lit,62-i*12)
+                let cool=mix(reflectedAir,dark,(storm ? 18 : 4)+i*(storm ? 16 : 6))
+                let body=mix(mist,cool,[19,54,78,100][i])
+                let sun=mix(fire,lit,36+heat/2)
+                let amber=mix(mist,sun,60+heat/4)
+                let baseLight=mix(body,amber,storm ? 43-i*8 : 62)
+                let shadow=mix(body,dark,storm ? 20 : 4)
+                let highlight=mix(body,sun,(i==3 && storm ? 13 : 43)+facing/2)
+                let counter=mix(shadow,sun,(100-facing)/2)
+                let tail=storm && i==3 ? mix(body,top,68) : mix(baseLight,sun,veil ? 34 : 19)
+                path(tail,bank.trail.line(project))
+                path(veil ? mix(top,mist,59) : body,bank.body.line(project))
+                // Spend the remaining washes on the two larger banks.
+                // A low sun lights the underside of a storm, while daylight
+                // rolls across the crown of a fair-weather cloud.
+                if i>=2,lights.count<lightBudget { fade(veil ? amber : baseLight) }
+                let graded=i>=2 && !veil && lights.count<lightBudget
+                let crown=storm ? mix(body,highlight,36) : mix(highlight,lit,54)
+                let bounce=storm ? mix(highlight,lit,28) : mix(body,highlight,56)
+                path(graded ? crown : highlight,bank.front.line(project))
+                if graded { fade(bounce) }
+                path(veil ? mix(top,amber,45) : counter,bank.back.line(project))
             }
         }
 
@@ -575,6 +623,9 @@ enum DirectorSetDrawing {
             let glow=mix(fire,lit,32)
             let height=min(scale,y+220)
             let bays=height<120 ? 7 : 5
+            // Extend only the underpainting through any opening behind a
+            // railing. Roof and window positions stay at the chosen base.
+            let floor=max(y+160,min(1080,pavingEdge ?? 0))
             for i in 0..<7 {
                 let start = -94+i*305
                 let tower=pick(1...(bays-2))
@@ -582,7 +633,7 @@ enum DirectorSetDrawing {
                 let span=widths.reduce(0,+)
                 let prominence=pick(72...109)
                 var blocks=[(x:Int,roof:Int,width:Int)]()
-                var line=point(start,y+160),used=0
+                var line=point(start,floor),used=0
                 for j in 0..<bays {
                     let x=start+used*307/span
                     used+=widths[j]
@@ -611,8 +662,9 @@ enum DirectorSetDrawing {
                     line+=" L "+point(right,z)
                 }
                 let wall=mix(walls,air,pick(1...14))
-                path(wall,line+" L "+point(start+307,y+160))
-                fade(mix(walls,air,76))
+                path(wall,line+" L "+point(start+307,floor))
+                let haze=floor>y+160 ? mix(air,lit,46) : air
+                fade(mix(walls,haze,76))
 
                 let hero=blocks[tower]
                 let sign=hero.x+hero.width/2>keyX ? 1 : -1
@@ -876,8 +928,53 @@ enum DirectorSetDrawing {
 
         func clock(_ x:Int,_ y:Int,_ r:Int) {
             let metal=b.tint ?? fire,edge=mix(dark,metal,48)
-            bar(dark,x-r/8,-200,max(3,r/4),y+200)
-            bar(edge,x-r/8,-200,max(1,r/22),y+200)
+            if landmark {
+                // A station clock that carries the composition needs its
+                // cast housing. Keep the dial, hands and path count intact.
+                // Work in hundredths of the radius around the axle.
+                func casing(_ inset:Int) -> String {
+                    func p(_ u:Int,_ a:Int) -> String {
+                        point(x+u*r/100,y+a*r/100)
+                    }
+                    let neck=28-inset,wing=129-inset
+                    let crown = -151+inset
+                    let foot=144-inset
+                    var d=point(x-neck*r/100,-200)+" L "+point(x+neck*r/100,-200)
+                    var reflected=[String]()
+                    var previous:String?
+                    func edge(_ u:Int,_ a:Int,via control:(Int,Int)?=nil) {
+                        func command(_ sign:Int) -> String {
+                            guard let c=control else { return " L " }
+                            return " Q "+p(sign*c.0,c.1)+" "
+                        }
+                        d+=command(1)+p(u,a)
+                        if let previous { reflected.append(command(-1)+previous) }
+                        previous=p(-u,a)
+                    }
+                    edge(neck,crown-15)
+                    edge(49,crown-15)
+                    edge(54,crown)
+                    edge(wing-14,-97,via:(104,crown+9))
+                    edge(wing,-97)
+                    edge(wing,-78)
+                    edge(wing-8,-73)
+                    edge(wing-8,74)
+                    edge(wing,78)
+                    edge(wing,93)
+                    edge(wing-16,94)
+                    edge(54,foot-13,via:(101,foot-16))
+                    edge(42,foot)
+                    edge(0,foot+15)
+                    return d+reflected.reversed().joined()
+                }
+                path(dark,casing(0))
+                if lights.count<lightBudget-3 { fade(mix(dark,metal,32)) }
+                path(mix(metal,lit,38),casing(10))
+                if lights.count<lightBudget-3 { fade(mix(dark,metal,29),keyX<x ? 34 : 146) }
+            } else {
+                bar(dark,x-r/8,-200,max(3,r/4),y+200)
+                bar(edge,x-r/8,-200,max(1,r/22),y+200)
+            }
             let shell=mix(dark,air,32)
             oval(shell,x,y,r,r)
             if lights.count<lightBudget-2 { fade(dark) }
@@ -907,6 +1004,38 @@ enum DirectorSetDrawing {
             tick(minute*Double.pi/30,-r/6,r*70/100,r/34,hand:true)
             oval(dark,x,y,max(2,r/12),max(2,r/12))
             oval(metal,x,y,max(1,r/27),max(1,r/27))
+        }
+
+        // The brass face, lacquered recess and turned edges take
+        // different widths of reflection from the same distant light.
+        func clockTrim(_ x:Int,_ y:Int,_ r:Int) {
+            guard (60...166).contains(r),(0...1920).contains(x),y>r*17/10 else { return }
+            let side=keyX<x ? -1 : 1
+            let metal=b.tint ?? fire
+            let gold=mix(metal,lit,64),deep=mix(dark,metal,28)
+            let glint=mix(lit,"FFFFFF",42)
+            func p(_ u:Int,_ v:Int) -> String { point(x+side*u*r/100,y+v*r/100) }
+            func facet(_ colour:String,_ coords:Int...) {
+                path(colour,stride(from:0,to:coords.count,by:2).map{ p(coords[$0],coords[$0+1]) }.joined(separator:" L "))
+            }
+            let top = -(y+200)*100/r
+            facet(deep,-18,top,-18,-155,-6,-155,-6,top)
+            facet(gold,10,top,16,top,16,-155,10,-155)
+            facet(deep,-53,-142,-48,-152,48,-152,53,-142,51,-136,-51,-136)
+            facet(gold,-51,-149,46,-149,51,-145,-44,-146)
+            path(deep,p(-110,-78)+" Q "+p(-78,-131)+" "+p(-21,-129)+" L "+p(43,-122) +
+                 " Q "+p(-32,-113)+" "+p(-72,-73)+" L "+p(-109,-32))
+            path(gold,p(10,-134)+" Q "+p(80,-145)+" "+p(110,-90)+" L "+p(101,-88) +
+                 " Q "+p(74,-127)+" "+p(10,-134))
+            facet(gold,107,-76,111,-78,111,71,104,57)
+            facet(deep,-110,-70,-103,-55,-103,52,-110,76)
+            for a in [-1,1] {
+                for b in [-1,1] {
+                    oval(deep,x+a*94*r/100,y+b*84*r/100,max(3,r/16),max(3,r/16))
+                }
+            }
+            path(glint,p(-67,-65)+" Q "+p(8,-137)+" "+p(81,-46)+" Q "+p(8,-128)+" "+p(-67,-65))
+            path(metal,p(-87,31)+" Q "+p(-47,123)+" "+p(47,77)+" Q "+p(-47,130)+" "+p(-87,31))
         }
 
         func lamp(_ x:Int,_ y:Int,_ r:Int) {
@@ -1142,6 +1271,47 @@ extension DirectorSetDrawing {
         layer.tags.append("film-weather:rainGlass")
     }
 
+    /// Style only the four known banks. Older skies, freehand art, the
+    /// backing gradient and any appended lights keep the usual set grade.
+    static func finishClouds(_ art:inout VectorArt,look:DirectorBoard.OriginalLook) {
+        guard let style=look.style,style != .anime,art.shapes.count>=21,
+              let weather=Clouds.match(art.pointTopology) else { return }
+        let black=HexColor.darker(look.shadow,0.42)
+        let wash=HexColor.mix(look.air,look.light,0.46)
+        func value(_ colour:String) -> Double {
+            let c=HexColor.parse(colour)
+            return 0.21*c.r+0.72*c.g+0.07*c.b
+        }
+        for i in 0..<4 {
+            let start=5+4*i
+            let body=value(art.shapes[start+1].fillHex)
+            let depth=Double(i)/3
+            for j in 0..<4 {
+                var shape=art.shapes[start+j]
+                let base=shape.fillHex
+                let lit=j != 1 && value(base)>body+0.04
+                if style == .comic {
+                    // Group shadow into one graphic mass with small cuts
+                    // of light. Thin high streaks stay much less dense.
+                    let weight=weather == .veil ? 0.22 : 0.15+depth*0.53
+                    shape.fillHex=lit ? HexColor.mix(base,look.light,0.29) : HexColor.mix(base,black,weight)
+                    shape.gradient=nil
+                } else {
+                    // Let the background show through the far washes.
+                    // Dissolve the lower edge of the ink into the air.
+                    let density=weather == .veil ? 0.52 : 0.82
+                    shape.opacity *= density*(0.48+0.52*depth)
+                    let pigment=HexColor.mix(base,lit ? look.light : look.shadow,lit ? 0.56 : 0.24)
+                    shape.fillHex=pigment
+                    let foot=HexColor.mix(pigment,wash,lit ? 0.44 : 0.76)
+                    shape.gradient=Gradient(stops:[.init(offset:0,hex:pigment),.init(offset:1,hex:foot)],
+                                            start:Vec2(0.5,0),end:Vec2(0.5,1))
+                }
+                art.shapes[start+j]=shape
+            }
+        }
+    }
+
     /// Advection in screen space. A bank's lit rim, underpainting and
     /// shelf follow the same wind field, even on interpolated exposures.
     /// The five sky bands and any added ink stay fixed. Linear motion
@@ -1150,19 +1320,27 @@ extension DirectorSetDrawing {
                                    budget:inout Int,layer:inout Layer) throws {
         let bank=["MLQQLCCQQQLQLLZ","MLQQLCCQQQLQLLZ","MQQQCQLQZ","MQLLLQLZ"]
         let veil=["MQCQCCQCLQZ","MQCQCCQCLQZ","MQQCQLLLLZ","MQLLLQLZ"]
-        let expected=Array(repeating:"MLLLZ",count:5)+bank+veil+veil+bank
-        guard art.pointTopology.starts(with:expected),layer.pointAnimation==nil else { return }
+        let bands=Array(repeating:"MLLLZ",count:5)
+        let topology=art.pointTopology
+        guard layer.pointAnimation==nil,topology.starts(with:bands) else { return }
+        let strokes=topology.dropFirst(bands.count)
+        // Saved sets contain the original strokes. Animate them without
+        // regenerating their ink, and never include a manual path suffix.
+        let legacy=strokes.starts(with:bank+veil+veil+bank)
+        let weather=Clouds.match(topology)
+        guard legacy || weather != nil else { return }
         let points=PointEditing.points(in:art)
         let frames=spans.flatMap { $0.count==1 ? [$0.lowerBound] : [$0.lowerBound,$0.upperBound-1] }
         guard (1...4096).contains(points.count),frames.count<=min(24_000,budget)/points.count else { return }
         let sign=motion == .cloudsLeft ? -1.0 : 1.0
         let bases=(0..<4).map { VectorArt.computeBounds([art.shapes[6+4*$0]]).maxY }
+        let wind=weather == .storm ? 1.38 : weather == .veil ? 0.68 : 1.0
         let velocity=points.map { point -> Double in
             let shape=point.ref.shape
             guard (5..<motion.count).contains(shape) else { return 0 }
             let i=(shape-5)/4
             let height=max(0,bases[i]-point.position.y)
-            return sign*(1.2+0.9*Double(i)+height*0.003)
+            return sign*wind*(1.2+0.9*Double(i)+height*0.003)
         }
         var track=VectorPointAnimation(art:art)
         var bounds=art.bounds
@@ -1594,5 +1772,212 @@ extension DirectorStage {
             catch { continue }
             p=candidate
         }
+    }
+}
+
+// Cloud strokes in local coordinates. u runs along the shelf (0...1000),
+// a rises from its base in percent of bank height. A shared warp keeps
+// coincident edges registered through changes in scale, shear and motion.
+private extension DirectorSetDrawing {
+    enum Clouds:String,Decodable {
+        case cumulus,storm,veil,clear
+        static let profiles:[(Clouds,[String])]=[Clouds.cumulus,.storm,.veil].map {
+            ($0,Array(repeating:"MLLLZ",count:5)+CloudBank.banks($0).flatMap(\.topology))
+        }
+        static func match(_ topology:[String]) -> Clouds? {
+            profiles.first { topology.starts(with:$0.1) }?.0
+        }
+    }
+
+    struct CloudStroke {
+        enum Edge {
+            case l(Int,Int)
+            case q(Int,Int,Int,Int)
+            case c(Int,Int,Int,Int,Int,Int)
+        }
+        let x,y:Int
+        let edges:[Edge]
+        init(_ x:Int,_ y:Int,_ edges:Edge...) { self.x=x; self.y=y; self.edges=edges }
+        func line(_ p:(Int,Int)->String) -> String {
+            var d=p(x,y)
+            for edge in edges {
+                switch edge {
+                case let .l(a,b): d+=" L "+p(a,b)
+                case let .q(a,b,c,e): d+=" Q "+p(a,b)+" "+p(c,e)
+                case let .c(a,b,c,e,f,g): d+=" C "+p(a,b)+" "+p(c,e)+" "+p(f,g)
+                }
+            }
+            return d
+        }
+        var topology:String {
+            var s="M"
+            for edge in edges {
+                switch edge {
+                case .l: s+="L"
+                case .q: s+="Q"
+                case .c: s+="C"
+                }
+            }
+            return s+"Z"
+        }
+    }
+
+    struct CloudBank {
+        let trail,body,front,back:CloudStroke
+        var topology:[String] { [trail,body,front,back].map(\.topology) }
+
+        // Long broken strokes recede into the haze. Keep clear air between
+        // the two ribbons and catch the light on only part of each turn.
+        static let feather=CloudBank(
+            trail:.init(260,-8,.q(462,-4,525,2),.l(508,-3),.q(582,3,571,-2),.l(895,22),
+                        .q(690,-1,600,-3),.l(636,-5),.l(490,-7),.q(455,-12,260,-8)),
+            body:.init(-50,9,.q(130,17,289,41),.l(263,34),.q(376,43,405,53),.l(383,46),
+                       .q(499,70,606,71),.l(543,65),.c(658,62,848,98,1050,102),
+                       .q(863,83,772,61),.l(804,62),.l(629,45),.l(689,46),
+                       .q(587,28,426,25),.l(489,31),.l(220,16),.l(286,17),.q(170,8,-50,9)),
+            front:.init(210,22,.q(362,32,532,55),.l(484,46),.q(635,63,817,82),
+                        .l(663,58),.l(727,61),.l(530,42),.l(569,42),.q(445,28,210,22)),
+            back:.init(46,55,.q(312,82,398,94),.l(351,84),.l(628,111),.q(409,85,334,73),
+                       .l(359,79),.q(241,63,46,55)))
+
+        static let fragments=CloudBank(
+            trail:.init(-6,12,.l(123,22),.q(177,32,231,27),.l(180,23),.l(320,20),.l(140,16),.l(145,12)),
+            body:.init(210,40,.q(318,45,363,60),.l(357,55),.q(377,59,392,75),.q(406,91,448,84),
+                       .q(461,107,507,95),.q(541,97,557,82),.l(559,86),.q(568,78,590,74),
+                       .q(655,81,678,66),.q(710,74,718,61),.l(842,55),.l(742,47),.l(769,43),
+                       .q(653,50,573,35),.l(612,42),.l(494,36),.q(445,21,367,29),.l(405,35)),
+            front:.init(461,88,.q(486,104,524,90),.l(510,90),.q(543,88,579,74),.l(555,76),
+                        .q(518,61,461,68),.q(411,53,342,51),.l(435,73),.l(424,77)),
+            back:.init(449,12,.l(575,20),.q(596,32,642,20),.q(694,34,738,23),
+                       .l(729,25),.q(764,21,818,24),.l(995,15),.l(771,15),.l(814,11),.l(662,12),.l(689,10)))
+
+        // Smaller shoulders gather around the crown, followed by a long
+        // low tail. The two facets share portions of the outer silhouette.
+        static let tower=CloudBank(
+            trail:.init(546,-7,.q(590,-8,638,-4),.q(646,1,670,-2),.q(708,7,730,-1),
+                        .q(761,1,755,-3),.l(880,-4),.l(806,-6),.l(830,-8),
+                        .q(742,-6,710,-11),.l(722,-8),.l(648,-12),.l(666,-8)),
+            body:.init(-24,3,.l(101,11),.q(113,19,171,17),.q(167,25,210,25),
+                       .c(201,39,270,55,334,48),.q(321,54,346,56),.q(349,68,397,66),
+                       .q(384,74,410,76),.q(409,82,423,83),.q(423,92,463,94),.q(479,106,527,100),
+                        .q(525,102,538,101),.q(575,102,588,94),.q(635,94,630,82),
+                       .q(654,83,664,78),.q(687,78,694,70),.q(728,65,710,51),.q(732,56,734,49),.q(754,51,763,43),
+                        .q(783,45,784,40),.q(812,40,803,31),
+                       .q(816,30,814,27),.q(870,32,878,18),.q(927,20,941,11),.l(1012,8),
+                       .l(943,4),.l(966,3),.q(859,6,827,0),.l(846,3),.q(764,-6,663,2),
+                       .l(703,3),.l(549,7),.q(469,-3,414,3),.l(428,5),.l(147,1),.l(220,5)),
+            front:.init(410,76,.q(409,82,423,83),.q(423,92,463,94),.q(479,106,527,100),
+                        .q(525,102,538,101),.q(575,102,588,94),.q(635,94,630,82),
+                        .q(654,83,664,78),.q(687,78,694,70),.q(728,65,710,51),.q(732,56,734,49),.q(754,51,763,43),
+                        .q(783,45,784,40),.q(812,40,803,31),
+                        .q(816,30,814,27),.q(870,32,878,18),.q(844,24,810,21),
+                        .q(767,18,751,24),.q(782,26,769,33),.q(747,32,733,36),
+                        .q(667,28,628,38),.q(655,38,658,48),.q(595,51,607,59),
+                        .q(584,62,572,61),.q(573,68,553,73),.q(563,70,582,72),
+                        .q(590,70,603,75),.q(596,81,578,80),.l(582,82),.q(559,86,547,84),
+                        .q(546,88,536,87),.q(532,91,514,90),.l(521,92),.q(504,95,490,90),
+                        .q(478,91,473,86),.q(450,87,440,81)),
+            back:.init(126,12,.q(182,16,206,13),.q(259,11,277,22),
+                       .q(283,32,332,28),.q(361,47,412,39),.q(405,55,468,51),
+                       .c(480,67,553,52,546,41),.q(596,39,576,30),.q(648,26,617,18),
+                       .q(571,24,513,16),.l(535,20),.q(475,26,404,17),.l(428,21),
+                       .q(338,10,276,14),.l(296,11)))
+
+        static let roll=CloudBank(
+            trail:.init(651,68,.q(689,71,697,78),.q(711,86,738,80),.q(777,91,791,77),
+                        .q(823,79,835,72),.l(919,73),.l(862,70),.q(748,72,746,65),.l(770,69)),
+            body:.init(-50,11,.q(38,20,76,42),.q(74,55,107,55),.q(131,75,161,64),
+                       .c(160,102,261,111,297,85),.q(319,93,333,79),.q(372,80,381,63),
+                       .q(409,73,436,59),.q(439,66,460,65),.q(478,75,503,65),
+                        .q(538,64,541,49),.q(548,53,554,50),.q(577,51,575,43),.q(591,45,593,35),
+                       .q(618,46,644,37),.q(651,27,679,29),.l(670,30),.q(700,29,707,36),.q(717,39,738,31),
+                       .q(745,35,757,32),.q(802,33,815,22),.q(853,26,856,16),
+                       .l(1043,8),.l(829,6),.l(900,2),.l(703,7),.q(673,-3,559,2),
+                       .l(593,5),.q(490,5,454,0),.l(467,3),.l(278,1),.l(354,6),.q(87,5,-50,11)),
+            front:.init(381,63,.q(409,73,436,59),.q(439,66,460,65),.q(478,75,503,65),
+                        .q(538,64,541,49),.q(548,53,554,50),.q(577,51,575,43),.q(591,45,593,35),
+                        .q(618,46,644,37),.q(651,27,679,29),.l(670,30),.q(700,29,707,36),.q(717,39,738,31),
+                        .q(745,35,757,32),.q(802,33,815,22),.q(729,25,719,20),
+                        .q(706,26,672,21),.l(683,23),.q(613,16,568,18),.l(583,21),.q(564,19,560,24),.q(552,22,540,30),
+                        .q(513,36,495,30),.l(505,34),.q(497,39,478,40),.q(522,48,494,53),.q(483,54,463,51),.q(455,46,424,47),.q(437,57,381,63)),
+            back:.init(27,23,.q(101,37,153,32),.q(140,46,195,45),.q(218,73,265,60),
+                       .q(308,71,319,48),.q(346,49,362,31),.q(401,42,431,26),
+                       .q(459,28,484,19),.q(414,24,302,15),.l(353,21),.l(254,21),
+                       .q(195,12,113,14),.l(161,21)))
+
+        // A rain ceiling is read from below. Cut ragged losses out of
+        // the lower edge and leave room for the warm horizon to show.
+        static let squall=CloudBank(
+            trail:.init(222,-15,.q(398,-11,436,-3),.l(430,-7),.q(464,-1,488,-3),
+                        .q(493,3,539,4),.l(520,0),.q(554,5,582,1),.q(635,3,738,12),
+                        .q(668,1,614,2),.q(621,0,593,0),.q(608,-5,578,-4),.l(611,-6),.q(580,-11,532,-9),.l(552,-7),
+                        .q(489,-12,419,-11),.l(438,-10)),
+            body:.init(-40,7,.l(-24,89),.q(190,120,376,98),.l(362,99),.q(570,94,625,75),
+                       .q(697,77,747,60),.l(715,62),.q(750,55,805,54),.q(856,44,1003,40),
+                       .l(905,36),.q(877,33,839,34),.l(867,32),
+                        .q(826,33,809,30),.l(816,32),.q(775,32,773,29),.q(766,26,733,27),.q(739,21,677,24),
+                       .l(689,23),.q(687,20,660,21),.q(649,17,633,20),.l(640,21),
+                        .q(627,19,606,20),.q(600,16,590,17),.q(577,11,555,14),.q(515,5,489,11),
+                       .l(520,15),.q(471,9,413,11),.q(405,8,379,9),.l(387,8),.q(373,4,342,6),.l(368,9),
+                       .q(334,9,308,5),.q(305,1,291,3),.q(282,0,253,2),.l(262,3),.q(250,3,239,0),.q(207,-5,195,-1),.q(176,-3,151,1),.l(192,4),.q(95,1,-40,7)),
+            front:.init(1003,40,.l(905,36),.q(877,33,839,34),.l(867,32),
+                        .q(826,33,809,30),.l(816,32),.q(775,32,773,29),.q(766,26,733,27),
+                        .q(739,21,677,24),.l(689,23),.q(653,18,606,20),.q(575,11,555,14),
+                        .q(515,5,489,11),.l(520,15),.q(531,16,533,18),.q(548,17,557,21),.q(560,19,572,21),.l(569,20),.q(588,20,601,25),
+                        .q(612,24,636,26),.l(626,27),.q(661,31,730,31),.l(707,33),
+                        .q(818,35,886,40),.l(854,37)),
+            back:.init(-24,21,.l(-12,76),.q(201,94,365,74),.q(430,77,507,58),.l(486,59),
+                       .q(548,51,597,53),.l(584,51),.q(658,43,757,45),.q(670,42,648,43),.l(665,41),.q(581,38,547,43),.l(588,39),.q(551,34,498,37),
+                       .l(512,38),.q(495,37,489,34),.q(479,32,468,34),.q(457,30,432,32),
+                       .q(427,28,409,29),.q(407,25,386,28),.l(401,31),.q(357,23,311,27),
+                       .q(307,23,278,24),.l(286,23),.q(272,19,250,22),.q(232,17,212,20),.l(214,19),.q(201,17,168,22),.l(194,26),.q(146,24,77,15)))
+
+        static func banks(_ kind:Clouds) -> [CloudBank] {
+            switch kind {
+            case .cumulus: return [.feather,.fragments,.roll,.tower]
+            case .storm: return [.feather,.fragments,.roll,.squall]
+            case .veil: return [.feather,.fragments,.feather,.feather]
+            case .clear: return []
+            }
+        }
+    }
+}
+
+extension DirectorPropDrawing {
+    /// The plate already carries this fixed object. Adapt its own contours
+    /// to the prop archive's local coordinates without a second commission.
+    /// Keep separate art for interactions, cutouts and ambiguous locations.
+    static func fixedLandmark(_ name:String,board:DirectorBoard,brief:String,
+                              sets:[String:DirectorScenery]) -> DirectorPropDrawing? {
+        guard board.originalLook?.style != nil,!sets.isEmpty,
+              let places=try? FilmAgentStory.locations(brief,board:board),
+              places.count==board.shots.count else { return nil }
+        let shots=board.shots.indices.filter { board.shots[$0].prop==name }
+        guard let first=shots.first,let scene=sets[places[first]],scene.showsLandmark(name),
+              shots.allSatisfy({ i in
+                  let shot=board.shots[i]
+                  return places[i]==places[first] && shot.carry==nil && shot.handoff==nil &&
+                      shot.moves.allSatisfy { ["静候","表情","点头","摇头","挥手","鞠躬"].contains($0) }
+              }),
+              let item=scene.pieces.first(where:{ $0.name==scene.landmark }),
+              item.cutouts?.isEmpty != false,item.motion==nil,(4...48).contains(item.paths.count) else { return nil }
+        let bounds=DirectorPart("",0,0,item.paths.joined(separator:"\n")).art.bounds
+        guard !bounds.isEmpty else { return nil }
+        let scale=448/max(bounds.width,bounds.height)
+        var contours=[String]()
+        for path in item.paths {
+            var words=path.split(separator:" ").map(String.init)
+            var x=true
+            for index in words.indices.dropFirst() {
+                guard let coordinate=Int(words[index]) else { continue }
+                let origin=x ? bounds.center.x : bounds.center.y
+                words[index]=String(Int(((Double(coordinate)-origin)*scale).rounded()))
+                x.toggle()
+            }
+            contours.append(words.joined(separator:" "))
+        }
+        let drawing=DirectorPropDrawing(paths:contours)
+        guard (try? drawing.checkedArt(requireVolume:true)) != nil else { return nil }
+        return drawing
     }
 }

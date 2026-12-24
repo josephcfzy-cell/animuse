@@ -128,7 +128,11 @@ struct DirectorPortrait: Codable, Equatable {
                   board.shots.allSatisfy({ shot in
                       shot.moves.indices.contains(actor) &&
                       ["静候","表情","点头","摇头","挥手","鞠躬"].contains(shot.moves[actor]) &&
-                      shot.prop==nil && shot.actorView==nil && shot.duel==nil && shot.handoff==nil
+                      // Scenery reveals need no hand contact. A carried
+                      // or exchanged object still needs full limb design.
+                      (shot.prop==nil || (shot.carry==nil && shot.receivingActor==nil &&
+                       !shot.moves.contains("抛出") && !shot.moves.contains("共同抬举"))) &&
+                      shot.actorView==nil && shot.duel==nil && shot.handoff==nil
                   }) else { return false }
             let design=board.cast[actor].design.lowercased()
             func has(_ words:[String]) -> Bool { words.contains(where:design.contains) }

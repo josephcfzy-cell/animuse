@@ -4657,6 +4657,16 @@ extension DirectorScenery {
         let markCount:Int
     }
 
+    /// A model may qualify a fixture with its location (站台铜钟
+    /// versus 铜钟). Match the named, visible landmark only. Do not
+    /// suppress unrelated details or physical props held by the cast.
+    func showsLandmark(_ prop:String) -> Bool {
+        guard let landmark,!prop.isEmpty,
+              landmark==prop || (prop.count>=2 && landmark.hasSuffix(prop)),
+              let layer=pieces.first(where:{ $0.name==landmark && $0.depth == .mid }) else { return false }
+        return layer.foreground != true && (layer.opacity ?? 100)>=20
+    }
+
     static let productionInstructions = """
     For original art refinement, design ONE distinct establishing composition for this location's cited beats, not a generic background. Add top-level "landmark", the exact title of one visually dominant mid piece, an identifiable story-specific place feature. Put "depth":"far", "mid" or "near" on EVERY piece. Arrange the three depths far to near; render distinct overlapping readable silhouette, material detail and smaller distant values, with all three still visible after compositing. The landmark must have several visible differently painted facets, not a flat screen-filling field. Build a believable surface behind the listed actor foot marks around y=870–890; preserve open silhouette space above them. Only a near piece may have foreground:true; keep any such piece clear of the actor's mark corridor and use real openings if needed. A near piece below the action may remain behind the actors. Follow the shot light cues and shared visual design, carrying these into native contour gradients and shadow/highlight planes. Do not manufacture text or repeated clones to satisfy layer counts. When the optional perspective layout is offered, prefer the layout vocabulary for suitable scenery. Its expanded budgets supersede the freehand counts.
     """
@@ -4760,6 +4770,7 @@ extension DirectorScenery {
                 }
                 art.shapes[j].gradient=fill
             }
+            if far { DirectorSetDrawing.finishClouds(&art,look:look) }
             result[i].art=art
         }
         return result
