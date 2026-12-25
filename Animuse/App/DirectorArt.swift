@@ -4905,6 +4905,8 @@ extension DirectorScenery {
                 }
                 DirectorSetDrawing.finishLandscape(&art,tags:layer.tags,look:look,distance:distance)
                 DirectorSetDrawing.finishClouds(&art,look:look)
+            } else if DirectorSetDrawing.separatePine(&art,marks:marks,look:look) {
+                result[i].tags.append("film-design-pine-haze")
             }
             result[i].art=art
         }

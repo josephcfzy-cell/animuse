@@ -1,6 +1,46 @@
 import Foundation
 
 enum DirectorStage {
+    /// One unprojected, screen-horizontal forcing function for a movie.
+    /// A cut at the same location changes the target, not the current air
+    /// velocity. A new location starts independently, including on re-entry.
+    struct Wind {
+        private var air=[Double]()
+        private var slow=[Double]()
+        private var travel=[Double]()
+        init?(_ board:DirectorBoard,places:[String],cuts:[Range<Int>],clock:FrameClock) {
+            guard board.shots.contains(where:{ $0.wind != nil }),clock.rate>0,
+                  cuts.count==board.shots.count,places.count==cuts.count else { return nil }
+            let dt=clock.seconds(1)
+            var gust=0.0,drag=0.0,distance=0.0,age=0.0
+            for i in cuts.indices {
+                let cut=cuts[i]
+                guard cut.lowerBound==air.count,cut.upperBound<=1440 else { return nil }
+                if i>0,places[i-1] != places[i] { gust=0;drag=0;distance=0;age=0 }
+                let strength=Double(board.shots[i].wind ?? 0)/10
+                for _ in cut {
+                    // Two eddy scales vary the pressure without reversing a
+                    // steady wind. Let residual motion decay after a gust.
+                    let target=strength*(0.73+0.19*sin(4.3*age)+0.08*sin(7.3*age))
+                    let response=abs(target)>abs(gust) ? 0.085 : 0.17
+                    gust+=(target-gust)*(1-exp(-dt/response))
+                    drag+=(gust-drag)*(1-exp(-dt/0.15))
+                    distance+=drag*dt
+                    air.append(gust)
+                    slow.append(drag)
+                    travel.append(distance)
+                    age+=dt
+                }
+            }
+        }
+        func pressure(_ frame:Int) -> Double { air[frame] }
+        func delayed(_ frame:Int) -> Double { slow[frame] }
+        func drift(_ frame:Int) -> Double { travel[frame] }
+        func moving(in spans:[Range<Int>]) -> Bool {
+            spans.contains { $0.contains { abs(air[$0])+abs(slow[$0])>0.001 } }
+        }
+    }
+
     enum Source {
         case drawing([DirectorPart])
         case branch(UUID)
@@ -72,7 +112,7 @@ enum DirectorStage {
 
     static func stageLocations(_ locations:[String],cuts:[Range<Int>],cinematic:Bool = false,in p:inout Project,
                                originalSets:[String:DirectorScenery]? = nil,productionMarks:[String:[Int]]? = nil,
-                               look:DirectorBoard.OriginalLook? = nil) throws {
+                               look:DirectorBoard.OriginalLook? = nil,wind:Wind? = nil) throws {
         guard locations.count == cuts.count, !locations.isEmpty,
               let originalSets, Set(originalSets.keys) == Set(locations) else {
             throw DirectionFailure("原创布景未全部完成，已停止制作。")
@@ -110,7 +150,7 @@ enum DirectorStage {
                 }
             }
             let exposures=locations.indices.compactMap { locations[$0]==name ? cuts[$0] : nil }
-            try DirectorSetDrawing.animate(drawing,in:&scene.layers,exposures:exposures,clock:p.frameClock)
+            try DirectorSetDrawing.animate(drawing,in:&scene.layers,exposures:exposures,clock:p.frameClock,wind:wind)
             // The canvas background cannot switch at cuts. Store the sky in
             // each set so gradients also follow the exposure gates.
             if let gradient = scene.backgroundGradient {
@@ -1292,7 +1332,7 @@ enum DirectorStage {
     /// Keep the two exposure keys on each side of an edit even when the
     /// spring passes through it. Eye keys share this track and must still cut.
     private static func bakeHair(_ part:DirectorPart,body:Layer,head:inout Layer,
-                                 cuts:[Range<Int>],clock:FrameClock,continuingAt joins:Set<Int>) throws {
+                                 cuts:[Range<Int>],clock:FrameClock,continuingAt joins:Set<Int>,wind:Wind?=nil) throws {
         guard part.joint == "头",let locks = part.hair,!locks.isEmpty,
               part.withHair(locks).hair == locks,let art = head.art,art == part.art,
               head.pointAnimation == nil,head.smartShapes == nil,clock.rate > 0 else { return }
@@ -1327,7 +1367,7 @@ enum DirectorStage {
                 let time = clock.seconds(frame)
                 let local = frame-cut.lowerBound,end = cut.upperBound-1-frame
                 let emit = adaptive || local%step == 0 || end == 0
-                let gust = Drape.hairWind(part.portrait,time:time)
+                let gust = wind?.pressure(frame) ?? Drape.hairWind(part.portrait,time:time)
                 let fade = Double(min(3,entering ? 3 : local,leaving ? 3 : end))/3
                 var angles=[Vec2]()
                 for (k,lock) in locks.enumerated() {
@@ -1338,9 +1378,10 @@ enum DirectorStage {
                     let velocity = (current-(last[k] ?? current)).dot(normal)/(dt*max(0.01,normal.dot(normal)))
                     last[k] = current
                     let flex = Double(lock.flex)/100
-                    // Local wind projects onto the same normal as inertia.
-                    // A free temple lock has no braid or ponytail binding.
-                    let pressure = -unit.y*gust*0.52
+                    // A mirrored character still feels the same screen wind.
+                    // Older portrait wind values are already in local space.
+                    let across = wind == nil ? -unit.y : normal.normalized.x
+                    let pressure = across*gust*0.52
                     let target = min(0.32,max(-0.32,(pressure-velocity*0.0013)*flex))
                     // Damped angular spring. Substeps keep the integrator
                     // stable independently of the keyframe density.
@@ -1431,12 +1472,12 @@ enum DirectorStage {
     }
 
     private static func applyHair(_ parts:[DirectorPart],rig:Rig,cuts:[Range<Int>],
-                                  continuingAt joins:Set<Int> = [],in p:inout Project) throws {
+                                  continuingAt joins:Set<Int> = [],wind:Wind?=nil,in p:inout Project) throws {
         guard let index = rig.joints["头"],let part = parts.first(where:{ $0.joint == "头" }),
               part.hair != nil else { return }
         let body = p.layers[rig.base],clock = p.frameClock
         try bakeHair(part,body:body,head:&p.layers[index],cuts:cuts,clock:clock,
-                     continuingAt:part.portrait==nil ? [] : joins)
+                     continuingAt:part.portrait==nil ? [] : joins,wind:wind)
     }
 
     static let eyeTag = "director:eye-motion"
@@ -1835,11 +1876,13 @@ enum DirectorStage {
                         let contact=Vec2(horizontal,point.y+glance.y+lift/scale)
                         let cheek=shutter?.cheekLift(contact,lids:pose.lids,pigment:sweep != nil) ?? 0
                         let openY=y+glance.y*scale+angle+lift-cheek*scale
-                        if let stroke {
-                            return stroke.pose(Vec2(horizontal,openY),pose.lids,whiteAxis:eye.center.y+shift)
-                        }
                         let blend=closure*closure*closure
-                        return Vec2(horizontal,openY+(eye.center.y+shift+closedY-openY)*blend)
+                        let axis=lidInk?.closureAxis(pose.lids,open:eye.center.y+shift,blend:blend) ?? (eye.center.y+shift)
+                        if let stroke {
+                            return stroke.pose(Vec2(horizontal,openY),pose.lids,whiteAxis:axis)
+                        }
+                        // White, iris, pupil and glints move together.
+                        return Vec2(horizontal,openY+(axis+closedY-openY)*blend)
                     }))
                 } else {
                     edits.append((j,{ pose in
@@ -5951,7 +5994,11 @@ enum DirectorStage {
     /// Let a long coat fall over the stationary legs. The collar and
     /// belt keep the torso turn. The entire hem, including ink, piping
     /// and the opening, follows one continuous bend below the belt.
-    static func bakeBowHem(_ rig:Rig,cuts:[Range<Int>],in p:inout Project) throws {
+    static let windHemTag="director:wind-hem"
+    static func bakeBowHem(_ rig:Rig,cuts bows:[Range<Int>],in p:inout Project,
+                           wind:Wind?=nil,visible:[Range<Int>]=[],joins:Set<Int> = [],flight:Bool=false) throws {
+        let blown=wind?.moving(in:visible)==true
+        let cuts=blown ? visible.filter { !$0.isEmpty } : bows
         guard !cuts.isEmpty,p.layers[rig.base].tags.contains(DirectorFigure.Wave.tag),
               let torso=rig.joints["躯干"],let near=rig.joints["近腿"],let far=rig.joints["远腿"],
               let thigh=rig.drawnLimbs["近腿"]?.first,let art=p.layers[torso].art,
@@ -5959,14 +6006,33 @@ enum DirectorStage {
               !p.layers[torso].hasSmartShapes || p.layers[torso].tags.contains(DirectorFigure.Shoulder.tag) else { return }
         let hip=p.layers[near].pivot.lerp(p.layers[far].pivot,0.5)
         let base=PointEditing.points(in:art).map(\.position)
-        guard let plan=Drape.sampling(cuts,points:base.count) else { return }
+        guard let plan=Drape.sampling(cuts,points:base.count) else {
+            // Never displace a bow to make room for secondary motion.
+            if blown { try bakeBowHem(rig,cuts:bows,in:&p) }
+            return
+        }
+        let drop=max(1,(base.map(\.y).max() ?? hip.y)-hip.y+12)
+        // The short jacket is elasticated. The trouser top painted
+        // underneath and the separate ribbed welt must stay planted.
+        let welt=rig.joints["腰封"].flatMap { p.layers[$0].art?.bounds.minY }
+        let reach=flight ? 3.5 : min(13,drop*0.21)
+        let billow=base.map { v -> Double in
+            if flight {
+                guard let welt else { return 0 }
+                let u=min(1,max(0,(welt-v.y)/44))
+                return 16*u*u*(1-u)*(1-u)
+            }
+            let u=min(1,max(0,(v.y-hip.y+12)/drop))
+            return u*u
+        }
         let weights=base.map { point -> Double in
             let u=min(1,max(0,(point.y-hip.y+28)/62))
             return u*u*(3-2*u)
         }
         let clock=p.frameClock,leg=p.bones[thigh].anim.rotation
-        var track=VectorPointAnimation(art:art),box=p.layers[torso].bounds,moved=false
+        var track=VectorPointAnimation(art:art),box=p.layers[torso].bounds,moved=false,flutter=false
         for cut in cuts where !cut.isEmpty {
+            let bow=bows.contains(cut)
             for frame in cut {
                 let end=frame==cut.upperBound-1
                 guard end || (frame-cut.lowerBound).isMultiple(of:plan.step) else { continue }
@@ -5982,13 +6048,31 @@ enum DirectorStage {
                 let turn=(0.91*now+lag)*Angle.deg2rad
                 let projection=DirectorFigure.Bow(hips:hip,degrees:-now)
                 var points=base
-                if !end,frame>cut.lowerBound,abs(turn)>1e-6 {
+                let bend=bow && !end && frame>cut.lowerBound && abs(turn)>1e-6
+                if bend {
                     for i in weights.indices where weights[i]>0 {
                         // Undo the chest foreshortening below the hip.
                         let fall=(base[i]-hip).rotated(by:turn*weights[i])
                         let restore=1+weights[i]*projection.depth/(1-projection.depth)
                         points[i]=hip+Vec2(fall.x,fall.y*restore)
                     }
+                }
+                // Only loose fabric below the waist can slide. The lee
+                // corner lifts a little more than the windward edge.
+                let start=joins.contains(cut.lowerBound) ? 4 : frame-cut.lowerBound
+                let finish=joins.contains(cut.upperBound) ? 4 : cut.upperBound-1-frame
+                let fade=Double(min(4,start,finish))/4
+                let sign=p.layers[rig.base].anim.scaleX.value(at:time)<0 ? -1.0 : 1.0
+                let dx=sign*fade*reach*(wind?.delayed(frame) ?? 0)
+                if abs(dx)>0.001 {
+                    for i in base.indices where billow[i]>0 {
+                        let offset=dx*billow[i]
+                        let edge=min(1,max(-1,(base[i].x-hip.x)/42))
+                        points[i] += Vec2(offset,-0.22*abs(offset)-0.16*offset*edge)
+                    }
+                    flutter=true
+                }
+                if bend || abs(dx)>0.001 {
                     guard let ink=art.replacingPositions(points) else { return }
                     box=box.union(ink.bounds)
                     moved=true
@@ -6000,6 +6084,7 @@ enum DirectorStage {
         try track.validate(for:art)
         p.layers[torso].pointAnimation=track
         p.layers[torso].bounds=box
+        if flutter { p.layers[torso].tags.append(windHemTag) }
     }
 
     /// Neutral gesture gain. `gestureGain:` must be spelled out below: without it
@@ -7730,11 +7815,13 @@ enum DirectorStage {
                 throw DirectionFailure("动作接切仅用于本机原画或分层原画角色；不会改造已导入的绑定。")
             }
         }
+        let cuts = board.cuts(seconds)
+        let wind=Wind(board,places:locations,cuts:cuts,clock:p.frameClock)
         if includeScenery {
             checkpoint?("布置场景")
             let stageMarks:[String:[Int]]?=board.originalLook==nil ? nil : try DirectorScenery.productionMarks(board:board,places:locations,brief:brief)
-            try stageLocations(locations,cuts:board.cuts(seconds),
-                               cinematic:FilmAgentStory.cinematicSet(brief),in:&p,originalSets:originalSets,productionMarks:stageMarks,look:board.originalLook)
+            try stageLocations(locations,cuts:cuts,
+                               cinematic:FilmAgentStory.cinematicSet(brief),in:&p,originalSets:originalSets,productionMarks:stageMarks,look:board.originalLook,wind:wind)
         }
         if let originalProps {
             guard Set(originalProps.keys) == Set(board.shots.compactMap(\.prop)) else {
@@ -7816,7 +7903,6 @@ enum DirectorStage {
         var exitCamera: [(x:Double,y:Double,z:Double)] = []
         var possessions: [String: PropContinuity] = [:]
         var contactProps:[Int:UUID] = [:]
-        let cuts = board.cuts(seconds)
         try board.validateAngleStaging(cuts:cuts,staging:blocking,places:locations,walks:walks)
         let carryRun = try board.sharedCarryRun(brief:brief)
         if let run = carryRun {
@@ -8582,19 +8668,20 @@ enum DirectorStage {
                 return cut.lowerBound..<DirectorBoard.actorTurnSpan(cut).lowerBound
             }
             let joins: [Int] = walks.filter { $0.actor == actor }.flatMap { Array($0.shots.dropFirst()) }
+            let continuous=hairJoins(board,actor:actor,visible:visible,places:locations,blocking:blocking,walks:joins)
             try bakeDrapes(rig,actor:actor,cuts:visible,joining:Set(joins),in:&p,
+                           wind:wind,continuous:continuous,
                            portrait:parts.first { $0.joint=="头" }?.portrait)
-            if let figure=parts.first(where:{ $0.joint=="头" })?.portrait?.figure,figure.cut != .flight {
+            if let figure=parts.first(where:{ $0.joint=="头" })?.portrait?.figure {
                 let bows=visible.indices.compactMap { k -> Range<Int>? in
                     let shot=board.shots[k]
-                    guard !visible[k].isEmpty,shot.moves[actor]=="鞠躬",
+                    guard figure.cut != .flight,!visible[k].isEmpty,shot.moves[actor]=="鞠躬",
                           shot.originalPerformance?.contains(where:{ $0.actor==actor }) != true else { return nil }
                     return visible[k]
                 }
-                try bakeBowHem(rig,cuts:bows,in:&p)
+                try bakeBowHem(rig,cuts:bows,in:&p,wind:wind,visible:visible,joins:continuous,flight:figure.cut == .flight)
             }
-            let continuous=hairJoins(board,actor:actor,visible:visible,places:locations,blocking:blocking,walks:joins)
-            try applyHair(parts,rig:rig,cuts:visible.filter { !$0.isEmpty },continuingAt:continuous,in:&p)
+            try applyHair(parts,rig:rig,cuts:visible.filter { !$0.isEmpty },continuingAt:continuous,wind:wind,in:&p)
             try applyEyes(parts,rig:rig,actor:actor,board:board,cuts:visible,repair:shotRepair,
                           matches:matched,walks:walks,release:release,fixtures:fixtures,in:&p)
         }
@@ -8657,7 +8744,7 @@ enum DirectorStage {
         _ = try strideNotes(board,seconds:seconds,in:p)
         _ = try originalPerformanceNotes(board,in:p)
         let alternates = try installActorAngles(board,cuts:cuts,blocking:blocking,walks:walks,rigs:rigs,
-                                                sources:sources,art:actorAngles,possessions:possessions,original:original,in:&p)
+                                                sources:sources,art:actorAngles,possessions:possessions,original:original,wind:wind,in:&p)
         _ = try handoffNotes(board,seconds:seconds,in:p)
         try bakeHandoffCarry(board,brief:brief,seconds:seconds,in:&p)
         _ = try drapeNotes(in:p)
@@ -11103,7 +11190,7 @@ enum DirectorStage {
     private static func installActorAngles(_ board:DirectorBoard,cuts:[Range<Int>],
                                            blocking:[FilmSceneContinuity.Staging],walks:[FilmWalkMatch.Run],rigs:[Rig],sources:[Source],
                                            art:[DirectorBoard.ActorView:[DirectorPart]],
-                                           possessions:[String:PropContinuity],original:Project,
+                                           possessions:[String:PropContinuity],original:Project,wind:Wind?,
                                            in p:inout Project) throws -> [Int:[Layer]] {
         let views = board.actorViews
         guard Set(art.keys) == views else { throw DirectionFailure("分镜使用的角色角度原画尚未齐备。") }
@@ -11283,9 +11370,9 @@ enum DirectorStage {
                 }
                 try syncDetails(rig,in:&p)
                 _ = try detailNotes(drawing,root:p.layers[rig.base],in:p)
-                try bakeDrapes(rig,actor:actor,cuts:holds,in:&p,
+                try bakeDrapes(rig,actor:actor,cuts:holds,in:&p,wind:wind,
                                portrait:drawing.first { $0.joint=="头" }?.portrait)
-                try applyHair(drawing,rig:rig,cuts:holds.filter { !$0.isEmpty },in:&p)
+                try applyHair(drawing,rig:rig,cuts:holds.filter { !$0.isEmpty },wind:wind,in:&p)
                 if view.angle == .front {
                     try applyEyes(drawing,rig:rig,actor:actor,board:board,cuts:holds,in:&p)
                 }
@@ -13152,6 +13239,8 @@ extension DirectorStage {
             private var upper = 0.0, upperSpeed = 0.0
             private var hem = 0.0, hemSpeed = 0.0
 
+            mutating func resetReference() { previous=nil;velocity = .zero }
+
             // Two coupled damped modes. Estimate impulses in world space,
             // then project onto the material's signed horizontal axis.
             mutating func advance(_ matrix:AffineTransform,sample:Vec2,dt:Double,
@@ -13203,13 +13292,22 @@ extension DirectorStage {
             return hairWind(portrait,time:time)*drag
         }
 
-        mutating func append(matrix:AffineTransform,obstacles:[Capsule],floor:Double,
+        mutating func append(matrix:AffineTransform,obstacles:[Capsule],floor:Double,wind:Wind?=nil,
                              cut:Range<Int>,frame:Int,clock:FrameClock,portrait:DirectorPortrait?=nil,step:Int=1) throws {
             let start = frame-cut.lowerBound,end = cut.upperBound-1-frame
             if start == 0 { motion = Motion(); release = 1 }
             let dt = clock.seconds(1)
             let hair=label=="后发" && portrait?.figure?.longHair != nil
-            let gust=hair ? Self.breeze(portrait,time:clock.seconds(frame)) : 0
+            let gust:Double
+            if let wind {
+                let shape=portrait?.figure?.longHair?.shape
+                let drag=shape == .braid ? 0.38 : shape == .ponytail ? 0.74 : 1.0
+                let response=label=="后发" ? wind.pressure(frame)*drag :
+                    wind.delayed(frame)*(label=="裙摆" ? 0.68 : 1.0)
+                gust=matrix.applyVector(.unitX).normalized.x*response
+            } else {
+                gust=hair ? Self.breeze(portrait,time:clock.seconds(frame)) : 0
+            }
             let rate=hair ? frequency*sqrt(80/max(40,length)) : frequency
             let (upper,hem) = motion.advance(matrix,sample:sample,dt:dt,frequency:rate,limit:limit,breeze:gust)
             // The live contact pass evaluates the interpolated positions
@@ -13221,9 +13319,8 @@ extension DirectorStage {
             if fade > 0 {
                 for i in rest.indices where weights[i] > 0 {
                     let u = weights[i]
-                    // The resting silhouette already contains the steady
-                    // wind. Bend the free ends around that shape, keeping
-                    // the hair near the shoulder almost stationary.
+                    // Bend only the free ends. Keep hair near the shoulder
+                    // nearly fixed even during a strong gust.
                     let weight=hair ? u*u*u : u
                     let dx = fade*weight*(upper+(hem-upper)*u)
                     // Small-angle lift keeps the hem from lengthening as it swings.
@@ -13258,9 +13355,15 @@ extension DirectorStage {
     }
 
     static func bakeDrapes(_ rig:Rig,actor:Int,cuts:[Range<Int>],joining:Set<Int> = [],in p:inout Project,
-                           portrait:DirectorPortrait?=nil) throws {
+                           wind:Wind?=nil,continuous:Set<Int> = [],portrait:DirectorPortrait?=nil) throws {
         let clock = p.frameClock
-        let spans = drapeSpans(cuts,joining:joining)
+        // At matched stationary cuts keep the oscillators, but never
+        // differentiate a camera cut into an artificial cloth impulse.
+        let carry=wind == nil ? Set<Int>() : Set(cuts.indices.filter {
+            continuous.contains(cuts[$0].lowerBound) && !cuts[$0].isEmpty
+        }).subtracting(joining)
+        let spans = drapeSpans(cuts,joining:joining.union(carry))
+        let resets=Set(carry.map { cuts[$0].lowerBound })
         let count = spans.reduce(0) { $0+$1.count }
         guard (1...1440).contains(count),clock.rate == 24,rig.joints["躯干"] != nil else { return }
         var hairStep=1
@@ -13300,7 +13403,8 @@ extension DirectorStage {
                 for j in panels.indices {
                     let matrix = try rigid(p.layers[panels[j].index])
                     let step=panels[j].label=="后发" ? hairStep : 1
-                    try panels[j].append(matrix:matrix,obstacles:obstacles,floor:floor,
+                    if resets.contains(frame) { panels[j].motion.resetReference() }
+                    try panels[j].append(matrix:matrix,obstacles:obstacles,floor:floor,wind:wind,
                                          cut:span,frame:frame,clock:clock,portrait:portrait,step:step)
                 }
             }

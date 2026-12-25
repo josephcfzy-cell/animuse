@@ -1344,6 +1344,8 @@ struct DirectorBoard: Codable, Equatable {
         // Only for a non-contact ensemble whose projected bodies should stay separate.
         var avoidActorOverlap:Bool? = nil
         var lightCue:LightCue? = nil
+        // Screen-space wind shared by the cast and the set. Absent on old boards.
+        var wind:Int? = nil
         // One or two shared up/down strokes *within* a paired grip. An
         // absent value preserves the original stationary handshake.
         var handshakeBeat:Int? = nil
@@ -2522,6 +2524,9 @@ struct DirectorBoard: Codable, Equatable {
             // This feedback is also the schema retry hint. Use fixed field names
             // and indices, never raw provider text, actor names, or the brief.
             let shot = "镜头 \(i+1)"
+            if let wind=s.wind, !(-10...10).contains(wind) {
+                throw DirectionFailure("\(shot) 的 wind 需要 −10 到 10 之间的整数，正数吹向画面右侧。")
+            }
             if let location = s.location, !valid(location,48) { throw DirectionFailure("\(shot) 的原创场景名 location 需要 1–48 字。") }
             guard valid(s.beat,90) else {
                 throw DirectionFailure("\(shot) 的描述 beat 需要 1–90 字，不可换行。")
@@ -3349,6 +3354,7 @@ struct DirectorService {
 
             For one original actor with originalLook.style, direct cuts by what the audience learns. Establish the place, isolate a meaningful detail on the revelation, show its consequence in the actor, return to context when useful. Choose lens 眼神特写 for a decisive silent change of gaze, 面部特写 for a facial reaction where the mouth matters (including speech). Give these a story-specific faceBeat. Use 表盘特写 only to read the fixed station or wall clock, 吊灯特写 only when a hanging lamp itself changes or matters in this beat. Name that specific subject in beat. These inserts isolate the object (静候, no faceBeat, no speech). One location supports one such fixture.
             For a lasting mark on a surface that carries a memory, a clue or a reveal, isolate the mark itself for a beat when appropriate. Use 焊痕特写 for a weld on a metal railing, 刻痕特写 for a score or gouge in a rail, 裂纹特写 for a fracture in stone paving. Describe the actual surface and mark in beat. Keep the same location and use 静候 without faceBeat or speech. This is independent of the clock or lamp. Only one such mark per location. Never use a surface mark without support in the story. For any other object keep the actor and its surroundings visible with an ordinary lens. Never substitute a different object mentioned elsewhere in the story. Do not invent objects or extra beats for these lenses. All detail lenses require stationary acting (静候/表情/点头/摇头), unchanged x, no actorView, prop, originalPerformance or camera/focus timing. Use ordinary lenses for travel, physical action and ensembles. Respect explicit framing.
+            When the story has wind moving hair, fabric, foliage or water, put a signed integer "wind" (-10...10) on the affected SHOT. Positive blows toward screen right (从左吹来), negative toward screen left (从右吹来). Choose strength from the story. Repeat on consecutive shots for a continuing breeze, use 0 when it dies down. Omit for unrelated stories. Stage a gust when it happens, not as a permanent hairstyle.
             Match the acting controls to the visible change. A silent look, a smile or a pause can be played with faceBeat alone. Reserve originalPerformance.body and steps for a weight shift or footwork the audience needs to see. Keep the feet planted when only the expression changes.
             Distinguish wet eyes from a tear that actually rolls down the cheek. When the prose explicitly describes either, use faceBeat mood 担心 and choose detail 含泪 for pooling or 落泪 for release. Both can be performed with a three-quarter face. For a tear leaving the eye, include the cheek in the shot. Use blink only if supported. Never add tears just because a character is sad. Keep settle absent when the expression persists through the end of a beat.
             For a solo actor explicitly lowering or averting their eyes downwards, mark that beat with faceBeat.detail "垂眼", no toward or actorView. It releases a previous fixation and lowers the irises before the expression peaks. Use only when the story describes this action, never for ordinary worry or a continued stare.

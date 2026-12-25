@@ -189,6 +189,9 @@ struct DirectorPortrait: Codable, Equatable {
                 let role=board.cast[actor]
                 measuredInput=role.name+" · "+role.design+" facing "+(actor==0 ? "right" : "left")
                     + "\n"+board.sharedAssetDirection+board.figureBrief(actor,measurementsOnly:true)
+                if board.shots.contains(where:{ $0.wind != nil }) {
+                    measuredInput?.append("\nThe storyboard animates wind over time. Design the natural fall in still air with the sixth features entry (wind) set to 0. Keep any natural waves in hairWave.")
+                }
                 if board.shots.contains(where:{ DirectorBoard.isWalk($0.moves[actor]) }) {
                     measuredInput?.append("\nThe engine animates the walk from the standing bind pose, including knee flexion, ankle lift and arm swing. Design a walking profile with one visible eye, omitting threeQuarter. Keep the hips balanced for travel. Return the same single measurement record without any action frames, paths or joints.")
                 }
@@ -2325,6 +2328,15 @@ extension DirectorPortrait {
             if case .cubic(_,_,let lash)=ink.shapes[2].commands[1] {
                 weight=min(0.145*height,max(0.083*height,0.06*height+(white.y-lash.y)*0.5))
             } else { weight=0.17*height }
+        }
+
+        // A relaxed lid closes on a downward bow, a smiling one on an
+        // upward bow. The last visible sliver of white must meet the
+        // centre of that ink, including on interpolated exposures.
+        func closureAxis(_ lids:FilmAgentStory.LidMotion,open:Double,blend:Double) -> Double {
+            let smile=min(1,max(0,lids.smile))
+            let apex=centre+height*(0.26-0.35*smile)
+            return open+(apex-open)*blend
         }
 
         struct Mark {

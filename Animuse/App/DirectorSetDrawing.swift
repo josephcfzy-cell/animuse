@@ -2745,7 +2745,8 @@ enum DirectorSetDrawing {
 extension DirectorSetDrawing {
     /// Bake on the same timeline as the actors. Only exposed ranges get keys.
     /// A cut to a different set neither resets the clock nor costs hidden frames.
-    static func animate(_ scene:DirectorScenery,in layers:inout [Layer],exposures:[Range<Int>],clock:FrameClock) throws {
+    static func animate(_ scene:DirectorScenery,in layers:inout [Layer],exposures:[Range<Int>],clock:FrameClock,
+                        wind:DirectorStage.Wind?=nil) throws {
         // A camera cut within one location must not interrupt the water.
         var spans=[Range<Int>]()
         for span in exposures where !span.isEmpty {
@@ -2850,16 +2851,25 @@ extension DirectorSetDrawing {
         }
         // Reserve the existing rain, cloud and reflection tracks first.
         // Divide what remains among the exposed pines in painter order.
-        let trees=scene.pieces.filter {
-            ($0.motion == .pineLeft || $0.motion == .pineRight) && $0.foreground != true
+        let blowing=wind?.moving(in:spans)==true
+        let trees=scene.pieces.filter { piece in
+            guard piece.foreground != true else { return false }
+            if wind==nil { return piece.motion == .pineLeft || piece.motion == .pineRight }
+            // Wind can arrive under a clear sky. Confirm the entire
+            // native outline in swayPine before moving a single point.
+            return blowing && piece.depth != .far && piece.paths.count==Piece.Motion.pineRight.count
         }
         for (i,piece) in trees.enumerated() {
-            guard let motion=piece.motion,
-                  let slot=layers.firstIndex(where:{ $0.name==piece.name && $0.tags.contains("film-original-set") }),
+            guard let slot=layers.firstIndex(where:{ $0.name==piece.name && $0.tags.contains("film-original-set") }),
                   layers[slot].pointAnimation==nil,let art=layers[slot].art else { continue }
             let share=budget/(trees.count-i)
-            let cost=try swayPine(art,motion:motion,spans:spans,clock:clock,budget:share,layer:&layers[slot])
+            let cost=try swayPine(art,motion:piece.motion ?? .pineRight,spans:spans,clock:clock,
+                                  budget:share,layer:&layers[slot],wind:wind)
             budget-=cost
+        }
+        if blowing,let wind,let slot=layers.firstIndex(where:{ $0.tags.contains("film-design-landmark") }),
+           let art=layers[slot].art,layers[slot].pointAnimation==nil {
+            budget-=try rippleLake(art,spans:spans,clock:clock,budget:budget,layer:&layers[slot],wind:wind)
         }
         try moveGlass(scene,layers:&layers,budget:budget)
         try lightLamp(scene,layers:&layers,shots:exposures,clock:clock)
@@ -2971,16 +2981,105 @@ extension DirectorSetDrawing {
 
     /// Bend the tree as a continuous field. The needle silhouette and
     /// lit edge can share positions even though they are separate fills.
-    private static func swayPine(_ art:VectorArt,motion:Piece.Motion,spans:[Range<Int>],clock:FrameClock,
-                                 budget:Int,layer:inout Layer) throws -> Int {
+    /// Only animate the six native swells and their glints. The water
+    /// plate, shoreline and reflected relief stay registered to the set.
+    private static func rippleLake(_ art:VectorArt,spans:[Range<Int>],clock:FrameClock,
+                                   budget:Int,layer:inout Layer,wind:DirectorStage.Wind) throws -> Int {
+        let types=art.pointTopology
+        let swell="MQLQQQLQZ",rim="MQLLQZ"
+        let band=[swell,swell,rim,swell,rim,swell,swell,rim,swell,rim]
+        guard types.count==35,types.first=="MLLLZ",let start=types.firstIndex(of:swell),
+              start==1 || start==1+MountainRange.panels,
+              types[start..<(start+band.count)].elementsEqual(band),
+              types.dropFirst(start+band.count).allSatisfy({ $0=="MLLLLLLZ" }) else { return 0 }
+        let points=PointEditing.points(in:art)
+        guard let shore=points.first?.position.y,(1...4096).contains(points.count) else { return 0 }
+        let limit=min(budget,108_000)/points.count
+        guard let step=(2...6).first(where:{ sampledKeyCount(spans,step:$0)<=limit }) else { return 0 }
+        let rest=points.map(\.position)
+        let free=points.indices.filter { points[$0].ref.shape>=start }
+        var track=VectorPointAnimation(art:art),box=art.bounds
+        for span in spans {
+            var frame=span.lowerBound
+            while true {
+                try Task.checkCancellation()
+                let time=clock.seconds(frame)
+                let end=frame==span.upperBound-1
+                let amplitude=abs(wind.delayed(frame))
+                let shift=wind.drift(frame)*4.2
+                var pose=rest
+                // Evaluate one continuous moving surface for body, rim
+                // and glints. Integrated phase cannot jump on reversal.
+                for j in free {
+                    let p=rest[j],depth=max(0,p.y-shore)
+                    let gain=amplitude*min(1,depth/240)
+                    let phase=p.x/134+depth/41-shift
+                    let cross=p.x/75-depth/53-shift*0.71
+                    let surge=6*sin(phase)+2*sin(cross)
+                    let lift=3.6*cos(phase)+1.3*cos(cross)
+                    pose[j]=p+Vec2(surge,lift)*gain
+                }
+                box=box.union(Rect.bounding(points:pose))
+                track.keys.append(.init(time:time,positions:pose,easing:.linear,hold:end))
+                if end { break }
+                frame=min(span.upperBound-1,frame+step)
+            }
+        }
+        try track.validate(for:art)
+        layer.bounds=box
+        layer.pointAnimation=track
+        layer.tags.append("film-weather:wind-water")
+        return points.count*track.keys.count
+    }
+
+    private static func isLayeredPine(_ art:VectorArt) -> Bool {
+        guard art.shapes.count==Piece.Motion.pineRight.count else { return false }
         let types=art.pointTopology
         let stripe="M"+String(repeating:"L",count:31)+"Z"
         let tuft="M"+String(repeating:"LQ",count:16)+String(repeating:"LQL",count:5)+"Z"
-        guard types.count==motion.count,types[4]==stripe,types[5]==stripe else { return 0 }
-        guard types[6..<15].allSatisfy({ $0=="MQQQQQQZ" }) else { return 0 }
+        guard types[4]==stripe,types[5]==stripe else { return false }
+        guard types[6..<15].allSatisfy({ $0=="MQQQQQQZ" }) else { return false }
         for k in stride(from:15,to:types.count,by:2) {
-            guard types[k]==tuft,(27...35).contains(types[k+1].count) else { return 0 }
+            guard types[k]==tuft,(27...35).contains(types[k+1].count) else { return false }
         }
+        return true
+    }
+
+    /// When the actor and an ink-dark canopy overlap, bring the pine
+    /// toward the air colour. Grade the connected tree once per location
+    /// so neither a cut nor a swaying branch can make the colour pump.
+    static func separatePine(_ art:inout VectorArt,marks:[Int],look:DirectorBoard.OriginalLook) -> Bool {
+        guard !marks.isEmpty,isLayeredPine(art) else { return false }
+        let crossing=stride(from:15,to:art.shapes.count,by:2).contains { i in
+            let b=VectorArt.computeBounds([art.shapes[i]])
+            guard b.minY<585,b.maxY>300 else { return false }
+            return marks.contains { abs(Double($0)*19.2-b.center.x)<b.width/2+75 }
+        }
+        guard crossing else { return false }
+        let haze=HexColor.mix(look.air,look.light,0.32)
+        guard let source=DirectorCelPaint.rgb(art.shapes[15].fillHex),
+              let target=DirectorCelPaint.rgb(haze) else { return false }
+        func luma(_ c:[Int]) -> Double { Double(21*c[0]+72*c[1]+7*c[2])/100 }
+        let room=luma(target)-luma(source)
+        guard room>20,luma(source)<116 else { return false }
+        let amount=min(0.32,(116-luma(source))/room)
+        for i in art.shapes.indices where i>=4 {
+            var shape=art.shapes[i]
+            if var gradient=shape.gradient {
+                guard gradient.stops==nil else { continue }
+                gradient.fromHex=HexColor.mix(gradient.fromHex,haze,amount)
+                gradient.toHex=HexColor.mix(gradient.toHex,haze,amount)
+                shape.gradient=gradient
+            }
+            shape.fillHex=HexColor.mix(shape.fillHex,haze,amount)
+            art.shapes[i]=shape
+        }
+        return true
+    }
+
+    private static func swayPine(_ art:VectorArt,motion:Piece.Motion,spans:[Range<Int>],clock:FrameClock,
+                                 budget:Int,layer:inout Layer,wind:DirectorStage.Wind?) throws -> Int {
+        guard motion == .pineLeft || motion == .pineRight,isLayeredPine(art) else { return 0 }
         let points=PointEditing.points(in:art)
         let trunk=points.filter { $0.ref.shape==4 }.map(\.position)
         guard let a=trunk.first,let b=trunk.last,trunk.count==32,abs(a.y-b.y)<0.01 else { return 0 }
@@ -3017,6 +3116,13 @@ extension DirectorSetDrawing {
                 var pose=rest
                 for j in pose.indices where weights[j].x>0 {
                     let phase=weights[j].y
+                    if let wind {
+                        let response=wind.delayed(frame)
+                        let flutter=0.13*(wind.pressure(frame)-response)*cos(phase)
+                        let bend=weights[j].x*(response+flutter)
+                        pose[j]=rest[j]+Vec2(bend,abs(bend)*0.13)
+                        continue
+                    }
                     let gust=0.55+0.34*sin(1.14*time-phase)+0.11*sin(1.87*time-2*phase)
                     let swing=onset*weights[j].x*gust
                     pose[j]=rest[j]+Vec2(sign*swing,swing*(0.11+0.08*sin(1.14*time-phase)))
@@ -3040,7 +3146,7 @@ extension DirectorSetDrawing {
         try track.validate(for:art)
         layer.pointAnimation=track
         layer.bounds=bounds
-        layer.tags.append("film-weather:"+motion.rawValue)
+        layer.tags.append(wind==nil ? "film-weather:"+motion.rawValue : "film-weather:wind-pine")
         return points.count*track.keys.count
     }
 

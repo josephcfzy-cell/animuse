@@ -48,6 +48,11 @@ actor GLM54LiveTest {
                 print("Online director · \(style.rawValue)")
                 if let board=try? JSONDecoder().decode(DirectorBoard.self,from:Data(reply[start...end].utf8)),
                    board.cast.count==1,board.shots.count<=24 {
+                    let wind=board.shots.map { s -> String in
+                        guard let force=s.wind,(-10...10).contains(force) else { return "·" }
+                        return String(force)
+                    }
+                    print("Online shot wind · "+wind.joined(separator:"/"))
                     let ordinary=DirectorPortrait.Request.supportsFigure(board,actor:0)
                     let support=board.needsPerformanceSupport(0)
                     let drops=board.shots.indices.filter { board.shots[$0].faceBeat?.lowersGaze==true }
@@ -253,8 +258,7 @@ actor GLM54LiveTest {
                     }
                     // Read the upper rim at the white's own apex. An
                     // inner tip or flick can falsely enlarge a bounds test.
-                    if tick.isMultiple(of:2),
-                       Rect.bounding(points:white.map { points[$0] }).height<aperture.opening.bounds.height*0.80,
+                    if Rect.bounding(points:white.map { points[$0] }).height<aperture.opening.bounds.height*0.80,
                        case .cubic(_,_,let peak)=pose.shapes[index].commands[1] {
                         let line=LiveCloth.polygon(pose.shapes[index-1])
                         var upper=Double.infinity
@@ -262,7 +266,7 @@ actor GLM54LiveTest {
                             upper=min(upper,a.y+(peak.x-a.x)*(b.y-a.y)/(b.x-a.x))
                         }
                         guard upper.isFinite,upper<peak.y else {
-                            print("Online eyelids · upper rim lost at frame \(tick/2)")
+                            print("Online eyelids · upper rim lost at half frame \(tick) · separation \(peak.y-upper)")
                             throw FilmRequestError.failed
                         }
                         let width=(peak.y-upper)/aperture.opening.bounds.height
@@ -776,6 +780,49 @@ actor GLM54LiveTest {
     // Recover the new fringe from the paint actually delivered to the
     // editor. For each half frame compare its highlight with its outline
     // and its lowest point with the opening of the two animated eyes.
+    static func inspectWind(_ p:Project,board:DirectorBoard,cuts:[Range<Int>]) throws {
+        guard board.shots.contains(where:{ $0.wind != nil }) else { return }
+        for layer in p.layers {
+            let hem=layer.tags.contains(DirectorStage.windHemTag)
+            let hair=layer.tags.contains(DirectorStage.hairTag)
+            let water=layer.tags.contains("film-weather:wind-water")
+            let pine=layer.tags.contains("film-weather:wind-pine")
+            guard hem || pine || water || hair else { continue }
+            guard let art=layer.art,let track=layer.pointAnimation else { throw FilmRequestError.failed }
+            try track.validate(for:art)
+            let points=PointEditing.points(in:art)
+            let root=p.layer(layer.parentID)
+            let kind=water ? "water" : pine ? "pine" : "coat"
+            var signed=[String](),slip=0.0,tail=0.0
+            if pine { print("Online canopy · separated \(layer.tags.contains("film-design-pine-haze"))") }
+            for cut in cuts {
+                var peak=0.0
+                for key in track.keys where cut.contains(Int((key.time*p.frameClock.rate).rounded())) {
+                    tail=0
+                    let sign=(root?.anim.scaleX.value(at:key.time) ?? 1)<0 ? -1.0 : 1.0
+                    for j in points.indices {
+                        let d=key.positions[j]-points[j].position
+                        tail=max(tail,d.length)
+                        if abs(d.x)>abs(peak) { peak=d.x*sign }
+                        if (water && points[j].ref.shape==0) || (pine && points[j].ref.shape<4)
+                            || (hem && points[j].position.y<art.bounds.minY+art.bounds.height*0.32) {
+                            slip=max(slip,d.length)
+                        }
+                    }
+                }
+                signed.append(String(format:"%.3f",peak))
+            }
+            // Eyes and lips can share the hair track. Only inspectFringe
+            // below isolates one lock and checks the root of that lock.
+            if hair {
+                print("Online head (all features) · signed dx "+signed.joined(separator:"/")+" · final \(tail)")
+            } else {
+                print("Online wind \(kind) · signed dx "+signed.joined(separator:"/")+" · anchor drift \(slip) · final \(tail)")
+            }
+            guard slip<1e-6 else { throw FilmRequestError.failed }
+        }
+    }
+
     static func inspectFringe(_ p:Project,cuts:[Range<Int>]) throws {
         for head in p.layers where head.tags.contains("director:body:头") {
             guard let art=head.art else { continue }
@@ -797,7 +844,10 @@ actor GLM54LiveTest {
             }
             var stayed=0,carried=0,edits=0,shadowError=0.0
             var previous:Vec2?,jump=0.0
+            let body=p.layer(head.parentID)
+            var peaks=[String]()
             for cut in cuts where !cut.isEmpty {
+                var peak=0.0
                 for tick in (2*cut.lowerBound)...(2*(cut.upperBound-1)) {
                     try Task.checkCancellation()
                     let t=Double(tick)/(2*p.frameClock.rate)
@@ -807,6 +857,8 @@ actor GLM54LiveTest {
                     drift=max(drift,a.distance(to:root))
                     let displacement=(b-a)-(tip-root)
                     reach=max(reach,displacement.length)
+                    let sign=(body?.anim.scaleX.value(at:t) ?? 1)<0 ? -1.0 : 1.0
+                    if abs(displacement.x)>abs(peak) { peak=sign*displacement.x }
                     if tick==cut.lowerBound*2,let previous {
                         edits+=1
                         if min(previous.length,displacement.length)>1e-6 { carried+=1 }
@@ -834,11 +886,13 @@ actor GLM54LiveTest {
                     }
                     anchors+=1
                 }
+                peaks.append(String(format:"%.3f",peak))
             }
+            print("Online forelock · signed dx "+peaks.joined(separator:"/"))
             let motion=head.tags.contains(DirectorStage.hairTag)
             print("Online forelock · \(gleams.count) lights · \(anchors) samples · root \(drift) · tip \(reach) · \(stayed) inset · \(exposed) eyes · gap \(clearance) · hair motion \(motion) · cast \(shadow != nil)")
             print("Online fringe cuts · moving on both sides \(carried)/\(edits) · largest step \(jump) · cast tip \(cast != nil) · error \(shadowError)")
-            guard stayed>0,exposed>0,clearance>0,shadowError<=0.080001,
+            guard stayed>0,exposed>0,clearance>0,drift<=1e-6,shadowError<=0.080001,
                   !motion || reach>1e-6 else { throw FilmRequestError.failed }
         }
     }
@@ -966,6 +1020,7 @@ actor GLM54LiveTest {
                 try inspectSurfaces(project,set:set,place:place,places:places,cuts:cuts)
             }
         }
+        try inspectWind(project,board:board,cuts:cuts)
         try inspectFringe(project,cuts:cuts)
         try inspectWetRim(project,board:board,cuts:cuts)
         try inspectRestArms(project,cuts:cuts)
@@ -1136,7 +1191,7 @@ actor GLM54LiveTest {
         struct Story:Decodable { let brief:String }
         let env=ProcessInfo.processInfo.environment
         let example=env["ANIMUSE_GLM54_STORY"] ?? "returnhome"
-        guard ["summit","recognition","nightwatch","lasttrain","returnhome","seaside","gallery","courtyard","farewell","headwind","pier"].contains(example) else { throw FilmRequestError.notConfigured }
+        guard ["summit","recognition","nightwatch","lasttrain","returnhome","seaside","gallery","courtyard","farewell","headwind","pier","breakwater"].contains(example) else { throw FilmRequestError.notConfigured }
         let url=URL(fileURLWithPath:"FilmAgentTests/sets/glm54-\(example).json")
         let story=try JSONDecoder().decode(Story.self,from:Data(contentsOf:url))
         let brief:String
