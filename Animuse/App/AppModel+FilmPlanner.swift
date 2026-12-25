@@ -56,6 +56,11 @@ enum FilmCloudPlanner {
         // A six-shot board took 177 s to arrive as a single Messages
         // response. Allow that gateway the full artwork window to start.
         let messages = CloudWire.GLM54Messages.matches(input.provider,input.baseURL,input.model)
+        #if ANIMUSE_FILM_HOST
+        if GLM54LiveTest.enabled {
+            guard messages,protocolClass==nil,input.reviewPNGs.isEmpty else { throw FilmRequestError.notConfigured }
+        }
+        #endif
         let wait = messages ? Budget.artwork.total : budget.idle
         config.timeoutIntervalForRequest = thorough ? max(wait,180) : wait
         config.timeoutIntervalForResource = thorough ? max(budget.total,600) : max(budget.total,wait)
@@ -105,6 +110,11 @@ enum FilmCloudPlanner {
             #endif
         }
         let data = try await transfer(request)
+        #if ANIMUSE_FILM_HOST
+        if GLM54LiveTest.enabled {
+            try await GLM54LiveTest.shared.record(data,stage:GLM54LiveTest.stage(input.system))
+        }
+        #endif
         try Task.checkCancellation()
         let content = (try? CloudWire.extractText(provider: input.provider, data: data)) ?? ""
         // Reasoning counts against the output limit. A model that spent the whole

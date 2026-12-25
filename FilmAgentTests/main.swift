@@ -767,6 +767,15 @@ enum FilmAgentTests {
     static func main() async {
         // Suite progress must stay visible when output is piped and a run ends early.
         setvbuf(stdout, nil, _IOLBF, 0)
+        if GLM54LiveTest.enabled {
+            do { try await GLM54LiveTest.run() }
+            catch {
+                // Do not echo provider text, request headers or the credential.
+                print("FAIL online GLM-5.4 · no verified preview")
+                exit(1)
+            }
+            return
+        }
         do {
             try await runAll()
         } catch {
@@ -776,6 +785,19 @@ enum FilmAgentTests {
     }
 
     static func summitReplayChecks() async throws {
+        check(!GLM54LiveTest.enabled && !GLM54LiveTest.confirmed(Data("{}".utf8)) &&
+              !GLM54LiveTest.confirmed(Data(#"{"model":"other"}"#.utf8)) &&
+              GLM54LiveTest.confirmed(Data(#"{"model":"glm-5.4"}"#.utf8)),
+              "the live check needs the response model and stays disabled in replay")
+        var locations=StockStory.legend
+        locations.shots[0].location=nil
+        locations.shots[1].location="山门"
+        locations.nameFirstLocation()
+        check(locations.shots[0].location==locations.setting && locations.shots[1].location=="山门",
+              "the single opening scene name leaves a later location change intact")
+        locations.shots[0].location="院内"
+        locations.nameFirstLocation()
+        check(locations.shots[0].location=="院内","an explicit first-shot conflict is left for validation")
         let prose=try FilmFixture.replay("glm54-summit")
         defer { FilmFixture.reset() }
         guard let text=ChatStoryAction.styledMovie(prose,style:.anime) else { throw DirectorFigure.invalid }

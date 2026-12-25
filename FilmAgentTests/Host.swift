@@ -7,6 +7,55 @@ import FoundationNetworking
 // WAV decoding and FFmpeg for Metal/AVFoundation, never the actual runner.
 enum PlannerKind { case builtin, onDevice, cloud }
 
+/// Explicit network smoke test. The ordinary suite never reads a key.
+actor GLM54LiveTest {
+    static let enabled=Array(CommandLine.arguments.dropFirst())==["--glm54-live"]
+    static let shared=GLM54LiveTest()
+    private var replies=0
+    private var stages=Set<String>()
+
+    static func stage(_ prompt:String) -> String {
+        if prompt.contains("Adapt these ordered events") { return "adaptation" }
+        if prompt.contains("continuity editor") { return "review" }
+        if prompt.contains("PERSPECTIVE PAINT") { return "scenery" }
+        if prompt.contains("FULL HUMAN FIGURE") { return "figure" }
+        return "director"
+    }
+    static func confirmed(_ data:Data) -> Bool {
+        struct Envelope:Decodable { let model:String }
+        return (try? JSONDecoder().decode(Envelope.self,from:data))?.model==CloudWire.GLM54Messages.model
+    }
+    func record(_ data:Data,stage:String) throws {
+        guard Self.confirmed(data) else { throw FilmRequestError.badResponse }
+        replies+=1
+        stages.insert(stage)
+        print("Online reply \(replies) · \(CloudWire.GLM54Messages.model) · \(stage)")
+    }
+    func complete() -> Bool { stages.isSuperset(of:["director","scenery","figure"]) }
+
+    @MainActor static func run() async throws {
+        // Read only the public story. Never install the replay transport.
+        struct Story:Decodable { let brief:String }
+        let url=URL(fileURLWithPath:"FilmAgentTests/sets/glm54-summit.json")
+        let story=try JSONDecoder().decode(Story.self,from:Data(contentsOf:url))
+        guard let brief=ChatStoryAction.styledMovie(story.brief,style:.anime),
+              isatty(STDIN_FILENO)==0,let key=readLine(),!key.trimmingCharacters(in:.whitespaces).isEmpty else {
+            throw FilmRequestError.notConfigured
+        }
+        let vm=AppModel()
+        vm.plannerKind = .cloud
+        vm.cloudProvider = .anthropic
+        vm.cloudBaseURL=CloudWire.GLM54Messages.address
+        vm.cloudModel=CloudWire.GLM54Messages.model
+        vm.cloudAPIKey=key
+        defer { vm.cloudAPIKey="" }
+        await vm.runConversationFilm(.init(brief:brief),assets:.init(previewOnly:true))
+        guard vm.filmAgent.failure==nil,await shared.complete(),vm.previews.count>6,
+              vm.commits==0,vm.exportTask==nil else { throw FilmRequestError.failed }
+        print("PASS online GLM-5.4 · \(vm.previews.count) previews · no export")
+    }
+}
+
 enum HostVoiceInventory {
     static let a = FilmVoiceCasting.Voice(id:"a",name:"甲",language:.mandarin,quality:2)
     static let b = FilmVoiceCasting.Voice(id:"b",name:"乙",language:.mandarin,quality:2)
@@ -61,7 +110,13 @@ final class FilmAgentMedia {
         // Retain the exact bytes sent to the preview, without a second
         // render or any changes to the story, model replies or project.
         let env=ProcessInfo.processInfo.environment
-        if env["ANIMUSE_SUMMIT_ONLY"]=="1",let file=env["ANIMUSE_SUMMIT_FRAME"],!file.isEmpty,
+        if GLM54LiveTest.enabled {
+            if let path=env["ANIMUSE_GLM54_PREVIEWS"],!path.isEmpty {
+                let folder=URL(fileURLWithPath:path,isDirectory:true)
+                let file=folder.appendingPathComponent("frame-\(frame)-\(UUID().uuidString).svg")
+                try sample.write(to:file,options:.withoutOverwriting)
+            }
+        } else if env["ANIMUSE_SUMMIT_ONLY"]=="1",let file=env["ANIMUSE_SUMMIT_FRAME"],!file.isEmpty,
            frame==Int(env["ANIMUSE_SUMMIT_INDEX"] ?? "89") {
             try sample.write(to:URL(fileURLWithPath:file),options:.withoutOverwriting)
         }
@@ -216,7 +271,10 @@ final class AppModel {
     var cloudAPIKey = "token-test-only" { didSet { if oldValue != cloudAPIKey { filmConfigurationID = UUID() } } }
     var cloudModel = "test" { didSet { if oldValue != cloudModel { filmConfigurationID = UUID() } } }
     var cloudBaseURL = "https://example.invalid/v1" { didSet { if oldValue != cloudBaseURL { filmConfigurationID = UUID() } } }
-    func cloudGeneration(for model:String) -> CloudWire.Generation { .init(requiredMaxTokens:64000) }
+    func cloudGeneration(for model:String) -> CloudWire.Generation {
+        if GLM54LiveTest.enabled { return .init(reasoning:.fast,requiredMaxTokens:CloudWire.GLM54Messages.outputBudget) }
+        return .init(requiredMaxTokens:64000)
+    }
     var detectedModels: [String] = [] {
         didSet {
             if cloudModel.trimmingCharacters(in:.whitespacesAndNewlines).isEmpty,

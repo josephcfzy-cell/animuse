@@ -149,6 +149,23 @@ sources+=("$scratch/OriginalFixture.swift" FilmAgentTests/KeyArtChecks.swift Fil
 # Some macOS virtual machines leave an unsigned executable hanging at its
 # first launch; an ad-hoc signature is enough for this host build.
 if [[ $(uname -s) == Darwin ]]; then codesign -f -s - "$scratch/tests" 2>/dev/null; fi
+if [[ $# == 1 && $1 == --glm54-live ]]; then
+  # Keep the key out of shell history, environment variables and argv.
+  set +x
+  ulimit -c 0
+  umask 077
+  if [[ -n "${ANIMUSE_GLM54_PREVIEWS:-}" ]]; then
+    mkdir -- "$ANIMUSE_GLM54_PREVIEWS"
+  fi
+  if [[ -t 0 ]]; then
+    IFS= read -r -s -p 'GLM-5.4 online test (billable), API key > ' glm54_live_secret
+    printf '\n' >&2
+    printf '%s\n' "$glm54_live_secret" | "$scratch/tests" --glm54-live
+  else
+    "$scratch/tests" --glm54-live
+  fi
+  exit 0
+fi
 "$scratch/tests"
 
 # Compile parallelism: the typechecker/optimize thread count only affects
