@@ -790,6 +790,15 @@ private final class PortraitPen {
                 let turn=end-side*weight
                 let fold=maturity>=8 ? castInk : shadowInk
                 put(fold,"\(origin) \(start) C \(turn) \(h+2) \(x) \(y-5) \(x) \(y) Q \(end) \(h) \(origin) \(start)")
+                // Keep the turn of the plane, but let the ends of a
+                // shallow crease dissolve into either lit or shaded skin.
+                if !comic,maturity<7 {
+                    let tint="#"+fold
+                    let alpha=String(format:"%02X",58+32*(maturity-3))
+                    lights[rows.count-1] = .ramp([(0,tint+"00"),(0.36,tint+alpha),
+                                                  (1,tint+"00")],
+                                                  from:Vec2(0.5,0),to:Vec2(0.5,1))
+                }
             }
             // Spend a single fill on the hollow or on bounced light,
             // depending on how much of this side the view exposes.
@@ -820,8 +829,10 @@ private final class PortraitPen {
                 stroke(maturity>=7 ? castInk : shade,x+side*14,y-8,x-side*9,y+7,x-side*29,y-2,weight)
                 if !comic,maturity<7 {
                     let color="#"+shade
-                    lights[rows.count-1] = .ramp([(0,color+"00"),(0.37,color+"92"),
-                                                 (0.65,color+"76"),(1,color+"00")],
+                    let density=min(146,55+30*(maturity-3))
+                    let rich=String(format:"%02X",density),thin=String(format:"%02X",density*4/5)
+                    lights[rows.count-1] = .ramp([(0,color+"00"),(0.37,color+rich),
+                                                 (0.65,color+thin),(1,color+"00")],
                                                  from:Vec2(0,0.5),to:Vec2(1,0.5))
                 }
                 if maturity>=6 && !hollow {

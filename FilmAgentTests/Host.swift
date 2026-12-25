@@ -147,6 +147,7 @@ actor GLM54LiveTest {
            let model=try? JSONDecoder().decode(DirectorPortrait.self,from:Data(text[start...end].utf8)),
            (try? model.check()) != nil,let q=model.threeQuarter {
             let style=q.fringe ?? .sweep
+            print("Online age design · maturity \(q.maturity ?? 0)")
             print("Online haircut · \(style.rawValue) · length \(model.features[4]) · wind \(model.features[5]) · wave \(q.hairWave ?? 0)")
         }
         // Numeric accounting only. Neither text nor reasoning is logged.
@@ -1172,20 +1173,56 @@ actor GLM54LiveTest {
                   let marks=DirectorBoard.Shot.FaceBeat.landmarks(cut,peak:beat.peak) else {
                 throw FilmRequestError.failed
             }
-            func levels(_ frame:Int) throws -> [Double] {
-                let pose=Pose(project:project,time:project.frameClock.seconds(frame))
-                guard let art=VectorPointPose(layer:head,pose:pose)?.local else { throw FilmRequestError.failed }
+            typealias Level=(offset:Double,white:Rect,scale:Double)
+            let clock=project.frameClock
+            func levels(_ tick:Int) throws -> [Level] {
+                let time=Double(tick)/(clock.rate*2)
+                let pose=Pose(project:project,time:time)
+                guard let ink=VectorPointPose(layer:head,pose:pose)?.local else { throw FilmRequestError.failed }
+                let scale=detached==nil ? 1.0 : abs(head.anim.scaleY.value(at:time))
                 return try sockets.map { j in
-                    let white=Rect.bounding(points:LiveCloth.polygon(art.shapes[j]))
-                    let iris=Rect.bounding(points:LiveCloth.polygon(art.shapes[j+1]))
-                    guard white.height>0.001,!iris.isEmpty else { throw FilmRequestError.failed }
-                    return (iris.center.y-white.center.y)/white.height
+                    let white=Rect.bounding(points:LiveCloth.polygon(ink.shapes[j]))
+                    let iris=Rect.bounding(points:LiveCloth.polygon(ink.shapes[j+1]))
+                    guard white.height>0.001,!iris.isEmpty,scale>0 else { throw FilmRequestError.failed }
+                    let inside=DirectorDrawing.Retouch.paintCoverage(.init(shapes:[ink.shapes[j]]),tolerance:0)
+                    let disk=DirectorDrawing.Retouch.paintCoverage(.init(shapes:[ink.shapes[j+1]]),tolerance:0)
+                    let pigments=VectorArt(shapes:Array(ink.shapes[(j+1)...(j+3)]))
+                    let glint=VectorArt(shapes:[ink.shapes[j+3]])
+                    guard PointEditing.points(in:pigments).allSatisfy({ inside($0.position) }),
+                          PointEditing.points(in:glint).allSatisfy({ disk($0.position) }) else {
+                        print("Online lowered gaze · exposed ink at half frame \(tick)")
+                        throw FilmRequestError.failed
+                    }
+                    return ((iris.center.y-white.center.y)/white.height,white,scale)
                 }
             }
-            let before=try levels(cut.lowerBound),after=try levels(marks.peak)
-            let shifts=zip(before,after).map { $1-$0 }
-            print("Online lowered gaze · shot \(i+1) · F\(cut.lowerBound)–\(marks.peak) · per 1000 opening \(shifts.map { Int(($0*1000).rounded()) })")
+            let ticks=2*cut.lowerBound...2*marks.peak
+            let samples=try ticks.map(levels)
+            guard let before=samples.first,let after=samples.last else { throw FilmRequestError.failed }
+            let early=samples[min(6,samples.count-1)]
+            func delta(_ end:[Level]) -> [Double] { zip(before,end).map { $1.offset-$0.offset } }
+            func permille(_ a:[Double]) -> [Int] { a.map { Int(($0*1000).rounded()) } }
+            func height(_ end:[Level]) -> [Int] {
+                permille(zip(before,end).map { ($1.white.height*$1.scale)/($0.white.height*$0.scale) })
+            }
+            let shifts=delta(after)
+            print("Online lowered gaze · shot \(i+1) · F\(cut.lowerBound)–\(marks.peak) · per 1000 opening \(permille(shifts))")
+            print("Online lower phases · \(ticks.count) samples · first three frames \(permille(delta(early))) · height \(height(early)) to \(height(after))")
+            if detached==nil {
+                let top=zip(before,after).map { ($1.white.minY-$0.white.minY)/$0.white.height }
+                let bottom=zip(before,after).map { ($1.white.maxY-$0.white.maxY)/$0.white.height }
+                print("Online lid descent · per 1000 · upper \(permille(top)) · lower \(permille(bottom))")
+            }
             guard shifts.allSatisfy({ $0>0 }) else { throw FilmRequestError.failed }
+            if let path=ProcessInfo.processInfo.environment["ANIMUSE_GLM54_PREVIEWS"],!path.isEmpty {
+                let folder=URL(fileURLWithPath:path,isDirectory:true).appendingPathComponent("descent")
+                try FileManager.default.createDirectory(at:folder,withIntermediateDirectories:true)
+                for frame in Set([cut.lowerBound,min(cut.lowerBound+3,marks.peak),marks.peak]).sorted() {
+                    let data=try StandaloneSVG.encode(project,time:clock.seconds(frame))
+                    let file=folder.appendingPathComponent("frame-\(frame)-\(UUID().uuidString).svg")
+                    try data.write(to:file,options:.withoutOverwriting)
+                }
+            }
         }
         for (name,set) in sets {
             guard let item=set.watchedPiece,let watch=item.watch,

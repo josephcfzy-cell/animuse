@@ -2443,7 +2443,18 @@ enum FilmAgentStory {
             let stress=emphasisWeight(frame)
             let squeeze:Double = emphasis=="强忍" ? 0.18 : (emphasis=="爆发" ? 0.11 : 0.035)
             let base=1+(a.height-1)*eye+(b.height-1)*other-squeeze*stress
-            var height=min(1.35,max(0.08,base-0.10*gaze.y+detail.lid))
+            // A deliberate downward look is an acting beat. Let the iris
+            // lead, then drape the upper lid over it, keeping the lower
+            // rim close to its resting position. Ordinary mood changes
+            // and tracking a low landmark retain their original opening.
+            let down=cue.contains("垂眼") && !cue.contains("抬眼")
+            let delay=min(9,peak-cut.lowerBound)
+            let elapsed=Double(frame-cut.lowerBound-1)/Double(max(1,delay-1))
+            let remaining=Double(cut.upperBound-1-frame)/4
+            let t=down ? min(1,max(0,min(elapsed,remaining))) : 0
+            let drape=t*t*(3-2*t)
+            let follow=down ? 0 : 0.10*gaze.y
+            var height=min(1.35,max(0.08,(base-follow+detail.lid)*(1-0.34*drape)))
             let opens=cue.contains("睁眼"),closes=cue.contains("闭眼")
             let shut:Double
             if closes || opens {
@@ -2461,7 +2472,8 @@ enum FilmAgentStory {
             let angle=(a.angle*brow+b.angle*next)*tension+detail.angle-3.5*strain
             let initial=first.eyelids,settled=last.eyelids
             let direction=gazeSide.map { mirrored ? -$0 : $0 } ?? facing
-            let bias=initial.bias*eye+settled.bias*other
+            let restBias=initial.bias*eye+settled.bias*other
+            let bias=restBias+(0.29-restBias)*drape
             let opening=(initial.opening*eye+settled.opening*other)*(1-shut)*direction
             let liftDelta=(initial.rise*brow+settled.rise*next)*tension*direction
             let tiltDelta=(initial.angle*brow+settled.angle*next)*tension*direction

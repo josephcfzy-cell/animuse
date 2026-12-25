@@ -1579,6 +1579,7 @@ enum DirectorStage {
         private var left:Double,right:Double
         private let restingX:Double
         private var vertical=0.08
+        private var down=0.16
         private var sizes=[Int:Vec2]()
 
         init?(_ part:DirectorPart) {
@@ -1595,6 +1596,9 @@ enum DirectorStage {
                 for edge in window.edges where abs(edge.inward.y)>1e-8 {
                     let dy=(edge.room-0.5)/abs(edge.inward.y)
                     vertical=min(vertical,0.8*dy/size.y)
+                    // A tight upper lid limits a rise, but a pupil falling
+                    // straight down only approaches lower-facing chords.
+                    if edge.inward.y<0 { down=min(down,0.94*dy/size.y) }
                 }
                 sizes[group.first]=size
                 windows.append(window)
@@ -1630,9 +1634,9 @@ enum DirectorStage {
             return Vec2(min(0.92,max(-0.92,shift/span)),0.90*ray.y)
         }
 
-        func travel(_ group:DirectorPart.EyeGroup) -> (left:Double,right:Double,dy:Double)? {
+        func travel(_ group:DirectorPart.EyeGroup) -> (left:Double,right:Double,dy:Double,down:Double)? {
             guard let size=sizes[group.first] else { return nil }
-            return (left*size.x,right*size.x,vertical*size.y)
+            return (left*size.x,right*size.x,vertical*size.y,down*size.y)
         }
     }
 
@@ -1840,7 +1844,13 @@ enum DirectorStage {
                         // certified gaze interval on both axes.
                         let y=point.y+(point.y-eye.center.y)*(scale-1)+shift
                         let dx=(pose.gaze<0 ? sweep?.left : sweep?.right) ?? fallback
-                        var glance=Vec2(dx*pose.gaze,dy*pose.gazeY)
+                        // Below the diagonal sweep, interpolate between
+                        // the two safe lower corners and the straight-down
+                        // stop. This triangle stays in both convex sockets.
+                        let extra=max(0,(sweep?.down ?? dy)-dy)
+                        let drop=max(0,min(1,(pose.gazeY-0.90)*10))
+                        let reach=dy+extra*drop*max(0,1-abs(pose.gaze))
+                        var glance=Vec2(dx*pose.gaze,reach*pose.gazeY)
                         if let reflection {
                             let x=reflection.width*0.045,y=reflection.height*0.04
                             glance.x -= max(-x,min(x,glance.x*0.37))
