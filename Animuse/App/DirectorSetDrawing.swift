@@ -22,12 +22,13 @@ enum DirectorSetDrawing {
     // both the full contour grammar and every brush rule made GLM spend
     // its entire drawing budget before it could return a scene.
     static let brushCommission = """
-    PERSPECTIVE PAINT. 为当前地点设计原创动画背景。只返回一个短 JSON，用画笔参数交给本机作画。无需计算轮廓、节点数、采样格或阴影，勿输出 paths、人物、文字或解释。若主要物件无法用下列笔刷表达，只回 {"custom":true} 申请自由绘制。
-    顶层字段 background（底色）、landmark（一件醒目的中景物件的准确名称）、layout、pieces。颜色均为六位十六进制无 #。layout 含 vanish（消失点 x 0–1920）、horizon（地平线 y 380–680）、shadow、air、light、accent（天际色）、lightX（远光 x）、seed（整数）。
-    pieces 按远中近顺序，三种深度都要清楚可见，共约 6–10 件。每件格式 {"name":"独立名称","depth":"far","paint":{"kind":"笔刷名"}}。画面 1920×1080，向下为正，用整数。关键物件留足面积，避开演员头脸，站位 y=880 要有地面。按剧情选笔刷，省略无关参数。可用 paint.tint 指定局部色。
-    far 远景 sky（paint.clouds 选 cumulus 积云、storm 雨云、veil 薄云、clear 无云，rise 正数右漂负数左漂，size 云高 16–150），ridge 山脉、town 城镇（y 底线，size 高度，roofs 可选 gables 坡屋顶或 towers 楼群）。
-    mid 中景 paving 地面（y 在地平线和 840 之间）、arcade 拱廊（x 靠边，距消失点至少 320，y 为近端地面，size 高）、rail 栏杆（y 底线，size 高）、clock 钟（x,y 中心，size 半径，minute 当日分钟数 0–719）、lamp 灯（x,y 中心，size 半宽）、lake 水面（y 水线）。
-    near 近景 eave 屋檐（y 左下沿，rise 右侧高差）、rain 雨幕（rise 风向）、shimmer 碎光（x,y 起点）。pine 松树（x,y 根部，size 高，rise 为树梢相对树根的水平偏移，中近景高度 160 以上随雨幕风向摆动，无雨时随云）、pagoda 塔（x,y 根部，size 高）、glow 光晕（x,y 中心，size 半径）可选任意深度。雨幕、碎光和光晕可在该件用 opacity 25–60。
+    PERSPECTIVE PAINT. 为当前地点设计原创动画背景。只返回一个短 JSON，用画笔参数交给本机作画。无需计算轮廓、节点数、采样格或阴影，勿输出 paths、人物、文字或解释。只设计地点，角色、表演和镜头由别的步骤负责。优先组合下列笔刷。仅当必需的主要物件外形无法用笔刷表达时，才回 {"custom":true} 申请自由绘制。
+    本机自动绘制山体明暗与薄雾、松枝随风摆动、灯光和投影。要表现钟面映出云霞，可将中景 clock 设为 landmark，半径 96–140，配合有云的远景 sky。玻璃反光由本机按天空图层绘制。上述效果都直接用 paint 参数。
+    顶层只填 background（底色）、layout、pieces。颜色均为六位十六进制无 #。layout 含 vanish（消失点 x 0–1920）、horizon（地平线 y 380–680）、shadow、air、light、accent（天际色）、lightX（远光 x，-100–2020）、seed（整数）。
+    pieces 按远中近顺序，三种深度都要清楚可见，共约 6–10 件。每件格式 {"name":"独立名称","depth":"far","paint":{"kind":"笔刷名"}}。从中景中选一件有辨识度的地标，只在该件上加 "landmark":true，与 name、depth 和 paint 并列，depth 必须是 "mid"。每件都有 depth，名称不可重复。画面 1920×1080，向下为正，用整数。地标在合成后应露出多块明暗面，避开演员头脸和近景遮挡。地面要覆盖所给站位的 y=880。按剧情选笔刷，省略无关参数。paint 中 x 为 -100 至 2020，y 为 0 至 1080，size 为 8 至 1100，rise 为 -500 至 500。可用 paint.tint 指定局部色。
+    far 远景 sky（paint.clouds 选 cumulus 积云、storm 雨云、veil 薄云、clear 无云，rise 正数右漂负数左漂，size 云高 16–150），ridge 山脉（y 山脚，size 山高）、town 城镇（y 底线，size 高度，只有 town 的 roofs 可选 gables 坡屋顶或 towers 楼群）。
+    mid 中景 paving 地面（y 在地平线和 840 之间）、arcade 拱廊（x 靠边，距消失点至少 320，y 为近端地面，size 高）、rail 栏杆（y 底线，size 高）、clock 钟（x,y 中心，size 半径，minute 为从上一个十二点起算的分钟数 0–719，小时先对 12 取余再乘 60 加分钟）、lamp 灯（x,y 中心，size 半宽）、lake 水面（y 水线）。
+    near 近景 eave 屋檐（y 左下沿，rise 右侧高差）、rain 雨幕（rise 风向）、shimmer 碎光（x,y 起点）。pine 松树（x,y 根部，size 高，rise 为树梢相对树根的水平偏移，中近景高度 160 以上随雨幕风向摆动，无雨时随云）、pagoda 塔（x,y 根部，size 高，tiers 层数 2–7）、glow 光晕（x,y 中心，size 半径）可选任意深度。雨幕、碎光和光晕可在该件用 opacity 25–60。
     """
 
     static func brushBrief(system:String,input:String) -> String? {
@@ -55,13 +56,30 @@ enum DirectorSetDrawing {
     private struct Plane:Decodable {
         let piece:Piece
         let paint:Brush?
-        private enum Keys:String,CodingKey { case paint }
+        let landmark:Bool
+        private enum Keys:String,CodingKey { case paint,landmark }
         init(from decoder:Decoder) throws {
             piece=try Piece(from:decoder)
-            paint=try decoder.container(keyedBy:Keys.self).decodeIfPresent(Brush.self,forKey:.paint)
+            let box=try decoder.container(keyedBy:Keys.self)
+            paint=try box.decodeIfPresent(Brush.self,forKey:.paint)
+            landmark=try box.decodeIfPresent(Bool.self,forKey:.landmark) ?? false
         }
     }
-    static func expand(_ decoder:Decoder) throws -> [Piece]? {
+    // The brush locates the bottom crossbar. Keep both bars in place
+    // when only the post bases need to reach the lip of the platform.
+    private struct Rail {
+        let y,height,foot:Int
+        init(_ brush:Brush,horizon:Int,deck:Int?=nil) {
+            y=brush.y ?? horizon+110
+            height=brush.size ?? 100
+            let base=y+14
+            if let deck,deck>base,deck-base<=height/2 {
+                foot=deck+2
+            } else { foot=base }
+        }
+    }
+
+    static func expand(_ decoder:Decoder) throws -> (pieces:[Piece],landmark:String?)? {
         let box=try decoder.container(keyedBy:Keys.self)
         guard var layout=try box.decodeIfPresent(Layout.self,forKey:.layout) else { return nil }
         func pigment(_ v:String) -> Bool { v.utf8.count==6 && DirectorCelPaint.rgb(v) != nil }
@@ -76,7 +94,7 @@ enum DirectorSetDrawing {
         // The sky glow may follow a brush in painter order. Collect only
         // the bounded input before painting. Lamps illuminate their own
         // pools and must not steer the mountains or the entire skyline.
-        let landmark=try? box.decode(String.self,forKey:.landmark)
+        var landmark=try? box.decode(String.self,forKey:.landmark)
         var planes=[Plane]()
         while !rows.isAtEnd {
             guard planes.count<16 else { throw DirectionFailure("透视布景最多 16 层") }
@@ -84,14 +102,36 @@ enum DirectorSetDrawing {
             // Sky clearance and the valley floor depend on later pieces.
             // Validate coordinates before using any of them in arithmetic.
             if let b=plane.paint {
-                guard (-100...2020).contains(b.x ?? 0),(0...1080).contains(b.y ?? 0),
-                      (8...1100).contains(b.size ?? 80),(-500...500).contains(b.rise ?? 0),
-                      (0...719).contains(b.minute ?? 0),(2...7).contains(b.tiers ?? 4),
-                      pigment(b.tint ?? layout.air),b.roofs==nil || b.kind == .town else {
-                    throw DirectionFailure("布景 \(plane.piece.name) 的位置、大小、斜率、色值或屋顶类型有误")
+                // Return all bad fields on this brush in one correction.
+                // A set has just one more attempt, even with several errors.
+                var issues=[String]()
+                if let x=b.x,!(-100...2020).contains(x) { issues.append("paint.x 应在 -100 至 2020") }
+                if let y=b.y,!(0...1080).contains(y) { issues.append("paint.y 应在 0 至 1080") }
+                if let size=b.size,!(8...1100).contains(size) { issues.append("paint.size 应在 8 至 1100") }
+                if let rise=b.rise,!(-500...500).contains(rise) { issues.append("paint.rise 应在 -500 至 500") }
+                if let minute=b.minute,!(0...719).contains(minute) { issues.append("paint.minute 是 12 小时制钟面分钟数，应在 0 至 719") }
+                if let tiers=b.tiers,!(2...7).contains(tiers) { issues.append("paint.tiers 应在 2 至 7") }
+                if let tint=b.tint,!pigment(tint) { issues.append("paint.tint 使用六位十六进制，无 #") }
+                if b.roofs != nil,b.kind != .town { issues.append("paint.roofs 仅适用于 town") }
+                if !issues.isEmpty {
+                    throw DirectionFailure("布景第 \(planes.count+1) 件 \(b.kind.rawValue) 的"+issues.joined(separator:"，"))
                 }
             }
             planes.append(plane)
+        }
+        // Resolve the model's choice before drawing clock hardware and
+        // reflections. Persist the existing named reference so projects
+        // reopen without either the temporary flag or a brush layout.
+        let selected=planes.filter(\.landmark)
+        if let mark=selected.first {
+            let name=mark.piece.name.trimmingCharacters(in:.whitespacesAndNewlines)
+            guard selected.count==1,mark.piece.depth == .mid,mark.piece.foreground != true,
+                  !name.isEmpty,name.count<=48,name.rangeOfCharacter(from:.controlCharacters)==nil,
+                  planes.filter({ $0.piece.name.trimmingCharacters(in:.whitespacesAndNewlines)==name }).count==1,
+                  landmark==nil || landmark==name else {
+                throw DirectionFailure("地标标记有冲突。仅在一件名称唯一的 mid 中景图层上写 landmark:true，省略顶层 landmark。")
+            }
+            landmark=name
         }
         if layout.lightX==nil {
             let suns=planes.compactMap { row -> Brush? in
@@ -109,7 +149,8 @@ enum DirectorSetDrawing {
         // Read the moving air from the weather, independent of layer order.
         let breeze=wind ?? planes.first { $0.paint?.kind == .sky && $0.paint?.clouds != .clear }?.paint?.rise
         let canopy=planes.last { $0.paint?.kind == .eave && $0.piece.depth != .far && ($0.piece.opacity ?? 100)>=90 }?.paint
-        let paving=planes.first { $0.paint?.kind == .paving && $0.piece.foreground != true }?.paint
+        let decks=planes.filter { $0.paint?.kind == .paving && $0.piece.foreground != true }
+        let paving=decks.first?.paint
         if layout.wetness==nil {
             let water=planes.contains { $0.paint?.kind == .reflection }
             layout.wetness=rain != nil ? 94 : water ? 76 : 0
@@ -119,12 +160,20 @@ enum DirectorSetDrawing {
         var distantShore:MountainRange?
         // Layout comes from the full brush list. The ground commonly
         // precedes its railing in painter order. Keep that order intact.
-        let rails=planes.compactMap { row -> Brush? in
+        // A single opaque deck can carry a nearby rail. Multiple levels,
+        // custom contours and distant rails have no inferred contact.
+        let deck:Int?
+        if decks.count==1,let surface=decks.first?.piece,surface.depth == .mid,
+           (surface.opacity ?? 100)==100,surface.paths.isEmpty,surface.lights?.isEmpty != false {
+            deck=paving?.y ?? layout.horizon+114
+        } else { deck=nil }
+        func supportedRail(_ row:Plane) -> Rail? {
             guard row.piece.depth == .mid,row.piece.foreground != true,
                   row.piece.paths.isEmpty,(row.piece.opacity ?? 100)==100,
                   let b=row.paint,b.kind == .rail,(48...240).contains(b.size ?? 100) else { return nil }
-            return b
+            return Rail(b,horizon:layout.horizon,deck:row.piece.lights?.isEmpty != false ? deck : nil)
         }
+        let rails=planes.compactMap(supportedRail)
         let ridgeCount=planes.filter { $0.paint?.kind == .ridge }.count
         let frontRange=planes.lastIndex { $0.paint?.kind == .ridge && $0.piece.depth == .far }
         var ridgelineDetails=[(index:Int,paths:[String])]()
@@ -180,17 +229,15 @@ enum DirectorSetDrawing {
                 }
                 sources[piece.name]=b
                 let pen=Pen(layout,b)
-                pen.landmark=piece.depth == .mid && piece.name==landmark
+                pen.landmark=piece.depth == .mid && (row.landmark || piece.name==landmark)
                 pen.brushOnly=piece.paths.isEmpty
                 if b.kind == .sky,b.clouds == .cumulus { pen.canopy=canopy }
                 if b.kind == .paving,pen.wetness==0,piece.depth == .mid,piece.foreground != true,
                    abs(pen.keyX-960)>=200 {
                     let ground=b.y ?? layout.horizon+114
-                    pen.railing=rails.last { rail in
-                        let foot=(rail.y ?? layout.horizon+110)+14
-                        return (0...18).contains(foot-ground)
-                    }
+                    pen.railing=rails.last { (0...18).contains($0.foot-ground) }
                 }
+                if b.kind == .rail { pen.railing=supportedRail(row) }
                 // A stack of ridges with no elevation at one horizon must not
                 // retrace the same peaks. Explicit relief still wins.
                 if b.kind == .ridge {
@@ -222,6 +269,13 @@ enum DirectorSetDrawing {
                     (piece.depth == .mid || piece.depth == .near) && piece.foreground != true &&
                     piece.paths.isEmpty && piece.lights?.isEmpty != false
                 if pine,let paving { pen.pavingEdge=paving.y ?? layout.horizon+114 }
+                // A reflected arcade already meets its mirror at the
+                // plinth. Keep that joint and any custom paint intact.
+                if b.kind == .arcade,piece.depth == .mid,pen.brushOnly,let paving,
+                   piece.foreground != true,(piece.opacity ?? 100)==100,piece.lights?.isEmpty != false,
+                   !planes.contains(where:{ $0.paint?.kind == .reflection && $0.paint?.source==piece.name }) {
+                    pen.pavingEdge=paving.y ?? layout.horizon+114
+                }
                 if b.kind == .town {
                     if piece.depth == .far,let paving { pen.pavingEdge=paving.y ?? layout.horizon+114 }
                     pen.foothills=distantShore
@@ -309,7 +363,7 @@ enum DirectorSetDrawing {
         // distribute paired folds and rims. Leave partial groups unused.
         total=result.reduce(0) { $0+$1.paths.count }
         let extra=320-total,count=ridgelineDetails.count
-        guard count>0,extra>=4*count else { return result }
+        guard count>0,extra>=4*count else { return (result,landmark) }
         let pairs=(extra-4*count)/2
         for (index,item) in ridgelineDetails.enumerated() {
             let old=result[item.index]
@@ -318,7 +372,7 @@ enum DirectorSetDrawing {
             result[item.index]=Piece(name:old.name,paths:old.paths+detail,foreground:old.foreground,
                 lights:old.lights,cutouts:old.cutouts,opacity:old.opacity,depth:old.depth)
         }
-        return result
+        return (result,landmark)
     }
 
     /// Uniform horizontal samples let the shoreline cast a reflection
@@ -362,7 +416,7 @@ enum DirectorSetDrawing {
         var brushOnly=false
         var valleyGap:Int?
         var canopy:Brush?
-        var railing:Brush?
+        var railing:Rail?
         let b:Brush
         let v,h,keyX,wetness:Int
         let hasSolarKey:Bool
@@ -420,7 +474,7 @@ enum DirectorSetDrawing {
             case .pagoda: pagoda(b.x ?? 440,b.y ?? 774,b.size ?? 510,b.tiers ?? 4)
             case .lake: lake(b.y ?? h+40)
             case .town: town(b.y ?? h+90,b.size ?? 100)
-            case .rail: rail(b.y ?? h+110,b.size ?? 100)
+            case .rail: rail(railing ?? Rail(b,horizon:h))
             case .paving: try paving(b.y ?? h+114)
             case .arcade,.reflection: try arcade(b.x ?? (v>960 ? 0 : 1920),b.y ?? 805,b.size ?? 620)
             case .eave: eave(b.y ?? 240,b.rise ?? -130)
@@ -697,19 +751,41 @@ enum DirectorSetDrawing {
                 // Both sides of the projecting spur meet on the same
                 // ledges. Measure their depth below the local skyline
                 // so a shallow saddle cannot leak.
-                let reach=min(sun-1,min(5,max(0,depth/30)))
-                var divide=[0]
+                let reach=min(sun-1,min(6,max(0,depth/24)))
+                // Let the local rock decide where a shelf interrupts a
+                // steep pitch. Distribute the total drop over unequal
+                // steps without reversing the downhill direction.
+                let steps=(0..<reach).map { j -> Int in
+                    let k=i+side*j
+                    let run=ridge[k+side]-ridge[k]
+                    let grain=sunward[j+1]-sunward[j]
+                    return min(194,max(14,85+run*2+grain*3))
+                }
+                let weight=max(1,steps.reduce(0,+))
+                var divide=[0],ledges=[String](),travel=0
                 for j in 1..<(reach+1) {
-                    let t=j*100/reach
-                    let shelf=(sunward[j]-88)/5
-                    let drop=depth*(t*cast/112+shelf)/100
-                    let fall=ridge[i+side*j]-ridge[i]
-                    divide.append(max(2,drop-fall*3/5))
+                    let k=i+side*j,prior=k-side
+                    travel+=steps[j-1]
+                    let drop=depth*cast*travel/(112*weight)
+                    let fall=ridge[k]-ridge[i]
+                    let start=ridge[prior]+divide[j-1]
+                    let lip=max(start+1,ridge[k]+max(2,drop-fall*3/5))
+                    let end=min(floor-1,lip)
+                    divide.append(end-ridge[k])
+                    // Both faces share this curve. Keep its control
+                    // between the terrain chord and the straight line
+                    // joining the ledges. The lee face can't fold over it.
+                    let at=7+(sunward[j]-88)/8
+                    let roof=Int(ceil(Double(ridge[prior]*(14-at)+ridge[k]*at)/14))
+                    let seam=Int(ceil(Double(start*(14-at)+end*at)/14))
+                    let turn=max(0,min(9,(steps[j-1]-36)/14))
+                    let control=point(x(prior)+side*at,min(seam,max(roof,start,seam-turn)))
+                    ledges.append(" Q "+control+" "+point(x(prior),start))
                 }
                 // Trace the skyline at its original samples. Negative
                 // columns extend the lee face across the projected spur.
                 // Reserve both boundaries before adding eroded edges.
-                func facet(_ dir:Int,_ ribs:[Int],_ amount:Int,overlap:Int=0,focus:Int?=nil,
+                func facet(_ dir:Int,_ ribs:[Int],_ amount:Int,overlap:Int=0,focus:Int?=nil,litFace:Bool=false,
                            _ edges:(Int,Int,Int)->(Int,Int)) -> (String,Int) {
                     var outer="",inner=[String]()
                     let n=min(ribs.count-1,22-overlap)
@@ -723,6 +799,7 @@ enum DirectorSetDrawing {
                         let a=min(floor-1,z+max(0,lo))
                         let b=min(floor,max(a+1,z+hi))
                         if j == first { outer=point(x(k),a) }
+                        else if j<=0,overlap>0 { outer+=ledges[-j] }
                         else if a==z,previous.top==ridge[k-dir] {
                             outer+=crestEdge(hill,k-dir,k)
                         } else { outer+=" L "+point(x(k),a) }
@@ -732,19 +809,20 @@ enum DirectorSetDrawing {
                             // narrow tip even when the surface tilts.
                             let t=pick(8...12)
                             let edge=(previous.foot*(14-t)+b*t+7)/14
-                            inner.append(point(previous.x+dir*t,edge))
+                            inner.append(" L "+point(previous.x+dir*t,edge))
                             let back=t-pick(3...7)
                             let roof=(previous.top*(14-back)+a*back+13)/14
                             let toe=(previous.foot*(14-back)+b*back)/14
                             let cut=max(1,(toe-roof)*pick(60...89)/100)
-                            inner.append(point(previous.x+dir*back,roof+cut))
+                            inner.append(" L "+point(previous.x+dir*back,roof+cut))
                             spare-=2
                         }
-                        inner.append(point(x(k),b))
+                        if litFace,j<reach { inner.append(ledges[j]) }
+                        else { inner.append(" L "+point(x(k),b)) }
                         previous=(x(k),a,b)
                         bottom=max(bottom,b)
                     }
-                    return (outer+" L "+inner.reversed().joined(separator:" L "),bottom)
+                    return (outer+inner.reversed().joined(),bottom)
                 }
                 let ink=mix(haze(ridge[i]),dark,51-distance/4)
                 let (face,foot)=facet(-side,lee,50,overlap:reach) { j,n,spur in
@@ -761,7 +839,7 @@ enum DirectorSetDrawing {
                 path(ink,face)
                 if lights.count<lightBudget { fade(haze(foot)) }
                 let reflected=mix(fire,lit,42+heat/3)
-                let (plane,_)=facet(side,sunward,53) { j,n,spur in
+                let (plane,_)=facet(side,sunward,53,litFace:true) { j,n,spur in
                     let t=j*100/n
                     let thickness=depth*(100-t)*spur/13000
                     if j<=reach { return (0,divide[j]) }
@@ -814,21 +892,38 @@ enum DirectorSetDrawing {
                 let depth=y-ridge[peak.top]
                 guard depth>=32 else { continue }
                 let longSide=peak.right-peak.top>peak.top-peak.left ? 1 : -1
-                let centre=peak.top+longSide*pick(3...7)
-                let a=max(0,centre-pick(12...20)),z=min(count,centre+pick(12...20))
+                let centre=peak.top+longSide*pick(2...7)
+                // A steep scarp faces the parent summit. Carry the other
+                // flank towards the valley on a longer, broken shelf.
+                let short=pick(8...14),long=pick(21...29)
+                let a=max(0,centre-(longSide>0 ? short : long))
+                let z=min(count,centre+(longSide>0 ? long : short))
                 guard centre-a>=4,z-centre>=4 else { continue }
-                let rise=min(130,depth*pick(34...56)/100)
-                let level=y+gap*pick(4...38)/100
+                let rise=min(130,depth*pick(31...58)/100)
+                let level=y+gap*pick(3...41)/100
                 let toe=y+min(198,60+depth/3+gap*2/3)
+                let summit=level-rise
+                let saddle=pick(21...44),lip=saddle+pick(10...23)
+                let notch=pick(23...48),outcrop=notch-pick(7...21)
+                let ledge=pick(44...72)
                 var levels=[Int](),drift=0
                 for j in a...z {
-                    // Work below the chord between original samples. The
-                    // cubic skyline only bows upwards from that chord.
                     let t=abs(j-centre)*100/(j<centre ? centre-a : z-centre)
-                    drift=drift*2/3+pick(-8...8)
-                    let lift=rise*(100-t+drift)/100
-                    let foot=(toe-level)*t*t/10000
-                    levels.append(min(toe-1,max(ridge[j]+6,level+foot-lift)))
+                    let fall:Int
+                    if (j-centre)*longSide>0 {
+                        if t<saddle { fall=notch*t/saddle }
+                        else if t<lip { fall=notch+(outcrop-notch)*(t-saddle)/(lip-saddle) }
+                        else {
+                            let u=(t-lip)*100/(100-lip)
+                            fall=outcrop+(100-outcrop)*u*(65+u*35/100)/10000
+                        }
+                    } else {
+                        fall=t<ledge ? 72*t/ledge : 72+28*(t-ledge)/(100-ledge)
+                    }
+                    drift=drift/2+pick(-6...6)
+                    let worn=(ridge[j]-ridge[max(0,j-1)])/4
+                    let height=summit+(toe-summit)*fall/100+drift+worn
+                    levels.append(min(toe-1,max(ridge[j]+6,height)))
                 }
                 levels[0]=toe
                 levels[z-a]=toe
@@ -836,22 +931,36 @@ enum DirectorSetDrawing {
                 let side=x(a+crown)<keyX ? 1 : -1
                 let run=min(14,crown,z-a-crown)
                 guard levels[crown]<level,run>=3 else { continue }
-                let wood=mix(hill.pigment,dark,pick(28...43))
+                let wood=mix(hill.pigment,dark,pick(22...36)+(level-y)/8)
                 let line=levels.indices.map { point(x(a+$0),levels[$0]) }
-                accents.append("\(wood) M "+line.joined(separator:" L ")+" Z")
+                // Round selected shoulders with the same quadratic in
+                // either direction. Both the point and its control stay
+                // below the chord of the parent ridge.
+                var edges=[String]()
+                for j in 0..<(z-a) {
+                    let lift=pick(0...8)
+                    if lift<3 { edges.append(" L ");continue }
+                    let k=a+j
+                    let roof=(ridge[k]+ridge[k+1]+1)/2+3
+                    let mid=(levels[j]+levels[j+1])/2
+                    edges.append(" Q "+point(x(k)+7,max(roof,mid-lift))+" ")
+                }
+                var face=line[0]
+                for j in edges.indices { face+=edges[j]+line[j+1] }
+                accents.append("\(wood) M "+face+" Z")
                 // Broken skylight on just the sunward bank. Both edges
                 // follow the same samples and meet at the two tips.
-                var upper=[String](),lower=[String]()
-                for j in 0...run {
+                var upper=line[crown],lower=[String]()
+                for j in 1...run {
                     let k=crown+side*j
-                    upper.append(line[k])
-                    if j>0,j<run {
+                    upper+=edges[min(k,k-side)]+line[k]
+                    if j<run {
                         let width=rise*pick(16...50)*(run-j)/(100*run)
                         lower.append(point(x(a+k),min(toe,levels[k]+max(1,width))))
                     }
                 }
                 let gleam=mix(wood,mix(fire,lit,68),46)
-                accents.append("\(gleam) M "+(upper+lower.reversed()).joined(separator:" L ")+" Z")
+                accents.append("\(gleam) M "+upper+" L "+lower.reversed().joined(separator:" L ")+" Z")
             }
         }
 
@@ -1357,20 +1466,21 @@ enum DirectorSetDrawing {
         // Keep the posts and their shadow on the same bearings.
         var posts:[Int] { (0..<16).map { $0*144-100 } }
 
-        func rail(_ y:Int,_ height:Int) {
+        func rail(_ rail:Rail) {
+            let y=rail.y,height=rail.height,base=rail.foot-14
             let c=b.tint ?? mix(dark,air,22),top=y-height
             let rim=mix(air,lit,48)
             let steel=mix(c,rim,42)
             for x in posts {
-                poly(c,x,top,x+10,top,x+10,y-4,x+15,y,x+15,y+14,
-                     x-5,y+14,x-5,y,x,y-4)
+                poly(c,x,top,x+10,top,x+10,base-4,x+15,base,x+15,rail.foot,
+                     x-5,rail.foot,x-5,base,x,base-4)
             }
             for i in stride(from:0,to:posts.count,by:4) {
                 var bevels=[[String]]()
                 for x in posts[i..<i+4] {
                     let edge=x<keyX ? x+8 : x
                     bevels.append([point(edge,top),point(edge+2,top),
-                                   point(edge+2,y),point(edge,y)])
+                                   point(edge+2,base),point(edge,base)])
                 }
                 shapes(steel,bevels)
             }
@@ -1381,9 +1491,9 @@ enum DirectorSetDrawing {
             bar(dark,-200,y-9,2320,12)
         }
 
-        func railShade(_ rail:Brush,_ floor:Int,_ tone:String) {
-            let ground=(rail.y ?? h+110)+14,height=rail.size ?? 100
-            let length=height+14
+        func railShade(_ rail:Rail,_ floor:Int,_ tone:String) {
+            let ground=rail.foot,height=rail.height
+            let length=ground-(rail.y-height)
             let dx=groundSlope.x*(keyX>960 ? -1 : 1)
             func z(_ rise:Int) -> Int {
                 max(floor,ground+Int((Double(rise)*groundSlope.y).rounded()))
@@ -1537,7 +1647,39 @@ enum DirectorSetDrawing {
                 }
                 return
             }
-            beam(c,0,-48,1050,52)
+            if let ground=pavingEdge,ground>h {
+                // Each of the four bays has a load-bearing pier. In
+                // perspective the foot can recede above the paving edge.
+                // Extend the same plinth contour down to the deck only
+                // where the support is exposed. Never move a pane.
+                let direction=x<v ? 1 : -1
+                let foot=(y-h)*1000+height*48
+                func post(_ u:Int) -> (x:Int,y:Int) {
+                    let scale=1000+u*5
+                    return (v+(x-v)*1000/scale,h+foot/scale)
+                }
+                var line=project(0,-48)
+                var endSupported=false
+                for i in 0...4 {
+                    let u=i*260
+                    let a=post(max(0,u-18)),b=post(min(1050,u+30))
+                    let gap=ground-max(a.y,b.y)
+                    let width=abs(b.x-a.x)
+                    guard gap>3,width>=2 else { continue }
+                    let collar=min(gap/3,10)
+                    let taper=width*collar/(1+abs(a.y-b.y))
+                    let inset=min(7,width/4,collar,taper)*direction
+                    if i>0 { line+=" L "+point(a.x,a.y) }
+                    line+=" L "+point(a.x+inset,a.y+collar)
+                    line+=" L "+point(a.x+inset,ground+2)
+                    line+=" L "+point(b.x-inset,ground+2)
+                    line+=" L "+point(b.x-inset,b.y+collar)
+                    line+=" L "+point(b.x,b.y)
+                    endSupported=i==4
+                }
+                if !endSupported { line+=" L "+project(1050,-48) }
+                path(c,line+" L "+project(1050,4)+" L "+project(0,4))
+            } else { beam(c,0,-48,1050,52) }
             beam(edge,0,0,1050,1000)
             fade(c,0)
             // Project recesses in the cornice on the same depth grid.

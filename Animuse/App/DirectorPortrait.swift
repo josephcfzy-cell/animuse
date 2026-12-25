@@ -1261,7 +1261,9 @@ private final class PortraitPen {
         }
         let base=mix(hair,root,main ? 0.13 : 0.33)
         let reflected=mix(sheen,sky,main ? 0.92 : 0.48)
-        let glint=mix(reflected,lustre,main ? 0.85 : 0.24)
+        let key=main && lamp != .diffuse
+        let glint=mix(reflected,lustre,key ? 0.93 : main ? 0.67 : 0.26)
+        let spark=mix(glint,catchInk,key ? 0.34 : 0.06)
         // Alternate long valleys with hairline splits. A curl changes
         // the exit tangent but never detaches the strokes from the part.
         func lock(_ a:Double,_ b:Double,_ top:Double,_ bottom:Double,_ width:Double,_ color:String) {
@@ -1294,10 +1296,17 @@ private final class PortraitPen {
         // part is foreshortened, so a narrower span in the drawing
         // needs a slightly longer sweep along the crown.
         let width=min(1.11,max(0.88,149/span))
-        func q(_ u:Double,_ v:Double) -> String {
-            p(t+u*width,h+v+u*0.15)
+        // Cross the direction of growth. As the surface turns away,
+        // lift the outer end of the band off the descending temple.
+        // Keep the cuts inside the crown even under an overhead key.
+        let rake=(left ? 0.47 : 0.61)+bend
+        func band(_ u:Double,_ v:Double) -> Double {
+            max(0.045,min(0.94,h+1.26*v-rake*u))
         }
-        let pale=mix(sheen,reflected,main ? 0.82 : 0.64)
+        func q(_ u:Double,_ v:Double) -> String {
+            p(t+u*width,band(u,v))
+        }
+        let pale=mix(sheen,reflected,main ? 0.94 : 0.63)
         let leading=q(-0.26,0.03)
         let rim="\(leading) C \(q(-0.14,-0.18)) \(q(-0.06,-0.22)) \(q(0.07,-0.15))"
         let split=" L \(q(0.02,-0.14)) Q \(q(0.17,-0.13)) \(q(0.27,0.11))"
@@ -1306,11 +1315,14 @@ private final class PortraitPen {
         let streak=q(-0.18,-0.03)
         let arc="\(streak) Q \(q(-0.09,-0.17)) \(q(0.02,-0.10)) L \(q(-0.04,-0.10))"
         let notch=" Q \(q(0.09,-0.10)) \(q(0.165,-0.005)) L \(q(0.09,-0.037)) L \(q(0.119,0.005))"
-        put(glint,arc+notch+" Q \(q(0.04,-0.05)) \(q(-0.085,0.01)) L \(q(-0.055,-0.04)) Q \(q(-0.11,-0.06)) \(streak)")
+        put(spark,arc+notch+" Q \(q(0.04,-0.05)) \(q(-0.085,0.01)) L \(q(-0.055,-0.04)) Q \(q(-0.11,-0.06)) \(streak)")
+        // Reserve the palest catch for the upper bevel. The same
+        // contour carries a gentler reflection on the unlit side.
+        cel(glint,key ? 0.48 : 0.28)
         // Follow the changing tangent into the temple. Thin isolated
         // glints echo the larger band without repeating its contour.
-        lock(t-0.31*width,t-0.20*width,h+0.10,h-0.016,0.027,mix(pale,glint,0.58))
-        lock(t+0.11*width,t+0.33*width,h+0.038,h+0.27,0.047,mix(pale,glint,0.70))
+        lock(t-0.31*width,t-0.20*width,band(-0.31,0.09),band(-0.20,-0.02),0.034,mix(pale,spark,0.65))
+        lock(t+0.11*width,t+0.33*width,band(0.11,0.08),band(0.33,0.30),0.052,mix(pale,glint,0.78))
     }
 
     private func facesLight(_ left:Bool) -> Bool {

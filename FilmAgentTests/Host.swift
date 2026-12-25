@@ -17,9 +17,15 @@ actor GLM54LiveTest {
     static func stage(_ prompt:String) -> String {
         if prompt.contains("Adapt these ordered events") { return "adaptation" }
         if prompt.contains("continuity editor") { return "review" }
-        if prompt.contains("PERSPECTIVE PAINT") { return "scenery" }
+        // The long-form commission lists the brushes in the user
+        // message. Its system prompt only contains the set instructions.
+        if prompt.hasPrefix(DirectorScenery.instructions) || prompt.hasPrefix(DirectorSetDrawing.brushCommission) {
+            return "scenery"
+        }
+        if prompt.hasPrefix(DirectorPropDrawing.instructions) { return "prop" }
         if prompt.contains("FULL HUMAN FIGURE") { return "figure" }
-        return "director"
+        if prompt.hasPrefix("Plan a coherent 2D animation") { return "director" }
+        return "other"
     }
     static func confirmed(_ data:Data) -> Bool {
         struct Envelope:Decodable { let model:String }
@@ -29,6 +35,14 @@ actor GLM54LiveTest {
         guard Self.confirmed(data) else { throw FilmRequestError.badResponse }
         replies+=1
         stages.insert(stage)
+        if stage=="scenery",let reply=try? CloudWire.extractText(provider:.anthropic,data:data),
+           let start=reply.firstIndex(of:"{"),let end=reply.lastIndex(of:"}"),start<end,
+           let object=try? JSONSerialization.jsonObject(with:Data(reply[start...end].utf8)) as? [String:Any],
+           let pieces=object["pieces"] as? [[String:Any]] {
+            let flagged=pieces.filter { $0["landmark"] as? Bool==true }.count
+            let named=object["landmark"] is String
+            print("Online scenery · \(flagged) marked · named reference \(named)")
+        }
         let limit=CloudWire.stoppedAtLimit(provider:.anthropic,data:data)
         print("Online reply \(replies) · \(CloudWire.GLM54Messages.model) · \(stage)" + (limit ? " · output-limit" : ""))
     }
@@ -40,7 +54,11 @@ actor GLM54LiveTest {
         let known=["timeout","auth","HTTP 429","configuration","connection","tls","response-limit",
                    "response-format","output-limit","transport","输出上限","合法的 JSON","完整 JSON",
                    "必需的字段","字段","角色比例","全身绘制","全身原画","人像参数","地标","近臂","手指",
-                   "绑定","轮廓","校验失败"]
+                   "演员站位","景深缺失","布景消失点","layout.wetness","paint.x","paint.y","paint.size","paint.rise",
+                   "paint.minute","paint.tiers","paint.tint","paint.roofs","须引用前面",
+                   "倒影需引用","分层过密","透视布景超过","铺装的远端","拱廊近端","绑定","轮廓","景层名称","中景标志","三种景层","中景 landmark",
+                   "可见远/中/近景","手机校核预算","可见承托面","遮住表演区域","光晕需要独立图层",
+                   "移焦","景层核验","图层、路径或画幅","校验失败"]
         guard let code=known.first(where:detail.contains) else { return }
         print("Online diagnostic · \(code)")
     }
@@ -118,7 +136,11 @@ enum HostVoiceInventory {
     static let available = TaskLocal(wrappedValue:[b,otherEnglish,english,a])
 }
 enum DiagLog {
-    static func note(_ category:String,_ message:String) {}
+    static func note(_ category:String,_ message:String) {
+        if GLM54LiveTest.enabled,category=="制作",message.hasSuffix("场景 · 特殊景物改用完整路径说明") {
+            print("Online scenery · custom paths requested")
+        }
+    }
     static func error(_ category:String,_ message:String) {
         if GLM54LiveTest.enabled,category=="制作" { GLM54LiveTest.rejection(message) }
     }

@@ -4922,11 +4922,15 @@ extension DirectorScenery {
         func fail(_ why:String) -> DirectionFailure {
             DirectionFailure("精制原画未通过本机景层核验（"+why+"），不以默认布景替代。")
         }
-        guard !marks.isEmpty,marks.count<=77,marks.allSatisfy({ (12...88).contains($0) }),
-              let landmark,!landmark.isEmpty,landmark.count<=48,
-              pieces.allSatisfy({ $0.depth != nil && ($0.foreground != true || $0.depth == .near) }),
+        guard !marks.isEmpty,marks.count<=77,marks.allSatisfy({ (12...88).contains($0) }) else {
+            throw fail("演员站位须在画宽的 12% 至 88% 之间")
+        }
+        guard pieces.allSatisfy({ $0.depth != nil && ($0.foreground != true || $0.depth == .near) }) else {
+            throw fail("景深缺失或前景标记错误。每件必须写 depth，值为 far、mid 或 near。仅 near 可用 foreground:true")
+        }
+        guard let landmark,!landmark.isEmpty,landmark.count<=48,
               pieces.filter({ $0.name==landmark && $0.depth == .mid }).count==1 else {
-            throw fail("需要逐层明确 far/mid/near、一件确切的中景 landmark 与有效演员站位")
+            throw fail("中景 landmark 必须指向一件确实存在且名称唯一的 mid 图层")
         }
         let levels:[Piece.Depth]=[.far,.mid,.near]
         let sorted=pieces.compactMap { row in row.depth.flatMap { levels.firstIndex(of:$0) } }
@@ -5028,9 +5032,13 @@ extension DirectorScenery {
     init(from decoder: Decoder) throws {
         let box = try decoder.container(keyedBy: CodingKeys.self)
         background = try box.decode(String.self, forKey: .background)
+        if let painted=try DirectorSetDrawing.expand(decoder) {
+            pieces=painted.pieces
+            landmark=painted.landmark
+            return
+        }
         landmark = try? box.decode(String.self,forKey:.landmark)
-        if let painted=try DirectorSetDrawing.expand(decoder) { pieces=painted }
-        else if let flat = try? box.decode([Piece].self, forKey: .pieces) { pieces = flat }
+        if let flat = try? box.decode([Piece].self, forKey: .pieces) { pieces = flat }
         else { pieces = try box.decode([[Piece]].self, forKey: .pieces).flatMap { $0 } }
     }
 }

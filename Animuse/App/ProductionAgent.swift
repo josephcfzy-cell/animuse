@@ -3268,14 +3268,23 @@ struct DirectorService {
         let attempts = type == DirectorBoard.self || drawing ? 3 : 2
         let glm=CloudWire.GLM54Messages.matches(wire,url,model)
         var brushBrief=scenery && glm ? DirectorSetDrawing.brushBrief(system:system,input:input) : nil
+        var measurements=drawing && !groundFeet && portrait?.figureTrial==true && glm
+        var instructions=system
+        if glm,type==DirectorBoard.self,system.contains(DirectorBoard.OriginalLook.instructions) {
+            instructions += """
+
+            Keep the story's stated age group, garment type and footwear in cast.design so the drawing engine can choose the right anatomy and clothing construction. Do not invent headwear or equipment for a uniform. Leave fixed architecture and fixtures in the location design and shot beat. Only use prop for a separately staged object. Preserve explicit object actions and close-ups.
+            """
+        }
         for attempt in 1...attempts {
             try Task.checkCancellation()
             if let authorize { try await authorize() }
             trace.step("\(T.self) · \(wire.rawValue) · \(ProductionTrace.token(model)) · 第 \(attempt) 次")
             // Do not ask GLM to plan hundreds of individual curves before
             // it has chosen between a measured figure and free drawing.
-            let compact = attempt==1 && drawing && !groundFeet && portrait?.figureTrial==true && glm
-            let directions = compact ? DirectorPortrait.Request.figureDirections : system+(portrait?.instructions ?? "")
+            let compact=measurements
+            measurements=false
+            let directions = compact ? DirectorPortrait.Request.figureDirections : instructions+(portrait?.instructions ?? "")
             let contract=brushBrief==nil ? directions : DirectorSetDrawing.brushCommission
             let brief=compact ? (portrait?.measuredInput ?? input) : (brushBrief ?? input)
             var request = CloudWire.ChatInput(provider:wire,baseURL:url,apiKey:key,model:model,
@@ -3319,6 +3328,16 @@ struct DirectorService {
                 if let failure = error as? FilmRequestError, case .cutOff = failure, attempt == 1 {
                     trace.step("\(stage) · 回答在输出上限处被截断 · 重新求一次完整 JSON",failed:true)
                     hint = "\nYour previous answer was cut off at the output limit before its JSON was complete. Return the whole JSON and nothing else."
+                    // A truncated measurement record says nothing about
+                    // whether the costume needs custom paths. Keep this
+                    // correction small. A deliberate custom reply still
+                    // switches to full drawing on the next attempt.
+                    measurements=compact
+                    if compact {
+                        hint += "\nOnly the single measurement record. Omit commentary, individual curves and keyframes."
+                    } else if drawing && glm && portrait != nil && portrait?.source==nil && !groundFeet {
+                        hint += "\nUse the native figure or portrait measurements wherever the role permits, compact brush commands for the remaining shapes, and no prose."
+                    }
                     continue
                 }
                 trace.step("\(stage)请求 · \(diagnostic.code) · 未自动重试",failed:true)
@@ -3423,6 +3442,13 @@ struct DirectorService {
                 trace.step("校验失败 · "+reason,failed:true)
                 if attempt == attempts { throw DirectionFailure(reason) }
                 hint = "\nCorrect this validation error and return the whole JSON again: "+reason
+                // The provider can stop after a nested closing brace.
+                // Keep one syntax correction on the original contract.
+                if compact,attempt==1,error is DecodingError {
+                    measurements=true
+                    hint += "\nReturn one complete measurement object. No paths or rig."
+                    continue
+                }
                 if drawing {
                     if error is DecodingError {
                         hint += "\nOutput ONE JSON object only. Use double quotes, commas between paths and between pieces, and no literal newlines in path strings. No markdown, commentary or extra objects."

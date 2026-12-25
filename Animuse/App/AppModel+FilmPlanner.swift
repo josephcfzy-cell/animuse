@@ -112,7 +112,12 @@ enum FilmCloudPlanner {
         let data = try await transfer(request)
         #if ANIMUSE_FILM_HOST
         if GLM54LiveTest.enabled {
-            try await GLM54LiveTest.shared.record(data,stage:GLM54LiveTest.stage(input.system))
+            let stage=GLM54LiveTest.stage(input.system)
+            try await GLM54LiveTest.shared.record(data,stage:stage)
+            if stage=="figure" {
+                let compact=input.system.hasPrefix(DirectorPortrait.Request.figureDirections)
+                print(compact ? "Online figure · measurement request" : "Online figure · full commission")
+            }
         }
         #endif
         try Task.checkCancellation()
