@@ -109,6 +109,7 @@ enum DirectorSetDrawing {
         let kind:Kind
         var x,y,size,rise,minute,tiers,opacity,ignite:Int?
         var watch:[Int]?
+        var ticks:[Piece.Tick]?
         var overhead:Bool?
         var mark:Mark?
         var tint,source:String?
@@ -767,6 +768,12 @@ enum DirectorSetDrawing {
                 }
                 if b.kind == .paving { piece.pavingWetness=pen.wetness }
                 if b.kind == .lamp || b.kind == .beacon { piece.lampOn=b.ignite }
+                if let ticks=b.ticks,!ticks.isEmpty {
+                    guard b.kind == .clock,pen.landmark else {
+                        throw DirectionFailure("paint.ticks 只写在主景 clock 的 paint 内")
+                    }
+                    piece.ticks=ticks
+                }
                 if let watch=b.watch,!watch.isEmpty {
                     guard b.kind == .beacon || (pen.landmark && (b.kind == .lamp || b.kind == .clock)) else {
                         throw DirectionFailure("paint.watch 只写在主景吊灯、钟或远灯 beacon 内")
@@ -819,7 +826,7 @@ enum DirectorSetDrawing {
                 }
                 let face=Array(old.paths.prefix(6))+glass+Array(old.paths.dropFirst(6))
                 result[index]=Piece(name:old.name,paths:face+pen.paths,foreground:old.foreground,
-                                    lights:lights,cutouts:old.cutouts,opacity:old.opacity,depth:old.depth,watch:old.watch)
+                                    lights:lights,cutouts:old.cutouts,opacity:old.opacity,depth:old.depth,watch:old.watch,ticks:old.ticks)
             }
         }
         total=result.reduce(0) { $0+$1.paths.count }
@@ -1375,36 +1382,69 @@ enum DirectorSetDrawing {
             return " C "+(a<b ? p+" "+q : q+" "+p)+" "+target
         }
 
-        // A peak appearing to grow out of the hair is as distracting
-        // as a roof line through the mouth. Keep the original relief,
-        // horizontally slide at most 168 of the 244 overscan units and
-        // favour a calm stretch behind every standing or travelling mark.
+        // A summit centred above the crown can still read as part of
+        // the head even when the central ray misses the silhouette. Score
+        // the entire head width, including both flanks and the turn arc.
         private func skylineOffset(_ ridge:[Int]) -> Int {
             func cost(_ shift:Int) -> Int {
                 var worst=0,total=0
                 for mark in portraitMarks {
-                    let centre=(mark+244+7)/14
-                    var risk=0
+                    let centre=(mark+244+7)/14-shift
+                    guard centre>=11,centre+11<ridge.count else { return Int.max }
+                    let span=ridge[(centre-6)...(centre+6)]
+                    let high=span.min() ?? 0,low=span.max() ?? 0
+                    // Prefer a valley below the shoulders or a broad
+                    // unbroken plane above the hair. A diagonal across
+                    // the entire face is worse than a near tangent.
+                    let intrusion=max(0,min(low-332,500-high))
+                    var summit=0,variation=0
                     for dx in -6...6 {
-                        let j=centre+dx-shift
-                        guard j>0,j+1<ridge.count else { continue }
-                        let proximity=max(0,100-abs(ridge[j]-412))
-                        let slope=min(40,abs(ridge[j-1]-ridge[j+1]))
-                        let weight=8-abs(dx)
-                        risk+=proximity*(40+slope)*weight
+                        let j=centre+dx
+                        let rise=min(ridge[j-5],ridge[j+5])-ridge[j]
+                        let weight=9-abs(dx)
+                        let visible=max(0,min(100,ridge[j]-164,526-ridge[j]))
+                        summit=max(summit,rise*visible*weight)
+                        variation+=abs(ridge[j-1]-ridge[j+1])*visible*weight
                     }
+                    let risk=intrusion*1300+summit*3+variation/3
                     worst=max(worst,risk)
                     total+=risk
                 }
-                return worst+total/portraitMarks.count+abs(shift)*5400
+                return worst+total/portraitMarks.count+abs(shift)*1900
             }
             var offset=0,best=cost(0)
             guard best>0 else { return 0 }
-            for step in -12...12 where step != 0 {
+            // -244...2164 of coverage leaves twenty units of overscan.
+            for step in -16...16 where step != 0 {
                 let next=cost(step)
                 if next<best { best=next; offset=step }
             }
             return offset
+        }
+
+        // When translation alone cannot clear a stationary actor, carry
+        // the surrounding slope through the busy area at lower contrast
+        // in relief. Do this once, before cutting panels, facets and the
+        // reflected shore, so the ink and water use identical contours.
+        private func quietShoulder(_ ridge:inout [Int],base:Int,height:Int) {
+            guard portraitMarks.count==1,let mark=portraitMarks.first else { return }
+            let centre=(mark+244+7)/14
+            let band=ridge[(centre-6)...(centre+6)]
+            guard let high=band.min(),let low=band.max(),low>332,high<500 else { return }
+            let above=max(base-height,322),below=min(base-4,510)
+            let up=low-above+max(0,above-332)*4
+            let down=below-high+max(0,500-below)*4
+            let ceiling=up<down
+            let target=ceiling ? above : below
+            let change=ceiling ? low-target : target-high
+            guard change>0,change<=min(116,height*3/4) else { return }
+            for j in (centre-16)...(centre+16) {
+                let w=min(1,Double(16-abs(j-centre))/10)
+                let edge=ceiling ? min(0,target-ridge[j]) : max(0,target-ridge[j])
+                let offset=Double(edge)*w*w*(3-2*w)
+                // Retain the small breaks of the original rock surface.
+                ridge[j]+=Int((offset*0.90).rounded())
+            }
         }
 
         func ridge(_ y:Int,_ relief:Int) {
@@ -1475,6 +1515,7 @@ enum DirectorSetDrawing {
                         peaks=moved
                     }
                 }
+                quietShoulder(&ridge,base:y,height:height)
             }
             // The lake sees the same silhouette. Lighting cannot move
             // the crest or change the spacing of the spurs.
@@ -3129,7 +3170,10 @@ extension DirectorSetDrawing {
             guard (1...4096).contains(count),minimum<=(56_000-reserved)/count else { continue }
             reserved+=minimum*count
         }
-        var budget=360_000-reserved
+        try scene.checkSetCues(shots:exposures.count)
+        let dial=try DialMotion(scene,layers:layers,shots:exposures,clock:clock)
+        var budget=360_000-reserved-(dial?.cost ?? 0)
+        guard budget>=0 else { throw DirectionFailure("主钟动作超出场景节点预算，请减少连续拨针次数。") }
         let pieces=scene.pieces.filter { $0.motion != .rainGlass }+windows
         for piece in pieces {
             guard let motion=piece.motion,piece.foreground != true,
@@ -3232,7 +3276,91 @@ extension DirectorSetDrawing {
             budget-=try rippleLake(art,spans:spans,clock:clock,budget:budget,layer:&layers[slot],wind:wind)
         }
         try moveGlass(scene,layers:&layers,budget:budget)
+        if let dial { try dial.apply(to:&layers[dial.slot]) }
         try lightLamp(scene,layers:&layers,shots:exposures,clock:clock)
+    }
+
+    // The dial and its reflected sky share one point track. Reserve the
+    // story action before allocating weather, then sample both clocks at
+    // the union of their keys. No new contours or per-frame layer copies.
+    private struct DialMotion {
+        let slot:Int
+        let centre:Vec2
+        let hour,minute:[Int]
+        let turns:Track
+        let cost:Int
+
+        init?(_ scene:DirectorScenery,layers:[Layer],shots:[Range<Int>],clock:FrameClock) throws {
+            guard let clockPiece=scene.pieces.first(where:{ $0.name==scene.landmark }),
+                  let events=clockPiece.ticks,!events.isEmpty else { return nil }
+            let invalid=DirectionFailure("主钟缺少可动指针或有效的拨针镜头。")
+            guard let face=clockPiece.lights?.first(where:{ $0.field == .dial })?.path,
+                  let i=layers.firstIndex(where:{ $0.name==clockPiece.name && $0.tags.contains("film-design-landmark") }),
+                  layers[i].pointAnimation==nil,let art=layers[i].art,art.shapes.indices.contains(face) else { throw invalid }
+            let topology=art.pointTopology
+            let hands=topology.indices.filter { topology[$0]=="MLLQLLQLZ" }
+            let points=PointEditing.points(in:art)
+            guard hands.count==2,hands[0]>=face+13,hands[1]==hands[0]+1,
+                  (1...4096).contains(points.count) else { throw invalid }
+            centre=Rect.bounding(points:LiveCloth.polygon(art.shapes[face])).center
+            hour=points.indices.filter { points[$0].ref.shape==hands[0] }
+            minute=points.indices.filter { points[$0].ref.shape==hands[1] }
+            slot=i
+
+            // Keep the signed, unwrapped minute count. The hands can
+            // traverse twelve o'clock or reverse without a 359° rewind.
+            var motion=Track(),advance=0.0
+            for event in events {
+                try Task.checkCancellation()
+                guard event.shot>0,event.shot<=shots.count else { throw invalid }
+                let shot=shots[event.shot-1],steps=abs(event.minutes)
+                guard shot.count>=2 else { throw invalid }
+                let last=shot.upperBound-1
+                let settle=min(shot.count/4,max(1,Int((clock.rate*0.14).rounded())))
+                let hit=min(last-settle,shot.lowerBound+max(1,(shot.count-1)*(event.peak ?? 45)/100))
+                let duration=min(hit-shot.lowerBound,max(1,Int((clock.rate*(0.09+0.035*sqrt(Double(steps)))).rounded())))
+                let start=hit-duration
+                // A small mechanical recoil, independent of the total
+                // distance. Subdivide large turns so a chord never
+                // visibly shortens a hand, even halfway through a frame.
+                let division=max(1,Int(ceil(1.5*Double(steps)/Double(duration))))
+                let recoil=settle>0 ? (event.minutes>0 ? 0.065 : -0.065) : 0
+                let delta=Double(event.minutes)
+                let count=duration*division
+                for k in 0...count {
+                    let u=Double(k)/Double(count),frame=start+k/division
+                    let time=clock.seconds(frame)+Double(k%division)/(Double(division)*clock.rate)
+                    motion.setKey(time:time,value:advance+(delta+recoil)*u*u*(3-2*u),easing:.linear)
+                }
+                advance+=delta
+                if settle>=3 {
+                    motion.setKey(time:clock.seconds(hit+settle/2),value:advance-0.22*recoil,easing:.linear)
+                }
+                if settle>0 { motion.setKey(time:clock.seconds(hit+settle),value:advance,easing:.linear) }
+            }
+            turns=motion
+            cost=points.count*motion.keys.count
+        }
+
+        func apply(to layer:inout Layer) throws {
+            guard let art=layer.art else { throw VectorPointError.layer }
+            let glass=layer.pointAnimation
+            let rest=PointEditing.points(in:art).map(\.position)
+            var track=VectorPointAnimation(art:art)
+            let times=Set(turns.keys.map(\.time)).union(glass?.keys.map(\.time) ?? [])
+            for t in times.sorted() {
+                try Task.checkCancellation()
+                var row=glass?.positions(at:t) ?? rest
+                let change=turns.value(at:t)*Angle.deg2rad
+                for i in hour { row[i]=centre+(rest[i]-centre).rotated(by:0.5*change) }
+                for i in minute { row[i]=centre+(rest[i]-centre).rotated(by:6*change) }
+                let hold=glass?.key(at:t)?.hold ?? false
+                track.keys.append(.init(time:t,positions:row,easing:.linear,hold:hold))
+            }
+            try track.validate(for:art)
+            layer.pointAnimation=track
+            layer.tags.append("film-dial-motion")
+        }
     }
 
     /// Original native lamp, in painter order. The first three
@@ -3298,7 +3426,6 @@ extension DirectorSetDrawing {
     // colours and linked streaks rise. The shot number refers to this
     // location's original cuts, before adjacent exposures were merged.
     private static func lightLamp(_ scene:DirectorScenery,layers:inout [Layer],shots:[Range<Int>],clock:FrameClock) throws {
-        try scene.checkSetCues(shots:shots.count)
         guard let lamp=scene.lightSource,let cue=lamp.lampOn else { return }
         let distant=lamp.lights?.first?.field == .beacon
         let tag=distant ? "film-design-beacon" : "film-design-lantern"

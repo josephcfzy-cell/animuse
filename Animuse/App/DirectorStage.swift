@@ -2386,6 +2386,20 @@ enum DirectorStage {
             let kind=item.lights?.first(where:{ $0.path==path })?.field
             guard item.name==set.landmark,kind == .dial || kind == .lantern else { continue }
             let indices=local.filter { targets[$0]==point }
+            // A turn may introduce a fixture for the first time. Carry
+            // the new bearing through its insert into the reaction even
+            // though the start of a turn is deliberately not a fixation.
+            for after in indices where after>=2 && targets[after-1]==nil {
+                let start=board.shots[after-2],insert=board.shots[after-1]
+                guard locations[after-2]==name,locations[after-1]==name,
+                      start.moves==["回望"],insert.moves==["静候"],
+                      start.end==insert.end,insert.end==board.shots[after].end,
+                      insert.actorView==nil,insert.faceBeat==nil,insert.originalPerformance==nil,
+                      insert.handoff==nil,insert.duel==nil,insert.listenerReaction==nil,
+                      let lens=DirectorBoard.DetailLens(rawValue:insert.lens),
+                      lens == .fixture || lens == (kind == .dial ? .dial : .lamp) else { continue }
+                targets[after-1]=point
+            }
             for (before,after) in zip(indices,indices.dropFirst()) where after>before+1 {
                 let interval=(before+1)..<after
                 let start=board.shots[before]
@@ -14041,6 +14055,7 @@ extension DirectorStage {
             let u=max(0,min(1,Double(frame-a)/Double(max(1,b-a))))
             return u*u*(3-2*u)
         }
+        let bearing=end>=cut.upperBound ? targets[cut.upperBound] : nil
         var keys=[Int:GlanceKey]()
         for f in start...end {
             let out=progress(f,start+lead-1,start+duration)
@@ -14052,8 +14067,15 @@ extension DirectorStage {
             let shoulder=carry*(1-0.17*settle)*(1-progress(f,back+2,end))
             let pitch=4.5*sin(Double.pi*turn)-2.7*(out-settle)*(1-home)
             let aim=progress(f,start,start+lead-1)-2*progress(f,back-2,back+1)+progress(f,end-2,end)*(returning ? 1 : 0)
-            let ray=targets[f] ?? Vec2(-side*aim,0)
-            keys[f]=GlanceKey(yaw:angles[index],roll:side*pitch,shoulders:shoulder,sight:ray)
+            let target=targets[f] ?? bearing
+            let leading=Vec2(-side*aim,0)
+            let acquire=progress(f,start+lead,start+duration-2)*(1-progress(f,back-2,back+1))
+            let ray=leading.lerp(target ?? leading,acquire)
+            // Finish the look before cutting away. A newly revealed
+            // clock above the eyes needs pitch as well as horizontal yaw.
+            let elevation=atan2(-ray.y,abs(ray.x))*180/Double.pi
+            let rise=min(10,max(0,elevation-5)*0.46)*turn
+            keys[f]=GlanceKey(yaw:angles[index],roll:side*(pitch+rise),shoulders:shoulder,sight:ray)
         }
         return keys
     }
@@ -14193,7 +14215,16 @@ extension DirectorStage {
             }
         }
         let wind=Wind(board,places:places,cuts:cuts,clock:clock)
-        let directions=plan.mapValues(\.sight)
+        var directions=[Int:Vec2](),glancing=body
+        for (i,cut) in cuts.enumerated() where plan[cut.lowerBound] != nil {
+            for f in cut {
+                let angle=bank.anim.rotation.value(at:clock.seconds(f))*Angle.deg2rad
+                directions[f]=plan[f]?.sight.rotated(by:-angle)
+            }
+            if cut.contains(where:{ (plan[$0]?.sight.y ?? 0) < -0.10 }) {
+                glancing.tags.append("director:raise-head:\(i+1)")
+            }
+        }
         var leaves=[Layer](),activeCuts=[[Range<Int>]]()
         for (index,yaw) in angles.enumerated() {
             guard let part=drawings[yaw] else { return [] }
@@ -14209,8 +14240,13 @@ extension DirectorStage {
             // drawing. Starting each clock at the swap repeats the blink.
             try bakeHair(part,body:body,head:&leaf,cuts:active.filter { !$0.isEmpty },clock:clock,
                          continuingAt:[],wind:wind)
-            try bakeEyes(part,body:body,head:&leaf,actor:actor,board:board,cuts:active,clock:clock,
+            // Solve the pitch in the switched drawing's own eye plane.
+            // The switch applies the transform only once when rendered.
+            let local=leaf.anim.rotation
+            leaf.anim.rotation=bank.anim.rotation
+            try bakeEyes(part,body:glancing,head:&leaf,actor:actor,board:board,cuts:active,clock:clock,
                          repair:nil,matches:[:],walks:[],glances:directions)
+            leaf.anim.rotation=local
             // Keep the interpolation samples bracketing each exposure.
             if var track=leaf.pointAnimation {
                 let keys=track.keys

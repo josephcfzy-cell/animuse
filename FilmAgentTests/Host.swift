@@ -141,6 +141,13 @@ actor GLM54LiveTest {
                     dials+=1
                     if selected {
                         focus="clock"
+                        if let ticks=paint["ticks"] as? [[String:Any]] {
+                            for tick in ticks.prefix(12) {
+                                if let shot=tick["shot"] as? Int,let step=tick["minutes"] as? Int {
+                                    print("Online dial request · local \(shot) · \(step) minutes · peak \(tick["peak"] as? Int ?? 45)")
+                                }
+                            }
+                        }
                         if let minute=paint["minute"] as? Int,(0...719).contains(minute) {
                             print("Online dial · requested minute \(minute)")
                         }
@@ -200,7 +207,7 @@ actor GLM54LiveTest {
                    "必需的字段","字段","可见填色过碎","指根落在掌面","手指的外轮廓","无法够到指定脚踝位置","骨盆无法平顺补偿","角色图形不完整","角色轮廓过密","新增服饰和发型层","角色比例","全身绘制","全身原画","人像参数","眼眉范围","虹膜超出","人像超出","斜侧人像","threeQuarter.maturity","上衣的宽松量","地标","近臂","手指",
                    "演员站位","景深缺失","layout.vanish","layout.horizon","layout.lightX","layout.wetness",
                    "layout.shadow","layout.air","layout.light","layout.accent","paint.x","paint.y","paint.size","paint.rise",
-                   "paint.minute","paint.tiers","paint.tint","paint.roofs","须引用前面",
+                   "paint.ticks","paint.minute","paint.tiers","paint.tint","paint.roofs","须引用前面",
                    "倒影需引用","分层过密","透视布景超过","铺装的远端","拱廊近端","绑定","轮廓","景层名称","中景标志","三种景层","中景 landmark",
                    "paint.mark","远灯 beacon 被遮住","远灯 beacon 参数不符","远灯 beacon 要用独立","远灯 beacon","材质细节","痕迹","paint.ignite","主钟的表盘","主景缺少悬挂空间","局部特写只用于","主灯玻璃","主灯需要","可见远/中/近景","手机校核预算","可见承托面","遮住表演区域","光晕需要独立图层",
                    "头缺少相接的宽亮暗面","躯干缺少相接的宽亮暗面","缺少相接的宽亮暗面","标记的眼睛或可动瞳孔","颈部在轴点","肢体轴点","骨节之间","没有可核对的体积","原画精制","眼眉分组","头身","发型分层","角色绘制",
@@ -673,7 +680,7 @@ actor GLM54LiveTest {
                     }
                     paths=[pane]
                 }
-                if !lamp,let ink=target.art {
+                if !lamp,let ink=target.vectorArt(at:p.frameClock.seconds(cut.upperBound-1),samplingPaint:false) {
                     // Read the hand tips on the projected dial. Native
                     // hands share a blade topology regardless of any sky
                     // reflections inserted ahead of the minute divisions.
@@ -1145,13 +1152,17 @@ actor GLM54LiveTest {
                               board.shots[i].faceBeat?.lowersGaze != true else { throw FilmRequestError.failed }
                         views+=1
                         let alpha=layer.anim.opacity.value(at:t)
+                        if tick%2==0,field == .dial {
+                            guard let lamp,let source=VectorPointPose(layer:lamp,pose:pose)?.canvas,
+                                  let dial=watch?.lights?.first(where:{ $0.field == .dial })?.path else {
+                                throw FilmRequestError.failed
+                            }
+                            let result=try reflectedHands(source:source,dial:dial,paint:art,eyes:sockets.count)
+                            if alpha>top { angles=result }
+                        }
                         if tick%2==0,alpha>top {
                             top=alpha
                             chosen=tick/2
-                            if field == .dial,let source=lamp?.art,
-                               let dial=watch?.lights?.first(where:{ $0.field == .dial })?.path {
-                                angles=try reflectedHands(source:source,dial:dial,paint:art,eyes:sockets.count)
-                            }
                         }
                         if first==nil,tick%2==0 { first=tick/2 }
                     }
@@ -1492,9 +1503,8 @@ actor GLM54LiveTest {
     // of the staging corridor. Check outgoing and incoming frames too.
     static func inspectPortraitSet(_ p:Project,board:DirectorBoard,cuts:[Range<Int>],places:[String],
                                    sets:[String:DirectorScenery]) throws {
-        guard let head=p.layers.first(where:{ $0.tags.contains("director:body:头") }),
-              let art=head.art else { return }
-        let eyes=art.shapes.indices.filter { art.shapes[$0].gradient?.stops?.map(\.offset)==DirectorPortrait.archedLid }
+        guard let head=p.layers.first(where:{ $0.tags.contains("director:body:头") }) else { return }
+        let bank=p.layers.first { $0.tags.contains("director:glance") }
         let backgrounds=p.layers.filter { $0.tags.contains("film-original-set") && $0.effects?.keys != nil }
         for layer in p.layers where layer.tags.contains("film-design-depth:mid") {
             guard let metal=layer.art,postCount(metal) != nil else { continue }
@@ -1511,18 +1521,19 @@ actor GLM54LiveTest {
             }
             let facade=wall.flatMap { item in p.layers.first { $0.name==places[i]+" · "+item.name } }
             let ridges=p.layers.filter { $0.tags.contains("film-design-mountain") && $0.tags.contains("film-set:"+places[i]) }
-            var gap=Double.infinity,extent=0.0,ridgeGap=Double.infinity
+            var gap=Double.infinity,extent=0.0,ridgeGap=Double.infinity,edgeGap=Double.infinity
             for f in Set([cut.lowerBound,(cut.lowerBound+cut.upperBound)/2,cut.upperBound-1]).sorted() {
                 try Task.checkCancellation()
                 let t=p.frameClock.seconds(f),pose=Pose(project:p,time:t)
+                let current=bank.flatMap { pose.activeSwitchChild($0) }.flatMap { pose.isVisible($0) ? $0 : nil } ?? head
                 let z=p.camera.zoom.value(at:t)
                 let blur=backgrounds.map { pose.evaluatedEffects($0).blur*z }.max() ?? 0
-                guard blur<=37,close || blur==0,pose.evaluatedEffects(head).blur==0 else {
+                guard blur<=37,close || blur==0,pose.evaluatedEffects(current).blur==0 else {
                     throw FilmRequestError.failed
                 }
                 if blur>0 { checked+=1; peak=max(peak,blur) }
                 else if !close { clear+=1 }
-                if pose.isVisible(head),let box=EvaluatedFraming.bounds(head.id,pose:pose) {
+                if pose.isVisible(current),let box=EvaluatedFraming.bounds(current.id,pose:pose) {
                     // The first four panels run from the valley to
                     // the crest, across the ridge, then back down.
                     for ridge in ridges {
@@ -1530,6 +1541,16 @@ actor GLM54LiveTest {
                         for shape in hills.shapes.prefix(4) {
                             let points=LiveCloth.polygon(shape)
                             for (a,b) in zip(points,points.dropFirst()) where abs(a.x-b.x)>0.01 && abs(a.x-b.x)<=14.01 {
+                                // Measure the whole hair silhouette, including
+                                // a small margin for the next exposure.
+                                let x0=max(box.minX-10,min(a.x,b.x))
+                                let x1=min(box.maxX+10,max(a.x,b.x))
+                                if x0<=x1 {
+                                    for x in [x0,x1] {
+                                        let y=a.y+(x-a.x)/(b.x-a.x)*(b.y-a.y)
+                                        edgeGap=min(edgeGap,max(box.minY-y,y-box.maxY))
+                                    }
+                                }
                                 let t=(box.center.x-a.x)/(b.x-a.x)
                                 if (0...1).contains(t) {
                                     let y=a.y+t*(b.y-a.y)
@@ -1539,11 +1560,12 @@ actor GLM54LiveTest {
                         }
                     }
                 }
-                guard let facade,pose.isVisible(head),
+                guard let facade,pose.isVisible(current),
                       let shape=VectorPointPose(layer:facade,pose:pose)?.canvas.shapes.dropFirst().first,
                       shape.commands.count>=4,
                       case .line(let b)=shape.commands[2],case .line(let a)=shape.commands[3],
-                      let ink=VectorPointPose(layer:head,pose:pose)?.canvas else { continue }
+                      let ink=VectorPointPose(layer:current,pose:pose)?.canvas else { continue }
+                let eyes=ink.shapes.indices.filter { ink.shapes[$0].gradient?.stops?.map(\.offset)==DirectorPortrait.archedLid }
                 extent=abs(a.x-b.x)
                 let d=b-a
                 for index in eyes where ink.shapes.indices.contains(index) {
@@ -1552,7 +1574,9 @@ actor GLM54LiveTest {
                     gap=min(gap,eye.distance(to:a+d*min(1,max(0,u))))
                 }
             }
-            if ridgeGap.isFinite { print("Online skyline · shot \(i+1) · vertical gap at head centre \(Int(ridgeGap))") }
+            if ridgeGap.isFinite,edgeGap.isFinite {
+                print("Online skyline · shot \(i+1) · vertical gap at head centre \(Int(ridgeGap)) · whole head \(Int(edgeGap))")
+            }
             if gap.isFinite { print("Online cornice · shot \(i+1) · span \(Int(extent)) · eye distance \(Int(gap))") }
         }
         print("Online portrait focus · \(backgrounds.count) layers · \(checked) soft samples · peak \(peak) · \(clear) sharp samples outside portraits")
@@ -1830,6 +1854,101 @@ actor GLM54LiveTest {
         }
     }
 
+    // Integrate tip travel from the posed contours, including subframes.
+    // Endpoints alone cannot distinguish a full revolution from a hold.
+    static func inspectDialMotion(_ p:Project,cuts:[Range<Int>],places:[String],sets:[String:DirectorScenery]) throws {
+        let story=ProcessInfo.processInfo.environment["ANIMUSE_GLM54_STORY"]
+        var changes=[Int]()
+        for (place,set) in sets {
+            guard let item=set.pieces.first(where:{ $0.name==set.landmark }),
+                  let path=item.lights?.first(where:{ $0.field == .dial })?.path else { continue }
+            let events=item.ticks ?? []
+            let bytes=try JSONEncoder().encode(set)
+            let saved=try JSONDecoder().decode(DirectorScenery.self,from:bytes)
+            guard saved.pieces.first(where:{ $0.name==item.name })?.ticks==item.ticks,
+                  let plate=p.layers.first(where:{ $0.name==place+" · "+item.name }),
+                  let base=plate.art,base.shapes.indices.contains(path),
+                  plate.tags.contains("film-dial-motion") == !events.isEmpty else { throw FilmRequestError.failed }
+            let centre=Rect.bounding(points:LiveCloth.polygon(base.shapes[path])).center
+            let types=base.pointTopology,indices=types.indices.filter { types[$0]=="MLLQLLQLZ" }
+            guard indices.count==2 else { throw FilmRequestError.failed }
+            func read(_ art:VectorArt) throws -> [Vec2] {
+                guard art.shapes.count==types.count else { throw FilmRequestError.failed }
+                return try indices.map { i in
+                    guard art.shapes[i].commands.count>4,let end=art.shapes[i].commands[4].endPoint else {
+                        throw FilmRequestError.failed
+                    }
+                    return end-centre
+                }
+            }
+            let rest=try read(base),clock=p.frameClock
+            var total=0,previous=rest
+            let keys=plate.pointAnimation?.keys ?? []
+            let points=PointEditing.points(in:base)
+            let fixed=points.indices.filter { i in
+                let shape=points[i].ref.shape
+                return !indices.contains(shape) && !(plate.tags.contains("film-weather:clockGlass") && (6...7).contains(shape))
+            }
+            for key in keys {
+                guard key.positions.count==points.count,fixed.allSatisfy({ points[$0].position==key.positions[$0] })
+                else { throw FilmRequestError.failed }
+            }
+            let local=places.indices.filter { places[$0]==place }
+            for (j,i) in local.enumerated() {
+                let cut=cuts[i],delta=events.first { $0.shot==j+1 }?.minutes ?? 0
+                let first=clock.seconds(cut.lowerBound),last=clock.seconds(cut.upperBound-1)
+                let times=Set([first,last]+keys.map(\.time).filter { $0>=first && $0<=last }).sorted()
+                var sample=times
+                for (a,b) in zip(times,times.dropFirst()) { sample.append((a+b)/2) }
+                var travel=[0.0,0.0],radial=0.0,peak=0.0,hit=first,active=0
+                for t in sample.sorted() {
+                    try Task.checkCancellation()
+                    let pose=Pose(project:p,time:t)
+                    guard pose.isVisible(plate),let art=VectorPointPose(layer:plate,pose:pose)?.local else {
+                        throw FilmRequestError.failed
+                    }
+                    let now=try read(art)
+                    for n in 0..<2 {
+                        let a=previous[n],b=now[n]
+                        let step=atan2(a.x*b.y-a.y*b.x,a.dot(b))*180/Double.pi
+                        if n==1,abs(step)>0.0001 { active+=1 }
+                        travel[n]+=step
+                        radial=max(radial,abs(b.length/rest[n].length-1))
+                        if t==first || delta==0 { guard abs(step)<0.00001 else { throw FilmRequestError.failed } }
+                    }
+                    if abs(travel[1])>peak { peak=abs(travel[1]);hit=t }
+                    previous=now
+                }
+                guard abs(travel[0]-Double(delta)*0.5)<0.0001,abs(travel[1]-Double(delta)*6)<0.0001,
+                      radial<0.003 else {
+                    print("Online dial error · shot \(i+1) · travel \(travel) · radius drift \(radial)")
+                    throw FilmRequestError.failed
+                }
+                if delta==0 { continue }
+                changes.append(delta)
+                total+=delta
+                let f=Int((hit*clock.rate).rounded())
+                print("Online dial motion · shot \(i+1) · \(cut) · hour \(travel[0]) · minute \(travel[1]) · peak \(peak) at \(f) · radius drift \(radial) · moving \(active)")
+                guard active>=2 else { throw FilmRequestError.failed }
+                if let path=ProcessInfo.processInfo.environment["ANIMUSE_GLM54_PREVIEWS"],!path.isEmpty {
+                    let folder=URL(fileURLWithPath:path,isDirectory:true).appendingPathComponent("dial")
+                    try FileManager.default.createDirectory(at:folder,withIntermediateDirectories:true)
+                    let frames=[cut.lowerBound,max(cut.lowerBound,f-2),f,min(f+2,cut.upperBound-1),cut.upperBound-1]
+                    for frame in Set(frames).sorted() {
+                        let data=try StandaloneSVG.encode(p,time:clock.seconds(frame))
+                        try data.write(to:folder.appendingPathComponent("frame-\(frame)-\(UUID().uuidString).svg"),options:.withoutOverwriting)
+                    }
+                }
+            }
+            print("Online dial continuity · \(local.count) shots · \(total) minutes · sky \(plate.tags.contains("film-weather:clockGlass"))")
+        }
+        let expected:[String:[Int]]=["clockwork":[1],"rewind":[-2],"minutehand":[],"clockglass":[]]
+        if let story,let motion=expected[story],changes != motion {
+            print("Online dial story mismatch · \(changes)")
+            throw FilmRequestError.failed
+        }
+    }
+
     static func inspectActing(_ project:Project,board:DirectorBoard,cuts:[Range<Int>],places:[String],
                               sets:[String:DirectorScenery]?) throws {
         guard board.cast.count==1,cuts.count==board.shots.count,places.count==cuts.count else { return }
@@ -1846,7 +1965,10 @@ actor GLM54LiveTest {
                 try inspectSurfaces(project,set:set,place:place,places:places,cuts:cuts)
             }
         }
-        if let sets { try inspectPortraitSet(project,board:board,cuts:cuts,places:places,sets:sets) }
+        if let sets {
+            try inspectDialMotion(project,cuts:cuts,places:places,sets:sets)
+            try inspectPortraitSet(project,board:board,cuts:cuts,places:places,sets:sets)
+        }
         try inspectGlances(project,board:board,cuts:cuts)
         try inspectWind(project,board:board,cuts:cuts)
         try inspectFringe(project,cuts:cuts)
@@ -2019,9 +2141,16 @@ actor GLM54LiveTest {
                 var measured=0,toward=0
                 for frame in cut.dropFirst(3) {
                     let pose=Pose(project:project,time:project.frameClock.seconds(frame))
-                    guard let ink=VectorPointPose(layer:head,pose:pose) else { throw FilmRequestError.failed }
+                    let bank=project.layers.first { $0.tags.contains("director:glance") }
+                    let alternate=bank.flatMap { pose.activeSwitchChild($0) }
+                    let actual=alternate.flatMap { pose.isVisible($0) ? $0 : nil } ?? head
+                    guard let ink=VectorPointPose(layer:actual,pose:pose) else { throw FilmRequestError.failed }
                     let picture=ink.canvas.shapes
-                    for j in sockets {
+                    let aperture=actual.id==head.id ? sockets : picture.indices.filter { j in
+                        picture[j].gradient?.stops?.map(\.offset)==DirectorPortrait.archedLid
+                    }
+                    guard aperture.count==2 else { throw FilmRequestError.failed }
+                    for j in aperture {
                         let white=Rect.bounding(points:LiveCloth.polygon(picture[j]))
                         let iris=Rect.bounding(points:LiveCloth.polygon(picture[j+1]))
                         let dx=target.x-white.center.x
@@ -2075,7 +2204,7 @@ actor GLM54LiveTest {
         struct Story:Decodable { let brief:String }
         let env=ProcessInfo.processInfo.environment
         let example=env["ANIMUSE_GLM54_STORY"] ?? "returnhome"
-        guard ["summit","recognition","nightwatch","lasttrain","returnhome","seaside","gallery","courtyard","farewell","headwind","pier","breakwater","minutehand","glasslight","ridgeline","clockglass","ferryman","windbreak","clockwork"].contains(example) else { throw FilmRequestError.notConfigured }
+        guard ["summit","recognition","nightwatch","lasttrain","returnhome","seaside","gallery","courtyard","farewell","headwind","pier","breakwater","minutehand","glasslight","ridgeline","clockglass","ferryman","windbreak","clockwork","rewind"].contains(example) else { throw FilmRequestError.notConfigured }
         let url=URL(fileURLWithPath:"FilmAgentTests/sets/glm54-\(example).json")
         let story=try JSONDecoder().decode(Story.self,from:Data(contentsOf:url))
         let brief:String

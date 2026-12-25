@@ -4147,6 +4147,26 @@ extension DirectorPortrait {
         let kind:String
         let plate:Layer
         let art:VectorArt
+        private struct Hand {
+            let centre,ray:Vec2
+            let tip:Int
+            let indices:Range<Int>
+        }
+        private var hands=[Hand]()
+
+        // Read the animated drawing, including recoil and earlier shots.
+        // The local glass image is already reflected in x, so positive
+        // rotation on the clock moves counterclockwise in this plane.
+        func projected(_ rest:[Vec2],at t:Double) -> [Vec2] {
+            guard !hands.isEmpty,let frame=plate.pointAnimation?.positions(at:t) else { return rest }
+            var points=rest
+            for hand in hands {
+                let ray=frame[hand.tip]-hand.centre
+                let angle=atan2(hand.ray.y,hand.ray.x)-atan2(ray.y,ray.x)
+                for i in hand.indices { points[i]=rest[i].rotated(by:angle) }
+            }
+            return points
+        }
 
         init?(_ item:DirectorScenery.Piece,plate:Layer,look:DirectorBoard.OriginalLook) {
             guard let source=plate.art,let lights=item.lights,let face=lights.first(where:{
@@ -4195,12 +4215,21 @@ extension DirectorPortrait {
                     let exposure=0.66-0.24*ray.y-0.09*ray.x
                     add(wide ? white : metal,[a-side,b-side,b+side,a+side],exposure*(wide ? 0.91 : 0.52))
                 }
+                let moving=plate.tags.contains("film-dial-motion")
+                let controls=moving ? PointEditing.points(in:source) : []
                 for (n,i) in hands.enumerated() {
                     guard let point=source.shapes[i].commands[4].endPoint else { return nil }
                     let tip=local(point)
                     guard (0.3...0.89).contains(tip.length) else { return nil }
                     let ray=tip/tip.length
                     let side=Vec2(-ray.y,ray.x)*(n==0 ? 0.063 : 0.035)
+                    if moving {
+                        let ref=PointRef(shape:i,command:4,role:.anchor)
+                        guard let index=controls.firstIndex(where:{ $0.ref==ref }) else { return nil }
+                        let start=PointEditing.points(in:VectorArt(shapes:shapes)).count
+                        self.hands.append(.init(centre:box.center,ray:point-box.center,
+                                                tip:index,indices:start..<(start+5)))
+                    }
                     add(n==0 ? colour : white,[ray * -0.11-side,tip*0.72-side,tip,tip*0.72+side,ray * -0.11+side],0.73)
                 }
                 disc(white,0.075,0.82)
@@ -4314,6 +4343,7 @@ extension DirectorPortrait {
                     var strength=min(1,max(0,(size-13)/38))
                     var xy=[Vec2]()
                     xy.reserveCapacity(slots.count*points.count)
+                    let reflected=source?.projected(points,at:t) ?? points
                     for (j,slot) in slots.enumerated() {
                         guard let disk=IrisDome(posed.shapes[slot]) else { return }
                         let open=disk.height/base[j].height
@@ -4327,7 +4357,7 @@ extension DirectorPortrait {
                         let drift=(disk.centre-white.center-centres[j])/abs(base[j].axis.x)
                         let offset=offsets[j]-Vec2(tanh(drift.x)*0.103,tanh(drift.y)*0.089)
                         let face=dial ? disk.dial(offset:offset,radius:scale,extent:extent) : nil
-                        for uv in points {
+                        for uv in reflected {
                             // Foreshorten the rim on the convex surface,
                             // and keep the reflected vertical in set space.
                             let ray=Vec2(mirror*uv.x,uv.y).rotated(by:roll)

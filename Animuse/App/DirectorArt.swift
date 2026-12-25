@@ -4369,6 +4369,14 @@ struct DirectorScenery: Codable, Sendable {
         // Local cuts where the solo actor actually watches this fixture.
         // Omitted on older drawings and when the landmark is only scenery.
         var watch:[Int]? = nil
+        // Relative story events survive retiming and drawing checkpoints.
+        // Each shot number belongs to this location, like lampOn and watch.
+        struct Tick:Codable,Sendable,Equatable {
+            let shot:Int
+            let minutes:Int
+            var peak:Int? = nil
+        }
+        var ticks:[Tick]? = nil
         // An insert can depict a detail on an existing surface. Its
         // contours are stored once in local drawing coordinates. Keep the
         // supporting contour and registration with the expanded artwork.
@@ -4389,7 +4397,7 @@ struct DirectorScenery: Codable, Sendable {
             }
         }
         var surface:Surface? = nil
-        private enum CodingKeys: String, CodingKey { case name, paths, foreground, lights, cutouts, opacity, depth, motion, pavingWetness, lampOn, watch, surface }
+        private enum CodingKeys: String, CodingKey { case name, paths, foreground, lights, cutouts, opacity, depth, motion, pavingWetness, lampOn, watch, ticks, surface }
         /// A contour the model wrapped in an object is the same contour.
         private enum Contour: Decodable {
             case text(String), wrapped(String?)
@@ -4471,7 +4479,7 @@ struct DirectorScenery: Codable, Sendable {
             let fixture=insert == .lamp ? "吊灯 lamp" : insert == .dial ? "挂钟 clock" : "挂钟 clock 或吊灯 lamp"
             let material=insert == .lamp
                 ? "若吊灯有 glow 或 shimmer，用 source 引用前面这件 lamp。"
-                : "挂钟是反光物，clock 只需写准 minute。钟面反光由引擎绘制，别把 clock 作为 source。"
+                : "钟面反光由引擎绘制，别把 clock 作为 source。minute 写第一次出场的读数，原文中若有指针走动须用 ticks 标出动作。"
             subject="\n物件特写选中了\(fixture)。用该物件作为唯一 mid 地标 landmark:true，paint.kind 与物件一致，表盘或灯身完整露出。按剧情决定悬挂在哪一侧，按 1920 宽度把 x 与人物站位错开，给单独拍物件的横画幅留足空间。软件会在同一侧为取景微调悬挂位置。"+material
         } else { subject="" }
         let detail:String
@@ -4483,9 +4491,13 @@ struct DirectorScenery: Codable, Sendable {
             本场有一处叙事痕迹特写，另有挂钟或灯时仍可独立作为地标。请在唯一一件不透明的中景 \(host) 的 paint 内加 mark 对象。kind 必须是 \(mark.rawValue)，x 是痕迹所在的画布横坐标，整数 100 到 1820，避开给出的演员站位左右各 240 像素，避开墙面、遮挡和画框边缘。trace 用 4 至 9 个 -8 到 8 的整数描述从左到右的笔迹起伏，正值向下，用故事决定形状。只在这个物件写 mark，勿另画局部图层。用 layout 和笔刷。栏杆靠着铺装边缘时放在拱窗之后绘制，石面可选 mark.y（在地面上）。本机将痕迹贴合实际轮廓。\(fork)
             """
         } else { detail="" }
-        let attention=solo ? "\n独角戏。人物注视的目标可选主景吊灯、钟或远处的光点 beacon。只在这一件景物的 paint 内用 watch 数组列出人物注视它的本场镜号（从 1 开始）。逐镜核对原文和分镜。切到眼神或面部时，若仍在注视、眼中映出该物或眨眼后接着看，把这一镜也写入 watch，系统按该镜的注视关系在瞳孔上画倒影。不要只写开始注视的镜号。人物垂眼、看别处或仅仅同框的镜头不要列入。单人自然面向画面右方，尽量在视线前方留出空间。没有注视则省略 watch。若剧情中人物抬头或仰望悬挂的钟或吊灯，在该物件的 paint 中同时给出 watch 和 \"overhead\":true，表示悬在眼睛上方。站立时眼睛约在 y=410，本机会给悬挂处留空间。平视、俯视、远方光点或找不到注视对象时省略 overhead。" : ""
+        let attention=solo ? "\n独角戏。人物注视的目标可选主景吊灯、钟或远处的光点 beacon。只在这一件景物的 paint 内用 watch 数组列出人物注视它的本场镜号（从 1 开始）。逐镜核对原文和分镜。切到眼神或面部时，若仍在注视、眼中映出该物或眨眼后接着看，把这一镜也写入 watch，系统按该镜的注视关系在瞳孔上画倒影。不要只写开始注视的镜号。人物垂眼、看别处或仅仅同框的镜头不要列入。单人自然面向画面右方。根据声源和人物朝向选位置，若人物听到身后的声音才回望该物，应留在人物初始朝向的背后，切镜后保持这个方位。没有注视则省略 watch。若剧情中人物抬头或仰望悬挂的钟或吊灯，在该物件的 paint 中同时给出 watch 和 \"overhead\":true，表示悬在眼睛上方。站立时眼睛约在 y=410，本机会给悬挂处留空间。平视、俯视、远方光点或找不到注视对象时省略 overhead。" : ""
+        let dial=board.originalLook?.style==nil ? "" : """
+
+        若布景有主钟，clock 的 paint.minute 为第一次出场时从十二点算的分钟数 0–719。根据每镜原文判断针是否真的移动。剧情明确写到指针跳动、倒转或拨快时，用主钟的 paint.ticks 数组记录变化。每项为 {"shot":本场镜号,"minutes":有符号的分钟变化量,"peak":动作落点百分数}，字段值均为整数。向前一格 minutes 为 1，向后为 -1，范围 -60 至 60，非零。shot 从 1 起，按发生顺序每镜至多一项，选择看到指针移动的镜头，别在后续镜头重复。peak 可省略，取 15–85。静止、停摆、只读时间或只听钟声时省略 ticks。
+        """
         return "Location: \(name)\nShared art direction: \(board.sharedAssetDirection)\(layout)\nStory data: \(context)\nShots staging here: " +
-            beats.joined(separator:" / ")+floor+attention+subject+detail+focus.directions +
+            beats.joined(separator:" / ")+floor+attention+subject+dial+detail+focus.directions +
             (board.originalLook?.style == nil ? "" : DirectorSetDrawing.instructions)
     }
 
@@ -4570,6 +4582,7 @@ struct DirectorScenery: Codable, Sendable {
             if paths==piece.paths {
                 settled.lampOn=piece.lampOn
                 settled.watch=piece.watch
+                settled.ticks=piece.ticks
             }
             if let wet=piece.pavingWetness,(0...100).contains(wet),piece.paths.count>=37,
                paths.prefix(37).elementsEqual(piece.paths.prefix(37)) {
@@ -4986,6 +4999,16 @@ extension DirectorScenery {
             throw DirectionFailure("每个地点只在一件注视对象上写 paint.watch")
         }
         for item in pieces {
+            if let ticks=item.ticks,!ticks.isEmpty {
+                guard item.name==landmark,item.depth == .mid,item.motion==nil,
+                      item.lights?.contains(where:{ $0.field == .dial })==true,
+                      ticks.count<=shots,ticks.count<=12,
+                      zip(ticks,ticks.dropFirst()).allSatisfy({ $0.shot<$1.shot }),
+                      ticks.allSatisfy({ $0.shot>=1 && $0.shot<=shots && (-60...60).contains($0.minutes) &&
+                          $0.minutes != 0 && (15...85).contains($0.peak ?? 45) }) else {
+                    throw DirectionFailure("paint.ticks 仅用于中景主钟。按本场镜号从 1 起递增，最多 12 项，每镜一次。minutes 为 -60 到 60 之间的非零整数，peak 取 15 至 85。")
+                }
+            }
             guard let watching=item.watch,!watching.isEmpty else { continue }
             let main=item.name==landmark && item.depth == .mid &&
                 item.lights?.contains(where:{ $0.field == .lantern || $0.field == .dial })==true
@@ -5389,6 +5412,7 @@ extension DirectorScenery.Piece {
         pavingWetness = try? box.decode(Int.self,forKey:.pavingWetness)
         lampOn = try box.decodeIfPresent(Int.self,forKey:.lampOn)
         watch = try box.decodeIfPresent([Int].self,forKey:.watch)
+        ticks = try box.decodeIfPresent([Tick].self,forKey:.ticks)
         surface = try box.decodeIfPresent(Surface.self,forKey:.surface)
     }
 }
