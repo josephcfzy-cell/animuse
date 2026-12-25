@@ -122,6 +122,62 @@ extension DirectorFigure {
         }
     }
 
+    /// The far sleeve passes behind the coat. Measure the exposed edge
+    /// over the wrist and cuff, in the same coordinates as the bind pose.
+    /// A wider hem needs a slightly more open resting shoulder.
+    struct RestArms {
+        let side,open:Double
+        init?(_ parts:[DirectorPart]) {
+            guard parts.contains(where:{ $0.joint=="头" && $0.portrait?.figure != nil }),
+                  let far=parts.first(where:{ $0.joint=="远臂" }),let limb=far.limb,
+                  let near=parts.first(where:{ $0.joint=="近臂" }),near.limb != nil,
+                  let cuff=parts.first(where:{ $0.joint=="远袖口" })?.art.bounds,
+                  abs(far.pivot.x-near.pivot.x)>10 else { return nil }
+            let outward=far.pivot.x>near.pivot.x ? 1.0 : -1.0
+            let ray=limb.tip-far.pivot
+            guard ray.y>60,cuff.width>0 else { return nil }
+            let low=min(cuff.center.y,limb.tip.y)-3,high=max(cuff.maxY,limb.tip.y)+4
+            var edge = -Double.infinity
+            for layer in parts where layer.joint=="躯干" || layer.joint=="腰封" {
+                for shape in layer.art.shapes {
+                    let line=LiveCloth.polygon(shape)
+                    guard var a=line.last else { continue }
+                    for b in line {
+                        defer { a=b }
+                        if (low...high).contains(b.y) { edge=max(edge,b.x*outward) }
+                        for y in [low,high] where (a.y<y) != (b.y<y) {
+                            let x=a.x+(b.x-a.x)*(y-a.y)/(b.y-a.y)
+                            edge=max(edge,x*outward)
+                        }
+                    }
+                }
+            }
+            // The sleeve can overlap the silhouette, but the centre
+            // of the wrist must still read above the emerging fingers.
+            let gap=min(7,max(3,cuff.width*0.20))
+            let goal=max(0,edge+gap-min(limb.tip.x*outward,cuff.center.x*outward))
+            let angle=atan2(ray.x*outward,ray.y)
+            let target=asin(min(1,max(-1,(ray.x*outward+goal)/ray.length)))
+            side=outward
+            open=min(9,max(0,(target-angle)*Angle.rad2deg))
+        }
+
+        /// A small change of weight reaches the elbow and then the hand.
+        /// All channels settle to the same pose on both sides of a cut.
+        func rotations(near:Bool,phase:Double) -> [Double] {
+            func ease(_ delay:Double) -> Double {
+                guard phase>delay,phase<1 else { return 0 }
+                let a=sin(Double.pi*(phase-delay)/(1-delay))
+                return a*a
+            }
+            let outward=near ? -side : side
+            let shoulder=(near ? 0.82 : 0.68)*ease(0)
+            let elbow=(near ? 0.97 : 0.62)*ease(0.10)
+            let wrist=0.47*ease(0.21)
+            return [-outward*((near ? 0 : open)+shoulder),outward*elbow,-outward*wrist]
+        }
+    }
+
     /// Return the contact-free fist drawn in the same wrist space as
     /// the open hand. Match both the declared axes and individual brush
     /// paths. A recolour may use the drawing, a retouched finger may not.

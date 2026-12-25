@@ -1160,7 +1160,19 @@ private final class PortraitPen {
         }
         let core="C \(point(-0.48,-0.42)) \(point(-0.48,0.15)) \(point(-0.29,0.31)) " + rim +
             "C \(point(0.48,0.15)) \(point(0.48,-0.42)) \(point(0.30,-0.66)) "
-        let lower="Q \(point(0.84,-0.62)) \(point(0.86,-0.03)) C \(point(0.87,0.43)) \(point(0.48,0.88)) \(point(0,0.88)) C \(point(-0.48,0.88)) \(point(-0.87,0.43)) \(point(-0.86,-0.03))"
+        // Split the lit arc at unequal intervals. Let short dark
+        // fibres cut into it from the outer ring as well as the pupil.
+        // The five editable contours still share a single lid aperture.
+        let lower:String
+        if comic {
+            lower="Q \(point(0.84,-0.62)) \(point(0.86,-0.03)) C \(point(0.87,0.43)) \(point(0.48,0.88)) \(point(0,0.88)) C \(point(-0.48,0.88)) \(point(-0.87,0.43)) \(point(-0.86,-0.03))"
+        } else {
+            lower="Q \(point(0.84,-0.62)) \(point(0.86,-0.03)) Q \(point(0.87,0.27)) \(point(0.71,0.49)) " +
+                "L \(point(0.54,0.32)) L \(point(0.67,0.54)) Q \(point(0.58,0.69)) \(point(0.39,0.77)) " +
+                "L \(point(0.33,0.59)) L \(point(0.34,0.80)) Q \(point(0.10,0.91)) \(point(-0.10,0.86)) " +
+                "L \(point(-0.09,0.72)) L \(point(-0.14,0.85)) Q \(point(-0.46,0.80)) \(point(-0.61,0.60)) " +
+                "L \(point(-0.42,0.33)) L \(point(-0.66,0.54)) Q \(point(-0.88,0.25)) \(point(-0.86,-0.03))"
+        }
         put(iris,irisEdge+core+lower)
         lights[rows.count-1]=DirectorPortrait.irisLight("#"+iris,graphic:comic)
         let dx:Double
@@ -1175,10 +1187,26 @@ private final class PortraitPen {
         }
         if comic {
             put(catchInk,"\(light(-0.18,-0.04)) L \(light(0.08,-0.23)) L \(light(0.22,0.05)) L \(light(-0.04,0.23))")
-        } else if ink {
-            put(catchInk,"\(light(-0.26,0.04)) Q \(light(-0.09,-0.34)) \(light(0.25,-0.10)) Q \(light(0.15,0.23)) \(light(-0.06,0.19))")
         } else {
-            put(catchInk,"\(light(-0.26,0.02)) C \(light(-0.25,-0.19)) \(light(-0.06,-0.31)) \(light(0.15,-0.23)) L \(light(0.22,-0.13)) L \(light(0.13,-0.04)) L \(light(0.26,-0.06)) Q \(light(0.18,0.29)) \(light(-0.13,0.22)) Q \(light(-0.27,0.19)) \(light(-0.26,0.02))")
+            // One broad, foreshortened catchlight with a pinprick on
+            // the inner edge. Return exactly along the connecting line
+            // so no pale thread crosses the pupil during interpolation.
+            let start=light(-0.23,-0.01)
+            let primary:String
+            if ink {
+                primary="\(start) C \(light(-0.19,-0.19)) \(light(-0.05,-0.26)) \(light(0.16,-0.18)) " +
+                    "L \(light(0.24,-0.09)) Q \(light(0.14,0.19)) \(light(-0.07,0.16)) Q \(light(-0.24,0.14)) \(start)"
+            } else {
+                primary="\(start) C \(light(-0.22,-0.19)) \(light(-0.06,-0.31)) \(light(0.15,-0.23)) " +
+                    "L \(light(0.22,-0.13)) L \(light(0.13,-0.04)) L \(light(0.26,-0.06)) " +
+                    "Q \(light(0.18,0.29)) \(light(-0.13,0.22)) Q \(light(-0.26,0.19)) \(start)"
+            }
+            let r=ink ? 0.069 : 0.09
+            let u=0.37,v=0.15
+            let tip=light(u-r,v)
+            let bead=" L \(tip) C \(light(u-r,v-r*1.4)) \(light(u+r,v-r*1.4)) \(light(u+r,v)) " +
+                "C \(light(u+r,v+r*1.2)) \(light(u-r,v+r*1.2)) \(tip)"
+            put(catchInk,primary+bead)
         }
     }
 

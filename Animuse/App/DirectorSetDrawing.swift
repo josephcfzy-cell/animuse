@@ -82,6 +82,30 @@ enum DirectorSetDrawing {
     // when only the post bases need to reach the lip of the platform.
     private struct Rail {
         let y,height,foot:Int
+        var wall:ClosedRange<Int>?
+
+        // Both ends of the platform may be exposed. Anchor the last post
+        // against each jamb and keep the natural pitch towards the edges.
+        var spans:[ClosedRange<Int>] {
+            guard let wall else { return [-200...2120] }
+            var sections=[ClosedRange<Int>]()
+            if wall.lowerBound>=24 { sections.append(-200...wall.lowerBound) }
+            if wall.upperBound<=1896 { sections.append(wall.upperBound...2120) }
+            return sections
+        }
+        var posts:[Int] {
+            guard let wall else { return (0..<16).map { $0*144-100 } }
+            var result=[Int]()
+            for span in spans {
+                if span.upperBound==wall.lowerBound {
+                    result += stride(from:span.upperBound-15,through:-14,by:-144).reversed()
+                } else {
+                    result += stride(from:span.lowerBound+5,through:1924,by:144)
+                }
+            }
+            return result
+        }
+
         init(_ brush:Brush,horizon:Int,deck:Int?=nil,behindActors:Bool=false) {
             let bar=brush.y ?? horizon+110
             let size=brush.size ?? 100
@@ -218,12 +242,45 @@ enum DirectorSetDrawing {
             deck=paving?.y ?? layout.horizon+114
         } else { deck=nil }
         let pavedOnly=deck != nil && !planes.contains(where:{ $0.paint?.kind == .lake })
+        // A distant sea behind the platform does not turn a station
+        // into a bridge. Require the near sill to reach the paving and
+        // keep water painted over (or cut out of) that surface open.
+        func reachesLand(_ brush:Brush,_ ground:Int) -> Bool {
+            guard ground>layout.horizon,decks.first?.piece.cutouts?.isEmpty != false else { return false }
+            if pavedOnly { return true }
+            let foot=(brush.y ?? 805)+(brush.size ?? 620)*48/1000
+            guard foot>=ground-24,
+                  let floor=planes.firstIndex(where:{ $0.paint?.kind == .paving && $0.piece.foreground != true })
+            else { return false }
+            return planes.indices.allSatisfy { i in
+                let row=planes[i]
+                guard row.paint?.kind == .lake else { return true }
+                return i<floor && row.piece.depth != .near && row.piece.foreground != true &&
+                    (row.paint?.y ?? layout.horizon+40)<ground
+            }
+        }
+        let galleries=planes.filter { $0.paint?.kind == .arcade }
+        var wall:ClosedRange<Int>?
+        if let deck,galleries.count==1,let row=galleries.first,let b=row.paint,reachesLand(b,deck),
+           row.piece.depth == .mid,row.piece.foreground != true,(row.piece.opacity ?? 100)==100,
+           row.piece.paths.isEmpty,row.piece.cutouts?.isEmpty != false,row.piece.lights?.isEmpty != false,
+           !planes.contains(where:{ $0.paint?.kind == .reflection && $0.paint?.source==row.piece.name }) {
+            let v=layout.vanish,x=b.x ?? (v>960 ? 0 : 1920)
+            let end=v+(x-v)*1000/6250
+            let span=min(x,end)...max(x,end)
+            if max(span.lowerBound,1920-span.upperBound)>=192 { wall=span }
+        }
         func supportedRail(_ row:Plane) -> Rail? {
             guard row.piece.depth == .mid,row.piece.foreground != true,
                   row.piece.paths.isEmpty,(row.piece.opacity ?? 100)==100,
                   let b=row.paint,b.kind == .rail,(48...240).contains(b.size ?? 100) else { return nil }
-            return Rail(b,horizon:layout.horizon,deck:row.piece.lights?.isEmpty != false ? deck : nil,
-                        behindActors:pavedOnly)
+            var rail=Rail(b,horizon:layout.horizon,deck:row.piece.lights?.isEmpty != false ? deck : nil,
+                          behindActors:pavedOnly)
+            if let deck,let wall,abs(rail.foot-deck)<=24,row.piece.cutouts?.isEmpty != false,
+               row.piece.lights?.isEmpty != false,row.piece.name != landmark {
+                rail.wall=wall
+            }
+            return rail
         }
         let rails=planes.compactMap(supportedRail)
         // Only a single exposed paved surface is unambiguous. Across
@@ -232,6 +289,7 @@ enum DirectorSetDrawing {
         let ridgeCount=planes.filter { $0.paint?.kind == .ridge }.count
         let frontRange=planes.lastIndex { $0.paint?.kind == .ridge && $0.piece.depth == .far }
         var ridgelineDetails=[(index:Int,paths:[String])]()
+        var baseTrim:(index:Int,paths:[String])?
         var clockTrim:(index:Int,brush:Brush)?
         var reflectionSource:(index:Int,weather:Clouds)?
         for row in planes {
@@ -360,6 +418,7 @@ enum DirectorSetDrawing {
                    piece.foreground != true,(piece.opacity ?? 100)==100,piece.lights?.isEmpty != false,
                    !planes.contains(where:{ $0.paint?.kind == .reflection && $0.paint?.source==piece.name }) {
                     pen.pavingEdge=paving.y ?? layout.horizon+114
+                    pen.closedBase=rails.contains { $0.wall != nil }
                 }
                 if b.kind == .town {
                     if piece.depth == .far,let paving { pen.pavingEdge=paving.y ?? layout.horizon+114 }
@@ -392,6 +451,7 @@ enum DirectorSetDrawing {
                    let weather=b.clouds,reflectionSource==nil {
                     reflectionSource=(result.count,weather)
                 }
+                if pen.closedBase,!pen.accents.isEmpty { baseTrim=(result.count,pen.accents) }
                 if b.kind == .clock,pen.landmark,piece.paths.isEmpty { clockTrim=(result.count,b) }
                 let count=pen.paths.count
                 guard b.kind != .glow || piece.paths.isEmpty,
@@ -459,9 +519,18 @@ enum DirectorSetDrawing {
                                     lights:lights,cutouts:old.cutouts,opacity:old.opacity,depth:old.depth,watch:old.watch)
             }
         }
+        total=result.reduce(0) { $0+$1.paths.count }
+        if let (index,details)=baseTrim {
+            let old=result[index]
+            let count=min(details.count,40-old.paths.count,320-total)
+            if count>0 {
+                result[index]=Piece(name:old.name,paths:old.paths+details.prefix(count),foreground:old.foreground,
+                                    lights:old.lights,cutouts:old.cutouts,opacity:old.opacity,depth:old.depth)
+                total+=count
+            }
+        }
         // First cover all four sunward faces on every range, then
         // distribute paired folds and rims. Leave partial groups unused.
-        total=result.reduce(0) { $0+$1.paths.count }
         let extra=320-total,count=ridgelineDetails.count
         let nightAir=layout.night==true ? "#"+limited(layout.air,76) : nil
         guard count>0,extra>=4*count else { return (result,landmark,nightAir) }
@@ -518,6 +587,7 @@ enum DirectorSetDrawing {
         var valleyGap:Int?
         var canopy:Brush?
         var railing:Rail?
+        var closedBase=false
         let b:Brush
         let v,h,keyX,wetness:Int
         let hasSolarKey:Bool
@@ -1584,10 +1654,8 @@ enum DirectorSetDrawing {
             }
         }
 
-        // Keep the posts and their shadow on the same bearings.
-        var posts:[Int] { (0..<16).map { $0*144-100 } }
-
         func rail(_ rail:Rail) {
+            let posts=rail.posts
             let y=rail.y,height=rail.height,base=rail.foot-14
             let c=b.tint ?? mix(dark,air,22),top=y-height
             let rim=mix(air,lit,48)
@@ -1596,20 +1664,24 @@ enum DirectorSetDrawing {
                 poly(c,x,top,x+10,top,x+10,base-4,x+15,base,x+15,rail.foot,
                      x-5,rail.foot,x-5,base,x,base-4)
             }
-            for i in stride(from:0,to:posts.count,by:4) {
+            let group=rail.wall==nil ? 4 : 8
+            for i in stride(from:0,to:posts.count,by:group) {
                 var bevels=[[String]]()
-                for x in posts[i..<i+4] {
+                for x in posts[i..<min(i+group,posts.count)] {
                     let edge=x<keyX ? x+8 : x
                     bevels.append([point(edge,top),point(edge+2,top),
                                    point(edge+2,base),point(edge,base)])
                 }
                 shapes(steel,bevels)
             }
-            bar(c,-200,top,2320,12)
-            if lights.count<lightBudget { fade(dark) }
-            bar(rim,-200,top,2320,3)
-            bar(c,-200,top+height*3/5,2320,5)
-            bar(dark,-200,y-9,2320,12)
+            for span in rail.spans {
+                let left=span.lowerBound,width=span.upperBound-left
+                bar(c,left,top,width,12)
+                if lights.count<lightBudget { fade(dark) }
+                bar(rim,left,top,width,3)
+                bar(c,left,top+height*3/5,width,5)
+                bar(dark,left,y-9,width,12)
+            }
         }
 
         func railShade(_ rail:Rail,_ floor:Int,_ tone:String) {
@@ -1621,14 +1693,26 @@ enum DirectorSetDrawing {
             }
             let far=z(length)
             let offset=Int((Double(length)*dx).rounded())
-            for start in [0,8] {
-                let row=posts[start..<(start+8)].map { x in
+            let posts=rail.posts
+            for start in stride(from:0,to:posts.count,by:8) {
+                let row=posts[start..<min(start+8,posts.count)].map { x in
                     [point(x,ground),point(x+10,ground),point(x+offset+10,far),point(x+offset,far)]
                 }
                 shapes(tone,row)
             }
-            bar(tone,-210,z(length-height*3/5-5),2340,2)
-            bar(tone,-210,z(length-12),2340,far-z(length-12)+1)
+            if rail.wall==nil {
+                bar(tone,-210,z(length-height*3/5-5),2340,2)
+                bar(tone,-210,z(length-12),2340,far-z(length-12)+1)
+            } else {
+                for (rise,depth) in [(length-height*3/5-5,5),(length-12,12)] {
+                    let u=Int((Double(rise)*dx).rounded()),v=Int((Double(rise+depth)*dx).rounded())
+                    let top=z(rise),bottom=max(top+1,z(rise+depth))
+                    shapes(tone,rail.spans.map { span in
+                        [point(span.lowerBound+u,top),point(span.upperBound+u,top),
+                         point(span.upperBound+v,bottom),point(span.lowerBound+v,bottom)]
+                    })
+                }
+            }
         }
 
         func paving(_ y:Int) throws {
@@ -1779,27 +1863,56 @@ enum DirectorSetDrawing {
                     let scale=1000+u*5
                     return (v+(x-v)*1000/scale,h+foot/scale)
                 }
-                var line=project(0,-48)
-                var endSupported=false
-                for i in 0...4 {
-                    let u=i*260
-                    let a=post(max(0,u-18)),b=post(min(1050,u+30))
-                    let gap=ground-max(a.y,b.y)
-                    let width=abs(b.x-a.x)
-                    guard gap>3,width>=2 else { continue }
-                    let collar=min(gap/3,10)
-                    let taper=width*collar/(1+abs(a.y-b.y))
-                    let inset=min(7,width/4,collar,taper)*direction
-                    if i>0 { line+=" L "+point(a.x,a.y) }
-                    line+=" L "+point(a.x+inset,a.y+collar)
-                    line+=" L "+point(a.x+inset,ground+2)
-                    line+=" L "+point(b.x-inset,ground+2)
-                    line+=" L "+point(b.x-inset,b.y+collar)
-                    line+=" L "+point(b.x,b.y)
-                    endSupported=i==4
+                // A station wall closes the gap beneath the receding
+                // windows. Contact starts exactly where the projected
+                // sill crosses the paving. Keep the window keys intact.
+                if closedBase {
+                    let near=post(0),far=post(1050)
+                    var line=project(0,-48)
+                    let floor=ground+2
+                    if far.y<floor,near.y>far.y {
+                        let cross=max(0,near.y-floor)
+                        let start=near.x+(far.x-near.x)*cross/(near.y-far.y)
+                        line+=" L "+point(start,floor)+" L "+point(far.x,floor)
+                        // Recess the masonry between piers. The strip
+                        // gets shallower and narrower with each bay.
+                        for i in 0..<4 {
+                            let a=post(260*i+29),z=post(260*i+238)
+                            guard floor-z.y>15,abs(a.x-z.x)>7 else { continue }
+                            let inset=max(0,a.y+9-floor)
+                            let ax=a.x+(z.x-a.x)*inset/max(1,a.y-z.y)
+                            guard abs(ax-z.x)>6 else { continue }
+                            let left=point(ax,min(floor-3,a.y+6)),right=point(z.x,z.y+4)
+                            let ink=mix(c,air,24+i*4)
+                            let end=point(z.x,floor-2),begin=point(ax,floor-2)
+                            accents.append("\(ink) M \(left) L \(right) L \(end) L \(begin) Z")
+                        }
+                    }
+                    line+=" L "+project(1050,-48)
+                    path(c,line+" L "+project(1050,4)+" L "+project(0,4))
+                } else {
+                    var line=project(0,-48)
+                    var endSupported=false
+                    for i in 0...4 {
+                        let u=i*260
+                        let a=post(max(0,u-18)),b=post(min(1050,u+30))
+                        let gap=ground-max(a.y,b.y)
+                        let width=abs(b.x-a.x)
+                        guard gap>3,width>=2 else { continue }
+                        let collar=min(gap/3,10)
+                        let taper=width*collar/(1+abs(a.y-b.y))
+                        let inset=min(7,width/4,collar,taper)*direction
+                        if i>0 { line+=" L "+point(a.x,a.y) }
+                        line+=" L "+point(a.x+inset,a.y+collar)
+                        line+=" L "+point(a.x+inset,ground+2)
+                        line+=" L "+point(b.x-inset,ground+2)
+                        line+=" L "+point(b.x-inset,b.y+collar)
+                        line+=" L "+point(b.x,b.y)
+                        endSupported=i==4
+                    }
+                    if !endSupported { line+=" L "+project(1050,-48) }
+                    path(c,line+" L "+project(1050,4)+" L "+project(0,4))
                 }
-                if !endSupported { line+=" L "+project(1050,-48) }
-                path(c,line+" L "+project(1050,4)+" L "+project(0,4))
             } else { beam(c,0,-48,1050,52) }
             beam(edge,0,0,1050,1000)
             fade(c,0)

@@ -5601,12 +5601,15 @@ enum DirectorStage {
               p.camera.multiplane==nil,p.camera.subjectCues==nil,p.camera.smartChannels==nil else { return nil }
         let skull=p.layers[index]
         let target:Int,local:Rect,glass:Bool,profile:Bool
-        if lens == .fixture {
+        if lens.isFixture {
             guard let set,let item=set.pieces.first(where:{ $0.name==set.landmark }),
                   let i=p.layers.firstIndex(where:{ $0.tags.contains("film-set:"+location) &&
                       $0.tags.contains("film-design-landmark") && $0.name==location+" · "+item.name }),
                   let shapes=p.layers[i].art?.shapes else { return nil }
             glass=item.lights?.first?.field == .lantern
+            // A mismatch keeps ordinary framing. Do not substitute
+            // whatever happens to be the landmark in this location.
+            guard lens == .fixture || lens == (glass ? .lamp : .dial) else { return nil }
             guard let path=item.lights?.first(where:{ $0.field == (glass ? .glass : .dial) })?.path,
                   shapes.indices.contains(path) else { return nil }
             if glass,p.layers[i].tags.contains("film-lamp-rise") {
@@ -5642,13 +5645,13 @@ enum DirectorStage {
         let times=try drawnWalkSampleTimes(cut,in:p,shutter:true)
         guard !times.isEmpty,p.layers.count+p.bones.count<=180_000/times.count else { return nil }
         let subject=p.layers[target]
-        let body=lens == .fixture ? Array(rig.joints.values) : []
+        let body=lens.isFixture ? Array(rig.joints.values) : []
         var envelope:Rect?,silhouette:Rect?
         for time in times {
             try Task.checkCancellation()
             let pose=Pose(project:p,time:time)
             guard pose.isVisible(subject),var world=pose.layerTransform[subject.id] else { return nil }
-            if lens != .fixture {
+            if !lens.isFixture {
                 guard skull.bindingMode == .rigid,skull.boundBoneIDs.count==1,
                       let bone=skull.boundBoneIDs.first,!pose.inactiveBoneIDs.contains(bone) else { return nil }
                 world=world * pose.skinMatrix(forBone:bone) * (skull.rigidBindOffset ?? .identity)
@@ -5673,7 +5676,7 @@ enum DirectorStage {
             end=min(16,1230/box.width,825/box.height)
             lead=178
             drop=56
-        case .fixture:
+        case .fixture,.dial,.lamp:
             end=min(14,1240/box.width,(glass ? 485 : 645)/box.height)
             lead=0
             drop=glass ? -38 : 0
@@ -5703,7 +5706,7 @@ enum DirectorStage {
                 }
             }.min { $0.distance(to:desired)<$1.distance(to:desired) }
         }
-        let choices=lens == .fixture ? [end,end*1.12,end*1.24,end*1.36] : [end]
+        let choices=lens.isFixture ? [end,end*1.12,end*1.24,end*1.36] : [end]
         guard let finish=choices.first(where:{ centre(at:$0) != nil }),let axis=centre(at:finish) else { return nil }
         let start=finish*0.96
         for frame in cut {
@@ -5929,7 +5932,8 @@ enum DirectorStage {
                             travel:Double,screenFacing:Double?,
                             gestureGain:Double = 1, drawShadow:Bool = true, exchangeSide:Double? = nil,
                             pairedProfile:Bool = false,jumpClock:LeapEnvelope? = nil,
-                            sprint:SprintClock.Sample? = nil,sprintFacing:Double? = nil) {
+                            sprint:SprintClock.Sample? = nil,sprintFacing:Double? = nil,
+                            restArms:DirectorFigure.RestArms? = nil) {
         let side = actor == 0 ? 1.0 : -1.0
         let facing = sprintFacing ?? screenFacing ?? rig.authoredFacing ?? side
         // Original artwork keeps its canonical cast orientation (the first
@@ -6083,6 +6087,13 @@ enum DirectorStage {
                     p.bones[chain[0]].anim.y.setKey(time:t,value:draft.drop(socket),easing:.linear)
                     for (bone,value) in zip(chain,angles) {
                         p.bones[bone].anim.rotation.setKey(time:t,value:value,easing:.linear)
+                    }
+                    continue
+                }
+                if let restArms,chain.count==3,label=="近臂" || label=="远臂" {
+                    let angles=restArms.rotations(near:label=="近臂",phase:u)
+                    for (bone,angle) in zip(chain,angles) {
+                        p.bones[bone].anim.rotation.setKey(time:t,value:angle,easing:.linear)
                     }
                     continue
                 }
@@ -7737,6 +7748,10 @@ enum DirectorStage {
         }
         // Resolve just once. Fingers and skeleton share the repaired clock.
         let release=try FilmWaveRelease.plan(board,brief:brief,cuts:cuts,repair:shotRepair,in:p)
+        let relaxed=sources.map { source -> DirectorFigure.RestArms? in
+            guard case .drawing(let parts)=source else { return nil }
+            return DirectorFigure.RestArms(parts)
+        }
         var performanceBoard=board
         if let repair=shotRepair {
             for (i,shot) in board.shots.enumerated() {
@@ -7892,6 +7907,23 @@ enum DirectorStage {
                       !shot.moves.contains(where:DirectorBoard.contactMoves.contains) else { return false }
                 return true
             })
+            // Head keys and a planted weight shift can ride over a
+            // quiet pose. Reserve both arms for authored gestures, grip
+            // solves, action matches and explicit separation constraints.
+            var rests=[Int:DirectorFigure.RestArms]()
+            if shot.duel==nil,shot.handoff==nil,shot.actorView==nil,shot.avoidActorOverlap != true,
+               shot.gestureTiming==nil,shot.listenerReaction==nil,!carryRunMember,
+               matched[k]==nil,release?.covers(k) != true,!DirectorBoard.hasPerformanceContact(shot) {
+                for i in rigs.indices where ["静候","表情","点头","摇头"].contains(shot.moves[i]) {
+                    let acting=shot.originalPerformance?.first { $0.actor==i }
+                    guard let arms=relaxed[i],passage[i]==nil,from[i]==end[i],
+                          !possessions.values.contains(where:{ $0.owner==i }),
+                          acting?.travel==nil,acting?.steps==nil,acting?.avoidSelfOverlap != true,
+                          acting?.curves.contains(where:{ $0.joint != .head }) != true else { continue }
+                    rests[i]=arms
+                    p.layers[rigs[i].base].tags.append("director:rest-arms:\(k+1)")
+                }
+            }
             let leapClock = jumpers.isEmpty ? nil : LeapEnvelope(Double(cut.count-1)/24)
             let sprintClocks=shot.moves.map { SprintClock(action:$0,cut:cut) }
             let catchClock=shot.catchClock(cut)
@@ -7974,7 +8006,7 @@ enum DirectorStage {
                             exchangeSide:rigs[i].reference == nil ? DirectorBoard.exchangeSide(shot,actor:i) : nil,
                             pairedProfile:pairFacing != nil,jumpClock:jumpClock,
                             sprint:sprint?.sample(localTime,distance:abs(distance),depth:28,nearFirst:true),
-                            sprintFacing:runningDirections[k]?[i])
+                            sprintFacing:runningDirections[k]?[i],restArms:rests[i])
                     }
                 }
                 if shot.cameraTiming != nil { continue }
@@ -8509,7 +8541,7 @@ enum DirectorStage {
                     if let target=try detailLens(lens,rig:rigs[0],head:skull,cut:cut,location:locations[i],
                                                  set:originalSets?[locations[i]],in:&p) {
                         p.layers[target].tags.append("director:detail:\(i+1):"+lens.rawValue)
-                        if lens == .fixture { inserts[i]=p.layers[target].id }
+                        if lens.isFixture { inserts[i]=p.layers[target].id }
                     }
                 } else if skull.portrait?.figure != nil,
                           try portraitPush(rigs[0],shot:shot,cut:cut,in:&p),shot.cameraTiming != nil {
@@ -11502,7 +11534,7 @@ enum DirectorStage {
         // A verified object insert has its own mandatory subject. Keep the
         // all-frames test and require the performer elsewhere in the cut.
         for i in inserts.keys.sorted() {
-            guard board.shots[i].lens==DirectorBoard.DetailLens.fixture.rawValue,
+            guard DirectorBoard.DetailLens(rawValue:board.shots[i].lens)?.isFixture==true,
                   let layer=p.layer(inserts[i]),
                   layer.tags.contains("film-design-landmark") || layer.tags.contains("film-lamp-housing") else {
                 throw DirectionFailure("主景特写缺少可见地标。")

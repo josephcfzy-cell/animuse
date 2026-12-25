@@ -4400,8 +4400,12 @@ struct DirectorScenery: Codable, Sendable {
             "\n"+$0.setting+" Dedicate the sharpest edges to the landmark outside the actor corridor. Keep high-contrast trim, posts and horizon tangencies away from the actors' heads above the listed marks."
         } ?? ""
         let solo=board.cast.count==1 && board.originalLook?.style != nil
-        let insert=local.contains { board.shots[$0].lens==DirectorBoard.DetailLens.fixture.rawValue }
-        let subject=insert ? "\n主景特写要看清剧情中的挂钟或吊灯。用该物件作为唯一 mid 地标 landmark:true，paint.kind 选对应的 clock 或 lamp，表盘或灯身完整露出，与人物站位错开，留出侧面空间。" : ""
+        let insert=local.compactMap { DirectorBoard.DetailLens(rawValue:board.shots[$0].lens) }.first { $0.isFixture }
+        let subject:String
+        if let insert {
+            let fixture=insert == .lamp ? "吊灯 lamp" : insert == .dial ? "挂钟 clock" : "挂钟 clock 或吊灯 lamp"
+            subject="\n物件特写选中了\(fixture)。用该物件作为唯一 mid 地标 landmark:true，paint.kind 与物件一致，表盘或灯身完整露出，与人物站位错开，留出侧面空间。"
+        } else { subject="" }
         let attention=solo ? "\n独角戏。若主景是吊灯或钟，请在它的 paint 内用 watch 数组列出人物注视它的本场镜号（从 1 开始）。人物垂眼、看别处或仅仅同框的镜头不要列入。单人自然面向画面右方，尽量在视线前方留出空间。没有注视则省略 watch。" : ""
         return "Location: \(name)\nShared art direction: \(board.sharedAssetDirection)\(layout)\nStory data: \(context)\nShots staging here: " +
             beats.joined(separator:" / ")+floor+attention+subject+focus.directions +

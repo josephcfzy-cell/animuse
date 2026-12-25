@@ -133,6 +133,7 @@ actor GLM54LiveTest {
     static func inspectLids(_ project:Project) throws {
         let clock=project.frameClock
         var eyes=0,closed=0,columns=0,transitions=0,frames=Set<Int>()
+        var pairedGlints=0,joins=0
         var narrowest:Double?
         for head in project.layers where head.tags.contains(DirectorStage.eyeTag) {
             guard let art=head.art,let track=head.pointAnimation else { continue }
@@ -143,6 +144,9 @@ actor GLM54LiveTest {
                 guard let aperture=DirectorPortrait.IrisShutter(art:art,eye:group),
                       DirectorPortrait.LidContact(art:art,group:group,shutter:aperture) != nil else { continue }
                 eyes+=1
+                let glint=VectorArt(shapes:[art.shapes[index+3]])
+                let paired=["MCLQQLCCZ","MCLLLQQLCCZ"].contains(glint.pointTopology[0])
+                if paired { pairedGlints+=1 }
                 let white=refs.indices.filter { refs[$0].ref.shape==index }
                 var neighbors=Set<Int>()
                 for key in track.keys {
@@ -191,6 +195,15 @@ actor GLM54LiveTest {
                         print("Online eyelids · exposed ink outside eye at half frame \(tick)")
                         throw FilmRequestError.failed
                     }
+                    if paired {
+                        // The two patches share a retraced edge. Its
+                        // endpoints must coincide even between keys.
+                        let path=glint.shapes[0].commands
+                        guard case .move(let a)=path[0],case .quad(_,let b)=path[path.count-5],
+                              case .line(let c)=path[path.count-4],case .cubic(_,_,let d)=path[path.count-2],
+                              a.distance(to:b)<1e-6,c.distance(to:d)<1e-6 else { throw FilmRequestError.failed }
+                        joins+=1
+                    }
                     // Read the upper rim at the white's own apex. An
                     // inner tip or flick can falsely enlarge a bounds test.
                     if tick.isMultiple(of:2),
@@ -214,6 +227,7 @@ actor GLM54LiveTest {
         }
         guard eyes>0 else { return }
         print("Online eyelids · \(eyes) eyes · \(closed) closed · \(columns) sections · \(transitions) transitions")
+        if pairedGlints>0 { print("Online catchlights · \(pairedGlints) pairs · \(joins) moving joins") }
         if let narrowest {
             print("Online eyelids · minimum rim per 1000 open height · \(Int((1000*narrowest).rounded()))")
         }
@@ -330,6 +344,43 @@ actor GLM54LiveTest {
         }
     }
 
+    static func postCount(_ metal:VectorArt) -> Int? {
+        guard (6...24).contains(metal.shapes.count) else { return nil }
+        let topology=metal.pointTopology
+        let n=topology.prefix { $0=="MLLLLLLLZ" }.count
+        let beams=topology.reversed().prefix { $0=="MLLLZ" }.count
+        guard n>0,n<=16,beams==4 || beams==8,n+beams<metal.shapes.count else { return nil }
+        return n
+    }
+
+    // Check the built geometry even when the wall or the jamb is off
+    // camera. Measure post feet and horizontal bars independently.
+    static func inspectGallery(_ set:DirectorScenery) throws {
+        let walls=set.pieces.filter { piece in
+            piece.depth == .mid && piece.paths.count>=36 &&
+                piece.lights?.filter({ $0.field == .glass }).count==4
+        }
+        guard walls.count==1,let wall=walls.first else { return }
+        let surface=DirectorPart("墙",0,0,wall.paths[1]).art
+        guard let facade=surface.shapes.first else { throw FilmRequestError.failed }
+        let span=Rect.bounding(points:LiveCloth.polygon(facade))
+        for piece in set.pieces where piece.depth == .mid && (6...24).contains(piece.paths.count) {
+            let metal=DirectorPart("栏杆",0,0,piece.paths.joined(separator:"\n")).art
+            guard let n=postCount(metal) else { continue }
+            let bars=metal.pointTopology.reversed().prefix { $0=="MLLLZ" }.count
+            let panels=metal.shapes.prefix(n)+metal.shapes.suffix(bars)
+            let frames=panels.map { Rect.bounding(points:LiveCloth.polygon($0)) }
+            let overlap=frames.map { max(0,min(span.maxX,$0.maxX)-max(span.minX,$0.minX)) }.max() ?? 0
+            let traditional=n==16 && metal.shapes.count==24 && bars==4
+            print("Online gallery · \(n) posts · \(bars/4) spans · \(Int(overlap)) px shared width · \(wall.paths.count-36) recesses")
+            if !traditional {
+                guard overlap==0,frames.prefix(n).allSatisfy({ $0.maxY==frames[0].maxY }) else {
+                    throw FilmRequestError.failed
+                }
+            }
+        }
+    }
+
     /// A linked reflection has a fixed pool and moving streaks. Read
     /// the staged geometry, separately from the roles in the response.
     static func inspectLanterns(_ project:Project) throws {
@@ -366,8 +417,7 @@ actor GLM54LiveTest {
             let set=layer.tags.first { $0.hasPrefix("film-set:") }
             let feet=project.layers.compactMap { rail -> Double? in
                 guard let set,rail.tags.contains(set),rail.tags.contains("film-design-depth:mid"),
-                      let metal=rail.art,metal.shapes.count==24,
-                      metal.pointTopology.prefix(16).allSatisfy({ $0=="MLLLLLLLZ" }) else { return nil }
+                      let metal=rail.art,postCount(metal) != nil else { return nil }
                 return LiveCloth.polygon(metal.shapes[0]).map(\.y).max()
             }
             var top=Double.infinity,varies=false
@@ -467,11 +517,14 @@ actor GLM54LiveTest {
             }
             let target:Layer,paths:[Int]
             switch lens {
-            case .fixture:
+            case .fixture,.dial,.lamp:
+                guard request==lens else { throw FilmRequestError.failed }
                 guard let set=sets?[places[i]],let item=set.pieces.first(where:{ $0.name==set.landmark }),
                       let plate=p.layers.first(where:{ $0.name==places[i]+" · "+item.name && $0.tags.contains("film-design-landmark") }),
                       let path=item.lights?.first(where:{ $0.field == .glass || $0.field == .dial })?.path,
                       let shapes=plate.art?.shapes,shapes.indices.contains(path) else { throw FilmRequestError.failed }
+                let lamp=item.lights?.first?.field == .lantern
+                guard request == .fixture || request == (lamp ? .lamp : .dial) else { throw FilmRequestError.failed }
                 target=layer
                 if layer.id==plate.id { paths=[path] }
                 else {
@@ -494,10 +547,10 @@ actor GLM54LiveTest {
                 target=layer
                 paths=[]
             }
-            let actor=lens == .fixture ? p.layers.filter { layer in
+            let actor=lens.isFixture ? p.layers.filter { layer in
                 layer.tags.contains(where:{ $0.hasPrefix("director:body:") })
             } : []
-            if lens == .fixture && actor.isEmpty { throw FilmRequestError.failed }
+            if lens.isFixture && actor.isEmpty { throw FilmRequestError.failed }
             var width=0.0,height=0.0,start:CameraState?
             for tick in (2*cut.lowerBound)...(2*(cut.upperBound-1)) {
                 try Task.checkCancellation()
@@ -532,11 +585,48 @@ actor GLM54LiveTest {
         }
     }
 
+    // A valid chain alone does not show whether the wrist is readable.
+    // Sample the actual posed sleeve against the jacket, including the
+    // middle of the gesture where a resting hand used to vanish.
+    static func inspectRestArms(_ p:Project,cuts:[Range<Int>]) throws {
+        guard let root=p.layers.first(where:{ $0.tags.contains(where:{ $0.hasPrefix("director:rest-arms:") }) }) else { return }
+        let children=p.layers.filter { $0.parentID==root.id }
+        guard let far=children.first(where:{ $0.tags.contains("director:body:远臂") }),
+              let hand=p.bone(far.boundBoneIDs.last),hand.tags.contains("director:hand"),
+              let coat=children.first(where:{ $0.tags.contains("director:body:躯干") }),
+              let cuff=children.first(where:{ $0.name.hasSuffix(" · 远袖口") }),
+              cuff.boundBoneIDs==far.boundBoneIDs else { throw FilmRequestError.failed }
+        var count=0,hidden=0,detached=0,holds=0,performed=0
+        var shift=0.0
+        for (i,cut) in cuts.enumerated() where root.tags.contains("director:rest-arms:\(i+1)") {
+            holds+=1
+            if root.tags.contains(where:{ $0.hasPrefix("director:original-performance:\(i+1):") }) { performed+=1 }
+            var first:Vec2?
+            for frame in Set((0...12).map { cut.lowerBound+($0*(cut.count-1)+6)/12 }).sorted() {
+                try Task.checkCancellation()
+                let pose=Pose(project:p,time:p.frameClock.seconds(frame))
+                guard pose.isVisible(far),pose.isVisible(coat),pose.isVisible(cuff),
+                      let place=pose.layerTransform[far.id],
+                      let jacket=VectorPointPose(layer:coat,pose:pose)?.canvas,
+                      let band=VectorPointPose(layer:cuff,pose:pose)?.canvas else { throw FilmRequestError.failed }
+                let wrist=place.apply(pose.boneHead(hand))
+                if let first { shift=max(shift,first.distance(to:wrist)) } else { first=wrist }
+                if DirectorDrawing.Retouch.paintCoverage(jacket,tolerance:0)(wrist) { hidden+=1 }
+                if !DirectorDrawing.Retouch.paintCoverage(band,tolerance:0)(wrist) { detached+=1 }
+                count+=1
+            }
+        }
+        print("Online cuffs · \(holds) holds · \(performed) authored · \(count) wrist samples · \(hidden) covered · \(detached) outside cuff · \(shift) px travel")
+        guard count>0,hidden==0,detached==0 else { throw FilmRequestError.failed }
+    }
+
     /// Measure the actual animated skeleton in set coordinates. A camera
     /// move changes screen x even when both boots are firmly planted.
     static func inspectActing(_ project:Project,board:DirectorBoard,cuts:[Range<Int>],places:[String],
                               sets:[String:DirectorScenery]?) throws {
         guard board.cast.count==1,cuts.count==board.shots.count,places.count==cuts.count else { return }
+        if let sets { for set in sets.values { try inspectGallery(set) } }
+        try inspectRestArms(project,cuts:cuts)
         try inspectDetails(project,board:board,cuts:cuts,places:places,sets:sets)
         let feet=["近腿","远腿"].compactMap { label -> (Layer,Bone)? in
             guard let leg=project.layers.first(where:{ $0.tags.contains("director:body:"+label) }),
@@ -704,7 +794,7 @@ actor GLM54LiveTest {
         struct Story:Decodable { let brief:String }
         let env=ProcessInfo.processInfo.environment
         let example=env["ANIMUSE_GLM54_STORY"] ?? "returnhome"
-        guard ["summit","recognition","nightwatch","lasttrain","returnhome","seaside"].contains(example) else { throw FilmRequestError.notConfigured }
+        guard ["summit","recognition","nightwatch","lasttrain","returnhome","seaside","gallery"].contains(example) else { throw FilmRequestError.notConfigured }
         let url=URL(fileURLWithPath:"FilmAgentTests/sets/glm54-\(example).json")
         let story=try JSONDecoder().decode(Story.self,from:Data(contentsOf:url))
         let brief:String
@@ -766,6 +856,9 @@ enum DiagLog {
     static func note(_ category:String,_ message:String) {
         if GLM54LiveTest.enabled,category=="制作",message.hasSuffix("场景 · 特殊景物改用完整路径说明") {
             print("Online scenery · custom paths requested")
+        }
+        if GLM54LiveTest.enabled,category=="制作",message.hasSuffix("角色绘制 · 沿用本次已验收量体并逐镜检查动作") {
+            print("Online figure · retained current validated measurements after failed correction")
         }
     }
     static func error(_ category:String,_ message:String) {

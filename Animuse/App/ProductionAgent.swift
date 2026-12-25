@@ -2093,7 +2093,12 @@ struct DirectorBoard: Codable, Equatable {
     static let lenses = ["全景","推进","双人","主角","对手","中间角色","拉远"]
 
     enum DetailLens:String,CaseIterable {
-        case eyes="眼神特写",face="面部特写",fixture="主景特写"
+        case eyes="眼神特写",face="面部特写",dial="表盘特写",lamp="吊灯特写"
+        // Older boards address the unique landmark without naming its
+        // kind. New commissions choose a concrete, drawable subject.
+        case fixture="主景特写"
+        var isFixture:Bool { self == .fixture || self == .dial || self == .lamp }
+        static var choices:[String] { allCases.filter { $0 != .fixture }.map(\.rawValue) }
     }
 
     /// Old boards keep their endpoint semantics. A middle close-up is only
@@ -2516,8 +2521,8 @@ struct DirectorBoard: Codable, Equatable {
                       ["静候","表情","点头","摇头"].contains(s.moves.first ?? ""),
                       s.actorView==nil,s.turnIntoView != true,s.duel==nil,s.prop==nil,s.carry==nil,
                       s.handoff==nil,s.cameraTiming==nil,s.focusTiming==nil,s.originalPerformance?.isEmpty != false,
-                      detail != .fixture || (s.faceBeat==nil && shots.contains { $0.lens != DetailLens.fixture.rawValue })
-                else { throw DirectionFailure("\(shot) 的局部特写只用于单人原画静止表演，无视角切换、道具互动或运镜参数。主景特写不演表情，其他镜头须有人物。可改用全景或主角。") }
+                      !detail.isFixture || (s.faceBeat==nil && shots.contains { DetailLens(rawValue:$0.lens)?.isFixture != true })
+                else { throw DirectionFailure("\(shot) 的局部特写只用于单人原画静止表演，无视角切换、道具互动或运镜参数。物件特写不演表情，其他镜头须有人物。可改用全景或主角。") }
             } else if !Self.lenses.contains(s.lens) || (s.lens=="中间角色" && cast.count != 3) {
                 throw DirectionFailure("\(shot) 的机位 lens 不支持，请选用\(Self.lenses.joined(separator:"、"))。")
             }
@@ -3308,13 +3313,18 @@ struct DirectorService {
         // and still commission custom anatomy on a failed trial.
         var measurements=drawing && portrait?.figureTrial==true && glm &&
             (!groundFeet || allButLastAttempt != nil)
+        // A fresh figure can pass every drawing rule but miss an
+        // optional support curve. Keep it only inside this commission
+        // while asking the artist to improve it. A returned correction
+        // always wins when usable. The caller checks motion per shot.
+        var measured:T?
         var instructions=system
         if glm,type==DirectorBoard.self,system.contains(DirectorBoard.OriginalLook.instructions) {
-            let options=DirectorBoard.lenses+DirectorBoard.DetailLens.allCases.map(\.rawValue)
+            let options=DirectorBoard.lenses+DirectorBoard.DetailLens.choices
             instructions=instructions.replacingOccurrences(of:"lens from \(DirectorBoard.lenses)",with:"lens from \(options)")
             instructions += """
 
-            For one original actor with originalLook.style, direct cuts by what the audience learns. Establish the place, isolate a meaningful detail on the revelation, show its consequence in the actor, return to context when useful. Choose lens 眼神特写 for a decisive silent change of gaze, 面部特写 for a facial reaction where the mouth matters (including speech). Give these a story-specific faceBeat. If reading a clock or the change of a hanging lamp itself carries a beat, use 主景特写 to isolate that fixture instead of showing the actor (静候, no faceBeat, no speech). Keep the actor visible in other shots. Do not invent objects or extra beats for these lenses. All three require stationary acting (静候/表情/点头/摇头), unchanged x, no actorView, prop, originalPerformance or camera/focus timing. Use ordinary lenses for travel, physical action and ensembles. Respect explicit framing.
+            For one original actor with originalLook.style, direct cuts by what the audience learns. Establish the place, isolate a meaningful detail on the revelation, show its consequence in the actor, return to context when useful. Choose lens 眼神特写 for a decisive silent change of gaze, 面部特写 for a facial reaction where the mouth matters (including speech). Give these a story-specific faceBeat. Use 表盘特写 only to read the fixed station or wall clock, 吊灯特写 only when a hanging lamp itself changes or matters in this beat. Name that specific subject in beat. These inserts isolate the object (静候, no faceBeat, no speech). One location supports one such fixture. For any other object keep the actor and its surroundings visible with an ordinary lens. Never substitute a different object mentioned elsewhere in the story. Do not invent objects or extra beats for these lenses. All detail lenses require stationary acting (静候/表情/点头/摇头), unchanged x, no actorView, prop, originalPerformance or camera/focus timing. Use ordinary lenses for travel, physical action and ensembles. Respect explicit framing.
             Match the acting controls to the visible change. A silent look, a smile or a pause can be played with faceBeat alone. Reserve originalPerformance.body and steps for a weight shift or footwork the audience needs to see. Keep the feet planted when only the expression changes.
             For a solo actor explicitly lowering or averting their eyes downwards, mark that beat with faceBeat.detail "垂眼", no toward or actorView. It releases a previous fixation and lowers the irises before the expression peaks. Use only when the story describes this action, never for ordinary worry or a continued stare.
 
@@ -3367,6 +3377,13 @@ struct DirectorService {
                 // Only fixed classifications reach the trace or interface. Never
                 // forward NSError.userInfo, headers, endpoint or a provider body.
                 let diagnostic = Self.diagnose(error,stage:stage)
+                if let measured,diagnostic.code=="timeout" || diagnostic.code=="output-limit" {
+                    trace.step("\(stage)动作返修 · \(diagnostic.code)",failed:true)
+                    try await validate(measured)
+                    try Task.checkCancellation()
+                    trace.step("角色绘制 · 沿用本次已验收量体并逐镜检查动作")
+                    return measured
+                }
                 // An answer cut off at the output limit is a bad answer, not a
                 // failed request. GLM may truncate a correction to a
                 // rejected figure. Use its remaining drawing attempt
@@ -3469,7 +3486,10 @@ struct DirectorService {
                     if let adjusted = board as? T { value = adjusted }
                 }
                 try await validate(value)
-                if attempt < attempts, let allButLastAttempt { try await allButLastAttempt(value) }
+                if attempt < attempts, let allButLastAttempt {
+                    if compact,groundFeet { measured=value }
+                    try await allButLastAttempt(value)
+                }
                 try Task.checkCancellation()
                 if !repaired.isEmpty { trace.step("分镜 · 本机修整 · " + repaired.joined(separator: "、")) }
                 if !omitted.isEmpty {
@@ -3487,7 +3507,17 @@ struct DirectorService {
                 if Task.isCancelled || error is CancellationError { throw CancellationError() }
                 let reason = (error as? DirectionFailure)?.message ?? Self.unreadable(error)
                 trace.step("校验失败 · "+reason,failed:true)
-                if attempt == attempts { throw DirectionFailure(reason) }
+                if attempt == attempts {
+                    guard let measured,error is DirectionFailure || error is DecodingError else {
+                        throw DirectionFailure(reason)
+                    }
+                    // Restore any checks captured by the caller, including
+                    // the quality report for the drawing actually staged.
+                    try await validate(measured)
+                    try Task.checkCancellation()
+                    trace.step("角色绘制 · 沿用本次已验收量体并逐镜检查动作")
+                    return measured
+                }
                 hint = "\nCorrect this validation error and return the whole JSON again: "+reason
                 // The provider can stop after a nested closing brace.
                 // Keep one syntax correction on the original contract.
