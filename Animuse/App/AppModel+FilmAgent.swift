@@ -2275,9 +2275,11 @@ extension AppModel {
                             continue
                         }
                         let marks=productionMarks[name]
+                        let localShots=places.filter { $0==name }.count
                         if let existing = originalSets[name] {
                             if let marks {
                                 do {
+                                    try existing.checkLampTiming(shots:localShots)
                                     _ = try existing.productionEvidence(marks:marks,requiresFocusForeground:needsForeground,focus:required)
                                     continue
                                 } catch is CancellationError { throw CancellationError() }
@@ -2306,6 +2308,7 @@ extension AppModel {
                             let design = marks == nil ? "" : "\n"+DirectorScenery.productionInstructions
                             set = try await client.ask(DirectorScenery.self,system:DirectorScenery.instructions+depth+design,
                                 input:DirectorScenery.input(name:name,brief:brief,board:board,focus:required,places:places,marks:marks ?? [])) {
+                                    try $0.checkLampTiming(shots:localShots)
                                     if let marks {
                                         _ = try $0.productionEvidence(marks:marks,requiresFocusForeground:needsForeground,focus:required)
                                     } else {

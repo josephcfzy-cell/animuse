@@ -3273,7 +3273,7 @@ struct DirectorService {
         if glm,type==DirectorBoard.self,system.contains(DirectorBoard.OriginalLook.instructions) {
             instructions += """
 
-            Keep the story's stated age group, garment type and footwear in cast.design so the drawing engine can choose the right anatomy and clothing construction. Do not invent headwear or equipment for a uniform. Leave fixed architecture and fixtures in the location design and shot beat. Only use prop for a separately staged object. Preserve explicit object actions and close-ups.
+            Keep the stated age group, exact garment type, trousers and footwear in cast.design using the story's words. Describe only visible features there. Do not list absent items or infer facial hair, headwear or equipment from an occupation. Leave fixed architecture and fixtures in the location design and shot beat. Only use prop for a separately staged object. Preserve explicit object actions and close-ups.
             """
         }
         for attempt in 1...attempts {
@@ -3323,11 +3323,13 @@ struct DirectorService {
                 // forward NSError.userInfo, headers, endpoint or a provider body.
                 let diagnostic = Self.diagnose(error,stage:stage)
                 // An answer cut off at the output limit is a bad answer, not a
-                // failed request: it gets the same single correction a drawing
-                // that breaks a rule gets.
-                if let failure = error as? FilmRequestError, case .cutOff = failure, attempt == 1 {
+                // failed request. GLM may truncate a correction to a
+                // rejected figure. Use its remaining drawing attempt
+                // without increasing the existing per-stage limit.
+                if let failure = error as? FilmRequestError, case .cutOff = failure,
+                   attempt==1 || (glm && drawing && attempt<attempts) {
                     trace.step("\(stage) · 回答在输出上限处被截断 · 重新求一次完整 JSON",failed:true)
-                    hint = "\nYour previous answer was cut off at the output limit before its JSON was complete. Return the whole JSON and nothing else."
+                    hint += "\nYour previous answer was cut off at the output limit before its JSON was complete. Return the whole JSON and nothing else."
                     // A truncated measurement record says nothing about
                     // whether the costume needs custom paths. Keep this
                     // correction small. A deliberate custom reply still

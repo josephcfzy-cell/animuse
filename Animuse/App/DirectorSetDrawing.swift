@@ -23,12 +23,13 @@ enum DirectorSetDrawing {
     // its entire drawing budget before it could return a scene.
     static let brushCommission = """
     PERSPECTIVE PAINT. 为当前地点设计原创动画背景。只返回一个短 JSON，用画笔参数交给本机作画。无需计算轮廓、节点数、采样格或阴影，勿输出 paths、人物、文字或解释。只设计地点，角色、表演和镜头由别的步骤负责。优先组合下列笔刷。仅当必需的主要物件外形无法用笔刷表达时，才回 {"custom":true} 申请自由绘制。
-    本机自动绘制山体明暗与薄雾、松枝随风摆动、灯光和投影。要表现钟面映出云霞，可将中景 clock 设为 landmark，半径 96–140，配合有云的远景 sky。玻璃反光由本机按天空图层绘制。上述效果都直接用 paint 参数。
-    顶层只填 background（底色）、layout、pieces。颜色均为六位十六进制，沿用分镜色板时可保留开头的 #。layout 含 vanish（消失点 x 0–1920）、horizon（地平线 y 380–680）、shadow、air、light、accent（天际色）、lightX（远光 x，-100–2020）、seed（整数）。
+    从此地点的剧情和镜头决定构图。角色注视、认出、等待的固定景物优先当主景，放在角色视线前方的留白里。其余形体退后，降低反差，给表情近景留干净背景。不要照搬笔刷清单，不添加与事件无关的醒目物件。本机按 paint 参数绘制山体与雾、风、玻璃反光、灯光和投影。
+    顶层只填 background（底色）、layout、pieces。颜色均为六位十六进制，沿用分镜色板时可保留开头的 #。layout 含 vanish（消失点 x 0–1920）、horizon（地平线 y 380–680）、shadow、air、light、accent（天际色）、lightX（远光 x，-100–2020）、可选 wetness（地面湿度 0–100，雨后可用 65–90）、seed（整数）。
     pieces 按远中近顺序，三种深度都要清楚可见，共约 6–10 件。每件格式 {"name":"独立名称","depth":"far","paint":{"kind":"笔刷名"}}。从中景中选一件有辨识度的地标，只在该件上加 "landmark":true，与 name、depth 和 paint 并列，depth 必须是 "mid"。每件都有 depth，名称不可重复。画面 1920×1080，向下为正，用整数。地标在合成后应露出多块明暗面，避开演员头脸和近景遮挡。地面要覆盖所给站位的 y=880。按剧情选笔刷，省略无关参数。paint 中 x 为 -100 至 2020，y 为 0 至 1080，size 为 8 至 1100，rise 为 -500 至 500。可用 paint.tint 指定局部色。
     far 远景 sky（paint.clouds 选 cumulus 积云、storm 雨云、veil 薄云、clear 无云，rise 正数右漂负数左漂，size 云高 16–150），ridge 山脉（y 山脚，size 山高）、town 城镇（y 底线，size 高度，只有 town 的 roofs 可选 gables 坡屋顶或 towers 楼群）。
-    mid 中景 paving 地面（y 在地平线和 840 之间）、arcade 拱廊（x 靠边，距消失点至少 320，y 为近端地面，size 高）、rail 栏杆（y 底线，size 高）、clock 钟（x,y 中心，size 半径，minute 为从上一个十二点起算的分钟数 0–719，小时先对 12 取余再乘 60 加分钟）、lamp 灯（x,y 中心，size 半宽）、lake 水面（y 水线）。
-    near 近景 eave 屋檐（y 左下沿，rise 右侧高差）、rain 雨幕（rise 风向）、shimmer 碎光（x,y 起点）。pine 松树（x,y 根部，size 高，rise 为树梢相对树根的水平偏移，中近景高度 160 以上随雨幕风向摆动，无雨时随云）、pagoda 塔（x,y 根部，size 高，tiers 层数 2–7）、glow 光晕（x,y 中心，size 半径）可选任意深度。雨幕、碎光和光晕可在该件用 opacity 25–60。
+    mid 中景 paving 地面（y 在地平线和 840 之间）、arcade 拱廊（x 靠边，距消失点至少 320，y 为近端地面，size 高）、rail 栏杆（y 底杆，size 高，设在站台远端时 y 取 paving.y 减 14，留出面前的地面）、clock 钟（仅剧情涉及时使用，x,y 中心，主景半径 size 96–140，minute 为从上一个十二点起算的分钟数 0–719）、lamp 吊灯（x,y 发光中心，size 半宽，做主景时用 62–84，灯身避开屋檐，paint.tint 指灯光颜色，默认用 layout.light，自带散光，无需另加 glow）、lake 水面（y 水线）。
+    仅当剧情中主灯从暗到亮，在那件 lamp 的 paint 内写 ignite，值为亮起时的“本场第几镜”整数，从 1 起。一直亮着的灯省略 ignite。湿地上若画灯的倒影，用 shimmer 指向这盏灯，亮度会同步。
+    near 近景 eave 屋檐（y 左下沿，rise 右侧高差）、rain 雨幕（rise 风向）、shimmer 水面或湿地碎光（x,y 起点，size 宽；映照灯具时写 paint.source 为前面那件 lamp 的完整名称，本机跟随灯位）。pine 松树（x,y 根部，size 高，rise 为树梢相对树根的水平偏移，中近景高度 160 以上随雨幕风向摆动，无雨时随云）、pagoda 塔（x,y 根部，size 高，tiers 层数 2–7）、glow 光晕（x,y 中心，size 半径）可选任意深度。雨幕、碎光和光晕可在该件用 opacity 25–60。
     """
 
     static func brushBrief(system:String,input:String) -> String? {
@@ -55,7 +56,7 @@ enum DirectorSetDrawing {
     private struct Brush:Decodable {
         enum Kind:String,Decodable { case sky,ridge,pine,pagoda,lake,town,paving,arcade,reflection,rail,eave,clock,lamp,glow,shimmer,rain }
         let kind:Kind
-        var x,y,size,rise,minute,tiers,opacity:Int?
+        var x,y,size,rise,minute,tiers,opacity,ignite:Int?
         var tint,source:String?
         var clouds:Clouds?
         enum Roofs:String,Decodable { case gables,towers }
@@ -79,10 +80,22 @@ enum DirectorSetDrawing {
     // when only the post bases need to reach the lip of the platform.
     private struct Rail {
         let y,height,foot:Int
-        init(_ brush:Brush,horizon:Int,deck:Int?=nil) {
-            y=brush.y ?? horizon+110
-            height=brush.size ?? 100
-            let base=y+14
+        init(_ brush:Brush,horizon:Int,deck:Int?=nil,behindActors:Bool=false) {
+            let bar=brush.y ?? horizon+110
+            let size=brush.size ?? 100
+            let base=bar+14
+            // The floor check probes the actor corridor from y=846.
+            // A midground rail in front of that mark puts the boots
+            // on a crossbar. Project its foot onto the far edge and
+            // scale its height with the distance to the horizon.
+            if behindActors,let deck,deck>horizon,deck<840,base>=846 {
+                foot=deck+2
+                y=foot-14
+                height=max(36,size*(foot-horizon)/(base-horizon))
+                return
+            }
+            y=bar
+            height=size
             if let deck,deck>base,deck-base<=height/2 {
                 foot=deck+2
             } else { foot=base }
@@ -138,7 +151,7 @@ enum DirectorSetDrawing {
             }
             planes.append(plane)
         }
-        // Resolve the model's choice before drawing clock hardware and
+        // Resolve the model's choice before drawing landmark hardware and
         // reflections. Persist the existing named reference so projects
         // reopen without either the temporary flag or a brush layout.
         let selected=planes.filter(\.landmark)
@@ -151,6 +164,14 @@ enum DirectorSetDrawing {
                 throw DirectionFailure("地标标记有冲突。仅在一件名称唯一的 mid 中景图层上写 landmark:true，省略顶层 landmark。")
             }
             landmark=name
+        }
+        for row in planes {
+            guard let brush=row.paint,let shot=brush.ignite else { continue }
+            guard shot>0,brush.kind == .lamp,row.piece.name==landmark,row.piece.depth == .mid,
+                  (44...128).contains(brush.size ?? 68),row.piece.paths.isEmpty,row.piece.lights?.isEmpty != false,
+                  row.piece.cutouts?.isEmpty != false,(row.piece.opacity ?? 100)==100 else {
+                throw DirectionFailure("paint.ignite 只用于选作地标的中景 lamp，值为本场镜号，从 1 开始。主灯 size 62–84，省略 opacity")
+            }
         }
         if layout.lightX==nil {
             let suns=planes.compactMap { row -> Brush? in
@@ -186,13 +207,18 @@ enum DirectorSetDrawing {
            (surface.opacity ?? 100)==100,surface.paths.isEmpty,surface.lights?.isEmpty != false {
             deck=paving?.y ?? layout.horizon+114
         } else { deck=nil }
+        let pavedOnly=deck != nil && !planes.contains(where:{ $0.paint?.kind == .lake })
         func supportedRail(_ row:Plane) -> Rail? {
             guard row.piece.depth == .mid,row.piece.foreground != true,
                   row.piece.paths.isEmpty,(row.piece.opacity ?? 100)==100,
                   let b=row.paint,b.kind == .rail,(48...240).contains(b.size ?? 100) else { return nil }
-            return Rail(b,horizon:layout.horizon,deck:row.piece.lights?.isEmpty != false ? deck : nil)
+            return Rail(b,horizon:layout.horizon,deck:row.piece.lights?.isEmpty != false ? deck : nil,
+                        behindActors:pavedOnly)
         }
         let rails=planes.compactMap(supportedRail)
+        // Only a single exposed paved surface is unambiguous. Across
+        // a lake or multiple decks the streak can belong to another plane.
+        var lastRailFoot:Int?
         let ridgeCount=planes.filter { $0.paint?.kind == .ridge }.count
         let frontRange=planes.lastIndex { $0.paint?.kind == .ridge && $0.piece.depth == .far }
         var ridgelineDetails=[(index:Int,paths:[String])]()
@@ -204,6 +230,27 @@ enum DirectorSetDrawing {
                 if b.kind == .sky {
                     if b.rise==nil { b.rise=wind }
                     if b.clouds==nil { b.clouds=rain==nil ? .cumulus : .storm }
+                }
+                if b.kind == .lamp,piece.name==landmark,piece.depth == .mid,
+                   piece.paths.isEmpty,piece.lights?.isEmpty != false,
+                   (44...128).contains(b.size ?? 68) {
+                    // The support can lengthen under an eave. Leave
+                    // the lamp on its authored plumb line and measure
+                    // the deepest roof edge across the whole flared cap.
+                    let x=b.x ?? 1400,r=b.size ?? 68
+                    var centre=b.y ?? 320
+                    for roof in planes.dropFirst(result.count+1) {
+                        guard let e=roof.paint,e.kind == .eave,roof.piece.depth != .far,
+                              roof.piece.paths.isEmpty,(roof.piece.opacity ?? 100)>=90 else { continue }
+                        let rise=e.rise ?? -130
+                        let edge=x+(rise<0 ? -1 : 1)*r*13/10
+                        let lower=(e.y ?? 240)+edge*rise/1920
+                        centre=max(centre,lower+2*r)
+                    }
+                    guard centre+14*r/10<1080 else {
+                        throw DirectionFailure("主灯玻璃缺少悬挂空间，抬高屋檐或把灯放到屋檐较高的一端")
+                    }
+                    b.y=centre
                 }
                 if b.kind == .reflection || b.source != nil {
                     guard let name=b.source,let original=sources[name] else {
@@ -244,6 +291,12 @@ enum DirectorSetDrawing {
                         default: break
                         }
                     }
+                    if b.kind == .shimmer,piece.depth == .near,pavedOnly,
+                       let foot=lastRailFoot,piece.paths.isEmpty {
+                        // The reflection lies on the viewer's side of
+                        // the posts. Reserve the base and a narrow joint.
+                        floorY=max(floorY,foot+4)
+                    }
                     b.y=min(1080,floorY)
                 }
                 sources[piece.name]=b
@@ -256,7 +309,10 @@ enum DirectorSetDrawing {
                     let ground=b.y ?? layout.horizon+114
                     pen.railing=rails.last { (0...18).contains($0.foot-ground) }
                 }
-                if b.kind == .rail { pen.railing=supportedRail(row) }
+                if b.kind == .rail {
+                    pen.railing=supportedRail(row)
+                    if let rail=pen.railing { lastRailFoot=max(lastRailFoot ?? 0,rail.foot) }
+                }
                 // A stack of ridges with no elevation at one horizon must not
                 // retrace the same peaks. Explicit relief still wins.
                 if b.kind == .ridge {
@@ -312,6 +368,11 @@ enum DirectorSetDrawing {
                     let height=b.size ?? 820
                     pen.layeredPine(b.x ?? 1800,b.y ?? 980,height,b.rise ?? -min(190,height/3))
                 } else { try pen.draw() }
+                if b.kind == .lamp,pen.lights.first?.field == .lantern {
+                    // A linked wash or streak inherits the radiance that
+                    // was painted, even if the lamp omitted its own tint.
+                    sources[piece.name]?.tint=pen.emission
+                }
                 if b.kind == .ridge,let profile=pen.shore {
                     ridges[piece.name]=profile
                     if piece.paths.isEmpty { ridgelineDetails.append((result.count,pen.accents)) }
@@ -333,6 +394,10 @@ enum DirectorSetDrawing {
                 piece=Piece(name:piece.name,paths:pen.paths+piece.paths,foreground:piece.foreground,
                             lights:pen.lights.isEmpty ? nil : pen.lights,cutouts:piece.cutouts,opacity:piece.opacity,depth:piece.depth)
                 if b.kind == .paving { piece.pavingWetness=pen.wetness }
+                if b.kind == .lamp { piece.lampOn=b.ignite }
+                if b.kind == .glow || b.kind == .shimmer,let source=b.source {
+                    piece.lampOn=sources[source]?.ignite
+                }
                 if b.kind == .sky,b.clouds != .clear,let drift=b.rise,drift != 0 {
                     piece.motion=drift<0 ? .cloudsLeft : .cloudsRight
                 }
@@ -498,7 +563,11 @@ enum DirectorSetDrawing {
             case .arcade,.reflection: try arcade(b.x ?? (v>960 ? 0 : 1920),b.y ?? 805,b.size ?? 620)
             case .eave: eave(b.y ?? 240,b.rise ?? -130)
             case .clock: clock(b.x ?? 300,b.y ?? 300,b.size ?? 96)
-            case .lamp: lamp(b.x ?? 1400,b.y ?? 320,b.size ?? 42)
+            case .lamp:
+                let x=b.x ?? 1400,y=b.y ?? 320,r=b.size ?? (landmark ? 68 : 42)
+                if landmark,brushOnly,lightBudget==8,(44...128).contains(r) {
+                    lantern(x,y,r)
+                } else { lamp(x,y,r) }
             case .glow:
                 let r=b.size ?? 176
                 oval(b.tint ?? fire,b.x ?? 1400,b.y ?? 320,r,r)
@@ -1968,6 +2037,101 @@ enum DirectorSetDrawing {
             path(metal,p(-87,31)+" Q "+p(-47,123)+" "+p(47,77)+" Q "+p(-47,130)+" "+p(-87,31))
         }
 
+        // A horizon accent can be brick red or even midnight blue.
+        // Use the requested light instead. Bring dim local pigments
+        // up to a luminous value without changing their hue.
+        var emission:String {
+            let colour=b.tint ?? lit
+            guard let rgb=DirectorCelPaint.rgb(colour),let peak=rgb.max(),peak>0,peak<232 else { return colour }
+            let bright=rgb.map { ($0*232+peak/2)/peak }
+            return String(DirectorCelPaint.colour(bright).dropFirst())
+        }
+
+        // A glazed fixture seen from below or above. The model sets
+        // the light centre, colour and apparent half-width. Project the
+        // front three facets of two hexagonal rims from this set's eye
+        // level, so the stiles, glazing and shade all share their joints.
+        func lantern(_ x:Int,_ y:Int,_ r:Int) {
+            let amber=emission
+            let white=mix(amber,"FFFFFF",85),hot=mix(amber,white,56)
+            let steel=mix(dark,air,24),brass=mix(dark,mix(fire,amber,30),55)
+            let side=keyX<x ? -1 : 1
+            let turn=max(-0.21,min(0.21,Double(v-x)/4900))
+            let elevation=max(-0.24,min(0.24,Double(y-h)/1550))
+            let theta=[-Double.pi/2,-Double.pi/6+turn,Double.pi/6+turn,Double.pi/2]
+            func p(_ u:Int,_ t:Int) -> String { point(x+u*r/100,y+t*r/100) }
+            func ring(_ i:Int,_ t:Int,_ width:Int,_ dx:Int=0) -> String {
+                let u=sin(theta[i])*Double(width)
+                let z=cos(theta[i])*Double(width)*elevation
+                return p(Int(u.rounded())+dx,t+Int(z.rounded()))
+            }
+            func sweep(_ t:Int,_ width:Int,reverse:Bool=false) -> String {
+                let corners=reverse ? [3,2,1,0] : [0,1,2,3]
+                return corners.map { ring($0,t,width) }.joined(separator:" L ")
+            }
+            func band(_ colour:String,_ top:Int,_ a:Int,_ base:Int,_ z:Int) {
+                path(colour,sweep(top,a)+" L "+sweep(base,z,reverse:true))
+            }
+            func field(_ to:String,_ kind:Piece.Light.Field) {
+                lights.append(.init(path:paths.count-1,to:to,angle:kind == .burnished ? (side<0 ? 135 : 45) : 90,field:kind))
+            }
+
+            // Back-scatter fades into the existing sky. Never displace
+            // the luminous centre to keep the halo inside the artboard.
+            let reach=min(324,r*9/2,x+300,2220-x,y+300,1380-y)
+            oval(hot,x,y,reach,reach)
+            field(amber,.lantern)
+            let stem=max(4,r/9)
+            bar(dark,x-stem,-250,stem*2,250+y-r)
+            let glint=max(1,stem/3)
+            bar(brass,side<0 ? x-stem : x+stem-glint,-250,glint,250+y-r)
+            oval(dark,x,y-r*157/100,r/4,r/4)
+            oval(brass,x,y-r*157/100,r/7,r/7)
+            band(dark,-156,22,-132,28)
+            band(brass,-152,23,-146,25)
+            band(dark,-96,101,102,77)
+
+            // Centre glass first, then the two facets reflecting the
+            // environment. Keep the lamp's own hue in their lower ends.
+            for i in [1,0,2] {
+                let centre=i==1,litSide=(i==0)==(side<0)
+                let pane=centre ? hot : mix(amber,white,litSide ? 32 : 9)
+                let base=centre ? white : mix(hot,amber,litSide ? 21 : 48)
+                let a=ring(i,-85,95,3),b=ring(i+1,-85,95,-3)
+                let c=ring(i+1,88,74,-3),d=ring(i,88,74,3)
+                path(pane,"\(a) L \(b) L \(c) L \(d)")
+                field(base,.glass)
+            }
+            // Diffuse light inside the glass, with a narrow reflection
+            // on the key-facing arris and a warm return on the other side.
+            oval(white,x,y,r*42/100,r*76/100)
+            field(white,.pool)
+            for i in 1...2 {
+                let d=i==1 ? -1 : 1
+                let inner=ring(i,-86,95,-d*3),tip=ring(i,88,74,-d*3)
+                path(d==side ? brass : steel,"\(inner) L \(tip) L \(ring(i,48,79)) L \(ring(i,-86,95))")
+                let a=ring(i,-71,93,d*8),b=ring(i,5,84,d*8)
+                path(d==side ? white : hot,"\(a) L \(ring(i,-65,92,d*14)) L \(b)")
+                path(hot,"\(ring(i,60,77,d*7)) L \(ring(i,32,81,d*11)) L \(ring(i,66,76,d*10))")
+            }
+            // The roof projects beyond the glass. Its underside shares
+            // the near edge of the rim, including the perspective pitch.
+            path(dark,p(-26,-144)+" L "+p(26,-144)+" Q "+p(67,-117)+" "+ring(3,-91,127)+" L "+sweep(-81,119,reverse:true)+" Q "+p(-67,-117)+" "+p(-26,-144))
+            path(mix(brass,lit,27),p(-21,-141)+" L "+p(21,-141)+" Q "+p(51,-114)+" "+sweep(-95,115,reverse:true)+" Q "+p(-59,-112)+" "+p(-21,-141))
+            field(steel,.burnished)
+            path(steel,p(-12,-141)+" L "+p(12,-141)+" L "+ring(2,-94,117)+" L "+ring(1,-94,117))
+            path(brass,p(side*12,-141)+" L "+p(side*19,-138)+" L "+ring(side<0 ? 1 : 2,-94,117))
+            band(dark,-95,130,-81,122)
+            band(amber,-86,121,-82,118)
+            band(dark,88,81,106,84)
+            band(mix(brass,lit,22),91,80,99,81)
+            field(steel,.burnished)
+            band(dark,104,79,120,23)
+            band(brass,106,67,112,38)
+            oval(dark,x,y+r*122/100,r/7,r/6)
+            oval(brass,x+side*r/24,y+r*124/100,max(1,r/16),r/14)
+        }
+
         func lamp(_ x:Int,_ y:Int,_ r:Int) {
             let hue=b.tint ?? fire,trim=mix(hue,dark,40)
             let thick=max(2,r/8)
@@ -2158,6 +2322,53 @@ extension DirectorSetDrawing {
             budget-=cost
         }
         try moveGlass(scene,layers:&layers,budget:budget)
+        try lightLamp(scene,layers:&layers,shots:exposures,clock:clock)
+    }
+
+    // Keep the unlit fixture in place. Only its emitted light, pane
+    // colours and linked streaks rise. The shot number refers to this
+    // location's original cuts, before adjacent exposures were merged.
+    private static func lightLamp(_ scene:DirectorScenery,layers:inout [Layer],shots:[Range<Int>],clock:FrameClock) throws {
+        try scene.checkLampTiming(shots:shots.count)
+        guard let lamp=scene.pieces.first(where:{ $0.name==scene.landmark }),let cue=lamp.lampOn else { return }
+        let shot=shots[cue-1]
+        guard shot.count>=2,
+              let slot=layers.firstIndex(where:{ $0.name==lamp.name && $0.tags.contains("film-design-lantern") }),
+              let art=layers[slot].art,let shadow=art.shapes.dropFirst().first?.fillHex,
+              lamp.cutouts?.isEmpty != false,(lamp.opacity ?? 100)==100 else {
+            throw DirectionFailure("主灯需要可见灯壳、独立玻璃和至少两帧的点灯镜头")
+        }
+
+        // The dark plate shares every metal edge with the lit drawing.
+        // Remove the outer scatter and inner diffuser instead of leaving
+        // a faint copy of the luminous glass at the start of the shot.
+        let dark=art.shapes.compactMap { shape -> VectorShape? in
+            if shape.gradient?.isRadial==true { return nil }
+            var plate=shape
+            plate.fillHex=HexColor.mix(shape.fillHex,shadow,0.84)
+            plate.gradient=nil
+            return plate
+        }
+        var base=DirectorStage.vector("熄灯时的灯壳",dark,layers[slot].order)
+        base.tags += ["film-lamp-housing","film-design-depth:mid"]
+        let duration=min(shot.count-1,max(2,Int((clock.rate*0.42).rounded())))
+        let first=shot.lowerBound+min(shot.count-1-duration,shot.count/8)
+        let last=first+duration
+        for piece in scene.pieces where piece.lampOn==cue {
+            guard let index=layers.firstIndex(where:{ $0.name==piece.name && $0.tags.contains("film-original-set") }) else {
+                throw DirectionFailure("点灯缺少关联景层")
+            }
+            let peak=layers[index].anim.opacity.value(at:0)
+            var ramp=Track(defaultValue:0)
+            ramp.setKey(time:0,value:0,easing:.linear)
+            ramp.setKey(time:clock.seconds(first),value:0,easing:.easeInOut)
+            ramp.setKey(time:clock.seconds(last),value:peak,easing:.linear)
+            layers[index].anim.opacity=ramp
+            layers[index].tags.append("film-lamp-rise")
+        }
+        // Stable painter order keeps the backing immediately underneath
+        // the emissive sheet. Both receive the set's existing cut gates.
+        layers.insert(base,at:slot)
     }
 
     // The model supplies a single reading, so animate only the two

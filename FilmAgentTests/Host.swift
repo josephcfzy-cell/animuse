@@ -42,6 +42,31 @@ actor GLM54LiveTest {
             let flagged=pieces.filter { $0["landmark"] as? Bool==true }.count
             let named=object["landmark"] is String
             print("Online scenery · \(flagged) marked · named reference \(named)")
+            // Counts and fixed names only. Never log arbitrary model text.
+            var lamps=0,dials=0,linked=0,focus="other",cue=0
+            let landmark=object["landmark"] as? String
+            for row in pieces {
+                guard let paint=row["paint"] as? [String:Any],let kind=paint["kind"] as? String else { continue }
+                let selected=row["landmark"] as? Bool==true || (landmark != nil && row["name"] as? String==landmark)
+                if kind=="lamp" {
+                    lamps+=1
+                    if selected {
+                        focus="lamp"
+                        cue=paint["ignite"] as? Int ?? 0
+                        let y=paint["y"] as? Int ?? 320
+                        let half=paint["size"] as? Int ?? 68
+                        if (0...1080).contains(y),(8...1100).contains(half) {
+                            print("Online fixture · requested centre y \(y) · half width \(half)")
+                        }
+                    }
+                }
+                if kind=="clock" {
+                    dials+=1
+                    if selected { focus="clock" }
+                }
+                if kind=="shimmer",paint["source"] is String { linked+=1 }
+            }
+            print("Online focus · \(focus) · \(lamps) lamps · \(dials) clocks · \(linked) linked reflections · ignite \(cue)")
             if let layout=object["layout"] as? [String:Any] {
                 let palette=["shadow","air","light","accent"].compactMap { layout[$0] as? String }
                 let tints=pieces.compactMap { ($0["paint"] as? [String:Any])?["tint"] as? String }
@@ -66,7 +91,7 @@ actor GLM54LiveTest {
                    "layout.shadow","layout.air","layout.light","layout.accent","paint.x","paint.y","paint.size","paint.rise",
                    "paint.minute","paint.tiers","paint.tint","paint.roofs","须引用前面",
                    "倒影需引用","分层过密","透视布景超过","铺装的远端","拱廊近端","绑定","轮廓","景层名称","中景标志","三种景层","中景 landmark",
-                   "可见远/中/近景","手机校核预算","可见承托面","遮住表演区域","光晕需要独立图层",
+                   "paint.ignite","主灯玻璃","主灯需要","可见远/中/近景","手机校核预算","可见承托面","遮住表演区域","光晕需要独立图层",
                    "移焦","景层核验","图层、路径或画幅","校验失败"]
         guard let code=known.first(where:detail.contains) else { return }
         print("Online diagnostic · \(code)")
@@ -175,6 +200,105 @@ actor GLM54LiveTest {
         }
     }
 
+    /// Follow the actual edited timing, including a delayed shot
+    /// entrance. Evaluate half frames as well as the hold on the last cut.
+    static func inspectLightRise(_ project:Project,lamp:Layer) throws {
+        guard lamp.tags.contains("film-lamp-rise"),
+              let set=lamp.tags.first(where:{ $0.hasPrefix("film-set:") }) else { return }
+        let clock=project.frameClock
+        let opacity=lamp.anim.opacity
+        let linked=project.layers.filter { $0.tags.contains(set) && $0.tags.contains("film-lamp-rise") }
+        guard let base=project.layers.first(where:{ $0.tags.contains(set) && $0.tags.contains("film-lamp-housing") }),
+              base.order+1==lamp.order,base.planeDistance==lamp.planeDistance,
+              base.art?.shapes.contains(where:{ $0.gradient?.isRadial==true })==false,
+              opacity.keys.count>=2,let start=opacity.keys.dropLast().last?.time,let end=opacity.keys.last?.time,
+              start<end,opacity.value(at:0)==0,opacity.value(at:project.duration)==1 else {
+            print("Online ignition · invalid housing or timing")
+            throw FilmRequestError.failed
+        }
+        let a=Int((start*clock.rate).rounded()),b=Int((end*clock.rate).rounded())
+        var previous=0.0
+        guard a>=0,a<b,b<=FrameClock.maxProductionFrames else { throw FilmRequestError.failed }
+        for tick in (2*a)...(2*b) {
+            let seconds=Double(tick)/(2*clock.rate)
+            let current=opacity.value(at:seconds)
+            guard current>=previous,current<=1,linked.allSatisfy({ layer in
+                let track=layer.anim.opacity,peak=track.value(at:project.duration)
+                return peak>0 && track.value(at:0)==0 && abs(track.value(at:seconds)/peak-current)<1e-6
+            }) else {
+                print("Online ignition · mismatched reflection")
+                throw FilmRequestError.failed
+            }
+            previous=current
+        }
+        print("Online ignition · frames \(a)–\(b) · \(linked.count-1) synchronized layers · \(2*(b-a)+1) samples")
+        if let path=ProcessInfo.processInfo.environment["ANIMUSE_GLM54_PREVIEWS"],!path.isEmpty {
+            let folder=URL(fileURLWithPath:path,isDirectory:true).appendingPathComponent("light")
+            try FileManager.default.createDirectory(at:folder,withIntermediateDirectories:true)
+            for f in Set([a,(a+b)/2,b]).sorted() {
+                let data=try StandaloneSVG.encode(project,time:clock.seconds(f))
+                try data.write(to:folder.appendingPathComponent("frame-\(f)-\(UUID().uuidString).svg"),options:.withoutOverwriting)
+            }
+        }
+    }
+
+    /// A linked reflection has a fixed pool and moving streaks. Read
+    /// the staged geometry, separately from the roles in the response.
+    static func inspectLanterns(_ project:Project) throws {
+        let lamps=project.layers.filter { $0.tags.contains("film-design-lantern") }
+        guard !lamps.isEmpty else { return }
+        var centres=[Double]()
+        for layer in lamps {
+            guard let art=layer.art,let aura=art.shapes.first,let falloff=aura.gradient,falloff.isRadial,
+                  let stops=falloff.stops,stops.count>=3,let end=stops.last,HexColor.parse(end.hex).a==0,
+                  zip(stops,stops.dropFirst()).allSatisfy({ HexColor.parse($0.hex).a>HexColor.parse($1.hex).a }),
+                  let core=art.shapes.dropFirst().first(where:{ $0.gradient?.isRadial==true }) else {
+                print("Online lamp · invalid light falloff")
+                throw FilmRequestError.failed
+            }
+            let pool=Rect.bounding(points:LiveCloth.polygon(aura))
+            let centre=Rect.bounding(points:LiveCloth.polygon(core)).center
+            guard (centre-pool.center).length<1,abs(pool.width-pool.height)<1 else {
+                print("Online lamp · displaced light")
+                throw FilmRequestError.failed
+            }
+            try inspectLightRise(project,lamp:layer)
+            centres.append(centre.x)
+            print("Online lamp · \(art.shapes.count) shapes · \(stops.count) falloff stops · radius \(Int(pool.width/2)) · centre y \(Int(centre.y.rounded()))")
+        }
+        for layer in project.layers where layer.tags.contains("film-weather:shimmer") {
+            guard let art=layer.art,let surface=art.shapes.first,let track=layer.pointAnimation,
+                  let first=track.keys.first else { throw FilmRequestError.failed }
+            let x=Rect.bounding(points:LiveCloth.polygon(surface)).center.x
+            let nearest=centres.map { abs($0-x) }.min() ?? .infinity
+            let pool=PointEditing.points(in:art).prefix { $0.ref.shape==0 }.map(\.position)
+            // Measure the original post geometry and the entire
+            // point track. Different floors can have unrelated rails.
+            let set=layer.tags.first { $0.hasPrefix("film-set:") }
+            let feet=project.layers.compactMap { rail -> Double? in
+                guard let set,rail.tags.contains(set),rail.tags.contains("film-design-depth:mid"),
+                      let metal=rail.art,metal.shapes.count==24,
+                      metal.pointTopology.prefix(16).allSatisfy({ $0=="MLLLLLLLZ" }) else { return nil }
+                return LiveCloth.polygon(metal.shapes[0]).map(\.y).max()
+            }
+            var top=Double.infinity,varies=false
+            for key in track.keys {
+                for point in key.positions { top=min(top,point.y) }
+                guard !pool.isEmpty,key.positions.prefix(pool.count).elementsEqual(pool) else {
+                    print("Online lamp · drifting reflection pool")
+                    throw FilmRequestError.failed
+                }
+                if key.positions != first.positions { varies=true }
+            }
+            if let foot=feet.max(),top.isFinite {
+                print("Online reflection · \(feet.count) railings · posts y \(Int(foot)) · \(Int((top-foot).rounded())) px below feet")
+            }
+            // A reflection can refer to a different light. Report its
+            // registration without assuming GLM chose the focal lamp.
+            print("Online reflection · \(Int(nearest.rounded())) px to nearest focal lamp · \(track.keys.count) keys · moving highlights \(varies)")
+        }
+    }
+
     /// Inspect the actual set selected by the director. A different
     /// composition is valid, but report precisely which brushes ran.
     static func inspect(_ project:Project) throws {
@@ -203,6 +327,7 @@ actor GLM54LiveTest {
             }
             banks+=extra.count/2
         }
+        try inspectLanterns(project)
         try inspectLids(project)
         let animated=project.layers.filter { $0.pointAnimation != nil }.count
         print("Online preview · \(project.layers.count) layers · \(animated) point tracks · \(ranges.count) ranges · \(banks) foothills · \(checked) bank vertices checked · \(extensionHeight) backing extension")
@@ -213,7 +338,7 @@ actor GLM54LiveTest {
         struct Story:Decodable { let brief:String }
         let env=ProcessInfo.processInfo.environment
         let example=env["ANIMUSE_GLM54_STORY"] ?? "summit"
-        guard ["summit","recognition"].contains(example) else { throw FilmRequestError.notConfigured }
+        guard ["summit","recognition","nightwatch"].contains(example) else { throw FilmRequestError.notConfigured }
         let url=URL(fileURLWithPath:"FilmAgentTests/sets/glm54-\(example).json")
         let story=try JSONDecoder().decode(Story.self,from:Data(contentsOf:url))
         let name=env["ANIMUSE_GLM54_STYLE"] ?? FilmAgentStory.FilmStyle.anime.rawValue

@@ -325,7 +325,9 @@ enum DirectorStage {
                     continue
                 }
                 let offset=Double(layersAtDepth[depth,default:0])*0.045
-                layersAtDepth[depth,default:0] += 1
+                // The dark lamp underneath the emission must share the
+                // same plane even under a moving multiplane camera.
+                if !draft.layers[k].tags.contains("film-lamp-housing") { layersAtDepth[depth,default:0] += 1 }
                 switch depth {
                 case .far: draft.layers[k].planeDistance = 17-offset
                 case .mid: draft.layers[k].planeDistance = 14-offset

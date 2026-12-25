@@ -4297,7 +4297,7 @@ struct DirectorScenery: Codable, Sendable {
             let angle: Int
             enum Field: String, Codable, Sendable {
                 case glow, vertical, pool, glass, reflection, mountain, terrace
-                case burnished, dial, skyMirror
+                case burnished, dial, skyMirror, lantern
             }
             var field: Field? = nil
         }
@@ -4326,7 +4326,10 @@ struct DirectorScenery: Codable, Sendable {
         // Only perspective paving carries a ground response. Old, fully
         // expanded sets and arbitrary painted paths remain matte by default.
         var pavingWetness:Int? = nil
-        private enum CodingKeys: String, CodingKey { case name, paths, foreground, lights, cutouts, opacity, depth, motion, pavingWetness }
+        // One-based shot within this location. The model supplies the
+        // event, never a frame number on a particular export clock.
+        var lampOn:Int? = nil
+        private enum CodingKeys: String, CodingKey { case name, paths, foreground, lights, cutouts, opacity, depth, motion, pavingWetness, lampOn }
         /// A contour the model wrapped in an object is the same contour.
         private enum Contour: Decodable {
             case text(String), wrapped(String?)
@@ -4378,7 +4381,8 @@ struct DirectorScenery: Codable, Sendable {
             lighting=shot.lightCue ?? previous
             if local.contains(i) {
                 let light=previous == lighting ? lighting.rawValue : previous.rawValue+" → "+lighting.rawValue
-                beats.append("镜 \(i+1): \(shot.beat) · light \(light)")
+                let framing=board.originalLook?.style == nil ? "" : " · \(shot.lens) · 本场第\(beats.count+1)镜"
+                beats.append("镜 \(i+1): \(shot.beat)\(framing) · light \(light)")
             }
         }
         let floor=marks.isEmpty ? "" : "\nActor foot marks on this set (% stage width; floor y≈880): "+marks.map { String($0) }.joined(separator:", ")
@@ -4470,6 +4474,7 @@ struct DirectorScenery: Codable, Sendable {
             names.insert(name)
             var settled = Piece(name: name, paths: paths, foreground: piece.foreground, lights: lightsKept.isEmpty ? nil : lightsKept)
             settled.depth = piece.depth
+            if paths==piece.paths { settled.lampOn=piece.lampOn }
             if let wet=piece.pavingWetness,(0...100).contains(wet),piece.paths.count>=37,
                paths.prefix(37).elementsEqual(piece.paths.prefix(37)) {
                 settled.pavingWetness=wet
@@ -4611,6 +4616,19 @@ struct DirectorScenery: Codable, Sendable {
                         .init(offset:0.66,hex:HexColor.mix(source,end,0.62)+"84"),
                         .init(offset:1,hex:end+"00")]
                     shapes[light.path].gradient=Gradient(stops:tones,start:Vec2(0.5,0),end:Vec2(0.5,1))
+                } else if light.field == .lantern {
+                    // Scattered light behind the metalwork. Keep a warm
+                    // shoulder at the glass and a long, fading outer skirt.
+                    let rim="#"+light.to
+                    let centre=Vec2(0.5,0.5)
+                    shapes[light.path].gradient=Gradient(stops:[
+                        .init(offset:0,hex:source+"D2"),
+                        .init(offset:0.20,hex:source+"A6"),
+                        .init(offset:0.33,hex:HexColor.mix(source,rim,0.54)+"71"),
+                        .init(offset:0.53,hex:rim+"3B"),
+                        .init(offset:0.79,hex:rim+"0C"),
+                        .init(offset:1,hex:rim+"00")],
+                        start:centre,end:centre,radial:true,radius:0.5)
                 } else if light.field == .pool {
                     shapes[light.path].gradient=Gradient(stops:[.init(offset:0,hex:source+"84"),
                         .init(offset:0.55,hex:"#"+light.to+"42"),.init(offset:1,hex:"#"+light.to+"00")],
@@ -4645,6 +4663,7 @@ struct DirectorScenery: Codable, Sendable {
             // The two washes identify brush planes after the compact
             // layout has been expanded. Freehand plates need no inference
             // from a location name, colour or number of contours.
+            if lights.first?.field == .lantern { layer.tags.append("film-design-lantern") }
             if lights.first?.field == .mountain { layer.tags.append("film-design-mountain") }
             if lights.first?.field == .terrace { layer.tags.append("film-design-terrace") }
             if let opacity = piece.opacity {
@@ -4822,6 +4841,18 @@ extension DirectorScenery {
             result[i].art=art
         }
         return result
+    }
+
+    func checkLampTiming(shots:Int) throws {
+        let cues=pieces.filter { $0.lampOn != nil }
+        guard !cues.isEmpty else { return }
+        guard let source=cues.first(where:{ $0.name==landmark }),
+              let number=source.lampOn,number>=1,number<=shots,
+              source.lights?.first?.field == .lantern,
+              cues.allSatisfy({ $0.lampOn==number &&
+                  ($0.name==landmark || $0.motion == .shimmer || $0.lights?.first?.field == .glow) }) else {
+            throw DirectionFailure("点灯时间 paint.ignite 须为本场第几镜（1 至 "+String(shots)+"），仅写在中景主灯的 paint 内")
+        }
     }
 
     func productionEvidence(marks:[Int],requiresFocusForeground:Bool = false,
@@ -5005,6 +5036,30 @@ extension DirectorScenery {
         guard (12...180).contains(iconSamples),iconContours.count>=3,iconSwatches.count>=2,shadedSamples>=12 else {
             throw fail("中景标志在画面中须占 12–180 个格并露出至少三块、两种明暗原色的画面形体，同时保留可见渐变")
         }
+        // A light can be legible across the scene while its source
+        // disappears behind the eave. Require the actual solid panes,
+        // in addition to the same coverage test as any other landmark.
+        if let item=pieces.first(where:{ $0.name==landmark }),
+           let aura=item.lights?.first,aura.field == .lantern,
+           let glass=item.lights?.first(where:{ $0.field == .glass }),
+           let index=plates.firstIndex(where:{ $0.name==landmark }) {
+            let ink=plates[index].ink
+            guard ink.indices.contains(glass.path) else { throw fail("主灯缺少玻璃面") }
+            let box=ink[glass.path].bounds
+            var visible=0
+            for i in -2...2 {
+                for j in -2...2 {
+                    let p=box.center+Vec2(Double(i)*box.width/6,Double(j)*box.height/6)
+                    let seen=evaluate(p)
+                    if seen.contains(where:{ $0.plate==index && $0.contour != aura.path && $0.weight>=0.65 }) {
+                        visible+=1
+                    }
+                }
+            }
+            guard visible>=15 else {
+                throw fail("主灯玻璃被遮住，给灯身留出可见空间，移开屋檐或遮挡物")
+            }
+        }
         for x in Set(marks).sorted() {
             try Task.checkCancellation()
             let mark=Double(x)*19.2
@@ -5056,6 +5111,7 @@ extension DirectorScenery.Piece {
         depth = try? box.decode(Depth.self,forKey:.depth)
         motion = try? box.decode(Motion.self,forKey:.motion)
         pavingWetness = try? box.decode(Int.self,forKey:.pavingWetness)
+        lampOn = try box.decodeIfPresent(Int.self,forKey:.lampOn)
     }
 }
 
