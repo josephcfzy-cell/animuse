@@ -98,6 +98,10 @@ actor GLM54LiveTest {
                         print("Online facade request · vanish \(v),\(h) · foot \(x),\(y) · height \(size)")
                     }
                 }
+                if let transit=DirectorScenery.Piece.Transit.Kind(rawValue:kind) {
+                    let motion=paint["travel"] as? [String:Any]
+                    print("Online transit request · \(transit.rawValue) · landmark \(selected) · movement \(motion != nil)")
+                }
                 if kind=="rail" {
                     print("Online rail · stone \(paint["stone"] as? Bool == true) · landmark \(selected)")
                     if let y=paint["y"] as? Int,(0...1080).contains(y),
@@ -219,8 +223,13 @@ actor GLM54LiveTest {
                    "倒影需引用","分层过密","透视布景超过","铺装的远端","拱廊近端","绑定","轮廓","景层名称","中景标志","三种景层","中景 landmark",
                    "paint.mark","远灯 beacon 被遮住","远灯 beacon 参数不符","远灯 beacon 要用独立","远灯 beacon","材质细节","痕迹","paint.ignite","主钟的表盘","主景缺少悬挂空间","局部特写只用于","主灯玻璃","主灯需要","可见远/中/近景","手机校核预算","可见承托面","遮住表演区域","光晕需要独立图层",
                    "头缺少相接的宽亮暗面","躯干缺少相接的宽亮暗面","缺少相接的宽亮暗面","标记的眼睛或可动瞳孔","颈部在轴点","肢体轴点","骨节之间","没有可核对的体积","原画精制","眼眉分组","头身","发型分层","角色绘制",
-                   "移焦","景层核验","图层、路径或画幅","校验失败","台词角色未在分镜中找到","镜头数量与对白不一致",
-                   "台词角色与表演提示有歧义","分镜讲的是另一个故事","没有可说台词的角色","请在对白前写明说话角色"]
+                   "paint.travel","车船运动","渡轮需要","站台需要","轨道、列车","先画 lake","faceBeat","handPace","handBeat","逐指动作","手部特写","视角切换","静候角色","保持站位","局部特写","机位 lens","cameraTiming","gestureTiming","原创动作","时长权重","片名、场景","句号分镜","分镜缺少","总帧数","描述 beat","原创场景名","镜头长度","演员数量",
+                   "移焦","景层核验","图层、路径或画幅","台词角色未在分镜中找到","镜头数量与对白不一致",
+                   "台词角色与表演提示有歧义","分镜讲的是另一个故事","没有可说台词的角色","请在对白前写明说话角色","校验失败"]
+        if let marker=detail.range(of:"当前约 "),detail.contains("中景标志") {
+            let digits=detail[marker.upperBound...].prefix(6).prefix { $0.isASCII && $0.isNumber }
+            if let n=Int(digits),(0...432).contains(n) { print("Online landmark · \(n) cells") }
+        }
         if let marker=detail.range(of:"实际可见远/中/近景格数 ") {
             let numbers=detail[marker.upperBound...].prefix(12).prefix { $0=="/" || $0.isASCII && $0.isNumber }
             let layers=numbers.split(separator:"/").compactMap { Int($0) }
@@ -2239,6 +2248,145 @@ actor GLM54LiveTest {
         }
     }
 
+    // Check the registered drawing after storage, and the actual plate on
+    // the project clock. An insert or a cut between two long shots must not
+    // restart a journey. Frame numbering here is independent of the board.
+    static func inspectTransit(_ p:Project,set:DirectorScenery,place:String,
+                               places:[String],cuts:[Range<Int>]) throws {
+        let items=set.pieces.filter { $0.transit != nil }
+        guard !items.isEmpty else { return }
+        let shots=places.indices.filter { places[$0]==place }.map { cuts[$0] }
+        let data=try JSONEncoder().encode(set)
+        let saved=try JSONDecoder().decode(DirectorScenery.self,from:data)
+        try saved.checkSetCues(shots:shots.count)
+        let native=try saved.layers()
+        var previews=Set<Int>()
+        for item in items {
+            guard let lane=item.transit,
+                  let plate=p.layers.first(where:{ $0.name==place+" · "+item.name }),
+                  plate.tags.contains("film-transit:"+lane.kind.rawValue),
+                  let base=plate.art,let opened=native.first(where:{ $0.name==item.name })?.art,
+                  saved.pieces.first(where:{ $0.name==item.name })?.transit==lane,
+                  opened.shapes.map(\.commands)==base.shapes.map(\.commands),
+                  base.shapes.count==item.paths.count,base.shapes.count>=20 else { throw FilmRequestError.failed }
+            print("Online transit · \(lane.kind.rawValue) · \(base.shapes.count) paths · contact \(lane.contact) · reopened")
+            let ground=Double(lane.contact)
+            if lane.kind == .tracks {
+                // computeBounds adds a rendering margin on every side.
+                // Compare ink contours at the wheel contact instead.
+                let head=base.shapes.map { Rect.bounding(points:LiveCloth.polygon($0)) }
+                guard head.contains(where:{ $0.width>1920 && $0.minY==ground && $0.height==3 }) else {
+                    throw FilmRequestError.failed
+                }
+                continue
+            }
+            if lane.kind == .train {
+                guard let rails=items.first(where:{ $0.transit?.kind == .tracks }),
+                      rails.transit?.contact==lane.contact,
+                      let road=p.layers.first(where:{ $0.name==place+" · "+rails.name }),
+                      road.order<plate.order else { throw FilmRequestError.failed }
+                for i in stride(from:0,to:8,by:2) {
+                    let wheel=Rect.bounding(points:LiveCloth.polygon(base.shapes[i]))
+                    guard abs(wheel.maxY-ground)<0.01 else { throw FilmRequestError.failed }
+                }
+            }
+            guard let first=shots.first?.lowerBound,let limit=shots.last?.upperBound,limit>first else {
+                throw FilmRequestError.failed
+            }
+            var minY=0.0,maxY=0.0
+            for frame in shots.joined() {
+                let time=p.frameClock.seconds(frame)
+                let rise=plate.anim.y.value(at:time)
+                minY=min(minY,rise);maxY=max(maxY,rise)
+                guard abs(rise)<=(lane.kind == .ferry ? 2.51 : 0.001) else { throw FilmRequestError.failed }
+            }
+            print("Online transit lift · \(lane.kind.rawValue) · \(maxY-minY) px")
+            guard let journey=lane.travel else {
+                guard plate.anim.x.keys.allSatisfy({ abs($0.value)<0.01 }) else { throw FilmRequestError.failed }
+                previews.insert(first)
+                continue
+            }
+            let start=shots[journey.first-1].lowerBound
+            let last=shots[(journey.last ?? journey.first)-1].upperBound-1
+            let sign=journey.direction == .right ? 1.0 : -1.0
+            func offset(_ f:Int) -> Double { plate.anim.x.value(at:p.frameClock.seconds(f)) }
+            let a=offset(start),b=offset(last)
+            var prior=a,step=0.0
+            for f in first..<limit {
+                let now=offset(f)
+                guard sign*(now-prior)>=(-0.001),f>=start || abs(now-a)<0.001,
+                      f<=last || abs(now-b)<0.001 else { throw FilmRequestError.failed }
+                step=max(step,abs(now-prior));prior=now
+            }
+            func outside(_ dx:Double) -> Bool { base.bounds.minX+dx>=2219 || base.bounds.maxX+dx<=(-299) }
+            guard (journey.action == .depart ? abs(a)<0.001 : outside(a)),
+                  (journey.action == .arrive ? abs(b)<0.001 : outside(b)),
+                  sign*(b-a)>100,step<abs(b-a)*0.45 else { throw FilmRequestError.failed }
+            if lane.kind == .train,let keys=plate.pointAnimation,plate.tags.contains("film-transit-glass") {
+                guard let panes=item.lights?.last(where:{ $0.field == .glass })?.path else { throw FilmRequestError.failed }
+                let refs=PointEditing.points(in:base)
+                let windows=refs.filter { $0.ref.shape==panes }.map(\.position)
+                let shine=refs.indices.filter { refs[$0].ref.shape==panes+1 }
+                guard windows.count==35,shine.count==35,let origin=keys.keys.first else { throw FilmRequestError.failed }
+                var shift=0.0
+                for key in keys.keys {
+                    for j in 0..<30 {
+                        let index=shine[j],bay=j/5
+                        let bounds=Rect.bounding(points:Array(windows[5*bay..<(5*bay+4)]))
+                        let at=key.positions[index]
+                        guard at.x>=bounds.minX,at.x<=bounds.maxX,at.y>=bounds.minY,at.y<=bounds.maxY else {
+                            throw FilmRequestError.failed
+                        }
+                        shift=max(shift,abs(at.x-origin.positions[index].x))
+                    }
+                    for j in 0..<5 where key.positions[shine[30+j]] != key.positions[shine[(4-j)*5]] {
+                        throw FilmRequestError.failed
+                    }
+                }
+                print("Online rail glass · \(keys.keys.count) poses · six bays · shift \(shift)")
+                guard shift>1 else { throw FilmRequestError.failed }
+            }
+            if lane.kind == .ferry,let foam=p.layers.first(where:{
+                $0.name==place+" · 航迹 · "+item.name && $0.tags.contains("film-transit-wake")
+            }),let keys=foam.pointAnimation,let art=foam.art {
+                try keys.validate(for:art)
+                guard foam.order<plate.order,let first=keys.keys.first,let tail=keys.keys.last,
+                      first.time==p.frameClock.seconds(start),art.shapes.count==20 else { throw FilmRequestError.failed }
+                func front(_ points:[Vec2]) -> Double {
+                    stride(from:0,to:points.count,by:8).map { points[$0].distance(to:points[$0+3]) }.max() ?? 0
+                }
+                let peak=keys.keys.map { front($0.positions) }.max() ?? 0
+                let after=keys.keys.filter { $0.time>p.frameClock.seconds(last) && front($0.positions)>1 }
+                print("Online ferry wake · \(keys.keys.count) poses · peak \(peak) · \(after.count) trailing · final \(front(tail.positions))")
+                guard peak>1,front(first.positions)<0.001 else { throw FilmRequestError.failed }
+                if tail.time>=p.frameClock.seconds(last)+1.75 {
+                    guard front(tail.positions)<0.001 else { throw FilmRequestError.failed }
+                }
+                if last+10<limit { previews.insert(last+10) }
+            }
+            var shown=0
+            let frames=Set((0...8).map { start+($0*(last-start)+4)/8 })
+            for f in frames.sorted() {
+                let pose=Pose(project:p,time:p.frameClock.seconds(f))
+                guard let ink=VectorPointPose(layer:plate,pose:pose)?.canvas,
+                      abs(ink.bounds.minX-base.bounds.minX-offset(f))<0.01,
+                      abs(ink.bounds.width-base.bounds.width)<0.01 else { throw FilmRequestError.failed }
+                if ink.bounds.maxX>0,ink.bounds.minX<1920 { shown+=1 }
+                previews.insert(f)
+            }
+            print("Online journey · \(lane.kind.rawValue) · \(journey.action.rawValue) \(journey.direction.rawValue) · \(start)...\(last) · x \(a) to \(b) · peak step \(step) · on stage \(shown)")
+            guard shown>0 else { throw FilmRequestError.failed }
+        }
+        if let path=ProcessInfo.processInfo.environment["ANIMUSE_GLM54_PREVIEWS"],!path.isEmpty,!previews.isEmpty {
+            let folder=URL(fileURLWithPath:path,isDirectory:true).appendingPathComponent("transit")
+            try FileManager.default.createDirectory(at:folder,withIntermediateDirectories:true)
+            for f in previews.sorted() {
+                let data=try StandaloneSVG.encode(p,time:p.frameClock.seconds(f))
+                try data.write(to:folder.appendingPathComponent("frame-\(f)-\(UUID().uuidString).svg"),options:.withoutOverwriting)
+            }
+        }
+    }
+
     static func inspectActing(_ project:Project,board:DirectorBoard,cuts:[Range<Int>],places:[String],
                               sets:[String:DirectorScenery]?) throws {
         guard board.cast.count==1,cuts.count==board.shots.count,places.count==cuts.count else { return }
@@ -2254,6 +2402,25 @@ actor GLM54LiveTest {
                     }
                 }
                 try inspectSurfaces(project,set:set,place:place,places:places,cuts:cuts)
+                try inspectTransit(project,set:set,place:place,places:places,cuts:cuts)
+            }
+        }
+        // Expectations are read only after directing and drawing. A
+        // successful render of a station without the requested action
+        // is not a successful exercise of the journey.
+        if let story=ProcessInfo.processInfo.environment["ANIMUSE_GLM54_STORY"] {
+            typealias Trip=DirectorScenery.Piece.Transit.Travel
+            let expected:[String:(DirectorScenery.Piece.Transit.Kind,Trip.Action,Trip.Direction)]=[
+                "express":(.train,.pass,.left),"localtrain":(.train,.arrive,.right),
+                "landing":(.ferry,.arrive,.left),"outbound":(.ferry,.depart,.right)]
+            if let (kind,action,direction)=expected[story] {
+                let lanes=sets?.values.flatMap { $0.pieces.compactMap(\.transit) } ?? []
+                let effect=kind == .train ? "film-transit-glass" : "film-transit-wake"
+                guard lanes.contains(where:{ $0.kind==kind && $0.travel?.action==action && $0.travel?.direction==direction }),
+                      project.layers.contains(where:{ $0.tags.contains(effect) && $0.pointAnimation != nil }) else {
+                    print("Online transit story mismatch · \(story)")
+                    throw FilmRequestError.failed
+                }
             }
         }
         try inspectHandAct(project,board:board,cuts:cuts)
@@ -2498,7 +2665,7 @@ actor GLM54LiveTest {
         struct Story:Decodable { let brief:String }
         let env=ProcessInfo.processInfo.environment
         let example=env["ANIMUSE_GLM54_STORY"] ?? "returnhome"
-        guard ["summit","recognition","nightwatch","lasttrain","returnhome","seaside","gallery","courtyard","farewell","headwind","pier","breakwater","minutehand","glasslight","ridgeline","clockglass","ferryman","windbreak","clockwork","rewind","heartbeat","resolve","respite","pulse","recovery","stevedore","violinist","courier","alarm"].contains(example) else { throw FilmRequestError.notConfigured }
+        guard ["summit","recognition","nightwatch","lasttrain","returnhome","seaside","gallery","courtyard","farewell","headwind","pier","breakwater","minutehand","glasslight","ridgeline","clockglass","ferryman","windbreak","clockwork","rewind","heartbeat","resolve","respite","pulse","recovery","stevedore","violinist","courier","alarm","localtrain","outbound","express","landing"].contains(example) else { throw FilmRequestError.notConfigured }
         let url=URL(fileURLWithPath:"FilmAgentTests/sets/glm54-\(example).json")
         let story=try JSONDecoder().decode(Story.self,from:Data(contentsOf:url))
         let brief:String

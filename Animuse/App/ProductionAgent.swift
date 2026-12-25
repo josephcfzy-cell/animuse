@@ -2573,6 +2573,9 @@ struct DirectorBoard: Codable, Equatable {
                 guard originalLook?.style != nil,cast.count==1,s.freeHandHold else {
                     throw DirectionFailure("\(shot) 的 handBeat 仅用于单人原画静候、表情、点头或摇头。已有其他肢体动作、持物、视角切换时请省略。")
                 }
+                if s.handBeat == .release,gestures[i]==nil {
+                    throw DirectionFailure("\(shot) 的松开缺少之前的手势。若原文写手一直攥紧，请在同一地点前面的静候镜头写 handBeat 握拳，保持到松开。若没有需要放下的手，请省略松开和相关手部特写。")
+                }
             }
             if let pace=s.handPace {
                 guard s.handBeat != nil,let change=gestures[i],change.start != change.end else {
@@ -2932,9 +2935,12 @@ struct DirectorBoard: Codable, Equatable {
         try checkThrowRequest(brief)
         try checkHandoffRequest(brief)
         try checkTurnHandoffRequest(brief)
-        guard shots.contains(where:{
+        // A held stance can carry the whole performance. Count an
+        // actual change in the hands or gaze, never a repeated rest cue.
+        let gestured=gestures.values.contains { $0.start != $0.end }
+        guard gestured || shots.contains(where:{
             $0.actorView != nil || $0.listenerReaction != nil || $0.carry != nil ||
-                $0.moves.contains(where:{ $0 != "静候" })
+                $0.faceBeat?.lowersGaze==true || $0.moves.contains(where:{ $0 != "静候" })
         }) else {
             throw DirectionFailure("分镜中没有表演动作，请补充动作。")
         }
@@ -3413,12 +3419,12 @@ struct DirectorService {
             For a lasting mark on a surface that carries a memory, a clue or a reveal, isolate the mark itself for a beat when appropriate. Use 焊痕特写 for a weld on a metal railing, 刻痕特写 for a score or gouge in a rail, 裂纹特写 for a fracture in stone paving. Describe the actual surface and mark in beat. Keep the same location and use 静候 without faceBeat or speech. This is independent of the clock or lamp. Only one such mark per location. Never use a surface mark without support in the story. For any other object keep the actor and its surroundings visible with an ordinary lens. Never substitute a different object mentioned elsewhere in the story. Do not invent objects or extra beats for these lenses. All detail lenses require stationary acting (静候/表情/点头/摇头), unchanged x, no actorView, prop, originalPerformance or camera/focus timing. Use ordinary lenses for travel, physical action and ensembles. Respect explicit framing.
             When the story has wind moving hair, fabric, foliage or water, put a signed integer "wind" (-10...10) on the affected SHOT. Positive blows toward screen right (从左吹来), negative toward screen left (从右吹来). Choose strength from the story. Repeat on consecutive shots for a continuing breeze, use 0 when it dies down. Omit for unrelated stories. Stage a gust when it happens, not as a permanent hairstyle.
             Match the acting controls to the visible change. A silent look, a smile or a pause can be played with faceBeat alone. Reserve originalPerformance.body and steps for a weight shift or footwork the audience needs to see. Keep the feet planted when only the expression changes.
-            For a solo standing adult with a free hand, use the optional SHOT field "handBeat" for physical gestures explicitly present in the story. Use "抚胸" when a hand comes to rest against their own chest, "握拳" when they clench a fist at their side, "松开" when they unclench or lower the hand. Put the event on the matching source beat. The pose persists across quiet cuts until changed. Only with moves 静候, 表情, 点头 or 摇头, no prop, gestureTiming, actorView or originalPerformance. It may accompany faceBeat. When the fingers closing, opening or resting against cloth carry a silent beat, choose lens 手部特写 to isolate that gesture. Pair it with handBeat or cut to the held gesture in the same scene. Use 推进 when the face and hand need to be seen together. Omit for ordinary emotion, touching someone else, holding an object, or actions that require two hands.
+            For a solo standing adult with a free hand, use the optional SHOT field "handBeat" for physical gestures explicitly present in the story. Use "抚胸" when a hand comes to rest against their own chest, "握拳" when they clench a fist at their side, "松开" when they unclench or lower the hand. Put the event on the matching source beat. The pose persists across quiet cuts until changed. For an already clenched hand, establish 握拳 on an earlier quiet shot at this location, even if only the later release is emphasized. Never start with 松开. Only with moves 静候, 表情, 点头 or 摇头, no prop, gestureTiming, actorView or originalPerformance. It may accompany faceBeat. When the fingers closing, opening or resting against cloth carry a silent beat, choose lens 手部特写 to isolate that gesture. Pair it with handBeat or cut to the held gesture in the same scene. Use 推进 when the face and hand need to be seen together. Omit for ordinary emotion, touching someone else, holding an object, or actions that require two hands.
             Only on the shot where a handBeat changes the hand pose, use optional "handPace" for a specific quality of motion in the prose. 试探 starts, checks back and tries again when the character hesitates or tests a painful movement. 迅速 for sudden action, 缓慢 for an unbroken slow gesture. 逐指 is for expressly curling or opening the fingers one by one, only into or out of a fist. Read repeated actions separately and reflect any change in effort or speed. Omit for ordinary movement or a pose already held.
             Distinguish wet eyes from a tear that actually rolls down the cheek. When the prose explicitly describes either, use faceBeat mood 担心 and choose detail 含泪 for pooling or 落泪 for release. Both can be performed with a three-quarter face. For a tear leaving the eye, include the cheek in the shot. Use blink only if supported. Never add tears just because a character is sad. Keep settle absent when the expression persists through the end of a beat.
             When the story explicitly describes a solo actor looking down, distinguish the action. For the eyes alone choose faceBeat.detail "垂眼". For lowering the head (e.g. 低下头, 垂首, 低头看) choose faceBeat.detail "低头" with moves ["静候"] or ["表情"], no originalPerformance or gestureTiming. The gaze leads a single downward head turn followed by the shoulders. Keep enough of the actor visible to read the change. Neither is a repeated nod or a greeting bow. Both release the previous fixation. Omit toward and actorView. Never add either for ordinary worry or a continued stare.
 
-            Keep the stated age group, exact garment type, trousers and footwear in cast.design using the story's words. Describe only visible features there. Do not list absent items or infer facial hair, headwear or equipment from an occupation. Leave fixed architecture and fixtures in the location design and shot beat. Only use prop for a separately staged object. Preserve explicit object actions and close-ups.
+            Keep the stated age group, exact garment type, trousers and footwear in cast.design using the story's words. Describe only visible features there. Do not list absent items or infer facial hair, headwear or equipment from an occupation. Leave architecture, fixtures, rails, full-size trains and ferries in the location design and shot beats. The scenery engine animates vehicles. Describe direction, arrival, stop or departure in the relevant beats. Establish motion in a wide shot and leave space behind the actor where appropriate. For a vehicle already gone at the opening, show only its aftermath. Never duplicate a scenic vehicle as a prop or cast member. Only use prop for a separately staged object. Preserve explicit object actions and close-ups.
             """
         }
         for attempt in 1...attempts {
@@ -3489,6 +3495,8 @@ struct DirectorService {
                         hint += truncated
                         if boardRetry {
                             hint += "\n分镜请直接给出紧凑 JSON。按原文顺序保留所有指定镜头、必填字段、对白和动作。共用设计只在顶层写一次，beat 只写本镜可见的变化。省略无关的可选字段、分析和备选方案。"
+                        } else if brushBrief != nil {
+                            hint += "\n上次布景超出长度。直接提交一份紧凑布景 JSON。共用 layout，只写有用的 paint 参数。保留剧情物件、动作、指定特写、三层景深和一件中景地标，删掉额外装饰。现场放样、轮廓、阴影、动画和验收都由本机处理，无需枚举镜头或计算路径。"
                         }
                     }
                     // A truncated measurement record says nothing about

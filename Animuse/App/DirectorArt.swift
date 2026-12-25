@@ -4360,6 +4360,23 @@ struct DirectorScenery: Codable, Sendable {
             }
         }
         var motion:Motion? = nil
+        // Expand the vehicle once, then retain its registration and local
+        // story beats with the plate across autosave and shot retiming.
+        struct Transit:Codable,Sendable,Equatable {
+            enum Kind:String,Codable,Sendable { case tracks,train,ferry }
+            struct Travel:Codable,Sendable,Equatable {
+                enum Action:String,Codable,Sendable { case arrive,depart,pass }
+                enum Direction:String,Codable,Sendable { case left,right }
+                let action:Action
+                let direction:Direction
+                let first:Int
+                var last:Int?
+            }
+            let kind:Kind
+            let contact:Int
+            var travel:Travel?
+        }
+        var transit:Transit? = nil
         // Only perspective paving carries a ground response. Old, fully
         // expanded sets and arbitrary painted paths remain matte by default.
         var pavingWetness:Int? = nil
@@ -4397,7 +4414,7 @@ struct DirectorScenery: Codable, Sendable {
             }
         }
         var surface:Surface? = nil
-        private enum CodingKeys: String, CodingKey { case name, paths, foreground, lights, cutouts, opacity, depth, motion, pavingWetness, lampOn, watch, ticks, surface }
+        private enum CodingKeys: String, CodingKey { case name, paths, foreground, lights, cutouts, opacity, depth, motion, pavingWetness, lampOn, watch, ticks, surface, transit }
         /// A contour the model wrapped in an object is the same contour.
         private enum Contour: Decodable {
             case text(String), wrapped(String?)
@@ -4580,6 +4597,7 @@ struct DirectorScenery: Codable, Sendable {
             settled.depth = piece.depth
             settled.surface = piece.surface
             if paths==piece.paths {
+                settled.transit=piece.transit
                 settled.lampOn=piece.lampOn
                 settled.watch=piece.watch
                 settled.ticks=piece.ticks
@@ -4787,6 +4805,9 @@ struct DirectorScenery: Codable, Sendable {
             layer.tags.append("film-original-set")
             if let depth=piece.depth { layer.tags.append("film-design-depth:"+depth.rawValue) }
             if piece.name==landmark { layer.tags.append("film-design-landmark") }
+            if let transit=piece.transit {
+                layer.tags.append("film-transit:"+transit.kind.rawValue)
+            }
             if let patch=piece.surface { layer.tags.append("film-design-surface:"+patch.kind.rawValue) }
             // The two washes identify brush planes after the compact
             // layout has been expanded. Freehand plates need no inference
@@ -4999,6 +5020,18 @@ extension DirectorScenery {
             throw DirectionFailure("每个地点只在一件注视对象上写 paint.watch")
         }
         for item in pieces {
+            if let lane=item.transit {
+                guard item.depth == .mid,item.foreground != true,(item.opacity ?? 100)==100,
+                      item.motion==nil,item.surface==nil,(1...1080).contains(lane.contact) else {
+                    throw DirectionFailure("轨道、列车、渡轮各使用独立的不透明中景层。")
+                }
+                if let travel=lane.travel {
+                    let last=travel.last ?? travel.first
+                    guard lane.kind != .tracks,travel.first>=1,last>=travel.first,last<=shots else {
+                        throw DirectionFailure("paint.travel 仅用于列车或渡轮，first 和 last 为依次递增或相同的本场镜号，范围为 1 到 \(shots)。")
+                    }
+                }
+            }
             if let ticks=item.ticks,!ticks.isEmpty {
                 guard item.name==landmark,item.depth == .mid,item.motion==nil,
                       item.lights?.contains(where:{ $0.field == .dial })==true,
@@ -5207,10 +5240,10 @@ extension DirectorScenery {
             max(abs(a.r-b.r),max(abs(a.g-b.g),abs(a.b-b.b)))
         }
         typealias Hit = (plate:Int,contour:Int,weight:Double,delta:Double)
-        func evaluate(_ point:Vec2) -> [Hit] {
+        func evaluate(_ point:Vec2,offstage:Set<Int> = []) -> [Hit] {
             var hits=[Hit]()
             var color=base
-            for (i,plate) in plates.enumerated() {
+            for (i,plate) in plates.enumerated() where !offstage.contains(i) {
                 guard let (shape,ink)=plate.hit(point) else { continue }
                 let alpha=plate.opacity*ink.a
                 guard alpha>0 else { continue }
@@ -5258,7 +5291,7 @@ extension DirectorScenery {
         var unit=1
         if let layer=plates.first(where:{ $0.name==landmark }),let first=layer.ink.first {
             let box=layer.ink.dropFirst().reduce(first.bounds) { $0.union($1.bounds) }
-            if box.width>=960,box.width>=5*box.height {
+            func resample(offstage:Set<Int>) throws {
                 unit=25
                 iconSamples=0
                 iconContours.removeAll()
@@ -5266,11 +5299,36 @@ extension DirectorScenery {
                 for y in stride(from:6,to:1080,by:12) where Double(y)>=box.minY && Double(y)<=box.maxY {
                     try Task.checkCancellation()
                     for x in stride(from:8,to:1920,by:16) where Double(x)>=box.minX && Double(x)<=box.maxX {
-                        if let icon=evaluate(Vec2(Double(x),Double(y))).first(where:{ plates[$0.plate].name==landmark && readable($0) }) {
+                        if let icon=evaluate(Vec2(Double(x),Double(y)),offstage:offstage).first(where:{ plates[$0.plate].name==landmark && readable($0) }) {
                             iconSamples+=1
                             iconContours.insert(icon.contour)
                             iconSwatches.insert(layer.ink[icon.contour].base)
                         }
+                    }
+                }
+            }
+            let subject=pieces.first(where:{ $0.name==landmark })?.transit
+            if (box.width>=960 && box.width>=5*box.height) || subject?.kind == .tracks {
+                try resample(offstage:[])
+            }
+            // A moving car can hide the whole platform at its stop.
+            // Test a fixed landmark at the two actual journey endpoints
+            // as well. Never remove parked cars, or combine a reveal at
+            // one end with a reveal at the other to reach the minimum.
+            if subject?.travel==nil {
+                var previous=Set<Int>()
+                for beginning in [true,false] {
+                    guard iconSamples<12*unit || iconContours.count<3 || iconSwatches.count<2 else { break }
+                    var absent=Set<Int>()
+                    for piece in pieces {
+                        guard let action=piece.transit?.travel?.action,
+                              beginning ? action != .depart : action != .arrive,
+                              let i=plates.firstIndex(where:{ $0.name==piece.name }) else { continue }
+                        absent.insert(i)
+                    }
+                    if !absent.isEmpty,absent != previous {
+                        try resample(offstage:absent)
+                        previous=absent
                     }
                 }
             }
@@ -5409,6 +5467,7 @@ extension DirectorScenery.Piece {
         opacity = try? box.decode(Int.self,forKey:.opacity)
         depth = try? box.decode(Depth.self,forKey:.depth)
         motion = try? box.decode(Motion.self,forKey:.motion)
+        transit = try box.decodeIfPresent(Transit.self,forKey:.transit)
         pavingWetness = try? box.decode(Int.self,forKey:.pavingWetness)
         lampOn = try box.decodeIfPresent(Int.self,forKey:.lampOn)
         watch = try box.decodeIfPresent([Int].self,forKey:.watch)

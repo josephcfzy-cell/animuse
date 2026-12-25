@@ -3766,7 +3766,37 @@ struct DirectorNovelAdaptation: Decodable {
                     events.append(.init(span:span,separator:nil,clauses:clauses))
                 }
             }
-            guard open.isEmpty, events.count == baseline.rows.compactMap(\.beat).count else { throw Self.invalid }
+            // A connector such as “，最后” can already start a new beat
+            // in the dialogue-free shot list. Preserve that boundary in
+            // the original UTF-16 ranges instead of disabling adaptation
+            // for the entire novel. Never scan inside dialogue or labels.
+            let expected=baseline.rows.compactMap(\.beat).count
+            if events.count<expected {
+                var aligned=[Event]()
+                for event in events {
+                    let sentence=ns.substring(with:event.span)
+                    guard !sentence.contains(where:{ quotes[$0] != nil }) else {
+                        aligned.append(event)
+                        continue
+                    }
+                    let beats=FilmAgentStory.storyBeats(sentence)
+                    guard beats.count>1 else { aligned.append(event);continue }
+                    var lower=event.span.location
+                    let end=NSMaxRange(event.span)
+                    for (i,beat) in beats.enumerated() {
+                        let range=ns.range(of:beat,options:.literal,range:NSRange(location:lower,length:end-lower))
+                        guard range.location != NSNotFound else { throw Self.invalid }
+                        let last=i==beats.count-1
+                        let first=i==0 ? lower : range.location
+                        let span=NSRange(location:first,length:(last ? end : NSMaxRange(range))-first)
+                        let clauses=event.clauses.filter { NSLocationInRange($0.location,span) }
+                        aligned.append(.init(span:span,separator:last ? event.separator : nil,clauses:clauses))
+                        lower=NSMaxRange(range)
+                    }
+                }
+                events=aligned
+            }
+            guard open.isEmpty,events.count==expected else { throw Self.invalid }
             self.raw = raw
             // The two halves of a walk exchange must survive the
             // earlier novel adaptation pass, including their comma cues.
@@ -3792,7 +3822,8 @@ struct DirectorNovelAdaptation: Decodable {
                     return "Event \(i+1) · \(row.text)\(speech) · locked walk: never split or merge this event"
                 }
                 // No raw quotations or dialogue from the source are sent here.
-                return "Event \(i+1) · \(row.text)\(speech) · \(parts)"
+                let edge=event.separator==nil && i+1<events.count ? " · do not mergeNext across this connector" : ""
+                return "Event \(i+1) · \(row.text)\(speech) · \(parts)\(edge)"
             }.joined(separator:"\n")
         }
 

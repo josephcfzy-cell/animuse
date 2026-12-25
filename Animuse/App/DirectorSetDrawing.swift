@@ -15,6 +15,7 @@ enum DirectorSetDrawing {
     Choose paint.clouds on sky for the story, e.g. "paint":{"kind":"sky","clouds":"veil","rise":24}. Use "cumulus" for sunlit billows, "storm" for a dark ceiling, "veil" for high thin streaks or "clear" for open sky. Omit clouds to infer storm with rain or cumulus otherwise. Use layout.accent for the horizon hue. Optional size controls cloud height, rise for wind shear (negative drifts left, positive right, 0 holds still, omit to follow rain).
     Landscape brushes for any depth: pine (33, x,y root, size height, rise signed sideways lean), pagoda (up to 39, x,y base, size height, tiers 2..7), lake (35, y waterline, reflects the last ridge by default or name a previous ridge in source). Mid and near pines of size 160+ sway with rain drift or, in dry weather, cloud drift. Set rise on the pine for its resting lean. A wash, sun or other custom shape can be its own paths piece. Set field:"vertical" on a light to span the exact contour height.
     mid: paving (37, horizon<y<840), arcade (36, x,y near outside foot, y>horizon, x at least 320 from vanish on either side, size height), rail (y base, size height, metal by default, use stone:true for a stone balustrade, size 48..240), eave (26, y lower edge at left, rise signed change at right), clock (22, x,y centre, size radius, minute 0..719 since twelve), lamp (14, x,y lit centre, size half-width), beacon (5, distant light point near horizon, x,y centre, size 8..24 diameter, independent of landmark, optional watch and ignite), glow (1, x,y centre, size radius, own layer opacity 20–65).
+    For railway platforms, place mid tracks (rails and overhead line, optional x for first pole) before paving. Only for an actual visible car add mid train after tracks and before paving. For a visible ferry add mid ferry after lake and before paving. train and ferry take x (centre at rest), size (560..1100, half the length of a train car or full length of a ferry), tint (body colour), optional trim (train stripe or ferry funnel colour), optional travel with action arrive, depart or pass, direction left or right, first and optional last (one-based local shot numbers). Omit travel if stationary.
     near: shimmer (20, moving glints, x aligned to light, y start on paving or water, size width), rain (32, one animated curtain, opacity 25–50, rise horizontal drift per 100 down, optional y first wet ground for splashes), or custom framing paths. For wet surfaces add {"name":"wet stone","depth":"mid","opacity":45,"paint":{"kind":"reflection","source":"exact earlier arcade name"}} (13 paths) after the arcade. Rain breaks the window reflections into moving ripples. glow and shimmer can take source naming an earlier lamp to align automatically. Integers x -100..2020, y 0..1080, size 8..1100, rise -500..500. Optional paint.tint overrides local colour. Omit layout for fully freehand sets.
     """
 
@@ -28,6 +29,8 @@ enum DirectorSetDrawing {
     pieces 按远中近顺序，三种深度都要清楚可见，共约 6–10 件。画面合成后远、中景各至少占画幅约 6%，近景约 2% 以上。透明碎光、雨丝或小光点单独作为一层景深常常太弱。若人物脚下的铺地在中景水面前，paving 可以选 near，放在 lake 之后，地面上缘和水线之间留出能看清的水域。每件格式 {"name":"独立名称","depth":"far","paint":{"kind":"笔刷名"}}。从中景中选一件有辨识度的地标，只在该件上加 "landmark":true，与 name、depth 和 paint 并列，depth 必须是 "mid"。每件都有 depth，名称不可重复。画面 1920×1080，向下为正，用整数。地标在合成后应露出多块明暗面，避开演员头脸和近景遮挡。地面要覆盖所给站位的 y=880。按剧情选笔刷，省略无关参数。paint 中 x 为 -100 至 2020，y 为 0 至 1080，size 为 8 至 1100，rise 为 -500 至 500。可用 paint.tint 指定局部色。
     far 远景 sky（paint.clouds 选 cumulus 积云、storm 雨云、veil 薄云、clear 无云，rise 正数右漂负数左漂，size 云高 16–150），ridge 山脉（y 山脚，size 山高）、town 城镇（y 底线，size 高度，只有 town 的 roofs 可选 gables 坡屋顶或 towers 楼群）。
     mid 中景 paving 地面（y 在地平线和 840 之间）、arcade 拱廊（x 靠边，距消失点至少 320，y 为近端地面，size 高）、rail 栏杆（y 底杆，size 高，设在站台远端时 y 取 paving.y 减 14。石栏、石栏杆在 paint 内选 \"stone\":true，size 48–240。金属栏杆省略 stone，焊痕和刻痕只用金属栏杆）、clock 钟（仅剧情涉及时使用，x,y 中心，主景半径 size 96–140，minute 为从上一个十二点起算的分钟数 0–719）、lamp 吊灯（x,y 发光中心，size 半宽，做主景时用 62–84，灯身避开屋檐，paint.tint 指灯光颜色，默认用 layout.light，自带散光，无需另加 glow）、lake 水面（y 水线）。
+    先从原文判断地点。铁路站台在中景单独画 tracks（铁轨、接触网，x 可定第一根电杆），听到火车但看不见时保留空轨道。只有看得见列车才另画 train。按 tracks、可选 train、paving 的顺序，paving.y 选 740–836，作为安全线边缘。rail 只代表栏杆。站台边缘有安全线，除非原文明确有栏杆，不要再放 rail 挡住上下车的位置。码头、渡口若看得见船，依次画 lake、ferry 渡轮、paving。水面和地面之间留至少 100 像素。交通工具和轨道各占一个 mid 层。停靠的车船或 tracks 可当主景。运动的车船另配固定地标。别用灯、拱窗代替剧情物件。
+    train 和 ferry 的 paint 用 x 指定停靠时的车船中心，size 取 560–1100（train 表示建议的半节车长，近站台按车门高度放大，ferry 表示整船长度），tint 是车身或船壳的主色，trim 是车身色带或船上烟囱的颜色，都用六位十六进制。按原文分别保留主色与局部颜色。y 自动对准铁轨或水面。若本场看得到运动，再在 paint 内写 travel 对象。action 选 arrive 进站或靠岸、depart 驶离、pass 从画外驶过全幅。direction 选 left 或 right 表示行驶方向。first、last 两个整数分别写运动开始、结束的本场镜号，从 1 起，可相同，横跨切镜也只写一次。判断运动从哪一句开始。若开篇已经是车船离开后的情景，即使分镜提到刚走的末班车，也只画空的轨道或水面。回忆里或只有声音的车船不画。静止停靠省略 travel。
     看不清灯具的遥远光点用 beacon，能看清悬吊灯具才用 lamp。beacon 用单独一层 far 或 mid，在绘制列表中排在远山之后，x,y 是光心，靠近地平线且避开遮挡，水面远灯要在水线上方留出光心的半径，size 为亮芯直径 8–24，tint 为灯色。光点很小，不能当 landmark，请另选有大块明暗面的中景地标，例如 lake 水面。人物注视远灯时可在 beacon 内写 watch。
     仅当剧情中有灯从暗到亮，在一件 lamp 或 beacon 的 paint 内写 ignite，值为亮起时的“本场第几镜”整数，从 1 起。一直亮着的灯省略 ignite。湿地上若画灯的倒影，用 shimmer 指向这盏灯，亮度会同步。
     near 近景 eave 屋檐（y 左下沿，rise 右侧高差）、rain 雨幕（rise 风向）、shimmer 水面或湿地碎光（x,y 起点，size 宽；映照灯具时写 paint.source 为前面那件 lamp 或 beacon 的完整名称，本机跟随灯位）。pine 松树（x,y 根部，size 高，rise 为树梢相对树根的水平偏移，中近景高度 160 以上随雨幕风向摆动，无雨时随云）、pagoda 塔（x,y 根部，size 高，tiers 层数 2–7）、glow 光晕（x,y 中心，size 半径）可选任意深度。雨幕、碎光和光晕可在该件用 opacity 25–60。
@@ -105,15 +108,16 @@ enum DirectorSetDrawing {
         let branches:[[Int]]?
     }
     private struct Brush:Decodable {
-        enum Kind:String,Decodable { case sky,ridge,pine,pagoda,lake,town,paving,arcade,reflection,rail,eave,clock,lamp,beacon,glow,shimmer,rain }
+        enum Kind:String,Decodable { case sky,ridge,pine,pagoda,lake,town,paving,arcade,reflection,rail,eave,clock,lamp,beacon,glow,shimmer,rain,tracks,train,ferry }
         let kind:Kind
         var x,y,size,rise,minute,tiers,opacity,ignite:Int?
         var watch:[Int]?
         var ticks:[Piece.Tick]?
         var overhead:Bool?
         var mark:Mark?
-        var tint,source:String?
+        var tint,trim,source:String?
         var stone:Bool?
+        var travel:Piece.Transit.Travel?
         var clouds:Clouds?
         enum Roofs:String,Decodable { case gables,towers }
         var roofs:Roofs?
@@ -128,6 +132,7 @@ enum DirectorSetDrawing {
             let box=try decoder.container(keyedBy:Keys.self)
             var brush=try box.decodeIfPresent(Brush.self,forKey:.paint)
             if let tint=brush?.tint { brush?.tint=brushRGB(tint) }
+            if let trim=brush?.trim { brush?.trim=brushRGB(trim) }
             paint=brush
             landmark=try box.decodeIfPresent(Bool.self,forKey:.landmark) ?? false
         }
@@ -414,10 +419,25 @@ enum DirectorSetDrawing {
                 if let rise=b.rise,!(-500...500).contains(rise) { issues.append("paint.rise 应在 -500 至 500") }
                 if let minute=b.minute,!(0...719).contains(minute) { issues.append("paint.minute 是 12 小时制钟面分钟数，应在 0 至 719") }
                 if let tiers=b.tiers,!(2...7).contains(tiers) { issues.append("paint.tiers 应在 2 至 7") }
+                if let trim=b.trim,(!pigment(trim) || (b.kind != .ferry && b.kind != .train)) {
+                    issues.append("paint.trim 仅用于列车色带或渡轮烟囱，使用六位十六进制")
+                }
                 if let tint=b.tint,!pigment(tint) { issues.append("paint.tint 使用六位十六进制，可带一个前缀 #") }
                 if b.roofs != nil,b.kind != .town { issues.append("paint.roofs 仅适用于 town") }
                 if b.stone==true && (b.kind != .rail || b.mark != nil || !(48...240).contains(b.size ?? 100)) {
                     issues.append("石栏 stone:true 只配 rail，size 48–240；金属栏杆的痕迹不能画在石栏上")
+                }
+                if b.travel != nil,b.kind != .train && b.kind != .ferry {
+                    issues.append("paint.travel 只属于 train 或 ferry")
+                }
+                if Piece.Transit.Kind(rawValue:b.kind.rawValue) != nil {
+                    if plane.piece.depth != .mid || plane.piece.foreground==true ||
+                        (plane.piece.opacity ?? 100) != 100 || !plane.piece.paths.isEmpty || plane.piece.lights?.isEmpty==false {
+                        issues.append("tracks、train、ferry 分别单独放在不透明 mid 层，只用 paint")
+                    }
+                    if b.kind != .tracks,let width=b.size,width<560 {
+                        issues.append("车船的 size 取 560 到 1100，train 表示半车长，ferry 表示整船长度")
+                    }
                 }
                 if let m=b.mark {
                     if plane.piece.depth != .mid || plane.piece.foreground==true || (plane.piece.opacity ?? 100) != 100 ||
@@ -499,6 +519,36 @@ enum DirectorSetDrawing {
         let canopy=planes.last { $0.paint?.kind == .eave && $0.piece.depth != .far && ($0.piece.opacity ?? 100)>=90 }?.paint
         let decks=planes.filter { $0.paint?.kind == .paving && $0.piece.foreground != true }
         let paving=decks.first?.paint
+        let track=planes.firstIndex { $0.paint?.kind == .tracks }
+        let edge=paving?.y ?? layout.horizon+114
+        let road=planes.firstIndex { $0.paint?.kind == .paving && $0.piece.foreground != true }
+        var contacts=[String:Int]()
+        var ferryWater=Set<String>()
+        for (i,row) in planes.enumerated() {
+            guard let b=row.paint,let kind=Piece.Transit.Kind(rawValue:b.kind.rawValue) else { continue }
+            let contact:Int
+            switch kind {
+            case .tracks,.train:
+                guard let track,let road,track<=i,i<road,edge>layout.horizon,edge<=840,
+                      kind == .train ? i>track : i==track else {
+                    throw DirectionFailure("站台需要按 tracks、可选 train、paving 顺序放置图层。轨道只画一次，paving.y 设在 740–836。")
+                }
+                contact=edge-21
+            case .ferry:
+                guard let waterPlane=planes[..<i].last(where:{ $0.paint?.kind == .lake }),
+                      let lake=waterPlane.paint,road.map({ $0>i }) ?? true else {
+                    throw DirectionFailure("先画 lake 水面，在水面上画 ferry，再画近处地面。")
+                }
+                ferryWater.insert(waterPlane.piece.name)
+                let water=lake.y ?? layout.horizon+40
+                let shore=road == nil ? 1060 : edge
+                guard shore-water>=64 else {
+                    throw DirectionFailure("渡轮需要可见水面，lake.y 要比地面 paving.y 小至少 100。")
+                }
+                contact=water+min(105,(shore-water)*2/5)
+            }
+            contacts[row.piece.name]=contact
+        }
         if layout.wetness==nil {
             let water=planes.contains { $0.paint?.kind == .reflection }
             layout.wetness=rain != nil ? 94 : water ? 76 : 0
@@ -676,7 +726,18 @@ enum DirectorSetDrawing {
                     b.y=min(1080,floorY)
                 }
                 sources[piece.name]=b
+                if let contact=contacts[piece.name] { b.y=contact }
                 let pen=Pen(layout,b)
+                if b.kind == .tracks || b.kind == .train || b.kind == .ferry {
+                    pen.portraitMarks=space?.marks ?? []
+                }
+                if b.kind == .tracks {
+                    pen.longestCar=planes.compactMap { row -> Int? in
+                        guard let brush=row.paint,brush.kind == .train else { return nil }
+                        return brush.size ?? 795
+                    }.max()
+                }
+                pen.platform=b.kind == .paving && track != nil && b.y==paving?.y
                 if let glazing,(b.kind == .arcade && piece.name==glazing.name) ||
                     (b.kind == .reflection && b.source==glazing.name) {
                     pen.clearBays=glazing.bays
@@ -748,6 +809,7 @@ enum DirectorSetDrawing {
                 pen.lightBudget=8-(piece.lights?.count ?? 0)
                 if b.kind == .lake {
                     pen.shore=b.source.flatMap { ridges[$0] } ?? distantShore
+                    pen.ferryWater=ferryWater.contains(piece.name)
                     if let paving { pen.pavingEdge=paving.y ?? layout.horizon+114 }
                 }
                 if pine {
@@ -784,6 +846,9 @@ enum DirectorSetDrawing {
                     detail=try pen.surface(mark,source:piece)
                 }
                 if b.kind == .paving { piece.pavingWetness=pen.wetness }
+                if let kind=Piece.Transit.Kind(rawValue:b.kind.rawValue),let contact=b.y {
+                    piece.transit = .init(kind:kind,contact:contact,travel:b.travel)
+                }
                 if b.kind == .lamp || b.kind == .beacon { piece.lampOn=b.ignite }
                 if let ticks=b.ticks,!ticks.isEmpty {
                     guard b.kind == .clock,pen.landmark else {
@@ -1150,6 +1215,9 @@ enum DirectorSetDrawing {
         var portraitMarks=[Int]()
         var lightBudget=8
         var landmark=false
+        var platform=false
+        var longestCar:Int?
+        var ferryWater=false
         var defaultRelief=150
         var distance=0
         var accents=[String]()
@@ -1237,6 +1305,8 @@ enum DirectorSetDrawing {
             case .town: town(b.y ?? h+90,b.size ?? 100)
             case .rail: rail(railing ?? Rail(b,horizon:h))
             case .paving: try paving(b.y ?? h+114)
+            case .tracks: tracks(b.y ?? h+93)
+            case .train,.ferry: vehicle(b.y ?? h+93)
             case .arcade,.reflection: try arcade(b.x ?? (v>960 ? 0 : 1920),b.y ?? 805,b.size ?? 620)
             case .eave: eave(b.y ?? 240,b.rise ?? -130)
             case .clock: clock(b.x ?? 300,b.y ?? 300,b.size ?? 96)
@@ -1846,7 +1916,7 @@ enum DirectorSetDrawing {
                     }
                 }
             }
-            if landmark,brushOnly,y<990 {
+            if landmark || ferryWater,brushOnly,y<990 {
                 // Stage the large water planes before the fine broken
                 // highlights. They get broader and deeper toward the
                 // observer. The shore reflection remains visible between
@@ -2578,6 +2648,227 @@ enum DirectorSetDrawing {
                 poly(mix(base,lit,10+wetness/4),a,z+t+1,x+14,z+t+1,b,z+t,
                      x+w/2,z+t+d,x+31,z+t+d,x,z+t+2*d,x-w/2,z+t+d)
             }
+            if platform,paths.count<=37 {
+                // The safety strip belongs to the walkable deck. Keep it
+                // in front of wheels, but behind the actor and shoe shadows.
+                let tile=mix(windowLight == nil ? lit : air,"F1B837",windowLight == nil ? 70 : 44)
+                bar(mix(tile,dark,48),-246,y+21,2412,23)
+                bar(tile,-246,y+22,2412,17)
+                var joints=[[String]]()
+                for x in stride(from:110,through:1920,by:240) {
+                    let toe=x+(x-v)*16/max(96,y+22-h)
+                    joints.append([point(x,y+22),point(toe+4,y+39),point(toe-3,y+39)])
+                }
+                shapes(mix(tile,dark,29),joints)
+            }
+        }
+
+        // A broadside railway shares the paving perspective. The steel
+        // running surface is also the train's wheel contact line.
+        // Project a doorway from the actor's ground plane (foot y 880).
+        // A 540 px standing clearance there scales with distance from
+        // the horizon. Doors take 194 thousandths of the side elevation.
+        func carWidth(_ half:Int,rail:Int) -> Int {
+            let clearance=540*max(0,rail-h)/max(1,880-h)
+            let minimum=min(2070,clearance*1000/194)
+            return max(2*half,minimum)
+        }
+
+        func tracks(_ y:Int) {
+            let metal=b.tint ?? mix(air,dark,52)
+            let shade=mix(metal,dark,69),sky=mix(metal,air,53),lip=mix(metal,lit,48)
+            let gap=min(62,max(36,(y-h)/3)),back=y-gap
+            bar(shade,-268,back-98,2456,120+gap)
+            fade(mix(sky,dark,37))
+            bar(sky,-268,back-109,2456,16)
+            bar(mix(lip,air,34),-268,back-111,2456,4)
+            bar(mix(shade,air,23),-268,back-61,2456,21)
+            for i in 0..<3 {
+                var sleepers=[[String]]()
+                for j in 0..<7 {
+                    let x=(i*7+j)*104-80
+                    let far=v+(x-v)*max(44,y-h-gap)/max(86,y-h)
+                    sleepers.append([point(x-18,y+20),point(x+19,y+20),point(far+12,back-15),point(far-12,back-15)])
+                }
+                shapes(mix(dark,metal,13),sleepers)
+            }
+            for z in [back,y] {
+                bar(shade,-264,z+1,2448,12)
+                bar(metal,-264,z+3,2448,5)
+                bar(lip,-264,z,2448,3)
+                let x=min(1880,max(40,keyX))
+                poly(mix(lip,lit,63),x-330,z+2,x-46,z-1,x+270,z+1,x+34,z+4)
+            }
+            // Keep the overhead wire above the portrait band. Vary the
+            // position of the masts and avoid splitting the actor's face.
+            let roof=longestCar.map { carWidth($0,rail:y)*294/1000 } ?? 0
+            let high=max(20,min(248,y-max(562,roof+46)))
+            let requested=max(62,min(580,b.x ?? 231))
+            func pole(_ x:Int,_ sign:Int) -> Int {
+                let alternates=[x,x-sign*164,x+sign*177].filter { (45...1875).contains($0) }
+                return alternates.first { p in portraitMarks.allSatisfy { abs(p-$0)>174 } } ?? x
+            }
+            let a=pole(requested,1),z=pole(1840-requested/2,-1)
+            for x in [a,z] {
+                let sign=x==a ? 1 : -1
+                let toe=back-41
+                poly(shade,x-17,toe,x-10,high-105,x+11,high-105,x+17,toe)
+                poly(mix(sky,lip,29),x-13,toe,x-8,high-100,x-2,high-100,x-5,toe)
+                bar(shade,x-24,toe-58,48,58)
+                bar(sky,x-23,toe-56,12,55)
+                let hook=x+sign*142
+                poly(shade,x,high-57,hook,high-18,hook,high-10,x,high-47)
+                poly(shade,x,high+72,hook,high-16,hook,high-10,x,high+80)
+                bar(shade,hook-3,high-22,6,44)
+                shapes(lip,(-2...2).map { j in
+                    let u=x+sign*92,t=high-36+j*6
+                    return [point(u-11,t),point(u+12,t),point(u+10,t+3),point(u-11,t+3)]
+                })
+            }
+            let u=a+142,w=z-142,m=(u+w)/2
+            path(shade,"\(point(-248,high+10)) L \(point(u,high-14)) Q \(point(m,high+47)) \(point(w,high-14)) L \(point(2170,high+6)) L \(point(2170,high+10)) L \(point(w,high-10)) Q \(point(m,high+51)) \(point(u,high-10)) L \(point(-248,high+14))")
+            bar(shade,-256,high+22,2432,4)
+            var suspension=[[String]]()
+            for i in 1..<7 {
+                let x=u+(w-u)*i/7,t=high-12+122*i*(7-i)/49
+                suspension.append([point(x,t),point(x+2,t),point(x+2,high+23),point(x,high+23)])
+            }
+            shapes(metal,suspension)
+        }
+
+        // A separate editable sheet for each vehicle. Dimensions are
+        // measured along the body in thousandths of its overall length.
+        // The drawing is always at the mooring or stopping mark. Travel
+        // translates the whole sheet, including its reflections.
+        func vehicle(_ y:Int) {
+            let train=b.kind == .train
+            // A full carriage spans two design bays. Fit the standing
+            // mark within the overscan so the rounded ends stay intact.
+            let width=train ? carWidth(b.size ?? 795,rail:y) : (b.size ?? 806)
+            let sign=b.travel?.direction == .left ? -1 : 1
+            let defaultX=portraitMarks.first.map { $0>960 ? 496 : 1424 } ?? 1200
+            let centre=min(2130-width/2,max(width/2-210,b.x ?? defaultX))
+            func x(_ u:Int) -> Int { centre+sign*(u-500)*width/1000 }
+            func z(_ a:Int) -> Int { y-a*width/1000 }
+            func p(_ u:Int,_ a:Int) -> String { point(x(u),z(a)) }
+            func box(_ u:Int,_ a:Int,_ w:Int,_ height:Int) -> [String] {
+                [p(u,a),p(u+w,a),p(u+w,a+height),p(u,a+height)]
+            }
+            func band(_ c:String,_ u:Int,_ a:Int,_ w:Int,_ height:Int) {
+                path(c,box(u,a,w,height).joined(separator:" L "))
+            }
+            func window(_ slots:[[String]],_ color:String) {
+                shapes(color,slots)
+                lights.append(.init(path:paths.count-1,to:windowLight ?? mix(air,lit,57),angle:90,field:.glass))
+            }
+            let paint=b.tint ?? mix(fire,dark,22)
+            let stripe=b.trim ?? paint
+            let light=mix(air,lit,64)
+            let enamel=train && b.tint != nil ? mix(paint,light,28) : light
+            let shade=mix(air,dark,47),rim=mix(lit,air,18)
+            let ink=mix(dark,"101728",42),glass=mix(ink,air,33)
+            let glint=mix(windowLight ?? lit,"FFF5D5",24)
+            if train {
+                // Two bogies, axle boxes and a dark space under the sill.
+                for u in [94,202,742,850] {
+                    let r=25*width/1000
+                    oval(ink,x(u),y-r,r,r)
+                    oval(shade,x(u),y-r,r/2,r/2)
+                }
+                shapes(ink,[box(54,20,194,36),box(698,20,195,36),box(254,33,426,33)])
+                band(shade,277,35,203,10)
+                // Curved trailing shell and three-quarter cab at the nose.
+                path(ink,"\(p(6,43)) L \(p(4,235)) Q \(p(4,274)) \(p(39,278)) L \(p(859,278)) Q \(p(926,279)) \(p(951,242)) L \(p(991,165)) Q \(p(1005,117)) \(p(979,50)) L \(p(900,27)) L \(p(60,27))")
+                path(enamel,"\(p(11,51)) L \(p(11,232)) Q \(p(12,269)) \(p(38,273)) L \(p(855,273)) Q \(p(876,269)) \(p(888,240)) L \(p(900,49)) L \(p(52,43))")
+                fade(mix(shade,air,25))
+                path(shade,"\(p(877,270)) Q \(p(921,267)) \(p(946,238)) L \(p(986,161)) Q \(p(997,106)) \(p(975,57)) L \(p(901,39)) L \(p(887,242))")
+                path(rim,"\(p(25,259)) L \(p(809,259)) Q \(p(869,259)) \(p(883,248)) L \(p(866,262)) L \(p(78,265))")
+                shapes(shade,[box(69,278,145,16),box(636,278,155,13)])
+                band(ink,10,131,877,104)
+                band(stripe,10,91,887,35)
+                band(enamel,12,102,881,5)
+                band(ink,17,45,879,8)
+                // Doors sit in the same bay grid as the cabin windows.
+                let doors=[71,558]
+                shapes(shade,doors.map { box($0,50,122,194) })
+                shapes(enamel,doors.map { box($0+4,53,114,187) })
+                shapes(stripe,doors.map { box($0+4,91,114,35) })
+                shapes(ink,doors.map { box($0+59,54,4,185) })
+                shapes(ink,doors.flatMap { [box($0+11,139,42,81),box($0+69,139,42,81)] })
+                window(doors.flatMap { [box($0+15,143,34,72),box($0+73,143,34,72)] },glass)
+                let bays=[(22,38),(207,101),(320,104),(436,107),(694,81),(792,73)]
+                window(bays.map { box($0.0,141,$0.1,83) },glass)
+                let sheen=mix(air,windowLight ?? lit,49)
+                shapes(sheen,bays.map { u,w in
+                    [p(u+2,143),p(u+w/3,143),p(u+w-2,222),p(u+2*w/3,222)]
+                })
+                let stanchions=[bays[2],bays[4]].map { u,w in box(u+w*2/3,142,3,48) }
+                shapes(shade,bays.map { box($0.0,192,$0.1,4) }+stanchions)
+                shapes(rim,doors.map { box($0+8,230,106,4) })
+                // Windshield, sun visor, and side destination lamp.
+                path(ink,"\(p(894,239)) L \(p(931,230)) L \(p(974,158)) L \(p(904,141))")
+                path(glass,"\(p(900,232)) L \(p(927,224)) L \(p(963,163)) L \(p(908,149))")
+                fade(mix(air,lit,55))
+                poly(rim,x(908),z(155),x(954),z(181),x(948),z(193),x(908),z(163))
+                // At most eight rectangles fit a single contour with
+                // their return edges and the 48-command path limit.
+                let vents=[79,647].flatMap { start in (0..<3).map { box(start+42*$0,281,32,7) } }
+                shapes(ink,vents+[box(706,237,64,15)])
+                band(glint,712,241,48,6)
+                path(stripe,"\(p(900,125)) L \(p(988,143)) L \(p(989,111)) L \(p(902,91))")
+                shapes(ink,[box(910,85,30,18),box(961,94,18,17)])
+                if windowLight != nil {
+                    for (u,a) in [(925,94),(970,102)] {
+                        let r=width*33/1000
+                        oval(glint,x(u),z(a),r,r)
+                        lights.append(.init(path:paths.count-1,to:glint,angle:0,field:.pool))
+                    }
+                }
+                shapes(glint,[box(914,89,23,9),box(965,98,11,8)])
+                path(ink,"\(p(912,65)) L \(p(980,81)) L \(p(974,57)) L \(p(908,41))")
+            } else {
+                // The reflection starts at the waterline and breaks into
+                // progressively shallower facets below the hull.
+                path(mix(shade,paint,31),"\(p(48,0)) L \(p(957,0)) L \(p(914,-12)) L \(p(846,-13)) L \(p(918,-22)) L \(p(641,-29)) L \(p(791,-46)) L \(p(300,-52)) L \(p(205,-34)) L \(p(31,-19)) L \(p(173,-14))")
+                lights.append(.init(path:0,to:air,angle:90,field:.reflection))
+                shapes(mix(air,lit,42),[box(56,-23,258,4),box(458,-38,309,3),box(755,-27,210,3)])
+                // A stepped wheelhouse, vents, a funnel and mast.
+                band(ink,368,208,11,158)
+                band(shade,326,321,91,6)
+                poly(ink,x(372),z(361),x(506),z(219),x(510),z(219),x(376),z(361))
+                poly(ink,x(370),z(358),x(79),z(160),x(84),z(160),x(371),z(354))
+                path(stripe,"\(p(158,207)) L \(p(132,297)) L \(p(209,297)) L \(p(246,207))")
+                path(ink,"\(p(132,297)) L \(p(138,276)) L \(p(217,276)) L \(p(209,297))")
+                band(shade,594,254,7,72)
+                band(ink,558,318,76,7)
+                band(rim,586,325,18,10)
+                path(shade,"\(p(98,97)) L \(p(98,217)) L \(p(755,217)) L \(p(842,123)) L \(p(837,93))")
+                path(enamel,"\(p(108,110)) L \(p(108,211)) L \(p(736,211)) L \(p(795,110))")
+                fade(mix(air,lit,31))
+                band(ink,82,209,686,13)
+                band(rim,83,219,685,5)
+                path(enamel,"\(p(461,222)) L \(p(485,275)) L \(p(734,275)) L \(p(714,222))")
+                band(ink,462,272,294,7)
+                window((0..<5).map { box(490+45*$0,237,34,29) },ink)
+                window((0..<7).map { box(129+89*$0,144,71,49) },glass)
+                shapes(rim,(0..<7).map { box(125+89*$0,139,78,5) })
+                shapes(shade,(0..<7).map { box(160+89*$0,144,5,48) })
+                // Railings stop at the bow. Negative space separates the
+                // cabin windows from the structural posts.
+                band(ink,718,167,235,5)
+                shapes(ink,(0..<6).map { box(733+42*$0,119,4,51) })
+                path(ink,"\(p(0,136)) L \(p(652,122)) Q \(p(878,132)) \(p(1000,157)) L \(p(947,43)) Q \(p(926,0)) \(p(849,0)) L \(p(54,0))")
+                path(paint,"\(p(10,127)) L \(p(648,115)) Q \(p(873,122)) \(p(987,147)) L \(p(932,42)) L \(p(43,34))")
+                fade(mix(paint,ink,37))
+                path(mix(ink,paint,45),"\(p(649,115)) Q \(p(889,122)) \(p(988,147)) L \(p(937,35)) L \(p(790,22)) Q \(p(855,82)) \(p(649,115))")
+                path(rim,"\(p(15,119)) L \(p(654,105)) Q \(p(866,112)) \(p(985,140)) L \(p(981,129)) Q \(p(866,104)) \(p(654,98)) L \(p(17,111))")
+                shapes(ink,(0..<7).map { box(150+79*$0,65,21,15) })
+                shapes(glint,[box(368,367,11,7),box(721,273,22,6)])
+                let foam=mix(air,lit,59)
+                path(foam,"\(p(36,5)) L \(p(391,0)) L \(p(259,-5)) L \(p(115,-2)) L \(p(-17,-5))")
+                path(foam,"\(p(782,0)) Q \(p(932,3)) \(p(950,42)) L \(p(949,21)) L \(p(983,32)) Q \(p(962,11)) \(p(1031,2)) L \(p(918,-8))")
+                shapes(rim,[box(624,-4,142,3),box(487,-11,108,3),box(53,-15,117,3)])
+            }
         }
 
         // Map a rectified facade to a one-point perspective plane. Equal bays
@@ -3206,8 +3497,9 @@ extension DirectorSetDrawing {
             reserved+=minimum*count
         }
         try scene.checkSetCues(shots:exposures.count)
+        let vehicles=try moveTransit(scene,layers:&layers,shots:exposures,clock:clock)
         let dial=try DialMotion(scene,layers:layers,shots:exposures,clock:clock)
-        var budget=360_000-reserved-(dial?.cost ?? 0)
+        var budget=360_000-reserved-vehicles-(dial?.cost ?? 0)
         guard budget>=0 else { throw DirectionFailure("主钟动作超出场景节点预算，请减少连续拨针次数。") }
         let pieces=scene.pieces.filter { $0.motion != .rainGlass }+windows
         for piece in pieces {
@@ -3313,6 +3605,192 @@ extension DirectorSetDrawing {
         try moveGlass(scene,layers:&layers,budget:budget)
         if let dial { try dial.apply(to:&layers[dial.slot]) }
         try lightLamp(scene,layers:&layers,shots:exposures,clock:clock)
+    }
+
+    // A single world-space track survives cuts and retiming. A train
+    // brakes into its stop and accelerates out of it. A pass traverses
+    // both overscan margins without slowing down for a camera cut.
+    private static func moveTransit(_ scene:DirectorScenery,layers:inout [Layer],
+                                    shots:[Range<Int>],clock:FrameClock) throws -> Int {
+        var spent=0
+        for item in scene.pieces {
+            guard let lane=item.transit,lane.kind != .tracks else { continue }
+            guard let i=layers.firstIndex(where:{ $0.name==item.name && $0.tags.contains("film-original-set") }),
+                  let art=layers[i].art,!art.bounds.isEmpty else {
+                throw DirectionFailure("未找到车船的独立原画层。")
+            }
+            if let travel=lane.travel {
+                let start=shots[travel.first-1].lowerBound
+                let end=shots[(travel.last ?? travel.first)-1].upperBound-1
+                guard end>start else { throw DirectionFailure("车船运动至少需要两帧。") }
+                let right=travel.direction == .right
+                let leftEdge = -300-art.bounds.maxX,rightEdge=2220-art.bounds.minX
+                let from=travel.action == .depart ? 0 : (right ? leftEdge : rightEdge)
+                let to=travel.action == .arrive ? 0 : (right ? rightEdge : leftEdge)
+                let ease:Easing
+                switch travel.action {
+                case .arrive: ease = .easeOut
+                case .depart: ease = .easeIn
+                case .pass: ease = .linear
+                }
+                layers[i].anim.x.setKey(time:0,value:from,easing:.segmentStep)
+                layers[i].anim.x.setKey(time:clock.seconds(start),value:from,easing:ease)
+                layers[i].anim.x.setKey(time:clock.seconds(end),value:to,easing:.segmentStep)
+                layers[i].tags.append("film-journey:"+travel.action.rawValue)
+                if lane.kind == .train {
+                    spent+=try slidingGlass(&layers[i],panes:item.lights?.last(where:{ $0.field == .glass })?.path,
+                        start:start,end:end,clock:clock,budget:54_000-spent)
+                }
+            }
+            if lane.kind == .ferry {
+                // Small heave, even at anchor. Its phase is global so
+                // cutting away and returning cannot restart the wave.
+                let amplitude=min(2.5,art.bounds.width*0.0026)
+                for cut in shots where !cut.isEmpty {
+                    let step=max(1,Int(clock.rate/4))
+                    var frames=Array(stride(from:cut.lowerBound,to:cut.upperBound,by:step))
+                    if frames.last != cut.upperBound-1 { frames.append(cut.upperBound-1) }
+                    for f in frames {
+                        let t=clock.seconds(f)
+                        let lift=amplitude*(0.71*sin(2.34*t)+0.29*sin(4.31*t))
+                        layers[i].anim.y.setKey(time:t,value:lift,easing:.linear)
+                    }
+                }
+                if let journey=lane.travel,let limit=shots.last?.upperBound,
+                   let (surface,cost)=try wake(layers[i],level:lane.contact,sign:journey.direction == .right ? 1 : -1,
+                        start:shots[journey.first-1].lowerBound,end:shots[(journey.last ?? journey.first)-1].upperBound-1,
+                        limit:limit-1,clock:clock,budget:54_000-spent) {
+                    // Place the wake between the water and the vessel.
+                    // Later railings and the paved pier occlude both.
+                    for j in layers.indices where layers[j].order>=surface.order { layers[j].order+=1 }
+                    layers.insert(surface,at:i)
+                    spent+=cost
+                }
+            }
+        }
+        return spent
+    }
+
+    // Sample where the stern passed, rather than scaling a triangle
+    // behind the ferry. Old crests keep opening after the engine stops.
+    // One point track and a fixed contour count cover the whole crossing.
+    private static func wake(_ vessel:Layer,level:Int,sign:Double,start:Int,end:Int,
+                             limit:Int,clock:FrameClock,budget:Int) throws -> (Layer,Int)? {
+        guard let art=vessel.art,let tint=art.shapes.last?.fillHex else { return nil }
+        // A light streak alone vanishes against a reflected sunset.
+        // Keep a cool trough below a narrow sunlit crest on each front,
+        // using a single contour so the key budget stays independent of
+        // the number of colour stops.
+        let crest=HexColor.mix(tint,"#FFFEF0",0.72)
+        let trough=HexColor.mix(art.shapes.first?.fillHex ?? tint,"#132740",0.45)
+        let wash=Gradient(stops:[.init(offset:0,hex:crest),.init(offset:0.48,hex:crest),
+                                 .init(offset:0.57,hex:trough),.init(offset:1,hex:trough)],
+                          start:Vec2(0.5,0),end:Vec2(0.5,1))
+        let facing=sign>0
+        let stern=(facing ? art.bounds.minX : art.bounds.maxX)+sign*art.bounds.width*0.061
+        let width=art.bounds.width,travel=vessel.anim.x
+        let lifetime=1.75
+        let last=min(limit,end+Int(ceil(lifetime*clock.rate)))
+        let total=20
+        guard let step=(1...6).first(where:{ 1+(last-start+$0-1)/$0<=budget/(total*8) }) else { return nil }
+        // Each bar has its own age, wave height and distance from the
+        // centre line. Let the nearer bank run a little wider in perspective.
+        func sheet(_ time:Double) -> VectorArt {
+            var shapes=[VectorShape]()
+            for i in 0..<total {
+                let bank=i%2==0 ? 1.0 : -1.0
+                let f=(Double(i/2)+0.40+0.16*bank)/10
+                let age=lifetime*f
+                let t=time-age
+                let x=travel.value(at:max(0,t))
+                let behind=travel.value(at:max(0,t-0.075))
+                let speed=abs(x-behind)
+                let phase=time*3.8-Double(i)*2.9
+                let gain=min(1,speed/13)*(1-0.76*f)
+                let foam=min(0.95,speed/70)
+                let cross=bank>0 ? 33.0 : -24.0
+                let origin=Vec2(stern+x,Double(level)+cross*f+1.7*sin(phase))
+                let length=(0.072*width+98*foam)*(0.71+0.27*cos(phase))
+                let height=(7+5*foam)*(1.0+0.22*sin(phase))
+                func pt(_ u:Double,_ a:Double) -> Vec2 {
+                    origin+Vec2(-sign*u*length,a*height+bank*u*5)*gain
+                }
+                let line:[PathCommand]=[
+                    .move(pt(-0.53,0)),.quad(control:pt(-0.17,-0.23),to:pt(0.02,-0.56)),
+                    .line(pt(0.12,-0.18)),.quad(control:pt(0.29,0.09),to:pt(0.53,0)),
+                    .quad(control:pt(0.09,0.37),to:pt(-0.53,0)),.close
+                ]
+                var front=VectorShape(fillHex:crest,commands:line,opacity:0.92-0.48*f)
+                front.gradient=wash
+                shapes.append(front)
+            }
+            return VectorArt(shapes:shapes)
+        }
+        // Before departure all contours collapse. Pick a non-degenerate
+        // base for the editable layer, then key the exact first and last pose.
+        let middle=clock.seconds((start+end)/2)
+        let base=sheet(middle)
+        var layer=DirectorStage.vector("航迹 · "+vessel.name,base.shapes,vessel.order)
+        layer.tags+=["film-transit-wake","film-design-depth:mid"]
+        var track=VectorPointAnimation(art:base)
+        var bounds=base.bounds
+        var f=start
+        while true {
+            try Task.checkCancellation()
+            let t=clock.seconds(f),drawing=sheet(clock.seconds(f))
+            let positions=PointEditing.points(in:drawing).map(\.position)
+            bounds=bounds.union(Rect.bounding(points:positions))
+            track.keys.append(.init(time:t,positions:positions,easing:.linear))
+            if f==last { break }
+            f=min(last,f+step)
+        }
+        try track.validate(for:base)
+        layer.bounds=bounds
+        layer.pointAnimation=track
+        return (layer,track.keys.count*total*8)
+    }
+
+    // Window bars are fixed to the coach. Only the diagonal reflections
+    // slide over the glazing, driven by distance travelled, never cut age.
+    private static func slidingGlass(_ layer:inout Layer,panes:Int?,start:Int,end:Int,
+                                     clock:FrameClock,budget:Int) throws -> Int {
+        guard let art=layer.art,let panes,panes>=0,art.shapes.indices.contains(panes+1),
+              layer.pointAnimation==nil else { return 0 }
+        let points=PointEditing.points(in:art)
+        let windows=points.filter { $0.ref.shape==panes }.map(\.position)
+        let shimmer=points.indices.filter { points[$0].ref.shape==panes+1 }
+        // Six rectangles with a repeated first vertex and five retraced
+        // joins. Keep the joins exactly retraced on every interpolation.
+        guard windows.count==35,shimmer.count==35,points.count<=4096,
+              let step=(1...6).first(where:{ 1+(end-start+$0-1)/$0<=budget/points.count }) else { return 0 }
+        let rest=points.map(\.position)
+        var track=VectorPointAnimation(art:art)
+        var f=start
+        while true {
+            try Task.checkCancellation()
+            let time=clock.seconds(f)
+            let shift=layer.anim.x.value(at:time)
+            var sample=rest
+            for j in 0..<6 {
+                let a=windows[5*j].x,b=windows[5*j+1].x
+                let beam=sin((shift+(a+b)*0.5)/178)
+                for k in 0..<5 {
+                    let slot=shimmer[5*j+k]
+                    let back=k==0 || k==3 || k==4
+                    let top=k==2 || k==3
+                    let u=0.5+0.19*beam+(top ? 0.14 : -0.14)+(back ? -0.12 : 0.12)
+                    sample[slot].x=a+(b-a)*u
+                }
+            }
+            for j in 0..<5 { sample[shimmer[30+j]]=sample[shimmer[(4-j)*5]] }
+            track.keys.append(.init(time:time,positions:sample,easing:.linear))
+            if f==end { break }
+            f=min(end,f+step)
+        }
+        try track.validate(for:art)
+        layer.pointAnimation=track
+        layer.tags.append("film-transit-glass")
+        return track.keys.count*points.count
     }
 
     // The dial and its reflected sky share one point track. Reserve the
