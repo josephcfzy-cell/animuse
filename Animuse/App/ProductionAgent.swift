@@ -3406,7 +3406,10 @@ struct DirectorService {
             }
             request.reviewPNGs = reviewPNGs
             let raw:String
-            do { raw = try await FilmCloudPlanner.text(request, budget: pondered ? .artwork : budget, protocolClass:protocolClass) }
+            do {
+                raw = try await FilmCloudPlanner.text(request,budget:pondered ? .artwork : budget,
+                                                      protocolClass:protocolClass,directorBoard:type == DirectorBoard.self)
+            }
             catch {
                 if Task.isCancelled || error is CancellationError { throw CancellationError() }
                 // Only fixed classifications reach the trace or interface. Never

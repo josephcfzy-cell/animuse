@@ -6390,12 +6390,72 @@ enum DirectorStage {
         }
     }
 
+    static let windCordTag="director:wind-drawstrings"
+
+    /// Rotate each cord about its own eyelet. A damped pendulum keeps the
+    /// end cap on the string and lets the shorter string settle first.
+    private static func bakeCords(_ rig:Rig,portrait:DirectorPortrait,wind:Wind,
+                                  cuts:[Range<Int>],joins:Set<Int>,in p:inout Project) throws {
+        guard let index=rig.joints["衣领"],let art=p.layers[index].art,
+              p.layers[index].pointAnimation==nil,!p.layers[index].hasSmartShapes,
+              wind.moving(in:cuts) else { return }
+        let slots=DirectorFigure.hoodEyelets(art,portrait:portrait)
+        guard slots.count==2 else { return }
+        let points=PointEditing.points(in:art),base=points.map(\.position)
+        guard let plan=Drape.sampling(cuts,points:points.count) else { return }
+        let roots=slots.map { Rect.bounding(points:LiveCloth.polygon(art.shapes[$0])).center }
+        let moving=slots.map { start in points.indices.filter { (start+1...start+3).contains(points[$0].ref.shape) } }
+        let clock=p.frameClock,dt=clock.seconds(1)
+        var track=VectorPointAnimation(art:art),bounds=art.bounds
+        var angle=[0.0,0.0],speed=angle,moved=false
+        for cut in cuts where !cut.isEmpty {
+            if !joins.contains(cut.lowerBound) { angle=[0,0];speed=[0,0] }
+            for frame in cut {
+                let time=clock.seconds(frame)
+                let sign=p.layers[rig.base].anim.scaleX.value(at:time)<0 ? -1.0 : 1.0
+                let target = -sign*0.56*wind.pressure(frame)
+                for i in slots.indices {
+                    let omega=i==0 ? 11.0 : 13.0
+                    // Semi-implicit substeps for the stiff return on release.
+                    for _ in 0..<2 {
+                        let a=omega*omega*(target-angle[i])-1.16*omega*speed[i]
+                        speed[i]+=a*dt*0.5
+                        angle[i]+=speed[i]*dt*0.5
+                    }
+                }
+                let end=frame==cut.upperBound-1
+                guard end || (frame-cut.lowerBound).isMultiple(of:plan.step) else { continue }
+                try Task.checkCancellation()
+                let start=joins.contains(cut.lowerBound) ? 4 : frame-cut.lowerBound
+                let finish=joins.contains(cut.upperBound) ? 4 : cut.upperBound-1-frame
+                let fade=Double(min(4,start,finish))/4
+                var pose=base
+                for i in slots.indices {
+                    let swing=angle[i]*fade
+                    if abs(swing)<1e-6 { continue }
+                    for j in moving[i] {
+                        pose[j]=roots[i]+(base[j]-roots[i]).rotated(by:swing)
+                    }
+                    moved=true
+                }
+                bounds=bounds.union(Rect.bounding(points:pose))
+                track.keys.append(.init(time:time,positions:pose,easing:.linear,hold:end))
+            }
+        }
+        guard moved else { return }
+        try track.validate(for:art)
+        p.layers[index].pointAnimation=track
+        p.layers[index].bounds=bounds
+        p.layers[index].tags.append(windCordTag)
+    }
+
     /// Let a long coat fall over the stationary legs. The collar and
     /// belt keep the torso turn. The entire hem, including ink, piping
     /// and the opening, follows one continuous bend below the belt.
     static let windHemTag="director:wind-hem"
     static func bakeBowHem(_ rig:Rig,cuts bows:[Range<Int>],in p:inout Project,
-                           wind:Wind?=nil,visible:[Range<Int>]=[],joins:Set<Int> = [],flight:Bool=false) throws {
+                           wind:Wind?=nil,visible:[Range<Int>]=[],joins:Set<Int> = [],flight:Bool=false,
+                           garment:DirectorFigure.Garment?=nil) throws {
         let blown=wind?.moving(in:visible)==true
         let cuts=blown ? visible.filter { !$0.isEmpty } : bows
         guard !cuts.isEmpty,p.layers[rig.base].tags.contains(DirectorFigure.Wave.tag),
@@ -6414,7 +6474,10 @@ enum DirectorStage {
         // The short jacket is elasticated. The trouser top painted
         // underneath and the separate ribbed welt must stay planted.
         let welt=rig.joints["腰封"].flatMap { p.layers[$0].art?.bounds.minY }
-        let reach=flight ? 3.5 : min(13,drop*0.21)
+        let give=garment?.compliance ?? 1
+        // An unfastened jacket can balloon above the anchoring welt.
+        let shortReach=garment?.closure == .open ? 8.0 : 3.5
+        let reach=(flight ? shortReach : min(13,drop*0.21))*give
         let billow=base.map { v -> Double in
             if flight {
                 guard let welt else { return 0 }
@@ -6430,9 +6493,18 @@ enum DirectorStage {
         }
         let clock=p.frameClock,leg=p.bones[thigh].anim.rotation
         var track=VectorPointAnimation(art:art),box=p.layers[torso].bounds,moved=false,flutter=false
+        // Advance the cloth at the picture rate even if only some
+        // poses are keyed. Heavy cloth takes longer to catch the wind.
+        let response=1-exp(-clock.seconds(1)*give/0.15)
+        var drift=0.0
         for cut in cuts where !cut.isEmpty {
             let bow=bows.contains(cut)
+            if !joins.contains(cut.lowerBound) { drift=0 }
             for frame in cut {
+                if let wind {
+                    if garment == nil { drift=wind.delayed(frame) }
+                    else { drift+=(wind.pressure(frame)-drift)*response }
+                }
                 let end=frame==cut.upperBound-1
                 guard end || (frame-cut.lowerBound).isMultiple(of:plan.step) else { continue }
                 try Task.checkCancellation()
@@ -6462,7 +6534,7 @@ enum DirectorStage {
                 let finish=joins.contains(cut.upperBound) ? 4 : cut.upperBound-1-frame
                 let fade=Double(min(4,start,finish))/4
                 let sign=p.layers[rig.base].anim.scaleX.value(at:time)<0 ? -1.0 : 1.0
-                let dx=sign*fade*reach*(wind?.delayed(frame) ?? 0)
+                let dx=sign*fade*reach*drift
                 if abs(dx)>0.001 {
                     for i in base.indices where billow[i]>0 {
                         let offset=dx*billow[i]
@@ -6655,7 +6727,7 @@ enum DirectorStage {
                     continue
                 }
                 if let restArms,chain.count==3,label=="近臂" || label=="远臂" {
-                    let angles=restArms.rotations(near:label=="近臂",phase:u)
+                    let angles=restArms.rotations(near:label=="近臂",phase:u,lookingBack:action=="回望")
                     for (bone,angle) in zip(chain,angles) {
                         p.bones[bone].anim.rotation.setKey(time:t,value:angle,easing:.linear)
                     }
@@ -8479,7 +8551,7 @@ enum DirectorStage {
             if shot.duel==nil,shot.handoff==nil,shot.actorView==nil,shot.avoidActorOverlap != true,
                shot.gestureTiming==nil,shot.listenerReaction==nil,!carryRunMember,
                matched[k]==nil,release?.covers(k) != true,!DirectorBoard.hasPerformanceContact(shot) {
-                for i in rigs.indices where ["静候","表情","点头","摇头"].contains(shot.moves[i]) {
+                for i in rigs.indices where ["静候","表情","点头","摇头","回望"].contains(shot.moves[i]) {
                     let acting=shot.originalPerformance?.first { $0.actor==i }
                     guard let arms=relaxed[i],passage[i]==nil,from[i]==end[i],
                           !possessions.values.contains(where:{ $0.owner==i }),
@@ -9078,14 +9150,18 @@ enum DirectorStage {
             try bakeDrapes(rig,actor:actor,cuts:visible,joining:Set(joins),in:&p,
                            wind:wind,continuous:continuous,
                            portrait:parts.first { $0.joint=="头" }?.portrait)
-            if let figure=parts.first(where:{ $0.joint=="头" })?.portrait?.figure {
+            if let portrait=parts.first(where:{ $0.joint=="头" })?.portrait,let figure=portrait.figure {
+                if figure.garment?.collar == .hood,let wind {
+                    try bakeCords(rig,portrait:portrait,wind:wind,cuts:visible,joins:continuous,in:&p)
+                }
                 let bows=visible.indices.compactMap { k -> Range<Int>? in
                     let shot=board.shots[k]
                     guard figure.cut != .flight,!visible[k].isEmpty,shot.moves[actor]=="鞠躬",
                           shot.originalPerformance?.contains(where:{ $0.actor==actor }) != true else { return nil }
                     return visible[k]
                 }
-                try bakeBowHem(rig,cuts:bows,in:&p,wind:wind,visible:visible,joins:continuous,flight:figure.cut == .flight)
+                try bakeBowHem(rig,cuts:bows,in:&p,wind:wind,visible:visible,joins:continuous,
+                               flight:figure.cut == .flight,garment:figure.garment)
             }
             try applyHair(parts,rig:rig,cuts:visible.filter { !$0.isEmpty },continuingAt:continuous,wind:wind,in:&p)
             try applyEyes(parts,rig:rig,actor:actor,board:board,cuts:visible,repair:shotRepair,
@@ -9612,12 +9688,22 @@ enum DirectorStage {
             let pairs:[(String,Layer?,Double)]=[("前发",head,7),("衣领",garment,5),("腰封",garment,3)]
             for (name,target,distance) in pairs {
                 guard let receiver=target,let caster=piece(name),caster.order>receiver.order,
-                      caster.boundBoneIDs==receiver.boundBoneIDs,caster.pointAnimation==nil,
+                      caster.boundBoneIDs==receiver.boundBoneIDs,
+                      caster.pointAnimation==nil || caster.tags.contains(windCordTag),
                       let art=caster.art else { continue }
                 let shapes=art.shapes.map { VectorShape(fillHex:tint,commands:$0.commands) }
                 // Negative suborder puts the contact shade immediately
                 // under its caster, including if the artist moves it later.
                 var shade=vector(caster.name+" · 投影",shapes,-1)
+                if let track=caster.pointAnimation,let plate=shade.art {
+                    // Match the moving cord before offsetting the whole
+                    // shadow in light space. The eyelets stay on the collar.
+                    var cast=VectorPointAnimation(art:plate)
+                    cast.keys=track.keys.map { VectorPointKey(time:$0.time,positions:$0.positions,easing:$0.easing,hold:$0.hold) }
+                    try cast.validate(for:plate)
+                    shade.pointAnimation=cast
+                    shade.bounds=caster.bounds
+                }
                 guard try projectLight(ray*distance,from:caster,on:root,cuts:cuts,clock:clock,layer:&shade)
                 else { continue }
                 add(shade,parent:caster,masks:[MaskStencil(source:receiver.id,excludeStrokes:true)],strength:0.24)

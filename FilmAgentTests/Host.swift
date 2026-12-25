@@ -164,12 +164,18 @@ actor GLM54LiveTest {
         if stage=="figure",let text=try? CloudWire.extractText(provider:.anthropic,data:data),
            let start=text.firstIndex(of:"{"),let end=text.lastIndex(of:"}"),start<end,
            let model=try? JSONDecoder().decode(DirectorPortrait.self,from:Data(text[start...end].utf8)),
-           (try? model.check()) != nil,let q=model.threeQuarter {
-            let style=q.fringe ?? .sweep
-            print("Online age design · maturity \(q.maturity ?? 0) · yaw \(q.degrees)")
-            print("Online structure · jaw \(model.features[0]) · cheek \(q.cheek ?? 0) · chin \(q.chin ?? 0) · midface \(q.midface ?? 0) · bridge \(q.bridge ?? 0)")
-            print("Online proportions · face \(model.anatomy?.faceWidth ?? 0) · eye \(model.anatomy?.eyeWidth ?? 0) · brow \(model.anatomy?.browWeight ?? 0) · mouth \(model.anatomy?.mouthWidth ?? 0)")
-            print("Online haircut · \(style.rawValue) · length \(model.features[4]) · wind \(model.features[5]) · wave \(q.hairWave ?? 0)")
+           (try? model.check()) != nil {
+            if let f=model.figure {
+                let g=f.garment
+                print("Online outfit · \(f.cut.rawValue) · \(g?.fabric.rawValue ?? "legacy") · \(g?.collar?.rawValue ?? "-") · \(g?.closure?.rawValue ?? "-") · wear \(g?.wear ?? 0) · ease \(f.ease ?? 0)")
+            }
+            if let q=model.threeQuarter {
+                let style=q.fringe ?? .sweep
+                print("Online age design · maturity \(q.maturity ?? 0) · yaw \(q.degrees)")
+                print("Online structure · jaw \(model.features[0]) · cheek \(q.cheek ?? 0) · chin \(q.chin ?? 0) · midface \(q.midface ?? 0) · bridge \(q.bridge ?? 0)")
+                print("Online proportions · face \(model.anatomy?.faceWidth ?? 0) · eye \(model.anatomy?.eyeWidth ?? 0) · brow \(model.anatomy?.browWeight ?? 0) · mouth \(model.anatomy?.mouthWidth ?? 0)")
+                print("Online haircut · \(style.rawValue) · length \(model.features[4]) · wind \(model.features[5]) · wave \(q.hairWave ?? 0)")
+            }
         }
         // Numeric accounting only. Neither text nor reasoning is logged.
         struct Counts:Decodable {
@@ -886,12 +892,38 @@ actor GLM54LiveTest {
             let hair=layer.tags.contains(DirectorStage.hairTag)
             let water=layer.tags.contains("film-weather:wind-water")
             let pine=layer.tags.contains("film-weather:wind-pine")
-            guard hem || pine || water || hair else { continue }
+            let cords=layer.tags.contains(DirectorStage.windCordTag)
+            guard hem || pine || water || hair || cords else { continue }
             guard let art=layer.art,let track=layer.pointAnimation else { throw FilmRequestError.failed }
             try track.validate(for:art)
             let points=PointEditing.points(in:art)
             let root=p.layer(layer.parentID)
-            let kind=water ? "water" : pine ? "pine" : "coat"
+            let kind=water ? "water" : pine ? "pine" : cords ? "drawstrings" : "coat"
+            if cords {
+                guard art.shapes.count>=8 else { throw FilmRequestError.failed }
+                var stretch=0.0,travel=0.0
+                for slot in [art.shapes.count-8,art.shapes.count-4] {
+                    let centre=Rect.bounding(points:LiveCloth.polygon(art.shapes[slot])).center
+                    let cap=points.indices.filter { points[$0].ref.shape==slot+3 }
+                    for key in track.keys {
+                        for i in cap {
+                            let rest=points[i].position
+                            let delta=key.positions[i].distance(to:centre)-rest.distance(to:centre)
+                            stretch=max(stretch,abs(delta))
+                            travel=max(travel,key.positions[i].distance(to:rest))
+                        }
+                    }
+                }
+                let shadow=p.layers.first { $0.parentID==layer.id && $0.name.hasSuffix(" · 投影") }
+                if let shadow {
+                    guard let cast=shadow.pointAnimation,cast.keys.count==track.keys.count,
+                          zip(cast.keys,track.keys).allSatisfy({ $0.time==$1.time && $0.positions==$1.positions }) else {
+                        throw FilmRequestError.failed
+                    }
+                }
+                print("Online drawstrings · travel \(travel) · length change \(stretch) · shadow \(shadow != nil)")
+                guard travel>0,stretch<1e-6 else { throw FilmRequestError.failed }
+            }
             var signed=[String](),slip=0.0,tail=0.0
             if pine { print("Online canopy · separated \(layer.tags.contains("film-design-pine-haze"))") }
             for cut in cuts {
@@ -903,7 +935,8 @@ actor GLM54LiveTest {
                         let d=key.positions[j]-points[j].position
                         tail=max(tail,d.length)
                         if abs(d.x)>abs(peak) { peak=d.x*sign }
-                        if (water && points[j].ref.shape==0) || (pine && points[j].ref.shape<4)
+                        if (cords && (points[j].ref.shape<=art.shapes.count-8 || points[j].ref.shape==art.shapes.count-4))
+                            || (water && points[j].ref.shape==0) || (pine && points[j].ref.shape<4)
                             || (hem && points[j].position.y<art.bounds.minY+art.bounds.height*0.32) {
                             slip=max(slip,d.length)
                         }
@@ -1643,6 +1676,51 @@ actor GLM54LiveTest {
         }
     }
 
+    // Check the deformed ink, including turns and cuts that swap views.
+    // A shared pivot alone cannot catch a gap between the painted panels.
+    static func inspectGarments(_ p:Project,cuts:[Range<Int>]) throws {
+        for torso in p.layers where torso.tags.contains("director:body:躯干") {
+            let parts=p.layers.filter { $0.parentID==torso.parentID }
+            guard let collar=parts.first(where:{ $0.name.hasSuffix(" · 衣领") }),
+                  let waist=parts.first(where:{ $0.name.hasSuffix(" · 腰封") }) else { continue }
+            var samples=0,neck=Int.max,belt=Int.max
+            for cut in cuts where !cut.isEmpty {
+                for frame in Set((0...4).map { cut.lowerBound+$0*(cut.count-1)/4 }).sorted() {
+                    try Task.checkCancellation()
+                    let pose=Pose(project:p,time:p.frameClock.seconds(frame))
+                    guard pose.isVisible(torso) else { continue }
+                    guard let body=VectorPointPose(layer:torso,pose:pose)?.canvas else { throw FilmRequestError.failed }
+                    let inside=DirectorDrawing.Retouch.paintCoverage(.init(shapes:Array(body.shapes.prefix(2))),tolerance:0)
+                    func overlap(_ layer:Layer) throws -> Int {
+                        guard pose.isVisible(layer),let art=VectorPointPose(layer:layer,pose:pose)?.canvas else {
+                            throw FilmRequestError.failed
+                        }
+                        let box=art.bounds,painted=DirectorDrawing.Retouch.paintCoverage(art,tolerance:0)
+                        var hits=0
+                        for y in 0..<9 {
+                            for x in 0..<13 {
+                                let point=Vec2(box.minX+(Double(x)+0.5)*box.width/13,
+                                               box.minY+(Double(y)+0.5)*box.height/9)
+                                if painted(point) && inside(point) { hits+=1 }
+                            }
+                        }
+                        guard hits>0 else {
+                            print("Online outfit gap · \(layer.name) · frame \(frame)")
+                            throw FilmRequestError.failed
+                        }
+                        return hits
+                    }
+                    neck=min(neck,try overlap(collar))
+                    belt=min(belt,try overlap(waist))
+                    samples+=1
+                }
+            }
+            if samples>0 {
+                print("Online outfit fit · \(samples) poses · minimum overlaps \(neck) collar · \(belt) waist")
+            }
+        }
+    }
+
     static func inspectActing(_ project:Project,board:DirectorBoard,cuts:[Range<Int>],places:[String],
                               sets:[String:DirectorScenery]?) throws {
         guard board.cast.count==1,cuts.count==board.shots.count,places.count==cuts.count else { return }
@@ -1665,6 +1743,7 @@ actor GLM54LiveTest {
         try inspectWetRim(project,board:board,cuts:cuts)
         try inspectCornea(project,board:board,cuts:cuts,places:places,sets:sets)
         try inspectRestArms(project,cuts:cuts)
+        try inspectGarments(project,cuts:cuts)
         try inspectBoneStructure(project,board:board,cuts:cuts,places:places,sets:sets)
         try inspectHeadTurns(project,board:board,cuts:cuts)
         try inspectDetails(project,board:board,cuts:cuts,places:places,sets:sets)
@@ -1886,7 +1965,7 @@ actor GLM54LiveTest {
         struct Story:Decodable { let brief:String }
         let env=ProcessInfo.processInfo.environment
         let example=env["ANIMUSE_GLM54_STORY"] ?? "returnhome"
-        guard ["summit","recognition","nightwatch","lasttrain","returnhome","seaside","gallery","courtyard","farewell","headwind","pier","breakwater","minutehand","glasslight","ridgeline","clockglass","ferryman"].contains(example) else { throw FilmRequestError.notConfigured }
+        guard ["summit","recognition","nightwatch","lasttrain","returnhome","seaside","gallery","courtyard","farewell","headwind","pier","breakwater","minutehand","glasslight","ridgeline","clockglass","ferryman","windbreak"].contains(example) else { throw FilmRequestError.notConfigured }
         let url=URL(fileURLWithPath:"FilmAgentTests/sets/glm54-\(example).json")
         let story=try JSONDecoder().decode(Story.self,from:Data(contentsOf:url))
         let brief:String

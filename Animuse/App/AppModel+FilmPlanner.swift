@@ -38,7 +38,7 @@ enum FilmCloudPlanner {
     }
 
     static func text(_ input: CloudWire.ChatInput, budget:Budget = .storyboard,
-                     protocolClass:AnyClass? = nil) async throws -> String {
+                     protocolClass:AnyClass? = nil, directorBoard:Bool = false) async throws -> String {
         try Task.checkCancellation()
         guard !input.apiKey.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
               let url = CloudWire.chatURL(provider: input.provider, baseURL: input.baseURL),
@@ -61,7 +61,11 @@ enum FilmCloudPlanner {
             guard messages,protocolClass==nil,input.reviewPNGs.isEmpty else { throw FilmRequestError.notConfigured }
         }
         #endif
-        let wait = messages ? Budget.artwork.total : budget.idle
+        // A complete nine-shot board can take the Messages gateway
+        // beyond five minutes before the first byte. Extend just this
+        // request, without retrying a potentially billable timeout.
+        let boardWait:TimeInterval = 420
+        let wait = messages ? (directorBoard ? boardWait : Budget.artwork.total) : budget.idle
         config.timeoutIntervalForRequest = thorough ? max(wait,180) : wait
         config.timeoutIntervalForResource = thorough ? max(budget.total,600) : max(budget.total,wait)
         let session = URLSession(configuration: config)

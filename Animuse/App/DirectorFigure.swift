@@ -30,10 +30,49 @@ struct DirectorFigure: Codable, Equatable {
     }
     var longHair:LongHair? = nil
 
+    /// Construction is part of the model sheet. Keep older drawings
+    /// without these measurements on their original contour layout.
+    struct Garment:Codable,Equatable {
+        enum Collar:String,Codable { case spread, rib, stand, lapel, hood }
+        enum Closure:String,Codable { case zip, buttons, open }
+        enum Fabric:String,Codable { case denim, canvas, wool, leather, nylon, cotton }
+        let fabric:Fabric
+        let collar:Collar?
+        let closure:Closure?
+        let wear:Int?
+
+        var matte:Bool { fabric != .nylon && fabric != .leather }
+
+        // Relative bend of the painted folds. Also used for the
+        // response to a gust, so the elbow and skirt agree on weight.
+        var compliance:Double {
+            switch fabric {
+            case .leather: return 0.61
+            case .denim: return 0.74
+            case .canvas: return 0.83
+            case .wool: return 0.88
+            case .cotton: return 1.04
+            case .nylon: return 1.19
+            }
+        }
+
+        static let directions="""
+
+        Design the clothing for this individual. Include a "garment" object INSIDE "figure". Its example illustrates the schema only. Match the stated neckline, visible underlayers, condition and fastening before inventing any details. A worn-open jacket exposes the shirt. A lowered hood belongs on the shoulders. Choose fabric (denim, canvas, wool, leather, nylon, cotton) and wear (0..10 integer, new to heavily abraded edges) from the story, occupation and era. For tailored and flight also choose collar (spread for folded shirt points, rib for knitted bomber trim, stand for an upright band, lapel for a notched coat, hood for a lowered hood) and closure (zip, buttons, open). The accent colour appears in the underlying shirt or trim. A wrap already has a crossed binding, omit collar and closure. Keep all these choices across angles. Do not give every character a uniform, scarf or metal trim.
+        """
+    }
+    var garment:Garment? = nil
+
     static let invalid=DirectionFailure("全身绘制需单独交回带 portrait.figure 的头部。cut 为 tailored、flight 或 wrap，四色为六位 RGB，build、stance、hem 各取 -10 到 10。")
     func check() throws {
         guard (-10...10).contains(ease ?? 0) else {
             throw DirectionFailure("上衣的宽松量 ease 取 −10 至 10 的整数。")
+        }
+        if let garment {
+            guard (0...10).contains(garment.wear ?? 0),
+                  cut == .wrap || (garment.collar != nil && garment.closure != nil) else {
+                throw DirectionFailure("figure.garment 的 wear 取 0 至 10 的整数，夹克和外套需同时选择 collar 与 closure。")
+            }
         }
         if let flow=longHair {
             guard [flow.length,flow.volume,flow.wave].allSatisfy({ (-10...10).contains($0 ?? 0) }) else {
@@ -53,9 +92,9 @@ struct DirectorFigure: Codable, Equatable {
     static let instructions="""
 
     FULL HUMAN FIGURE. For an upright adult in trousers and boots, prefer this option when the design calls for a tailored uniform or coat, short flight jacket or crossed wrap tunic. In this case the ENTIRE pieces array has just the portrait head. Add "figure" INSIDE portrait. This replaces the manual body/limb, hand, layered garment and mouth instructions. Use x=0 y=-416, head size 76–88. Example complete response:
-    {"pieces":[{"part":"头","x":0,"y":-416,"portrait":{"size":80,"skin":"F6CCB2","hair":"273556","iris":"288E94","features":[-4,3,2,-4,5,1,2,-3,1,0],"threeQuarter":{"degrees":28,"bridge":-4,"chin":-3,"fringe":"wisps"},"anatomy":{"faceWidth":-5,"eyeWidth":4,"browWeight":-3,"mouthWidth":2,"legs":5,"reach":1,"hips":-3,"shoulderSlope":4},"figure":{"cut":"tailored","coat":"294668","trousers":"26304A","accent":"BA4036","metal":"E6BA69","build":-4,"stance":3,"ease":-2,"hem":-1,"emblem":"leaf"}}}]}
+    {"pieces":[{"part":"头","x":0,"y":-416,"portrait":{"size":80,"skin":"F6CCB2","hair":"273556","iris":"288E94","features":[-4,3,2,-4,5,1,2,-3,1,0],"threeQuarter":{"degrees":28,"bridge":-4,"chin":-3,"fringe":"wisps"},"anatomy":{"faceWidth":-5,"eyeWidth":4,"browWeight":-3,"mouthWidth":2,"legs":5,"reach":1,"hips":-3,"shoulderSlope":4},"figure":{"cut":"tailored","coat":"294668","trousers":"26304A","accent":"BA4036","metal":"E6BA69","build":-4,"stance":3,"ease":-2,"hem":-1,"garment":{"fabric":"wool","collar":"lapel","closure":"buttons","wear":1},"emblem":"leaf"}}}]}
     Choose cut ("tailored", "flight", "wrap"), four six-digit RGB colours, build (slender to broad shoulders), stance (-10 braced wide with weight back, 0 balanced, +10 narrow with weight forward) and hem (short to long within that cut). The three measurements are integers from -10 to 10. Optional emblem is star, leaf or crescent, only if appropriate. Choose stance for the resting beat: negative for holding ground, zero for standing at attention, positive for leaning into an approach. The shoulders, belt and supporting leg follow this choice. Use the story, palette, era and occupation. No extra pieces. The engine constructs both fully articulated arms with five independent fingers, legs, boots, cuffs and the whole outfit in every view. For other silhouettes, custom props worn on the body, complex outfits, concealed hands or nonhuman anatomy, omit figure and draw separate pieces as instructed.
-    """ + easeDirections + LongHair.directions
+    """ + easeDirections + Garment.directions + LongHair.directions
 
     func parts(_ portrait:DirectorPortrait,speaking:Bool) throws -> [DirectorPart] {
         try portrait.check()
@@ -164,18 +203,32 @@ extension DirectorFigure {
 
         /// A small change of weight reaches the elbow and then the hand.
         /// All channels settle to the same pose on both sides of a cut.
-        func rotations(near:Bool,phase:Double) -> [Double] {
+        func rotations(near:Bool,phase:Double,lookingBack:Bool=false) -> [Double] {
             func ease(_ delay:Double) -> Double {
                 guard phase>delay,phase<1 else { return 0 }
                 let a=sin(Double.pi*(phase-delay)/(1-delay))
                 return a*a
             }
             let outward=near ? -side : side
-            let shoulder=(near ? 0.82 : 0.68)*ease(0)
-            let elbow=(near ? 0.97 : 0.62)*ease(0.10)
-            let wrist=0.47*ease(0.21)
+            // During a glance behind, counter the head with the near
+            // arm. The trailing wrist must clear the hem as it settles.
+            let shoulder=(lookingBack ? (near ? 6.4 : 2.9) : (near ? 0.82 : 0.68))*ease(0)
+            let elbow=(lookingBack ? (near ? 7.2 : 2.2) : (near ? 0.97 : 0.62))*ease(0.10)
+            let wrist=(lookingBack ? 2.3 : 0.47)*ease(0.21)
             return [-outward*((near ? 0 : open)+shoulder),outward*elbow,-outward*wrist]
         }
+    }
+
+    // A pair of eyelets, each followed by two strokes and a metal tip.
+    // Only use these slots if the complete projected draft still matches.
+    static func hoodEyelets(_ art:VectorArt,portrait:DirectorPortrait) -> [Int] {
+        guard let figure=portrait.figure,figure.cut != .wrap,figure.garment?.collar == .hood,
+              portrait.view != .back,art.shapes.count>=8 else { return [] }
+        let draft=FigureDraft(figure,portrait)
+        guard let part=try? draft.collar(draft.frontSeam) else { return [] }
+        let expected=portrait.view == .left ? part.lookingLeft().art : part.art
+        guard art.shapes.elementsEqual(expected.shapes,by:{ $0.commands==$1.commands }) else { return [] }
+        return [art.shapes.count-8,art.shapes.count-4]
     }
 
     /// Return the contact-free fist drawn in the same wrist space as
@@ -316,7 +369,8 @@ extension DirectorFigure {
             shapeCount=prefix.count
             folds=groups
             roots=[at(46,360)-limb.hinge,at(-46,385)-limb.hinge]
-            fullness=spec.cut == .wrap ? 1.25 : spec.cut == .flight ? 1.1 : 1
+            let slack:Double=spec.cut == .wrap ? 1.25 : spec.cut == .flight ? 1.1 : 1
+            fullness=slack*(spec.garment?.compliance ?? 1)
         }
 
         /// Design in the frame halfway between upper arm and forearm.
@@ -725,10 +779,31 @@ private struct FigureDraft {
         let rgb=Int(spec.coat,radix:16) ?? 0
         let dark=21*(rgb>>16)+72*((rgb>>8)&255)+7*(rgb&255)<4800
         coat=dark ? mix(spec.coat,"9DB4D2",20) : spec.coat
-        edge=mix(coat,"0C091D",comic ? 96 : 80)
-        shade=dark ? spec.coat : mix(coat,edge,comic ? 72 : ink ? 48 : 55)
-        light=mix(coat,"ABC9E5",ink ? 20 : 24)
-        glint=mix(coat,"FFF1CF",ink ? 45 : 62)
+        // Keep the edge dyed on matte cloth. A black edge and a row
+        // of polished studs read as armour even on a washed work shirt.
+        let matte=spec.garment?.matte == true && spec.cut != .wrap
+        edge=mix(coat,"0C091D",comic ? 96 : matte ? 73 : 80)
+        // Keep saturated dyes chromatic through the turn. Adding too
+        // much indigo to a vivid shell makes the shade look like a stripe.
+        let channels=[rgb>>16,(rgb>>8)&255,rgb&255]
+        let chroma=(channels.max() ?? 0)-(channels.min() ?? 0)
+        let depth=comic ? 72 : ink ? 48 : 55
+        let limit=spec.garment == nil ? depth : min(depth,6900/max(1,chroma))
+        shade=dark ? spec.coat : mix(coat,edge,limit)
+        // Cloth keeps the same dye across panels. Vary the size and
+        // contrast of the light family with the finish of the surface.
+        let diffuse:Int,shine:Int
+        switch spec.garment?.fabric {
+        case .leather: (diffuse,shine)=(28,76)
+        case .nylon: (diffuse,shine)=(31,64)
+        case .denim: (diffuse,shine)=(23,43)
+        case .canvas: (diffuse,shine)=(19,35)
+        case .cotton: (diffuse,shine)=(18,32)
+        case .wool: (diffuse,shine)=(15,28)
+        case nil: (diffuse,shine)=(ink ? 20 : 24,ink ? 45 : 62)
+        }
+        light=mix(coat,"ABC9E5",spec.garment == nil ? diffuse : min(diffuse,5200/max(1,chroma)))
+        glint=mix(coat,"FFF1CF",shine)
         cloth=spec.trousers
         deep=mix(cloth,"0C0B22",comic ? 88 : 64)
         clothLight=mix(cloth,"9FBED2",25)
@@ -739,7 +814,8 @@ private struct FigureDraft {
         gold=mix(metal,"FFFADE",70)
         accent=spec.accent
         accentLight=mix(accent,"FFCE92",42)
-        accentDark=mix(accent,edge,45)
+        let lining=spec.garment?.closure == .open && spec.cut != .wrap
+        accentDark=mix(accent,lining ? mix(edge,"222139",60) : edge,45)
         skin=head.skin
         skinShade=mix(skin,"AF4950",33)
         skinLight=mix(skin,"FFF1DA",60)
@@ -1035,10 +1111,17 @@ private struct FigureDraft {
             return "-\(53-inset) 137 C -\(53-inset) 82 -\(48-inset) \(h-4) -19 \(h) Q 2 \(h+1) \(crest) \(h+slope) C \(w-7) \(h+slope+9) \(w) 75 \(w) 106 "+sleeve
         }
         panel.fill(edge,shell(0)+" Q 63 313 59 343 Q 59 356 59 371 Q 59 386 55 424 Q \(hem+12) 543 \(hem) 656 L 34 683 L -30 688 L -\(hem) 643 Q -\(hem+16) 525 -54 424 Q -57 386 -57 371 Q -57 356 -57 342 Q -61 311 -\(taper) 267 Q -50 199 -53 137")
-        panel.fill(tone,shell(5)+" Q 58 313 54 343 Q 54 356 54 371 Q 54 386 50 424 Q \(hem+7) 532 \(hem-4) 649 L 29 676 L -26 681 L -\(hem-5) 638 Q -\(hem+9) 525 -48 424 Q -51 386 -51 371 Q -51 356 -51 342 Q -55 311 -\(taper-5) 267 Q -45 199 -48 137")
+        let soft=spec.garment?.matte == true && !wrap
+        panel.fill(tone,shell(soft && !comic ? 3 : 5)+" Q 58 313 54 343 Q 54 356 54 371 Q 54 386 50 424 Q \(hem+7) 532 \(hem-4) 649 L 29 676 L -26 681 L -\(hem-5) 638 Q -\(hem+9) 525 -48 424 Q -51 386 -51 371 Q -51 356 -51 342 Q -55 311 -\(taper-5) 267 Q -45 199 -48 137")
         panel.fill(far ? edge : shade,"-48 137 C -46 80 -39 \(top+15) -19 \(top+6) Q -31 \(top+46) -23 124 L -13 101 Q -17 168 9 203 L -16 185 Q -1 247 -24 276 L -13 240 Q -35 301 -3 332 L -26 313 Q -19 341 -9 355 Q -5 368 -7 380 L -19 398 Q -26 433 -17 482 L -3 455 L -30 650 L -\(hem-6) 637 Q -\(hem+7) 538 -48 424 Q -51 386 -51 371 Q -51 356 -51 342 Q -55 311 -\(taper-5) 267 Q -45 199 -48 137")
         let sun=far ? shade : light
-        panel.fill(sun,"-18 \(top+6) Q 2 \(top+12) 23 \(top+(wrap ? 31 : 25)) Q \(cap-7) \(top+52) \(cap-10) 134 L \(cap-19) 112 Q 29 159 37 189 L 16 160 L 4 108 L -8 124 Q 10 \(top+29) -18 \(top+6)")
+        if soft {
+            // The light rolls over a soft cap then breaks into a dry
+            // fold. The sleeve head is turned away from the far light.
+            panel.fill(sun,"-18 \(top+4) Q \(cap-9) \(top+17) \(cap-8) 109 Q \(cap-28) 84 39 152 L 34 136 Q 21 204 1 211 Q 12 188 4 159 L -1 167 C 17 92 -27 81 -18 \(top+4)")
+        } else {
+            panel.fill(sun,"-18 \(top+6) Q 2 \(top+12) 23 \(top+(wrap ? 31 : 25)) Q \(cap-7) \(top+52) \(cap-10) 134 L \(cap-19) 112 Q 29 159 37 189 L 16 160 L 4 108 L -8 124 Q 10 \(top+29) -18 \(top+6)")
+        }
         panel.fill(sun,"31 406 Q 45 427 43 462 Q \(hem+1) 523 \(hem-9) 596 L \(hem-20) 626 L 9 550 L 24 567 Q 21 506 8 437 L 28 456")
         panel.accent(far ? light : glint,-11,top+13,cap-19,top+(wrap ? 39 : 27),cap-14,106,ink ? 7 : 5)
         // Folds break at the armpit and fan down into the upper arm.
@@ -1076,6 +1159,32 @@ private struct FigureDraft {
         if wrap {
             panel.fill(shade,"-58 556 Q -28 581 51 542 L 17 573 L 74 550 Q 35 609 -53 608")
             panel.fill(metal,"-77 579 Q -22 619 80 569 Q -22 631 -77 579")
+        } else if let g=spec.garment {
+            let stitch=far ? shade : light
+            if g.fabric == .leather || g.fabric == .nylon {
+                // Two broken speculars follow the roll over the sleeve.
+                panel.fill(far ? light : glint,"20 \(top+26) Q \(cap-4) 69 \(cap-15) 121 L \(cap-19) 95 L \(cap-22) 110 Q \(cap-23) 61 20 \(top+26)")
+                panel.accent(stitch,29,182,44,200,49,247,7)
+                panel.accent(far ? tone : glint,41,427,49,451,43,490,6)
+            } else {
+                // Turn the yoke seam over the sleeve head. Distressed
+                // edges catch light in short, unequal lengths.
+                panel.line(far ? edge : shade,-39,75,-4,49,cap-6,91,5)
+                panel.accent(stitch,-34,78,1,56,cap-6,96,4)
+                if wear>2 {
+                    // A pale ridge, a gap and a short frayed edge rather
+                    // than noise over the whole sleeve. All marks travel
+                    // with the arm and therefore survive an elbow bend.
+                    let end=16+wear*2
+                    panel.fill(far ? tone : scour,"-16 62 Q 4 58 \(end) 69 L 21 69 L 27 73 L 8 68 L 13 71 Q 2 64 -16 62")
+                    panel.accent(stitch,end+3,73,end+9,75,cap-9,89,4)
+                    if !far && wear>4 {
+                        panel.fill(faded,"9 77 Q 29 73 48 92 L 42 90 L 47 106 L 32 98 L 36 116 L 24 105 Q 24 144 8 159 L 13 124 L 6 130 Q 14 97 9 77")
+                        panel.accent(scour,8,84,12,90,10,107,4)
+                        panel.accent(faded,25,421,44,452,32,518,7+wear)
+                    }
+                }
+            }
         } else if flight {
             // Bellows pocket, flap and zipper pull wrap round the arm.
             panel.fill(edge,"-1 134 Q 36 123 61 100 L 55 170 L 59 207 Q 45 229 2 233 L -5 222")
@@ -1103,6 +1212,32 @@ private struct FigureDraft {
         let cuff=FigurePanel(nib,panel.project)
         let w=hem+5
         cuff.fill(edge,"-\(w) 598 Q 3 612 \(w) 594 L \(w-4) 678 Q -3 707 -\(w-4) 675")
+        if spec.garment != nil && !wrap {
+            let knit=spec.garment?.collar == .rib
+            let thread=near ? light : coat
+            cuff.fill(shade,"-44 604 Q 0 620 44 600 L 40 673 Q 0 695 -40 670")
+            cuff.fill(near ? coat : shade,"-13 613 Q 12 616 42 604 L 39 668 Q 22 676 -4 677")
+            cuff.line(thread,-43,607,-1,626,43,602,6)
+            if knit {
+                for x in stride(from:-22,through:32,by:13) {
+                    cuff.accent(x<0 ? edge : shade,x,617,x+1,647,x-2,674,5)
+                }
+            } else {
+                cuff.line(edge,7,619,14,643,9,675,5)
+                if spec.garment?.matte==true {
+                    button(cuff,21,641,matte:true)
+                } else {
+                    cuff.dot(edge,23,642,10)
+                    cuff.dot(metal,23,641,7)
+                    cuff.accent(gold,19,641,19,636,26,637,3)
+                }
+            }
+            cuff.line(wear>1 && near ? scour : thread,-39,667,2,688,40,666,4+wear/2)
+            if wear>4 {
+                cuff.accent(near ? scour : coat,1,667,10,672,17+wear,666,5)
+            }
+            return [arm,try cuff.part(prefix+"袖口",0,640)]
+        }
         cuff.fill(wrap ? accentDark : deep,"-\(w-5) 603 Q 0 617 \(w-4) 599 L \(w-8) 673 Q -2 700 -\(w-8) 670")
         cuff.fill(wrap ? accent : cloth,"-13 610 Q 8 615 \(w-9) 607 L \(w-11) 667 Q 22 677 -4 680")
         cuff.line(metal,-w+2,610,0,630,w-1,607,9)
@@ -1153,7 +1288,7 @@ private struct FigureDraft {
         let shoulder=189+build,hip=170+build/3
         let stop=(flight ? 586 : wrap ? 901 : 727)+spec.hem*(wrap ? 16 : 6)
         let flare=(wrap ? 255 : flight ? 165 : 197)+build/3
-        let seam=side ? 80 : 0
+        let seam=frontSeam
         // Continuous shoulder-to-pelvis underdrawing. The lower section
         // remains present under a long coat or a bloused flight jacket.
         let ridge=shoulder-(flight ? 35 : 29)
@@ -1182,7 +1317,18 @@ private struct FigureDraft {
         c.line(edge,91,411,111,376,113,354,5)
         // Keep the turned-away rib cage in one contiguous plane, even
         // with the near sleeve overlapping the side of the jacket.
-        if side {
+        if side,let garment=spec.garment,!wrap,garment.closure != .open {
+            // The near arm screens most of the dark side. Carry the
+            // turn of the rib cage down to the waistband in the exposed
+            // strip between sleeve and placket, even on a narrow chest.
+            let right=min(119,waist-6)
+            c.fill(coat,"-84 72 Q -20 107 68 77 L \(right) 211 L \(right-9) 318 L 62 398 Q 21 422 -69 425 L -89 256")
+            c.fill(shade,"-\(ridge-17) 75 L -55 86 Q -2 101 -6 171 Q -6 215 -24 248 L -8 231 Q -36 292 3 352 L -17 335 Q -7 387 -43 414 L -\(waist-5) 422 C -\(waist+waistEase-5) 342 -\(chest+1) 262 -\(chest-5) 185")
+            c.fill(light,"55 78 Q 90 80 \(right) 62 L \(right+5) 178 Q \(right) 235 94 264 L 104 245 Q 77 260 54 295")
+            c.accent(shade,-55,268,-28,310,9,321,10)
+            c.accent(light,-28,336,3,354,27,348,6)
+            c.accent(shade,18,401,56,386,92,346,9)
+        } else if side {
             c.fill(shade,"-\(ridge-17) 75 L -48 88 Q -73 224 37 298 L 8 292 Q 48 341 35 372 L 3 361 L 49 445 L -\(waist-6) 447 L -\(waist-5) 418 C -\(waist+waistEase-5) 342 -\(chest+1) 262 -\(chest-5) 185")
             c.line(edge,-109,293,-47,322,-6,321,5)
             c.line(coat,-94,312,-31,348,2,350,6)
@@ -1216,8 +1362,9 @@ private struct FigureDraft {
             c.fill(light,"\(waist-33+rim) 475 L \(waist+2) 480 L \(flare-24) \(stop-59) L \(flare-64+rim) \(stop-49) L \(waist-12+rim/2) 560 L \(waist-37+rim) 603")
             c.line(deep,-91,497,-107,610,49-flare,stop-35,9)
             c.line(shade,67,475,98,543,66,stop-58,8)
-            c.line(metal,-flare+5,stop-50,-109,stop-18,seam-tip-4,stop-26,6)
-            c.line(metal,seam+tip+6,stop-34,150,stop-40,flare-5,stop-73,5)
+            let binding=spec.garment==nil || wrap ? metal : wear>4 ? scour : light
+            c.line(binding,-flare+5,stop-50,-109,stop-18,seam-tip-4,stop-26,6)
+            c.line(binding,seam+tip+6,stop-34,150,stop-40,flare-5,stop-73,5)
             if wrap && !back {
                 c.fill(accentDark,"-73 472 Q -133 614 -\(flare-29) \(stop-31) L -\(flare-56) \(stop-20) Q -100 604 -51 471")
                 c.line(metal,-55,471,-109,604,-flare+49,stop-26,5)
@@ -1239,7 +1386,7 @@ private struct FigureDraft {
         if back {
             c.fill(shade,"-\(ridge-13) 47 Q 4 112 \(ridge-13) 45 L 135 186 L 0 227 L -133 180")
             c.fill(coat,"-\(ridge-21) 46 Q 4 109 \(ridge-21) 45 L 123 154 L 4 197 L -123 154")
-            c.line(metal,-129,147,0,243,129,144,8)
+            c.line(spec.garment==nil || wrap ? metal : light,-129,147,0,243,129,144,8)
             c.line(edge,1,221,0,324,0,406,5)
             c.line(light,6,222,4,324,6,400,4)
             badge(c,0,133)
@@ -1259,6 +1406,8 @@ private struct FigureDraft {
             c.line(metal,126,42,64,206,-133,371,7)
             c.line(light,-100,401,25,319,88,238,8)
             badge(c,seam-106,319)
+        } else if let garment=spec.garment {
+            front(c,garment,stop:stop)
         } else {
             let lapel=flight ? 175 : 291
             c.fill(shade,"-113 13 L \(seam) \(lapel+47) L 158 75 L 96 5")
@@ -1292,7 +1441,7 @@ private struct FigureDraft {
     }
 
     func costume() throws -> [DirectorPart] {
-        let seam=side ? 80 : 0
+        let seam=frontSeam
         let flight=spec.cut == .flight
         let stop=586+spec.hem*6,hip=170+build/3
         var result=[try jacket().part("躯干",0,402)]
@@ -1303,6 +1452,10 @@ private struct FigureDraft {
     func collar(_ seam:Int) throws -> DirectorPart {
         let p=FigurePanel(nib,spine)
         let u=seam/2
+        if spec.cut != .wrap,let garment=spec.garment,let style=garment.collar {
+            neckline(p,style,open:garment.closure == .open)
+            return try p.part("衣领",0,7)
+        }
         if spec.cut == .flight {
             // A padded standing collar with a split above the zip.
             p.fill(edge,"-102 -18 Q 0 3 91 -19 L 112 43 L \(u+4) 85 L -113 51")
@@ -1357,6 +1510,10 @@ private struct FigureDraft {
 
     func belt(_ seam:Int,_ y:Int,waist w:Int) throws -> DirectorPart {
         let p=FigurePanel(nib) { v in spine(v+Vec2(0,Double(y))) }
+        if let g=spec.garment,spec.cut != .wrap {
+            waistFinish(p,g,w:w)
+            return try p.part("腰封",0,0)
+        }
         p.fill(edge,"-\(w) -27 Q 0 -11 \(w) -27 L \(w+4) 20 Q 0 49 -\(w+5) 21")
         p.fill(spec.cut == .wrap ? accentDark : boot,"-\(w-3) -22 Q 0 -7 \(w-3) -22 L \(w) 16 Q 0 41 -\(w) 17")
         p.line(spec.cut == .wrap ? accent : leather,-w+2,-16,-13,16,w-4,-14,14)
@@ -1370,5 +1527,313 @@ private struct FigureDraft {
             p.fill(metal,"\(x-18) 3 L \(x+10) 0 L \(x+9) 10 L \(x-17) 11")
         }
         return try p.part("腰封",0,0)
+    }
+}
+
+// The jacket, collar and waist remain independently editable. Share
+// their centreline and the point where the two front edges meet.
+private extension FigureDraft {
+    var frontSeam:Int {
+        guard side else { return 0 }
+        return spec.garment != nil && spec.cut != .wrap ? 58 : 80
+    }
+
+    var wear:Int { spec.garment?.wear ?? 0 }
+    var scour:String {
+        String(HexColor.mix("#"+coat,"#E8E1CC",Double(20+wear*5)/100).dropFirst())
+    }
+    var faded:String {
+        String(HexColor.mix("#"+light,"#DAD3C3",Double(wear*2)/100).dropFirst())
+    }
+
+    // A horn button set into a worn buttonhole. Keep the same three
+    // contours as a stud, but lose the hard metallic rim and glint.
+    func button(_ p:FigurePanel,_ x:Int,_ y:Int,matte:Bool) {
+        if matte {
+            p.fill(edge,"\(x-13) \(y+2) L \(x-7) \(y-1) Q \(x) \(y-16) \(x+9) \(y-3) L \(x+23) \(y-1) L \(x+10) \(y+2) Q \(x+4) \(y+16) \(x-6) \(y+8)")
+            p.dot(shade,x,y,7)
+            p.accent(wear>4 ? faded : light,x-3,y-3,x,y-1,x+3,y+2,4)
+        } else {
+            p.dot(edge,x,y+3,12)
+            p.dot(bronze,x,y,9)
+            p.accent(metal,x-7,y,x-1,y-9,x+7,y-3,6)
+        }
+    }
+
+    var opening:Int {
+        switch spec.garment?.collar {
+        case .rib: return 64
+        case .stand: return 59
+        case .spread: return 126
+        case .lapel: return 238
+        case .hood: return 135
+        case nil: return 0
+        }
+    }
+
+    func front(_ p:FigurePanel,_ g:DirectorFigure.Garment,stop:Int) {
+        let x=frontSeam,top=opening
+        let bottom=stop-(spec.cut == .flight ? 26 : 86)
+        let trim=wear>3 ? scour : light
+        if g.closure == .open {
+            // The open coat shows the shirt all the way to the waist.
+            // Curve the near edge out at the rib cage and back at the hip.
+            let a=x-(side ? 82 : 64),b=x+(side ? 43 : 64)
+            let l=a-7,r=b+6
+            p.fill(edge,"-81 8 Q \(a-34) \(top) \(a) 307 Q \(a+7) 403 \(l) \(bottom) L \(r) \(bottom) Q \(b-7) 440 \(b) 287 L 91 3")
+            p.fill(accentDark,"-69 9 Q \(a-27) \(top) \(a+6) 307 Q \(a+15) 403 \(l+7) \(bottom-6) L \(r-6) \(bottom-6) Q \(b-13) 438 \(b-6) 285 L 84 7")
+            // The undershirt turns with the body. Run the shadow from
+            // the neck to the waist, breaking the curve at the rib cage.
+            let rib=(a+b)/2
+            p.fill(accent,"-21 36 Q \(rib+10) 139 \(rib-12) 237 L \(rib+5) 219 Q \(rib-14) 273 \(rib-2) 313 L \(rib+14) 338 L \(rib) 330 Q \(rib+11) 407 \(rib-12) \(bottom-7) L \(r-7) \(bottom-7) Q \(b-14) 439 \(b-7) 285 L 75 45")
+            p.accent(accentLight,rib+6,372,rib+28,366,b-13,346,7)
+            p.accent(accentDark,rib+18,308,rib+35,290,b-23,267,5)
+            p.line(trim,-85,26,a-38,top,a-5,303,6)
+            p.line(trim,a-5,303,a+1,416,l-6,bottom,5)
+            p.line(light,b+4,286,b-3,443,r+6,bottom,6)
+            p.fill(shade,"\(a-4) 311 Q \(a+1) 396 \(l-8) \(bottom) L \(l-29) \(bottom-6) Q \(a-9) 421 \(a-4) 311")
+        } else {
+            p.fill(edge,"-72 3 Q -33 \(top*2/3) \(x) \(top+8) Q 73 \(top*2/3) 85 4")
+            p.fill(accentDark,"-62 6 Q -26 \(top*2/3) \(x) \(top-4) Q 70 \(top*2/3) 79 6")
+            p.fill(accent,"-25 16 Q -4 \(top*2/3) \(x) \(top-8) L 72 22")
+            if g.closure == .zip {
+                // A dark tape, a narrow line of teeth and a hinged pull.
+                p.fill(edge,"\(x-10) \(top-3) L \(x+10) \(top-3) Q \(x+6) 362 \(x+11) \(bottom) L \(x-9) \(bottom)")
+                p.line(metal,x,top,x-3,365,x+2,bottom,6)
+                p.line(trim,x-14,top+22,x-19,350,x-12,bottom-14,4)
+                p.fill(bronze,"\(x-8) \(top) L \(x+9) \(top) L \(x+6) \(top+19) L \(x-6) \(top+19)")
+                p.fill(metal,"\(x-5) \(top+6) L \(x+4) \(top+8) L \(x-3) \(top+41) L \(x-16) \(top+38)")
+                p.accent(gold,x+2,top+10,x-4,top+27,x-6,top+36,4)
+            } else {
+                p.fill(shade,"\(x-8) \(top-5) L \(x+26) \(top-4) L \(x+23) \(bottom-5) L \(x-13) \(bottom)")
+                p.line(edge,x-11,top,x-9,368,x-13,bottom,6)
+                p.line(trim,x+16,top+11,x+14,346,x+15,bottom-7,5)
+                let start=top+34
+                for y in stride(from:start,to:bottom-15,by:max(96,(bottom-start)/4)) {
+                    button(p,x+1,y,matte:g.matte)
+                }
+            }
+        }
+
+        if g.matte && wear>3 {
+            // Tension runs out from the placket across the ribs. Bleach
+            // only the fold crests and the outside return of the facing.
+            let a=g.closure == .open ? (side ? -65 : -88) : x-17
+            let y=max(142,top+18)
+            p.fill(shade,"\(a) \(y) Q \(a-25) \(y+9) \(a-63) \(y-6) Q \(a-36) \(y+20) \(a) \(y+17)")
+            p.accent(faded,a-57,y-9,a-29,y+8,a-5,y-4,7)
+            p.fill(faded,"\(a-1) \(y+24) L \(a-4) \(y+49) L \(a-6) \(y+41) L \(a-10) \(y+62) L \(a-9) \(y+27)")
+            let k=x+(g.closure == .open ? (side ? 47 : 69) : 19)
+            let end=min(134,k+69)
+            p.fill(faded,"\(k) 303 Q \(k+18) 295 \(end) 258 L \(end-12) 286 L \(end-4) 282 Q \(k+16) 310 \(k) 309")
+            p.accent(scour,k,314,k+12,310,k+21,305,4)
+        }
+
+        // Keep a real breast pocket off the opening and the lapel.
+        // A pinned emblem uses the same patch of cloth instead.
+        let patch=g.fabric == .denim || g.fabric == .canvas
+        let right=x-(g.closure == .open ? 123 : 34)
+        if spec.emblem != nil {
+            badge(p,x-106,top>180 ? 268 : 195)
+        } else if patch && side && g.closure != .open {
+            // Turn the pocket with the chest. Keep the shirt's light
+            // and shadow on its face, with a short flap and stitched
+            // return instead of covering the whole panel in flat dye.
+            let y=max(145,top+13),left=right-87
+            p.fill(shade,"\(left) \(y) L \(right) \(y-7) L \(right-1) \(y+21) L \(left+43) \(y+36) L \(left) \(y+27)")
+            p.fill(coat,"\(left) \(y-4) L \(right-3) \(y-10) L \(right-4) \(y+13) L \(left+43) \(y+27) L \(left) \(y+19)")
+            p.line(trim,left,y-4,left+40,y-4,right-4,y-10,5)
+            p.accent(light,right-6,y+26,right-3,y+60,right-8,y+82,4)
+            p.accent(edge,left+9,y+81,left+33,y+106,right-8,y+82,5)
+            p.dot(edge,left+44,y+14,6)
+        } else if patch && right > -76 {
+            let y=max(164,top+19),left=max(-133,right-96),mid=(left+right)/2
+            p.fill(edge,"\(left) \(y) L \(right) \(y+5) L \(right-2) \(y+92) L \(mid) \(y+112) L \(left+2) \(y+90)")
+            p.fill(coat,"\(left+5) \(y+6) L \(right-5) \(y+9) L \(right-7) \(y+88) L \(mid) \(y+105) L \(left+6) \(y+87)")
+            p.fill(shade,"\(left+4) \(y+12) L \(right-5) \(y+13) L \(right-6) \(y+34) L \(mid+8) \(y+54) L \(left+5) \(y+33)")
+            p.fill(light,"\(left-2) \(y+1) L \(right+2) \(y+5) L \(right) \(y+26) L \(mid) \(y+42) L \(left) \(y+25)")
+            p.line(trim,left+3,y+3,mid,y+8,right-3,y+7,4+wear/3)
+            p.dot(bronze,mid,y+28,6)
+            p.line(trim,mid,y+103,right-5,y+88,right-6,y+45,4)
+        } else if g.closure != .open {
+            p.line(edge,-111,243,-75,239,-22,218,10)
+            p.line(trim,-105,247,-66,239,-25,226,6)
+        }
+    }
+
+    func neckline(_ p:FigurePanel,_ style:DirectorFigure.Garment.Collar,open:Bool) {
+        let x=frontSeam,u=x/2
+        let piping=wear>2 ? scour : light
+        // Seat the top edge below the jaw. The lower edge is drawn
+        // above the neck even when the head tilts independently.
+        if back {
+            if style == .hood {
+                p.fill(edge,"-108 -14 Q 0 16 107 -13 C 159 102 101 212 3 254 Q -138 172 -108 -14")
+                p.fill(shade,"-100 -9 Q 0 21 101 -7 C 144 103 78 211 2 246 Q -122 169 -100 -9")
+                p.fill(coat,"-98 -6 Q 9 22 100 -6 Q 125 71 75 113 L 101 91 Q 79 178 4 225 Q -43 173 -62 110 L -19 147 Q -95 90 -98 -6")
+                p.line(light,-93,2,-3,84,105,6,16)
+                p.line(shade,3,61,18,155,1,232,6)
+                p.line(piping,-67,106,-19,169,44,147,7)
+            } else {
+                let h=style == .stand ? 57 : style == .rib ? 34 : 78
+                p.fill(edge,"-91 -11 Q 0 8 91 -11 L 110 \(h-21) Q 0 \(h+27) -109 \(h-19)")
+                p.fill(coat,"-86 -5 Q 0 14 86 -5 L 102 \(h-25) Q 0 \(h+18) -100 \(h-24)")
+                p.line(shade,-96,h-28,0,h+14,101,h-30,10)
+                p.line(piping,-88,0,-14,17,83,1,5)
+            }
+            return
+        }
+        let top=opening
+        switch style {
+        case .spread,.lapel:
+            let lapel=style == .lapel
+            // Shirt ribbing and the cast shadow under the chin.
+            p.fill(edge,"-73 -4 Q \(u) 23 72 -4 L 85 30 Q \(u+6) 88 -79 32")
+            p.fill(accentDark,"-68 2 Q \(u+6) 30 69 1 L 72 28 Q \(u) 80 -70 26")
+            p.line(accentLight,-62,11,u,42,69,8,6)
+            // Both leaves spring from the neck. On a turn, the far
+            // point shortens and the near roll shows its underside.
+            for sign in [-1,1] {
+                let far=side && sign>0
+                let base=sign*72,wing=sign*(far ? 109 : 124)
+                let tip=far ? 98 : sign*88
+                let inner=u+sign*(far ? 9 : 18)
+                let target=x+sign*(open ? (far ? 27 : 49) : 0)
+                let turn=lapel ? 87 : (far ? 77 : 96)
+                let dye=sign>0 ? light : coat
+                let hem=sign>0 ? glint : piping
+                if lapel {
+                    let cut=sign*(far ? 94 : 101)
+                    let peak=wing+sign*8
+                    p.fill(shade,"\(base) 6 L \(peak) 79 L \(cut) 93 L \(peak) 108 Q \(wing) 147 \(target) \(top+27) L \(inner) 73")
+                    p.fill(edge,"\(base) -8 L \(wing) 63 L \(cut) 78 L \(peak) 89 Q \(wing) 133 \(target) \(top+8) L \(inner) 78")
+                    p.fill(dye,"\(base) 2 L \(wing-sign*7) 61 L \(cut-sign*11) 76 L \(peak-sign*6) 91 Q \(wing-sign*16) 135 \(target) \(top-9) L \(inner+sign*5) 75")
+                    p.line(hem,peak-sign*6,91,wing-sign*24,146,target,top-7,5)
+                } else {
+                    p.fill(shade,"\(base) 0 L \(wing) 39 L \(tip+sign*4) \(turn+12) L \(inner-sign*5) 37 L \(target) \(top+5)")
+                }
+                let a=base-sign*8,b=wing-sign*7
+                p.fill(edge,"\(base) -12 Q \(base+sign*37) 17 \(wing) 43 L \(tip) \(turn) Q \(inner) 50 \(inner) 36 Q \(base) 25 \(base) -12")
+                p.fill(dye,"\(base+sign*3) -4 Q \(base+sign*25) 20 \(b) 42 L \(tip-sign*2) \(turn-10) Q \(inner+sign*12) 51 \(inner+sign*6) 39 Q \(a) 29 \(base+sign*3) -4")
+                p.line(hem,base,1,base+sign*25,19,b,42,5+wear/3)
+                p.accent(sign>0 ? coat : shade,inner+sign*8,39,tip-sign*21,53,tip,turn-6,7)
+            }
+        case .rib:
+            // Flat rib-knit bomber collar. Both sides meet the slider
+            // at the same position as the chest panel.
+            let a=x-(open ? 48 : 7),b=x+(open ? (side ? 25 : 48) : 7)
+            p.fill(edge,"-90 -6 Q \(u) 17 83 -7 L 102 31 Q \(u) 111 -108 32")
+            p.fill(accentDark,"-84 -1 Q \(u) 21 79 -1 Q \(u) 68 -84 -1")
+            p.fill(shade,"-87 -8 Q -65 20 \(a) 44 L \(a) 69 Q -87 57 -105 27")
+            p.fill(coat,"82 -7 Q 70 26 \(b) 43 L \(b) 68 Q 89 58 100 25")
+            p.line(piping,-85,-5,-63,23,a,46,6)
+            p.line(glint,82,-3,77,26,b,44,5)
+            for i in 1...5 {
+                let k = -88+(a+88)*i/6
+                let y=24+24*i/6
+                p.accent(i%2==0 ? light : edge,k,y-8,k-3,y+4,k-9,y+13,4)
+            }
+            if !open { p.fill(edge,"\(a) 43 L \(b) 43 L \(x+7) 65 L \(x-7) 65") }
+        case .stand where open:
+            // An open band turns outwards on both sides. Leave a
+            // continuous gap down the throat into the undershirt.
+            let a=u-44,b=u+(side ? 29 : 44)
+            p.fill(accentDark,"-80 -7 Q 0 17 77 -9 L 76 37 Q \(u) 73 -70 51")
+            p.fill(accent,"-63 4 Q \(u) 24 66 3 L 61 34 Q \(u) 62 -53 36")
+            p.line(accentLight,-63,5,u,28,65,4,6)
+            p.fill(edge,"-91 -17 Q -57 0 \(a) 0 L \(a-12) 61 Q -76 53 -108 36")
+            p.fill(coat,"-87 -10 Q -47 6 \(a-5) 5 L \(a-16) 53 Q -81 42 -101 32")
+            p.fill(shade,"-103 30 Q -73 42 \(a-18) 33 L \(a-16) 54 Q -74 46 -103 30")
+            p.line(piping,-86,-11,-62,1,a-5,4,5)
+            p.fill(edge,"\(b) 0 L 90 -16 L 109 31 L \(b+10) 62")
+            p.fill(light,"\(b+6) 3 L 86 -8 L 101 29 L \(b+14) 51")
+            p.accent(glint,b+6,4,82,-5,87,-10,5)
+        case .stand:
+            p.fill(edge,"-90 -17 Q \(u) 1 87 -16 L 108 33 Q \(u) 88 -108 38")
+            p.fill(shade,"-85 -11 Q \(u) 5 84 -10 L 100 31 Q \(u) 76 -101 36")
+            let a=u-8,b=u+8
+            p.fill(accentDark,"\(a) -4 L \(b) -6 L \(x) 53")
+            p.fill(coat,"-86 -11 Q -29 0 \(a) -5 L \(x-10) 42 Q -66 42 -94 22")
+            p.fill(light,"\(b) -6 L 84 -10 L 99 31 Q 87 47 \(x+8) 55")
+            p.line(piping,-85,-9,-16,5,a,-3,6)
+            p.line(glint,b,-2,68,-4,85,-9,4)
+            if spec.garment?.matte == true && spec.garment?.closure == .buttons {
+                // Cloth tab continuing from the placket without a
+                // second rectangular metal clasp across the throat.
+                p.fill(shade,"\(u-12) -7 Q \(u+7) -1 \(u+29) -8 L \(x+14) 48 Q \(x-12) 60 \(x-39) 51")
+                p.line(edge,u-12,-5,u-13,29,x-39,51,4)
+                p.accent(piping,u-10,-5,u+9,-2,u+27,-7,6)
+                button(p,u+7,22,matte:true)
+            } else {
+                p.fill(edge,"\(u-39) 8 L \(u+29) 9 L \(u+36) 28 L \(u+22) 39 L \(u-34) 36")
+                p.fill(coat,"\(u-36) 12 L \(u+25) 13 L \(u+30) 27 L \(u+19) 35 L \(u-35) 32")
+                p.dot(bronze,u+12,24,9)
+                p.dot(metal,u+12,22,6)
+            }
+        case .hood:
+            p.fill(edge,"-106 -13 Q \(u) 14 101 -11 Q 127 9 137 63 Q 124 105 \(x) 144 Q -88 117 -149 49 Q -150 23 -106 -13")
+            p.fill(accentDark,"-90 -7 Q \(u) 21 87 -5 Q 87 62 \(x-5) 114 Q -55 74 -90 -7")
+            // Fold the hood lining away from the neck. A lit shirt
+            // shows below the neckband, inside both rolled edges.
+            p.fill(accent,"-67 14 Q \(u+4) 49 76 16 Q 72 68 \(x-6) 109 Q -41 73 -67 14")
+            p.line(accentLight,-66,14,u+6,57,76,15,7)
+            p.fill(accentDark,"-55 37 Q -15 80 \(x) 82 L \(x-8) 107 Q -38 72 -55 37")
+            p.accent(accentDark,57,43,54,59,37,69,5)
+            p.fill(coat,"-105 -8 Q -86 46 \(x-6) 125 Q -72 106 -143 50 Q -145 19 -105 -8")
+            p.fill(light,"100 -6 Q 100 59 \(x) 127 Q 127 87 129 59 Q 124 15 100 -6")
+            p.fill(shade,"-144 40 Q -95 70 -55 59 L -82 54 Q -12 93 \(x) 126 Q -98 103 -144 40")
+            p.line(piping,-115,5,-56,71,x,117,9)
+            p.line(glint,93,24,86,63,x+5,113,7)
+            p.fill(shade,"113 19 Q 129 43 116 74 L 114 63 Q 112 71 89 85 Q 121 44 113 19")
+            p.accent(light,-101,24,-90,56,-52,59,9)
+            for s in [-1,1] {
+                let a=x+s*(side && s>0 ? 28 : 49),b=a+s*9
+                let end=s>0 ? 187 : 217
+                p.dot(edge,a,98,10)
+                p.line(edge,a,98,b,149,b,end,12)
+                p.line(accentLight,a,98,b,149,b,end,7)
+                p.fill(metal,"\(b-4) \(end-12) L \(b+4) \(end-10) L \(b+3) \(end+5) L \(b-4) \(end+5)")
+            }
+        }
+    }
+
+    // Keep the existing waist binding. A jacket gathers over a split
+    // welt. A longer coat has two pocket mouths at the waist instead.
+    func waistFinish(_ p:FigurePanel,_ g:DirectorFigure.Garment,w:Int) {
+        let x=frontSeam,open=g.closure == .open && !back
+        let trim=wear>3 ? scour : light
+        if spec.cut == .flight {
+            let a=x-(open ? (side ? 89 : 71) : 4),b=x+(open ? (side ? 49 : 70) : 4)
+            p.fill(edge,"-\(w) -24 Q 0 -1 \(w) -25 L \(w-3) 22 Q 4 47 -\(w-1) 22")
+            p.fill(shade,"-\(w-5) -17 Q 0 5 \(w-5) -18 L \(w-8) 16 Q 0 40 -\(w-7) 17")
+            p.line(trim,-w+8,-15,-7,11,w-9,-15,5)
+            if open {
+                p.fill(accentDark,"\(a) -26 L \(b) -26 L \(b+1) 28 L \(a) 32")
+                p.fill(accent,"\((a+b)/2-12) -32 L \(b-7) -29 L \(b-7) 23 L \((a+b)/2-24) 26")
+            }
+            if !back {
+                p.fill(edge,"\(a-8) -18 L \(a+2) -15 L \(a+2) 33 L \(a-9) 24")
+                p.fill(edge,"\(b-3) -16 L \(b+6) -17 L \(b+9) 27 L \(b-3) 33")
+            }
+            for i in 0..<4 {
+                let k = -w+21+i*19
+                p.accent(edge,k,-8+i*2,k-1,4,k+1,21+i,4)
+            }
+        } else if back {
+            p.line(shade,-w+8,-12,0,26,w-8,-12,15)
+            p.line(light,-w+11,-6,-8,32,w-11,-7,5)
+        } else {
+            for sign in [-1,1] {
+                let outside=sign*(w-8)
+                // Foreshorten the far pocket into the remaining panel.
+                let gap=open ? (side && sign>0 ? 35 : 65) : 39
+                let inner=sign>0 ? min(outside-30,x+gap) : max(outside+30,x-gap)
+                let mid=(inner+outside)/2
+                p.fill(edge,"\(outside) -12 L \(inner) 17 L \(inner-sign*4) 58 Q \(mid) 56 \(outside) 22")
+                p.fill(shade,"\(outside-sign*4) -6 L \(inner+sign*3) 21 L \(inner) 52 Q \(mid) 48 \(outside-sign*3) 21")
+                p.fill(coat,"\(outside-sign*2) -8 L \(inner+sign*3) 19 L \(inner) 41 Q \(mid) 38 \(outside-sign*3) 11")
+                p.line(trim,outside-sign*3,-7,mid,7,inner+sign*4,18,4+wear/3)
+            }
+        }
     }
 }

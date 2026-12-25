@@ -106,6 +106,10 @@ struct DirectorPortrait: Codable, Equatable {
                 guard let figure=other.figure else { return outline }
                 let body=[figure.build,a?.legs ?? 0,a?.reach ?? 0,a?.hips ?? 0,a?.shoulderSlope ?? 0,a?.fingerLength ?? 0]
                 var row=outline+" "+String(describing:body)+" ease="+String(figure.ease ?? 0)
+                if let g=figure.garment {
+                    row+=" outfit="+[figure.cut.rawValue,g.fabric.rawValue,g.collar?.rawValue,g.closure?.rawValue]
+                        .compactMap { $0 }.joined(separator:"/")
+                }
                 if let flow=figure.longHair {
                     let kind=flow.shape == .loose ? 1 : flow.shape == .ponytail ? 2 : 3
                     row+=" "+String(describing:[kind,flow.length ?? 0,flow.volume ?? 0,flow.wave ?? 0])
@@ -117,7 +121,7 @@ struct DirectorPortrait: Codable, Equatable {
 
             Earlier cast silhouettes in this drawing pass [size,jaw,faceWidth,eyeWidth,browWeight,mouthWidth,hairLength,irisSize,lashWeight,cheek,chin,midface,bridge] hairWave and maturity then optional [build,legs,reach,hips,shoulderSlope,fingerLength] ease and [longHair 1 loose/2 ponytail/3 braid,length,volume,wave].
             \(lines.joined(separator:" / "))
-            Respect the story first, including intentional doubles or family resemblance. For unrelated actors vary both a facial proportion and the overall silhouette. They should read distinctly even in matching uniforms. Keep anatomy consistent across their shots. Compare cheek, chin, midface and bridge separately. Do not copy every face from the example.
+            Respect the story first, including matching work clothes, intentional doubles or family resemblance. Use the outfit summaries to distinguish unrelated costumes by construction. For unrelated actors vary both a facial proportion and the overall silhouette. They should read distinctly even in matching uniforms. Keep anatomy consistent across their shots. Compare cheek, chin, midface and bridge separately. Do not copy every face from the example.
             """
         }
 
@@ -141,8 +145,13 @@ struct DirectorPortrait: Codable, Equatable {
             // For a short design that omits age or garment type, let
             // the director decide from the role and its story beats.
             guard FilmAgentStory.cast(board.cast[actor].name).isEmpty else { return false }
-            return !has(["未成年","少年","少女","男孩","女孩","孩童","幼儿","teenager","机器人","四足","动物"]) &&
-                !has(["面具","裙","盔","帽","胡须","胡子","斗篷","儿童","赤脚","凉鞋","运动鞋","高跟","披风","翅膀","兽人",
+            // A hood down on the shoulders belongs to the coat. Keep
+            // headwear and raised hoods on the custom drawing route.
+            let clothing=design.replacingOccurrences(of:"连帽",with:"")
+                .replacingOccurrences(of:#"(?:兜帽|帽兜|风帽|帽子)(?:松松地|随意地|自然地?)?(?:垂落|耷拉|落|垂|搭|披|堆|放)(?:在|于)?(?:背后|背上|肩后|肩上|颈后)"#,
+                                      with:"",options:.regularExpression)
+            return !clothing.contains("帽") && !has(["未成年","少年","少女","男孩","女孩","孩童","幼儿","teenager","机器人","四足","动物"]) &&
+                !has(["面具","裙","盔","胡须","胡子","斗篷","儿童","赤脚","凉鞋","运动鞋","高跟","披风","翅膀","兽人",
                       "mask","skirt","dress","helmet","cloak","child","barefoot","sandal","sneaker","heels","wings"])
         }
 
@@ -160,9 +169,9 @@ struct DirectorPortrait: Codable, Equatable {
 
         static let figureDirections="""
         FULL HUMAN FIGURE. Use the approved character and scene to decide if this is an adult human suited to a standing bind pose. If the character is a child, a nonhuman, or otherwise incompatible, reply {"custom":true}. Do not change the character to fit the rig. Unspecified clothing details can be designed from the story. Reply with ONE JSON measurement record. The engine draws the complete actor, hands, face and speech. Omit paths, rig, view and style. Shot text is reference only. If visible face, human anatomy, hair, trousers, boots or one of the cuts below conflicts with the design, or special equipment is required, reply {"custom":true}.
-        {"size":80,"skin":"F6CCB2","hair":"273556","iris":"288E94","features":[-4,3,2,-4,5,1,2,-3,1,0,4,-2],"threeQuarter":{"degrees":28,"bridge":-4,"chin":-3,"fringe":"wisps","cheek":1,"midface":3,"volume":-2},"anatomy":{"faceWidth":-5,"eyeWidth":4,"browWeight":-3,"mouthWidth":2,"legs":5,"reach":1,"hips":-3,"shoulderSlope":4,"fingerLength":2},"figure":{"cut":"tailored","coat":"294668","trousers":"26304A","accent":"BA4036","metal":"E6BA69","build":-4,"stance":3,"ease":-2,"hem":-1,"emblem":"leaf"}}
+        {"size":80,"skin":"F6CCB2","hair":"273556","iris":"288E94","features":[-4,3,2,-4,5,1,2,-3,1,0,4,-2],"threeQuarter":{"degrees":28,"bridge":-4,"chin":-3,"fringe":"wisps","cheek":1,"midface":3,"volume":-2},"anatomy":{"faceWidth":-5,"eyeWidth":4,"browWeight":-3,"mouthWidth":2,"legs":5,"reach":1,"hips":-3,"shoulderSlope":4,"fingerLength":2},"figure":{"cut":"tailored","coat":"294668","trousers":"26304A","accent":"BA4036","metal":"E6BA69","build":-4,"stance":3,"ease":-2,"hem":-1,"garment":{"fabric":"wool","collar":"lapel","closure":"buttons","wear":1},"emblem":"leaf"}}
         Choose unique measurements from the character. Size 76–88, colours six hex digits. Other measurements are integers -10..10 except degrees 18..42. Twelve features in order: jaw width, eye opening, eye tilt, hair part, length (-10..-6 cropped, -5..7 bob, 8..10 knot), wind (-10 left, 0 still, 10 right), smile, brow determination, eye spacing, gaze (-10 looking back, 0 centred, 10 looking forward), irisSize (-10 small to 10 large), lashWeight (-10 fine upper lash to 10 heavy ink). Keep the last two stable across expressions and views. For a faceBeat, design relaxed eyes, brows and lips at rest. Keep gaze near 0 when looking at a partner. The engine animates the emotional change from that resting drawing. Use threeQuarter for both eyes, omit for strict profile. For threeQuarter choose cheek (lean to full), chin (tapered to broad), midface (compact to long) and bridge (low to projecting) independently. A full cheek can lead to a narrow chin. Choose the part and fringe together: sweep for a strong diagonal, curtain to open the brow, wisps for broken tips. Set wind to 0 in still air. Optional hairpin RGB only with knot. Figure cut tailored (uniform/coat), flight (jacket) or wrap (crossed tunic). Build slim to broad, stance (-10 braced on the back foot, 0 weight even, 10 poised over the front foot), hem short to long. Choose the stance for the resting beat of the story. Omit emblem unless star, leaf or crescent is appropriate.
-        """ + Anatomy.directions + hairDirections + ageDirections + DirectorFigure.easeDirections + DirectorFigure.LongHair.directions
+        """ + Anatomy.directions + hairDirections + ageDirections + DirectorFigure.easeDirections + DirectorFigure.Garment.directions + DirectorFigure.LongHair.directions
 
         /// Only the initial measurement request has this shorthand. Route the
         /// result through the ordinary drawing decoder and rig quality checks.
@@ -189,6 +198,7 @@ struct DirectorPortrait: Codable, Equatable {
                 let role=board.cast[actor]
                 measuredInput=role.name+" · "+role.design+" facing "+(actor==0 ? "right" : "left")
                     + "\n"+board.sharedAssetDirection+board.figureBrief(actor,measurementsOnly:true)
+                measuredInput?.append("\nInclude figure.garment with a story-specific fabric and wear, plus collar and closure unless wrap. Match the approved costume across shots.")
                 if board.shots.contains(where:{ $0.wind != nil }) {
                     measuredInput?.append("\nThe storyboard animates wind over time. Design the natural fall in still air with the sixth features entry (wind) set to 0. Keep any natural waves in hairWave.")
                 }
