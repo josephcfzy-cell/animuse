@@ -2317,8 +2317,8 @@ private final class PortraitPen {
             return "\(u) \(v)"
         }
         func ribbon(_ pigment:String,_ a:Double,_ b:Double,
-                    _ lo:Vec2,_ hi:Vec2,_ shift:Double=0) {
-            let start=point(at(a),shift),tip=point(at(b),shift)
+                    _ lo:Vec2,_ hi:Vec2) {
+            let start=point(at(a)),tip=point(at(b))
             let c=at(a)+tangent(a)*(b-a),d=at(b)-tangent(b)*(b-a)
             let down="\(start) C \(point(c,lo.x)) \(point(d,lo.y)) \(tip)"
             put(pigment,down+" C \(point(d,hi.y)) \(point(c,hi.x)) \(start)")
@@ -2328,7 +2328,11 @@ private final class PortraitPen {
         ribbon(comic ? edge : root,0,1,Vec2(-22,-11),Vec2(13,9))
         ribbon(hair,0.035,0.925,Vec2(-22+nib,-10+nib),Vec2(12,8))
         let gleam=lit ? sky : sheen
-        ribbon(sheen,0.34,0.81,Vec2(2,3),Vec2(10,5),3)
+        // Use a true sub-curve of the asymmetric outer rails. An
+        // absolute offset would approach the ink as the tip tapers.
+        let curve=FringeCurve(a:rootPoint,b:turn+Vec2(-4.5,0),c:roll+Vec2(-1,0),d:end,
+                              shoulder:17.5,tail:10)
+        put(sheen,curve.section(0.34,0.81,centre:0.37,spread:0.21))
         let base="#"+sheen,shine="#"+gleam
         lights[rows.count-1] = .ramp([(0,base),(0.29,base),(0.30,shine),(0.53,shine),(0.54,base),(1,base)])
         // A finer stroke peels away from the underside, ending above
@@ -3299,6 +3303,20 @@ extension DirectorPortrait {
 
     func head(at pivot:Vec2,speaking:Bool) throws -> DirectorPart {
         try head(at:pivot,speaking:speaking,light:nil)
+    }
+
+    // Locate the actual painted back of a bob, including its ink,
+    // inner hair and narrow highlights. A neighbouring face, a neck or
+    // a hand-edited contour must never be mistaken for loose ends.
+    func nape(in art:VectorArt,at pivot:Vec2) -> Range<Int>? {
+        guard (try? check()) != nil,view != nil,style != nil,figure?.longHair==nil else { return nil }
+        let pen=PortraitPen(self)
+        guard (270...370).contains(pen.length) else { return nil }
+        pen.paint(speaking:false)
+        guard let range=pen.hairRanges.first,!range.isEmpty,range.upperBound<=art.shapes.count,
+              let draft=try? contours(pen,at:pivot),range.upperBound<=draft.shapes.count,
+              range.allSatisfy({ draft.shapes[$0].commands==art.shapes[$0].commands }) else { return nil }
+        return range
     }
 
     private func head(at pivot:Vec2,speaking:Bool,light:DirectorBoard.OriginalLook?) throws -> DirectorPart {

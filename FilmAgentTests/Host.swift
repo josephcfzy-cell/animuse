@@ -1097,8 +1097,143 @@ actor GLM54LiveTest {
     // Recover the new fringe from the paint actually delivered to the
     // editor. For each half frame compare its highlight with its outline
     // and its lowest point with the opening of the two animated eyes.
+    // Read the actual journey and the baked actor channels on the project
+    // clock. Check both edges against the world mark, independently of
+    // the size or motion of the camera.
+    static func inspectDraft(_ p:Project,board:DirectorBoard,cuts:[Range<Int>],places:[String]) throws {
+        let cars=p.layers.filter { $0.tags.contains("film-transit:train") && $0.tags.contains("film-journey:pass") }
+        let napes=p.layers.filter { $0.tags.contains(where:{ $0.hasPrefix(DirectorStage.napeTag) }) }
+        guard !cars.isEmpty || !napes.isEmpty else { return }
+        guard let torso=p.layers.first(where:{ $0.tags.contains("director:body:躯干") }),
+              let root=p.layer(torso.parentID),let frames=cuts.last?.upperBound else { throw FilmRequestError.failed }
+        let clock=p.frameClock
+        let weather=DirectorStage.Wind(board,places:places,cuts:cuts,clock:clock)
+        let wind=DirectorStage.Wind.atActor(weather,body:root,places:places,cuts:cuts,in:p)
+        var previews=Set<Int>()
+        var passage=[Int]()
+        var direction=0.0
+        if !cars.isEmpty {
+            let fills=p.layers.filter { $0.tags.contains("director:coach-fill") }
+            var peak=0.0,at=0,lit=0
+            for layer in fills {
+                guard let parent=p.layer(layer.parentID),parent.childIDs.contains(layer.id),
+                      layer.maskStencils.count==1,layer.maskStencils.first?.source==parent.id,
+                      layer.maskStencils.first?.excludeStrokes==true,layer.blendMode == .screen,
+                      layer.boundBoneIDs==parent.boundBoneIDs,layer.art?.shapes.count==1,
+                      layer.anim.opacity.keys.count<=512 else { throw FilmRequestError.failed }
+                for key in layer.anim.opacity.keys {
+                    guard (0...0.59).contains(key.value) else { throw FilmRequestError.failed }
+                    if key.value>0.02 { lit+=1 }
+                    if key.value>peak { peak=key.value;at=Int((key.time*clock.rate).rounded()) }
+                }
+            }
+            print("Online coach fill · \(fills.count) mattes · \(lit) keys above 2% · peak \(peak) at \(at)")
+            guard peak>0.02,lit>1 else { throw FilmRequestError.failed }
+            previews.insert(at)
+        }
+        if cars.count==1,let car=cars.first,let hull=car.art?.bounds,let wind {
+            var front:Int?,back:Int?,peak=0.0,lag=0.0,peakAt=0,lagAt=0
+            var before=0.0,after=0.0
+            let travel=car.anim.x
+            let sign=travel.value(at:0)>travel.value(at:clock.seconds(frames-1)) ? -1.0 : 1.0
+            for i in cuts.indices where car.tags.contains("film-set:"+places[i]) {
+                for frame in cuts[i] {
+                    let time=clock.seconds(frame)
+                    let mark=root.anim.x.value(at:time)+root.pivot.x
+                    let centre=hull.center.x+travel.value(at:time)
+                    let distance=sign*(centre-mark)
+                    if distance >= -0.5*hull.width,front==nil { front=frame }
+                    if distance >=  0.5*hull.width,back==nil { back=frame }
+                    let rush=sign*wind.rush(frame),reaction=sign*wind.lag(frame)
+                    if rush>peak { peak=rush;peakAt=frame }
+                    if reaction>lag { lag=reaction;lagAt=frame }
+                    if distance < -0.5*hull.width-800 { before=max(before,abs(rush)) }
+                    if let back,frame>back { after=max(after,abs(reaction)) }
+                }
+            }
+            print("Online passage · nose \(front ?? -1) · rear \(back ?? -1) · sign \(sign) · gust \(peak) at \(peakAt) · lag \(lag) at \(lagAt) · before \(before) · after \(after)")
+            guard let front,let back,front<back,peak>0.005,lag>0.001,before<0.0001,
+                  after>0.0001,lagAt>=front else { throw FilmRequestError.failed }
+            direction=sign
+            passage=[max(0,front-14),front,peakAt,lagAt,back,back+6,back+13,back+24].filter { $0<frames }
+            previews.formUnion(passage)
+            print("Online gust frames · \(passage) · pressure \(passage.map { wind.pressure($0) })")
+        } else if !cars.isEmpty,wind==nil {
+            throw FilmRequestError.failed
+        }
+        func travel(_ name:String,_ layer:Layer,_ rest:[Vec2],_ indices:[Int]) throws {
+            guard !passage.isEmpty,let parent=p.layer(layer.parentID),
+                  let track=layer.pointAnimation else { return }
+            var values=[Double]()
+            for frame in passage {
+                let t=clock.seconds(frame)
+                guard let current=track.positions(at:t),current.count==rest.count else { throw FilmRequestError.failed }
+                let sign=parent.anim.scaleX.value(at:t)<0 ? -1.0 : 1.0
+                var dx=0.0
+                for j in indices {
+                    let change=(current[j].x-rest[j].x)*sign
+                    if abs(change)>abs(dx) { dx=change }
+                }
+                values.append(dx)
+            }
+            let offsets=values.map { String(format:"%.3f",$0) }.joined(separator:"/")
+            print("Online gust \(name) · signed travel \(offsets)")
+            if board.shots.allSatisfy({ ($0.wind ?? 0)==0 }),parent.id==root.id,
+               name=="nape",p.layers.filter({ $0.tags.contains("director:drawn-rig") }).count==1 {
+                guard values.contains(where:{ $0*direction>0.01 }) else { throw FilmRequestError.failed }
+            }
+        }
+        if torso.tags.contains(DirectorStage.windHemTag),let art=torso.art {
+            let rest=PointEditing.points(in:art).map(\.position)
+            try travel("coat",torso,rest,Array(rest.indices))
+        }
+        for head in napes {
+            guard let id=head.tags.first(where:{ $0.hasPrefix(DirectorStage.napeTag) }),
+                  let art=head.art,let track=head.pointAnimation else { throw FilmRequestError.failed }
+            let endpoints=id.dropFirst(DirectorStage.napeTag.count).split(separator:":").compactMap { Int($0) }
+            guard endpoints.count==2,endpoints[0]>=0,endpoints[1]<=art.shapes.count,endpoints[0]<endpoints[1] else {
+                throw FilmRequestError.failed
+            }
+            let range=endpoints[0]..<endpoints[1]
+            let points=PointEditing.points(in:art)
+            let sites=points.indices.filter { range.contains(points[$0].ref.shape) }
+            try travel("nape",head,points.map(\.position),sites)
+            let bounds=Rect.bounding(points:sites.map { points[$0].position })
+            let seam=bounds.minY+0.46*bounds.height
+            var slip=0.0,peak=0.0,height=0.0,at=0,checked=0
+            for key in track.keys {
+                let t=key.time
+                let sign=root.anim.scaleX.value(at:t)<0 ? -1.0 : 1.0
+                for i in sites {
+                    let rest=points[i].position
+                    let delta=key.positions[i]-rest
+                    if rest.y<=seam { slip=max(slip,delta.length) }
+                    if abs(delta.x)>abs(peak) {
+                        peak=sign*delta.x
+                        height = -delta.y
+                        at=Int((t*clock.rate).rounded())
+                    }
+                    guard delta.y<0.0001 else { throw FilmRequestError.failed }
+                    checked+=1
+                }
+            }
+            print("Online nape · \(range.count) shapes · \(checked) sites · root \(slip) · signed dx \(peak) · lift \(height) at \(at)")
+            guard checked>0,slip<1e-6,abs(peak)<28,height>=0 else { throw FilmRequestError.failed }
+            if abs(peak)>0.01 { previews.insert(at) }
+        }
+        if let path=ProcessInfo.processInfo.environment["ANIMUSE_GLM54_PREVIEWS"],!path.isEmpty,!previews.isEmpty {
+            let folder=URL(fileURLWithPath:path,isDirectory:true).appendingPathComponent("draft")
+            try FileManager.default.createDirectory(at:folder,withIntermediateDirectories:true)
+            for f in previews.sorted() {
+                let data=try StandaloneSVG.encode(p,time:p.frameClock.seconds(f))
+                try data.write(to:folder.appendingPathComponent("frame-\(f)-\(UUID().uuidString).svg"),options:.withoutOverwriting)
+            }
+        }
+    }
+
     static func inspectWind(_ p:Project,board:DirectorBoard,cuts:[Range<Int>]) throws {
-        guard board.shots.contains(where:{ $0.wind != nil }) else { return }
+        guard board.shots.contains(where:{ $0.wind != nil }) ||
+              p.layers.contains(where:{ $0.tags.contains("film-transit:train") }) else { return }
         for layer in p.layers {
             let hem=layer.tags.contains(DirectorStage.windHemTag)
             let hair=layer.tags.contains(DirectorStage.hairTag)
@@ -1232,6 +1367,7 @@ actor GLM54LiveTest {
                 }
                 peaks.append(String(format:"%.3f",peak))
             }
+            print("Online inset binding · \(head.tags.contains("director:fringe-inset"))")
             print("Online forelock · signed dx "+peaks.joined(separator:"/"))
             let motion=head.tags.contains(DirectorStage.hairTag)
             print("Online forelock · \(gleams.count) lights · \(anchors) samples · root \(drift) · tip \(reach) · \(stayed) inset · \(exposed) eyes · gap \(clearance) · hair motion \(motion) · cast \(shadow != nil)")
@@ -1908,11 +2044,12 @@ actor GLM54LiveTest {
             }
             let widths=([jaw,chin]+boxes.map(\.width)).map { Int((1000*$0/cheek).rounded()) }
             print("Online construction · jaw, chin, eyes per 1000 cheek \(widths) · tangent \(flow) · both eyes inside · sampled discs \(discs)")
-            // Silent lips live just ahead of the first two socket
-            // folds. Dialogue can move them onto a separate switch.
-            let lip=eyes[0]-7
-            let embedded=lip>=0 && types[lip..<(lip+4)].allSatisfy { $0=="MCCCCZ" }
+            // Expression cels can own the lips even without dialogue.
+            // When they do, the same four paths ahead of the eye can
+            // be cheek wash and hatching, also four closed cubics.
             let bank=p.layers.first { $0.parentID==layer.parentID && $0.kind == .switchLayer && $0.tags.contains("mouth") }
+            let lip=eyes[0]-7
+            let embedded=bank==nil && lip>=0 && types[lip..<(lip+4)].allSatisfy { $0=="MCCCCZ" }
             guard embedded || bank != nil else { continue }
             if !embedded,let bank,let i=cuts.indices.last,let end=cuts[i].last,
                !bank.tags.contains("film-drawn-dialogue"),board.shots[i].faceBeat?.mood=="开心",
@@ -1931,7 +2068,7 @@ actor GLM54LiveTest {
                 print("Online smile · final lip offset \(lift) · drift after settling \(drift)")
                 guard lift>0.001,drift<0.001 else { throw FilmRequestError.failed }
             }
-            var spans=[Int]()
+            var spans=[Int](),visible=0,checked=0
             for cut in cuts where !cut.isEmpty {
                 let last=cut.upperBound-1
                 for tick in stride(from:2*cut.lowerBound,through:2*last,by:5) {
@@ -1939,6 +2076,7 @@ actor GLM54LiveTest {
                     let pose=Pose(project:p,time:Double(tick)/(2*p.frameClock.rate))
                     guard pose.isVisible(layer),let face=VectorPointPose(layer:layer,pose:pose)?.canvas,
                           face.pointTopology==types else { continue }
+                    visible+=1
                     let mouth:[VectorShape]
                     if embedded { mouth=Array(face.shapes[lip..<(lip+4)]) }
                     else if let bank,let cel=pose.activeSwitchChild(bank),pose.isVisible(cel),
@@ -1950,6 +2088,7 @@ actor GLM54LiveTest {
                         print("Online lips · outside posed cheek at half frame \(tick)")
                         throw FilmRequestError.failed
                     }
+                    checked+=1
                     // Both lip bands meet at their two endpoints.
                     if let first=mouth.first,first.commands.count==6,
                        case .move(let a)=first.commands[0],case .cubic(_,_,let b)=first.commands[2],
@@ -1958,6 +2097,10 @@ actor GLM54LiveTest {
                         spans.append(Int((1000*a.distance(to:b)/c.distance(to:d)).rounded()))
                     }
                 }
+            }
+            if visible>0,checked==0 {
+                print("Online lips · no active drawing for visible head")
+                throw FilmRequestError.failed
             }
             if let lo=spans.min(),let hi=spans.max() {
                 print("Online lips · \(spans.count) poses inside · span per 1000 cheek \(lo)...\(hi) · embedded \(embedded)")
@@ -2411,7 +2554,8 @@ actor GLM54LiveTest {
         if let story=ProcessInfo.processInfo.environment["ANIMUSE_GLM54_STORY"] {
             typealias Trip=DirectorScenery.Piece.Transit.Travel
             let expected:[String:(DirectorScenery.Piece.Transit.Kind,Trip.Action,Trip.Direction)]=[
-                "express":(.train,.pass,.left),"localtrain":(.train,.arrive,.right),
+                "concourse":(.train,.pass,.left),
+                "express":(.train,.pass,.left),"railwind":(.train,.pass,.right),"localtrain":(.train,.arrive,.right),
                 "landing":(.ferry,.arrive,.left),"outbound":(.ferry,.depart,.right)]
             if let (kind,action,direction)=expected[story] {
                 let lanes=sets?.values.flatMap { $0.pieces.compactMap(\.transit) } ?? []
@@ -2423,12 +2567,28 @@ actor GLM54LiveTest {
                 }
             }
         }
+        if ProcessInfo.processInfo.environment["ANIMUSE_GLM54_STORY"]=="concourse" {
+            guard let scene=sets?.first(where:{ $0.value.pieces.contains(where:{ $0.transit?.kind == .tracks }) }),
+                  let hall=scene.value.pieces.first(where:{ $0.lights?.filter({ $0.field == .glass }).count==4 }),
+                  let track=scene.value.pieces.first(where:{ $0.transit?.kind == .tracks }),
+                  let rail=track.transit?.contact,
+                  let building=project.layers.first(where:{ $0.name==scene.key+" · "+hall.name }),
+                  let road=project.layers.first(where:{ $0.name==scene.key+" · "+track.name }),
+                  let surface=building.art?.shapes.dropFirst().first else {
+                print("Online missing station arcade")
+                throw FilmRequestError.failed
+            }
+            let foot=Rect.bounding(points:LiveCloth.polygon(surface)).maxY
+            print("Online station arcade · foot \(foot) · rail \(rail) · building \(building.order) · tracks \(road.order)")
+            guard foot<Double(rail),building.order<road.order else { throw FilmRequestError.failed }
+        }
         try inspectHandAct(project,board:board,cuts:cuts)
         if let sets {
             try inspectDialMotion(project,cuts:cuts,places:places,sets:sets)
             try inspectPortraitSet(project,board:board,cuts:cuts,places:places,sets:sets)
         }
         try inspectGlances(project,board:board,cuts:cuts)
+        try inspectDraft(project,board:board,cuts:cuts,places:places)
         try inspectWind(project,board:board,cuts:cuts)
         try inspectFringe(project,cuts:cuts)
         try inspectWetRim(project,board:board,cuts:cuts)
@@ -2665,7 +2825,7 @@ actor GLM54LiveTest {
         struct Story:Decodable { let brief:String }
         let env=ProcessInfo.processInfo.environment
         let example=env["ANIMUSE_GLM54_STORY"] ?? "returnhome"
-        guard ["summit","recognition","nightwatch","lasttrain","returnhome","seaside","gallery","courtyard","farewell","headwind","pier","breakwater","minutehand","glasslight","ridgeline","clockglass","ferryman","windbreak","clockwork","rewind","heartbeat","resolve","respite","pulse","recovery","stevedore","violinist","courier","alarm","localtrain","outbound","express","landing"].contains(example) else { throw FilmRequestError.notConfigured }
+        guard ["summit","recognition","nightwatch","lasttrain","returnhome","seaside","gallery","courtyard","farewell","headwind","pier","breakwater","minutehand","glasslight","ridgeline","clockglass","ferryman","windbreak","clockwork","rewind","heartbeat","resolve","respite","pulse","recovery","stevedore","violinist","courier","alarm","localtrain","outbound","express","landing","railwind","concourse"].contains(example) else { throw FilmRequestError.notConfigured }
         let url=URL(fileURLWithPath:"FilmAgentTests/sets/glm54-\(example).json")
         let story=try JSONDecoder().decode(Story.self,from:Data(contentsOf:url))
         let brief:String

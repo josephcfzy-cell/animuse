@@ -31,7 +31,7 @@ enum DirectorSetDrawing {
     mid 中景 paving 地面（y 在地平线和 840 之间）、arcade 拱廊（x 靠边，距消失点至少 320，y 为近端地面，size 高）、rail 栏杆（y 底杆，size 高，设在站台远端时 y 取 paving.y 减 14。石栏、石栏杆在 paint 内选 \"stone\":true，size 48–240。金属栏杆省略 stone，焊痕和刻痕只用金属栏杆）、clock 钟（仅剧情涉及时使用，x,y 中心，主景半径 size 96–140，minute 为从上一个十二点起算的分钟数 0–719）、lamp 吊灯（x,y 发光中心，size 半宽，做主景时用 62–84，灯身避开屋檐，paint.tint 指灯光颜色，默认用 layout.light，自带散光，无需另加 glow）、lake 水面（y 水线）。
     先从原文判断地点。铁路站台在中景单独画 tracks（铁轨、接触网，x 可定第一根电杆），听到火车但看不见时保留空轨道。只有看得见列车才另画 train。按 tracks、可选 train、paving 的顺序，paving.y 选 740–836，作为安全线边缘。rail 只代表栏杆。站台边缘有安全线，除非原文明确有栏杆，不要再放 rail 挡住上下车的位置。码头、渡口若看得见船，依次画 lake、ferry 渡轮、paving。水面和地面之间留至少 100 像素。交通工具和轨道各占一个 mid 层。停靠的车船或 tracks 可当主景。运动的车船另配固定地标。别用灯、拱窗代替剧情物件。
     train 和 ferry 的 paint 用 x 指定停靠时的车船中心，size 取 560–1100（train 表示建议的半节车长，近站台按车门高度放大，ferry 表示整船长度），tint 是车身或船壳的主色，trim 是车身色带或船上烟囱的颜色，都用六位十六进制。按原文分别保留主色与局部颜色。y 自动对准铁轨或水面。若本场看得到运动，再在 paint 内写 travel 对象。action 选 arrive 进站或靠岸、depart 驶离、pass 从画外驶过全幅。direction 选 left 或 right 表示行驶方向。first、last 两个整数分别写运动开始、结束的本场镜号，从 1 起，可相同，横跨切镜也只写一次。判断运动从哪一句开始。若开篇已经是车船离开后的情景，即使分镜提到刚走的末班车，也只画空的轨道或水面。回忆里或只有声音的车船不画。静止停靠省略 travel。
-    看不清灯具的遥远光点用 beacon，能看清悬吊灯具才用 lamp。beacon 用单独一层 far 或 mid，在绘制列表中排在远山之后，x,y 是光心，靠近地平线且避开遮挡，水面远灯要在水线上方留出光心的半径，size 为亮芯直径 8–24，tint 为灯色。光点很小，不能当 landmark，请另选有大块明暗面的中景地标，例如 lake 水面。人物注视远灯时可在 beacon 内写 watch。
+    watch 只用于原文明写人物在看主钟、吊灯或远处的光点。其余注视直接画出原文对象，省略 watch。不要用额外的灯暗示声源、方向或车船。看不清灯具的遥远光点用 beacon，能看清悬吊灯具才用 lamp。beacon 用单独一层 far 或 mid，在绘制列表中排在远山之后，x,y 是光心，靠近地平线且避开遮挡，水面远灯要在水线上方留出光心的半径，size 为亮芯直径 8–24，tint 为灯色。光点很小，不能当 landmark，请另选有大块明暗面的中景地标，例如 lake 水面。人物注视远灯时可在 beacon 内写 watch。
     仅当剧情中有灯从暗到亮，在一件 lamp 或 beacon 的 paint 内写 ignite，值为亮起时的“本场第几镜”整数，从 1 起。一直亮着的灯省略 ignite。湿地上若画灯的倒影，用 shimmer 指向这盏灯，亮度会同步。
     near 近景 eave 屋檐（y 左下沿，rise 右侧高差）、rain 雨幕（rise 风向）、shimmer 水面或湿地碎光（x,y 起点，size 宽；映照灯具时写 paint.source 为前面那件 lamp 或 beacon 的完整名称，本机跟随灯位）。pine 松树（x,y 根部，size 高，rise 为树梢相对树根的水平偏移，中近景高度 160 以上随雨幕风向摆动，无雨时随云）、pagoda 塔（x,y 根部，size 高，tiers 层数 2–7）、glow 光晕（x,y 中心，size 半径）可选任意深度。雨幕、碎光和光晕可在该件用 opacity 25–60。
     """
@@ -193,6 +193,32 @@ enum DirectorSetDrawing {
             }
             return darkest+detail/6
         }
+    }
+
+    // The tracks cross the full canvas. A deep, receding station
+    // hall cannot occupy the strip between the rails. Place a free
+    // gallery on the opposite platform before fitting its openings.
+    // A linked reflection or custom masonry already owns its footing.
+    private static func oppositePlatform(_ planes:inout [Plane],horizon:Int) -> String? {
+        let halls=planes.indices.filter { planes[$0].paint?.kind == .arcade }
+        guard halls.count==1,let i=halls.first,var hall=planes[i].paint,
+              let track=planes.firstIndex(where:{ $0.paint?.kind == .tracks }),
+              planes[track].piece.depth == .mid,
+              let paving=planes.first(where:{ $0.paint?.kind == .paving && $0.piece.foreground != true })?.paint else { return nil }
+        let piece=planes[i].piece
+        guard piece.depth == .mid,piece.foreground != true,piece.paths.isEmpty,
+              piece.lights?.isEmpty != false,piece.cutouts?.isEmpty != false,
+              !planes.contains(where:{ $0.paint?.source==piece.name }) else { return nil }
+        let rail=(paving.y ?? horizon+114)-21
+        let back=rail-min(62,max(36,(rail-horizon)/3))
+        let floor=max(horizon+8,back-100)
+        hall.y=min(hall.y ?? 805,floor)
+        planes[i].paint=hall
+        if i>track {
+            let row=planes.remove(at:i)
+            planes.insert(row,at:track)
+        }
+        return piece.name
     }
 
     private static func stageFacade(_ planes:inout [Plane],layout:Layout,space:FixtureSpace) -> (name:String,bays:Set<Int>)? {
@@ -496,6 +522,7 @@ enum DirectorSetDrawing {
                 throw DirectionFailure("paint.ignite 只用于选作地标的中景 lamp，值为本场镜号，从 1 开始。主灯 size 62–84，省略 opacity")
             }
         }
+        let opposite=Self.oppositePlatform(&planes,horizon:layout.horizon)
         var glazing:(name:String,bays:Set<Int>)?
         if let space=decoder.userInfo[FixtureSpace.key] as? FixtureSpace {
             hangAboveEyes(&planes,landmark:landmark,space:space)
@@ -795,7 +822,7 @@ enum DirectorSetDrawing {
                    piece.foreground != true,(piece.opacity ?? 100)==100,piece.lights?.isEmpty != false,
                    !planes.contains(where:{ $0.paint?.kind == .reflection && $0.paint?.source==piece.name }) {
                     pen.pavingEdge=paving.y ?? layout.horizon+114
-                    pen.closedBase=rails.contains { $0.wall != nil }
+                    pen.closedBase=piece.name==opposite || rails.contains { $0.wall != nil }
                 }
                 if b.kind == .town {
                     if piece.depth == .far,let paving { pen.pavingEdge=paving.y ?? layout.horizon+114 }
@@ -2783,28 +2810,46 @@ enum DirectorSetDrawing {
                 fade(mix(shade,air,25))
                 path(shade,"\(p(877,270)) Q \(p(921,267)) \(p(946,238)) L \(p(986,161)) Q \(p(997,106)) \(p(975,57)) L \(p(901,39)) L \(p(887,242))")
                 path(rim,"\(p(25,259)) L \(p(809,259)) Q \(p(869,259)) \(p(883,248)) L \(p(866,262)) L \(p(78,265))")
-                shapes(shade,[box(69,278,145,16),box(636,278,155,13)])
-                band(ink,10,131,877,104)
-                band(stripe,10,91,887,35)
-                band(enamel,12,102,881,5)
-                band(ink,17,45,879,8)
-                // Doors sit in the same bay grid as the cabin windows.
+                // Group the roof and the door recesses, and the two
+                // levels of lining, to keep room for interior detail.
                 let doors=[71,558]
-                shapes(shade,doors.map { box($0,50,122,194) })
+                let vents=[box(69,278,145,16),box(636,278,155,13)]
+                shapes(ink,[box(10,131,877,104),box(17,45,879,8)])
+                band(stripe,10,91,887,35)
+                shapes(enamel,[box(12,102,881,5),box(15,84,877,2),box(17,78,874,2)])
+                shapes(shade,doors.map { box($0,50,122,194) }+vents)
+                let panels=[(17,52),(197,357),(684,203)]
+                shapes(mix(shade,air,33),panels.flatMap { u,w in
+                    [box(u,59,w,2),box(u,64,w,2)]
+                })
+                // Both leaves reflect the platform near the step.
                 shapes(enamel,doors.map { box($0+4,53,114,187) })
+                fade(mix(enamel,ink,33))
                 shapes(stripe,doors.map { box($0+4,91,114,35) })
-                shapes(ink,doors.map { box($0+59,54,4,185) })
-                shapes(ink,doors.flatMap { [box($0+11,139,42,81),box($0+69,139,42,81)] })
+                shapes(ink,doors.flatMap { [box($0+59,54,4,185),box($0+11,139,42,81),box($0+69,139,42,81)] })
                 window(doors.flatMap { [box($0+15,143,34,72),box($0+73,143,34,72)] },glass)
                 let bays=[(22,38),(207,101),(320,104),(436,107),(694,81),(792,73)]
                 window(bays.map { box($0.0,141,$0.1,83) },glass)
-                let sheen=mix(air,windowLight ?? lit,49)
+                let sheen=mix(glass,windowLight ?? lit,49)
                 shapes(sheen,bays.map { u,w in
                     [p(u+2,143),p(u+w/3,143),p(u+w-2,222),p(u+2*w/3,222)]
                 })
-                let stanchions=[bays[2],bays[4]].map { u,w in box(u+w*2/3,142,3,48) }
-                shapes(shade,bays.map { box($0.0,192,$0.1,4) }+stanchions)
-                shapes(rim,doors.map { box($0+8,230,106,4) })
+                // The runner, straps and seat backs are stationary in
+                // carriage space. The moving sky is the preceding path.
+                let seats=bays.dropFirst().map { u,w in
+                    [p(u,141),p(u,151),p(u+w/4,157),p(u+w/2,156),
+                     p(u+w/2+4,152),p(u+w,154),p(u+w,141)]
+                }
+                shapes(mix(glass,ink,36),seats)
+                let stanchions=[bays[2],bays[4]].map { u,w in box(u+w*2/3,142,3,63) }
+                shapes(shade,bays.map { box($0.0,205,$0.1,3) }+stanchions)
+                let handles=[234,279,344,482,714,815]
+                let straps=handles.map { u in
+                    [p(u,206),p(u+2,206),p(u+2,191),p(u+9,179),p(u-7,179),p(u,191)]
+                }
+                shapes(mix(ink,glass,40),straps)
+                shapes(rim,doors.flatMap { [box($0+8,230,106,3),box($0+6,55,2,173),
+                    box($0+55,96,2,39),box($0+65,96,2,39)] })
                 // Windshield, sun visor, and side destination lamp.
                 path(ink,"\(p(894,239)) L \(p(931,230)) L \(p(974,158)) L \(p(904,141))")
                 path(glass,"\(p(900,232)) L \(p(927,224)) L \(p(963,163)) L \(p(908,149))")
@@ -2812,9 +2857,9 @@ enum DirectorSetDrawing {
                 poly(rim,x(908),z(155),x(954),z(181),x(948),z(193),x(908),z(163))
                 // At most eight rectangles fit a single contour with
                 // their return edges and the 48-command path limit.
-                let vents=[79,647].flatMap { start in (0..<3).map { box(start+42*$0,281,32,7) } }
-                shapes(ink,vents+[box(706,237,64,15)])
-                band(glint,712,241,48,6)
+                let slats=[79,647].flatMap { start in (0..<3).map { box(start+42*$0,281,32,7) } }
+                shapes(ink,slats+[box(706,237,64,15)])
+                shapes(glint,bays.map { box($0.0+1,139,$0.1-2,2) }+[box(712,241,48,6)])
                 path(stripe,"\(p(900,125)) L \(p(988,143)) L \(p(989,111)) L \(p(902,91))")
                 shapes(ink,[box(910,85,30,18),box(961,94,18,17)])
                 if windowLight != nil {
@@ -2824,7 +2869,10 @@ enum DirectorSetDrawing {
                         lights.append(.init(path:paths.count-1,to:glint,angle:0,field:.pool))
                     }
                 }
-                shapes(glint,[box(914,89,23,9),box(965,98,11,8)])
+                let holes=handles.map { u in
+                    [p(u+1,189),p(u+5,182),p(u-3,182)]
+                }
+                shapes(glint,[box(914,89,23,9),box(965,98,11,8)]+holes)
                 path(ink,"\(p(912,65)) L \(p(980,81)) L \(p(974,57)) L \(p(908,41))")
             } else {
                 // The reflection starts at the waterline and breaks into
@@ -3790,6 +3838,7 @@ extension DirectorSetDrawing {
         try track.validate(for:art)
         layer.pointAnimation=track
         layer.tags.append("film-transit-glass")
+        layer.tags.append("film-transit-panes:\(panes)")
         return track.keys.count*points.count
     }
 
@@ -4572,12 +4621,128 @@ extension DirectorSetDrawing {
 }
 
 extension DirectorStage {
+    // A passing carriage changes the light on the platform. Project the
+    // actual pane intervals onto two receivers at either side of the actor.
+    // Keep the light broad in space to avoid strobing between narrow bars.
+    private static func receiveWindows(_ rigs:[Rig],look:DirectorBoard.OriginalLook,
+                                       cuts:[Range<Int>],in p:inout Project) throws {
+        let cars=p.layers.filter { $0.visible && $0.tags.contains("film-transit-glass") }
+        guard !cars.isEmpty,let last=cuts.last?.upperBound,(1...1440).contains(last) else { return }
+        let clock=p.frameClock
+        let actors=rigs.flatMap { rig -> [Layer] in
+            let primary=p.layers[rig.base]
+            guard primary.tags.contains("director:drawn-rig") else { return [] }
+            let owner="director:angle-owner:"+primary.id.uuidString
+            return [primary]+p.layers.filter { $0.tags.contains(owner) }
+        }
+        var draft=p
+        for car in cars {
+            try Task.checkCancellation()
+            let prefix="film-transit-panes:"
+            guard let sheet=car.art,let tag=car.tags.first(where:{ $0.hasPrefix(prefix) }),
+                  let slot=Int(tag.dropFirst(prefix.count)),sheet.shapes.indices.contains(slot),
+                  let stops=sheet.shapes[slot].gradient?.stops,stops.count>=4 else { continue }
+            let glass=PointEditing.points(in:sheet).filter { $0.ref.shape==slot }.map(\.position)
+            guard glass.count==35 else { continue }
+            let bays=(0..<6).map { i in Rect.bounding(points:Array(glass[i*5..<(i*5+4)])) }
+            let colour=HexColor.mix(stops[3].hex,look.light,0.18)
+            let lit=sheet.shapes.contains(where:{ $0.gradient?.isRadial==true })
+            let strength=lit ? 0.59 : 0.35
+            let source="director:coach-source:"+car.id.uuidString
+            for actor in actors {
+                let children=actor.childIDs.compactMap { p.layer($0) }
+                let coat=children.first { $0.name==actor.name+" · 外衣" } ??
+                    children.first { $0.tags.contains("director:body:躯干") }
+                for part in children {
+                    let head=part.tags.contains("director:body:头")
+                    guard head || part.id==coat?.id,let i=p.layerIndex(part.id),
+                          let art=part.art,part.bindingMode == .rigid,part.boundBoneIDs.count==1,
+                          part.visible,!art.bounds.isEmpty,!part.hasVisualEffects,part.maskStencils.isEmpty else { continue }
+                    // The tips can swing outside the resting cel. Cover
+                    // the swept box and use the live contour as matte.
+                    let box=part.bounds.union(art.bounds)
+                    // Both keys and masks stay local to the painted part.
+                    // Angle switches hide their own light along with it.
+                    for side in [-1.0,1.0] {
+                        var track=Track()
+                        var peak=0.0
+                        let step=max(1,(last+419)/420)
+                        for cut in cuts where !cut.isEmpty {
+                            var frame=cut.lowerBound
+                            while true {
+                                let t=clock.seconds(frame)
+                                let sx=actor.anim.scaleX.value(at:t)
+                                let sy=actor.anim.scaleY.value(at:t)
+                                let centre=actor.pivot.x+actor.anim.x.value(at:t)+(box.center.x-actor.pivot.x)*sx
+                                let height=actor.pivot.y+actor.anim.y.value(at:t)+(box.center.y-actor.pivot.y)*sy
+                                let x=centre+side*(sx<0 ? -1 : 1)*(48+abs(sx)*box.width*0.6)
+                                let offset=car.anim.x.value(at:t)
+                                var value=0.0
+                                if car.timelineBlock?.shown(at:t) != false {
+                                    for bay in bays {
+                                        let radius=max(112,bay.width*0.66)
+                                        let dx=abs(bay.center.x+offset-x)/radius
+                                        guard dx<2.5 else { continue }
+                                        let dy=(bay.center.y-height)/320
+                                        let weight=min(1,bay.width/110)*exp(-dx*dx)/(1+dy*dy)
+                                        value=max(value,weight)
+                                    }
+                                }
+                                let amount=value*strength*(head ? 1 : 0.83)
+                                peak=max(peak,amount)
+                                let end=frame==cut.upperBound-1
+                                // Hold the flat spans around a passage with
+                                // just their end points. Preserve every cut.
+                                let n=track.keys.count
+                                if n>=2,track.keys[n-1].value==amount,track.keys[n-2].value==amount,
+                                   track.keys[n-2].time>=clock.seconds(cut.lowerBound) {
+                                    track.keys.removeLast()
+                                }
+                                track.keys.append(.init(time:t,value:amount,easing:end ? .segmentStep : .linear))
+                                if end { break }
+                                frame=min(cut.upperBound-1,frame+step)
+                            }
+                        }
+                        guard peak>0.008 else { continue }
+                        let extent=look.style == .ink ? 0.25 : 0.18
+                        let start=Vec2(side>0 ? 1 : 0,0.50)
+                        let wash=Gradient.ramp([(0,colour+"FD"),(0.07,colour+"C0"),
+                            (extent,colour+"74"),(extent+0.03,colour+"38"),(0.38,colour+"00"),(1,colour+"00")],
+                            from:start,to:Vec2(1-start.x,0.50))
+                        let shape=VectorShape(fillHex:colour,commands:Shapes.rect(box),gradient:wash)
+                        let label=side>0 ? " · 车窗反光右" : " · 车窗反光左"
+                        var layer=vector(part.name+label,[shape],side>0 ? 8 : 7)
+                        layer.parentID=part.id
+                        layer.boundBoneIDs=part.boundBoneIDs
+                        layer.rigidBindOffset=part.rigidBindOffset
+                        layer.installMaskStack([MaskStencil(source:part.id,excludeStrokes:true)])
+                        layer.tags=["director:local-light",source,"director:coach-fill"]
+                        layer.timelineBlock=car.timelineBlock
+                        layer.blendMode = .screen
+                        layer.anim.opacity=track
+                        draft.layers[i].childIDs.append(layer.id)
+                        draft.layers.append(layer)
+                    }
+                }
+            }
+        }
+        guard draft.layers.count>p.layers.count else { return }
+        try Task.checkCancellation()
+        // Keep the validated performance if an unusual rig cannot support
+        // extra mattes or has exhausted the project-wide layer budget.
+        do { try ProjectFile.validate(draft) }
+        catch is CancellationError { throw CancellationError() }
+        catch { return }
+        p=draft
+    }
+
     // Sample the installed lamp. Its pane and halo have already been
     // fitted to the roof, and its opacity track owns the ignition timing.
     // Reuse the local light stack so edited drawings and moving contours
     // remain the matte. The original head and its point keys stay intact.
     static func receiveLanterns(_ rigs:[Rig],look:DirectorBoard.OriginalLook,
                                 cuts:[Range<Int>],in p:inout Project) throws {
+        try receiveWindows(rigs,look:look,cuts:cuts,in:&p)
         let lamps=p.layers.filter { $0.tags.contains("film-design-landmark") &&
             $0.tags.contains("film-design-lantern") && $0.visible }
         guard !lamps.isEmpty else { return }

@@ -4508,7 +4508,7 @@ struct DirectorScenery: Codable, Sendable {
             本场有一处叙事痕迹特写，另有挂钟或灯时仍可独立作为地标。请在唯一一件不透明的中景 \(host) 的 paint 内加 mark 对象。kind 必须是 \(mark.rawValue)，x 是痕迹所在的画布横坐标，整数 100 到 1820，避开给出的演员站位左右各 240 像素，避开墙面、遮挡和画框边缘。trace 用 4 至 9 个 -8 到 8 的整数描述从左到右的笔迹起伏，正值向下，用故事决定形状。只在这个物件写 mark，勿另画局部图层。用 layout 和笔刷。栏杆靠着铺装边缘时放在拱窗之后绘制，石面可选 mark.y（在地面上）。本机将痕迹贴合实际轮廓。\(fork)
             """
         } else { detail="" }
-        let attention=solo ? "\n独角戏。人物注视的目标可选主景吊灯、钟或远处的光点 beacon。只在这一件景物的 paint 内用 watch 数组列出人物注视它的本场镜号（从 1 开始）。逐镜核对原文和分镜。切到眼神或面部时，若仍在注视、眼中映出该物或眨眼后接着看，把这一镜也写入 watch，系统按该镜的注视关系在瞳孔上画倒影。不要只写开始注视的镜号。人物垂眼、看别处或仅仅同框的镜头不要列入。单人自然面向画面右方。根据声源和人物朝向选位置，若人物听到身后的声音才回望该物，应留在人物初始朝向的背后，切镜后保持这个方位。没有注视则省略 watch。若剧情中人物抬头或仰望悬挂的钟或吊灯，在该物件的 paint 中同时给出 watch 和 \"overhead\":true，表示悬在眼睛上方。站立时眼睛约在 y=410，本机会给悬挂处留空间。平视、俯视、远方光点或找不到注视对象时省略 overhead。" : ""
+        let attention=solo ? "\n独角戏。先从原文找出人物实际在看什么。只有原文里注视的是主景吊灯、主钟或远处的光点 beacon 才写 watch。若人在等车、望着建筑或被声音吸引，保留原来的对象，省略 watch，不要为了表现眼神或方向增设灯或钟。用 watch 时只在这件景物的 paint 内列出人物注视它的本场镜号（从 1 开始）。逐镜核对原文和分镜。切到眼神或面部时，若仍在注视、眼中映出该物或眨眼后接着看，把这一镜也写入 watch，系统按该镜的注视关系在瞳孔上画倒影。不要只写开始注视的镜号。人物垂眼、看别处或仅仅同框的镜头不要列入。单人自然面向画面右方。根据声源和人物朝向选位置，若人物听到身后的声音才回望该物，应留在人物初始朝向的背后，切镜后保持这个方位。没有注视则省略 watch。若剧情中人物抬头或仰望悬挂的钟或吊灯，在该物件的 paint 中同时给出 watch 和 \"overhead\":true，表示悬在眼睛上方。站立时眼睛约在 y=410，本机会给悬挂处留空间。平视、俯视、远方光点或找不到注视对象时省略 overhead。" : ""
         let dial=board.originalLook?.style==nil ? "" : """
 
         若布景有主钟，clock 的 paint.minute 为第一次出场时从十二点算的分钟数 0–719。根据每镜原文判断针是否真的移动。剧情明确写到指针跳动、倒转或拨快时，用主钟的 paint.ticks 数组记录变化。每项为 {"shot":本场镜号,"minutes":有符号的分钟变化量,"peak":动作落点百分数}，字段值均为整数。向前一格 minutes 为 1，向后为 -1，范围 -60 至 60，非零。shot 从 1 起，按发生顺序每镜至多一项，选择看到指针移动的镜头，别在后续镜头重复。peak 可省略，取 15–85。静止、停摆、只读时间或只听钟声时省略 ticks。
@@ -5179,15 +5179,35 @@ extension DirectorScenery {
     // A brush may put a very small source behind a painted ridge or
     // crossbar. Find the nearest clear disk directly above it. Never
     // move an authored layer or attempt this on an expanded project.
+    // Test a distant light against the plates that can actually be
+    // present during a gaze or ignition. Unknown timing keeps the
+    // occluder. A decorative light may show through between passes.
+    private func absentAtBeacon(_ light:Piece) -> Set<String> {
+        var beats=light.watch ?? []
+        if let shot=light.lampOn { beats.append(shot) }
+        return Set(pieces.compactMap { piece -> String? in
+            guard let travel=piece.transit?.travel,travel.first>0 else { return nil }
+            let end=travel.last ?? travel.first
+            guard end>=travel.first else { return nil }
+            if beats.isEmpty { return travel.action == .pass ? piece.name : nil }
+            let away=beats.allSatisfy { shot in
+                (shot>0 && shot<travel.first && travel.action != .depart) ||
+                (shot>end && travel.action != .arrive)
+            }
+            return away ? piece.name : nil
+        })
+    }
+
     func beaconLifts() throws -> [String:Int] {
         let plates=try productionPlates(layers())
         var shifts=[String:Int]()
         for i in plates.indices {
             let plate=plates[i]
-            guard pieces.contains(where:{ $0.name==plate.name && $0.lights?.first?.field == .beacon }),
+            guard let light=pieces.first(where:{ $0.name==plate.name && $0.lights?.first?.field == .beacon }),
                   plate.ink.count==5,let disk=plate.ink.last else { continue }
             let centre=disk.bounds.center,r=disk.bounds.width*0.5
-            let front=plates.dropFirst(i+1)
+            let absent=absentAtBeacon(light)
+            let front=plates.dropFirst(i+1).filter { !absent.contains($0.name) }
             let probes=[Vec2.zero,Vec2(r,0),Vec2(-r,0),Vec2(0,r),Vec2(0,-r)]
             for lift in 0...48 {
                 try Task.checkCancellation()
@@ -5259,28 +5279,52 @@ extension DirectorScenery {
         }
         func readable(_ hit:Hit) -> Bool { hit.weight>=0.20 && hit.delta>=0.045 }
 
-        var coverage=[Piece.Depth:Int]()
-        var iconSamples=0,shadedSamples=0
+        // All moving plates share a journey clock. The stop drawing
+        // alone may cover the entire skyline. At either real endpoint
+        // a vehicle can be outside the overscan, never a parked one.
+        var endpoints=[Set<Int>]()
+        for beginning in [true,false] {
+            var absent=Set<Int>()
+            for piece in pieces {
+                guard let action=piece.transit?.travel?.action,
+                      beginning ? action != .depart : action != .arrive,
+                      let i=plates.firstIndex(where:{ $0.name==piece.name }) else { continue }
+                absent.insert(i)
+            }
+            if !absent.isEmpty,!endpoints.contains(absent) { endpoints.append(absent) }
+        }
+        var iconSamples=0
         var iconContours=Set<Int>()
         var iconSwatches=Set<HexColor.RGBA>()
-        for row in 0..<18 {
-            try Task.checkCancellation()
-            for col in 0..<24 {
-                let p=Vec2(40+Double(col)*80,30+Double(row)*60)
-                let seen=evaluate(p).filter(readable)
-                for depth in Set(seen.map({ plates[$0.plate].depth })) { coverage[depth,default:0] += 1 }
-                if let icon=seen.first(where:{ plates[$0.plate].name==landmark }) {
-                    iconSamples += 1
-                    iconContours.insert(icon.contour)
-                    iconSwatches.insert(plates[icon.plate].ink[icon.contour].base)
+        func exposure(_ absent:Set<Int>) throws -> (Int,Int,Int,Int) {
+            var cells=[Piece.Depth:Int](),shaded=0
+            for row in 0..<18 {
+                try Task.checkCancellation()
+                for col in 0..<24 {
+                    let point=Vec2(40+Double(col)*80,30+Double(row)*60)
+                    let seen=evaluate(point,offstage:absent).filter(readable)
+                    for depth in Set(seen.map({ plates[$0.plate].depth })) { cells[depth,default:0]+=1 }
+                    if absent.isEmpty,let icon=seen.first(where:{ plates[$0.plate].name==landmark }) {
+                        iconSamples+=1
+                        iconContours.insert(icon.contour)
+                        iconSwatches.insert(plates[icon.plate].ink[icon.contour].base)
+                    }
+                    if seen.contains(where:{ hit in
+                        let ink=plates[hit.plate].ink[hit.contour]
+                        return ink.end.map { delta(ink.base,$0)>=0.08 } ?? false
+                    }) { shaded+=1 }
                 }
-                if seen.contains(where:{ hit in
-                    let ink=plates[hit.plate].ink[hit.contour]
-                    return ink.end.map { delta(ink.base,$0)>=0.08 } ?? false
-                }) { shadedSamples += 1 }
             }
+            return (cells[.far,default:0],cells[.mid,default:0],cells[.near,default:0],shaded)
         }
-        let far=coverage[.far,default:0],mid=coverage[.mid,default:0],near=coverage[.near,default:0]
+        // Never pool visible cells from different instants. Require
+        // contrast, gradient and all three depths in the same exposure.
+        var (far,mid,near,shadedSamples)=try exposure([])
+        for absent in endpoints {
+            if far>=24,mid>=24,near>=8,shadedSamples>=12 { break }
+            let (a,b,c,s)=try exposure(absent)
+            if a>=24,b>=24,c>=8,s>=12 { far=a;mid=b;near=c;shadedSamples=s }
+        }
         guard far>=24,mid>=24,near>=8 else {
             throw fail("实际可见远/中/近景格数 \(far)/\(mid)/\(near)；调整遮挡、透明度或明暗区别")
         }
@@ -5316,20 +5360,9 @@ extension DirectorScenery {
             // as well. Never remove parked cars, or combine a reveal at
             // one end with a reveal at the other to reach the minimum.
             if subject?.travel==nil {
-                var previous=Set<Int>()
-                for beginning in [true,false] {
+                for absent in endpoints {
                     guard iconSamples<12*unit || iconContours.count<3 || iconSwatches.count<2 else { break }
-                    var absent=Set<Int>()
-                    for piece in pieces {
-                        guard let action=piece.transit?.travel?.action,
-                              beginning ? action != .depart : action != .arrive,
-                              let i=plates.firstIndex(where:{ $0.name==piece.name }) else { continue }
-                        absent.insert(i)
-                    }
-                    if !absent.isEmpty,absent != previous {
-                        try resample(offstage:absent)
-                        previous=absent
-                    }
+                    try resample(offstage:absent)
                 }
             }
         }
@@ -5347,10 +5380,12 @@ extension DirectorScenery {
                 throw fail("远灯 beacon 要用独立的远景或中景层，另选中景地标")
             }
             let c=core.bounds.center,r=core.bounds.width*0.25
+            let away=absentAtBeacon(piece)
+            let offstage=Set(plates.indices.filter { away.contains(plates[$0].name) })
             for point in [c,c+Vec2(r,0),c-Vec2(r,0),c+Vec2(0,r),c-Vec2(0,r)] {
                 guard (0...1920).contains(point.x),(0...1080).contains(point.y),
-                      evaluate(point).contains(where:{ $0.plate==i && $0.contour==4 && $0.weight>=0.65 }) else {
-                    throw fail("远灯 beacon 被遮住，移到天际线附近的空处并排在远山之后")
+                      evaluate(point,offstage:offstage).contains(where:{ $0.plate==i && $0.contour==4 && $0.weight>=0.65 }) else {
+                    throw fail("远灯 beacon 被遮住。若原文没有这盏远灯，请直接省略它和相应的 watch。若必须保留，避开车身和建筑，放在远山之后可见的空处。")
                 }
             }
         }

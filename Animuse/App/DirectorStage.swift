@@ -33,11 +33,92 @@ enum DirectorStage {
                 }
             }
         }
-        func pressure(_ frame:Int) -> Double { air[frame] }
-        func delayed(_ frame:Int) -> Double { slow[frame] }
+        // Local pressure is sampled at the actor's mark. It must not
+        // move the clouds, trees or water in the background.
+        private var rail=[Double]()
+        private var cloth=[Double]()
+        private init(calm count:Int) {
+            air=Array(repeating:0,count:count)
+            slow=air
+            travel=air
+        }
+
+        // Use the final motion of the car and the actor before the camera
+        // is applied. An edit at the same platform cannot restart a pulse.
+        static func atActor(_ weather:Self?,body:Layer,places:[String],cuts:[Range<Int>],
+                            in p:Project) -> Self? {
+            guard let count=cuts.last?.upperBound,(1...1440).contains(count),
+                  cuts.count==places.count,weather.map({$0.air.count==count}) ?? true else { return weather }
+            let cars=p.layers.filter {
+                $0.tags.contains("film-transit:train") &&
+                $0.tags.contains(where:{ $0.hasPrefix("film-journey:") }) &&
+                $0.visible && $0.art != nil && !$0.anim.x.keys.isEmpty
+            }
+            guard !cars.isEmpty else { return weather }
+            let clock=p.frameClock,dt=clock.seconds(1)
+            var field=weather ?? Self(calm:count)
+            var impulse=Array(repeating:0.0,count:count),trailing=impulse
+            var gust=0.0,drag=0.0
+            for i in cuts.indices {
+                let cut=cuts[i]
+                guard cut.lowerBound>=0,cut.upperBound<=count else { return weather }
+                if i>0,places[i] != places[i-1] { gust=0;drag=0 }
+                let here=cars.filter { $0.tags.contains("film-set:"+places[i]) }
+                guard !here.isEmpty else { continue }
+                for f in cut {
+                    let time=clock.seconds(f)
+                    let x=body.pivot.x+body.anim.x.value(at:time)
+                    let floor=body.pivot.y+body.anim.y.value(at:time)
+                    var target=0.0
+                    for car in here {
+                        guard let hull=car.art?.bounds else { continue }
+                        let track=car.anim.x
+                        let dx=track.value(at:time)
+                        let velocity=(dx-track.value(at:clock.seconds(max(0,f-1))))/dt
+                        guard abs(velocity)>0.01 else { continue }
+                        let sign=velocity>0 ? 1.0 : -1.0
+                        let front=(velocity>0 ? hull.maxX : hull.minX)+dx
+                        let along=(front-x)*sign
+                        // Head pressure, boundary flow and the separated
+                        // wake have different widths. The falloff depends
+                        // on rail clearance. No train speed, no forcing.
+                        let gap=max(40,abs(floor-hull.maxY))
+                        let radius=min(260,88+0.78*gap)
+                        let nose=along/radius,tail=(along-hull.width)/radius
+                        guard nose > -3,tail < 4 else { continue }
+                        let speed=min(3,abs(velocity)/930)
+                        let gain=(1-exp(-1.7*speed*speed))*min(1.12,185/(gap+70))
+                        let lead=1.35*exp(-nose*nose)
+                        let side=0.39*max(0,min(1,min(nose+0.4,0.5-tail)))
+                        let aft=1.14*exp(-tail*tail*0.68)
+                        let wash=0.47*exp(-pow(tail-1.8,2)*1.6)
+                        target+=sign*gain*(lead+side+aft-wash)
+                    }
+                    let response=abs(target)>abs(gust) ? 0.045 : 0.115
+                    gust+=(min(1.65,max(-1.65,target))-gust)*(1-exp(-dt/response))
+                    drag+=(gust-drag)*(1-exp(-dt/0.135))
+                    impulse[f]=gust
+                    trailing[f]=drag
+                }
+            }
+            guard impulse.contains(where:{ abs($0)>0.002 }) else { return weather }
+            field.rail=impulse
+            field.cloth=trailing
+            return field
+        }
+        func rush(_ frame:Int) -> Double { rail.isEmpty ? 0 : rail[frame] }
+        func lag(_ frame:Int) -> Double { cloth.isEmpty ? 0 : cloth[frame] }
+        // A shot may already describe the very same burst. Take the
+        // stronger envelope when both agree, let contrary flows cancel.
+        private func pressure(_ ambient:Double,_ local:Double) -> Double {
+            guard ambient*local>0 else { return ambient+local }
+            return abs(ambient)>abs(local) ? ambient : local
+        }
+        func pressure(_ frame:Int) -> Double { pressure(air[frame],rush(frame)) }
+        func delayed(_ frame:Int) -> Double { pressure(slow[frame],lag(frame)) }
         func drift(_ frame:Int) -> Double { travel[frame] }
         func moving(in spans:[Range<Int>]) -> Bool {
-            spans.contains { $0.contains { abs(air[$0])+abs(slow[$0])>0.001 } }
+            spans.contains { $0.contains { abs(pressure($0))+abs(delayed($0))>0.001 } }
         }
     }
 
@@ -1245,6 +1326,109 @@ enum DirectorStage {
     }
 
     static let hairTag = "director:hair-motion"
+    static let napeTag="director:nape-motion:"
+
+    // The rear hair is one painted silhouette with highlights and ink.
+    // A single displacement field keeps neighbouring contours together.
+    // Pressure reaches the upper ends first, then rolls out to the tips.
+    private struct Nape {
+        let range:Range<Int>
+        let sites:[Int]
+        let box:Rect
+        let seam:Double
+        let free:Double
+        let reach:Double
+
+        init?(part:DirectorPart,art:VectorArt,wind:Wind?,cuts:[Range<Int>]) {
+            guard wind?.moving(in:cuts)==true,
+                  let range=part.portrait?.nape(in:art,at:part.pivot),
+                  !(part.hair ?? []).contains(where:{ range.overlaps($0.first..<($0.first+$0.count)) }) else { return nil }
+            let points=PointEditing.points(in:art)
+            let slots=points.indices.filter { range.contains(points[$0].ref.shape) }
+            let bounds=Rect.bounding(points:slots.map { points[$0].position })
+            guard bounds.height>20,bounds.width>10 else { return nil }
+            self.range=range
+            box=bounds
+            let line=bounds.minY+0.46*bounds.height
+            seam=line
+            free=bounds.maxY-line
+            reach=min(24,free*0.38)
+            sites=slots.filter { points[$0].position.y>line }
+        }
+
+        func bend(_ p:Vec2,_ motion:Vec2) -> Vec2 {
+            let u=(p.y-seam)/free
+            guard u>0 else { return p }
+            let side=(p.x-box.center.x)/box.width
+            let response=motion.x+(motion.y-motion.x)*u
+            // Small differences in travel across the cut reveal the
+            // lifted outer ends. Preserve the length along each arc.
+            let dx=u*u*response*(1+0.26*side*response/reach)
+            let lift=0.64*dx*dx/(u*free)
+            return p+Vec2(dx,-lift)
+        }
+    }
+
+    // The painted fringe consists of two cubic rails. Deforming each
+    // highlight handle separately introduces an error near a narrow
+    // tip. Bind the inset to the two *subcurves* of the moving outline
+    // instead. Cubic subdivision commutes with linear key interpolation.
+    private struct FringePaint {
+        let start:Int
+        let pins:[Pin]
+        struct Pin {
+            let slot:Int
+            let u,v,w,across:Double
+        }
+        // PointEditing stores each cubic as end, incoming, outgoing.
+        func apply(to points:inout [Vec2]) {
+            for pin in pins {
+                let (a,b)=Self.rails(points,start,pin.u,pin.v,pin.w)
+                points[pin.slot]=a.lerp(b,pin.across)
+            }
+        }
+        static func rails(_ p:[Vec2],_ i:Int,_ u:Double,_ v:Double,_ w:Double) -> (Vec2,Vec2) {
+            func blossom(_ a:Vec2,_ b:Vec2) -> Vec2 {
+                let ab=p[i].lerp(a,u),bc=a.lerp(b,u),cd=b.lerp(p[i+1],u)
+                return ab.lerp(bc,v).lerp(bc.lerp(cd,v),w)
+            }
+            return (blossom(p[i+3],p[i+2]),blossom(p[i+5],p[i+6]))
+        }
+
+        init?(lock:DirectorPart.HairLock,art:VectorArt,sites:[Int],points:[Vec2]) {
+            guard lock.count==4,sites.count==28,let i=sites.first,sites.last==i+27,
+                  art.pointTopology[lock.first..<(lock.first+4)].allSatisfy({ $0=="MCCZ" }),
+                  let stops=art.shapes[lock.first+2].gradient?.stops?.map(\.offset),
+                  stops==[0,0.49,0.61,0.73,1] || stops==[0,0.29,0.30,0.53,0.54,1],
+                  points[i].y<points[i+3].y,points[i+3].y<points[i+2].y,
+                  points[i+2].y<points[i+1].y else { return nil }
+            func parameter(_ y:Double) -> Double {
+                var lo=0.0,hi=1.0
+                for _ in 0..<24 {
+                    let mid=(lo+hi)*0.5
+                    if Self.rails(points,i,mid,mid,mid).0.y<y { lo=mid } else { hi=mid }
+                }
+                return (lo+hi)*0.5
+            }
+            var result=[Pin]()
+            for j in [i+7,i+14] {
+                let a=parameter(points[j].y),b=parameter(points[j+1].y)
+                guard a>0,a<b,b<1 else { return nil }
+                let samples=[(a,a,a),(b,b,b),(a,b,b),(a,a,b),(a,a,a),(a,a,b),(a,b,b)]
+                for (offset,t) in samples.enumerated() {
+                    let (u,v,w)=t
+                    let (l,r)=Self.rails(points,i,u,v,w),span=r-l
+                    guard span.length>0.001 else { return nil }
+                    let f=(points[j+offset]-l).dot(span)/span.dot(span)
+                    // Leave edited or incompatible drawings untouched.
+                    guard (-0.01...1.01).contains(f),l.lerp(r,f).distance(to:points[j+offset])<0.01 else { return nil }
+                    result.append(Pin(slot:j+offset,u:u,v:v,w:w,across:min(1,max(0,f))))
+                }
+            }
+            start=i
+            pins=result
+        }
+    }
 
     /// Two tangent arcs share a moving normal for outline, paint and glint.
     /// Each angle is curvature measured over the entire free length. Equal
@@ -1338,9 +1522,11 @@ enum DirectorStage {
     /// spring passes through it. Eye keys share this track and must still cut.
     private static func bakeHair(_ part:DirectorPart,body:Layer,head:inout Layer,
                                  cuts:[Range<Int>],clock:FrameClock,continuingAt joins:Set<Int>,wind:Wind?=nil) throws {
-        guard part.joint == "头",let locks = part.hair,!locks.isEmpty,
-              part.withHair(locks).hair == locks,let art = head.art,art == part.art,
+        guard part.joint == "头",let art = head.art,art == part.art,
               head.pointAnimation == nil,head.smartShapes == nil,clock.rate > 0 else { return }
+        let locks=part.hair ?? []
+        let nape=Nape(part:part,art:art,wind:wind,cuts:cuts)
+        guard !locks.isEmpty || nape != nil,part.withHair(part.hair).hair==part.hair else { return }
         let points = PointEditing.points(in:art)
         guard (1...4096).contains(points.count) else { return }
         let frames = cuts.reduce(0) { $0+$1.count }
@@ -1354,13 +1540,17 @@ enum DirectorStage {
             guard let slots = lock.slots(in:art) else { return }
             indices.append(points.indices.filter { slots.contains(points[$0].ref.shape) })
         }
+        let inset=part.portrait==nil ? [] : locks.indices.compactMap {
+            FringePaint(lock:locks[$0],art:art,sites:indices[$0],points:base)
+        }
         var times=[Int](),motion=[[Vec2]](),fixed=Set<Int>(),ends=Set<Int>()
         let dt = clock.seconds(1)
         let rest=Array(repeating:0.0,count:locks.count)
         var swing=rest,speed=rest,tip=rest
+        var endsSpring=Drape.Motion()
         for cut in cuts where !cut.isEmpty {
             let entering=joins.contains(cut.lowerBound),leaving=joins.contains(cut.upperBound)
-            if !entering { swing=rest;speed=rest;tip=rest }
+            if !entering { swing=rest;speed=rest;tip=rest;endsSpring=Drape.Motion() }
             fixed.insert(cut.lowerBound)
             fixed.insert(cut.upperBound-1)
             ends.insert(cut.upperBound-1)
@@ -1372,6 +1562,7 @@ enum DirectorStage {
                 let time = clock.seconds(frame)
                 let local = frame-cut.lowerBound,end = cut.upperBound-1-frame
                 let emit = adaptive || local%step == 0 || end == 0
+                let rush=wind?.rush(frame) ?? 0
                 let gust = wind?.pressure(frame) ?? Drape.hairWind(part.portrait,time:time)
                 let fade = Double(min(3,entering ? 3 : local,leaving ? 3 : end))/3
                 var angles=[Vec2]()
@@ -1386,7 +1577,7 @@ enum DirectorStage {
                     // A mirrored character still feels the same screen wind.
                     // Older portrait wind values are already in local space.
                     let across = wind == nil ? -unit.y : normal.normalized.x
-                    let pressure = across*gust*0.52
+                    let pressure = across*(gust*0.52+rush*0.31)
                     let target = min(0.32,max(-0.32,(pressure-velocity*0.0013)*flex))
                     // Damped angular spring. Substeps keep the integrator
                     // stable independently of the keyframe density.
@@ -1406,6 +1597,13 @@ enum DirectorStage {
                     let trailing = min(cap,max(-cap,tip[k]))*fade
                     angles.append(Vec2(angle,trailing))
                 }
+                if let nape {
+                    let sign=body.anim.scaleX.value(at:time)<0 ? -1.0 : 1.0
+                    let force=sign*(0.53*gust+0.36*rush)
+                    let (upper,lower)=endsSpring.advance(.identity,sample:.zero,dt:dt,
+                        frequency:16,limit:nape.reach,breeze:force)
+                    if emit { angles.append(Vec2(upper,lower)*fade) }
+                }
                 if emit {
                     times.append(frame)
                     motion.append(angles)
@@ -1417,9 +1615,11 @@ enum DirectorStage {
         var selected=Set(times)
         if adaptive {
             let tips=motion.map { pose in
-                locks.indices.map { k in
+                var ends=locks.indices.map { k in
                     bendHair(locks[k].tip,lock:locks[k],angle:pose[k].x,trailingAngle:pose[k].y)
                 }
+                if nape != nil { ends.append(pose[locks.count]) }
+                return ends
             }
             guard let chosen=try portraitSamples(times,motion:tips,fixed:fixed,limit:budget) else { return }
             selected=chosen
@@ -1438,6 +1638,14 @@ enum DirectorStage {
                     if q.distance(to:base[i])>0.05 { moved=true }
                 }
             }
+            for paint in inset { paint.apply(to:&positions) }
+            if let nape {
+                let bend=motion[j][locks.count]
+                for i in nape.sites {
+                    positions[i]=nape.bend(base[i],bend)
+                    if positions[i].distance(to:base[i])>0.05 { moved=true }
+                }
+            }
             guard let ink=art.replacingPositions(positions) else { return }
             box=box.union(ink.bounds)
             track.keys.append(.init(time:clock.seconds(times[j]),positions:positions,easing:.linear,hold:ends.contains(times[j])))
@@ -1447,6 +1655,8 @@ enum DirectorStage {
         head.pointAnimation = track
         head.bounds = box
         head.tags += [hairTag,"director:locks:\(locks.count)"]
+        if !inset.isEmpty { head.tags.append("director:fringe-inset") }
+        if let nape { head.tags.append(napeTag+"\(nape.range.lowerBound):\(nape.range.upperBound)") }
     }
 
     // Continue a matched walk, or a stationary performance with an
@@ -1479,7 +1689,7 @@ enum DirectorStage {
     private static func applyHair(_ parts:[DirectorPart],rig:Rig,cuts:[Range<Int>],
                                   continuingAt joins:Set<Int> = [],wind:Wind?=nil,in p:inout Project) throws {
         guard let index = rig.joints["头"],let part = parts.first(where:{ $0.joint == "头" }),
-              part.hair != nil else { return }
+              part.hair != nil || (wind != nil && part.portrait != nil) else { return }
         let body = p.layers[rig.base],clock = p.frameClock
         try bakeHair(part,body:body,head:&p.layers[index],cuts:cuts,clock:clock,
                      continuingAt:part.portrait==nil ? [] : joins,wind:wind)
@@ -2358,6 +2568,11 @@ enum DirectorStage {
             if keepHair { fixed.formUnion(stamps) }
             var tips=[Int]()
             if !keepHair {
+                if head.tags.contains(where:{ $0.hasPrefix(napeTag) }),
+                   let range=part.portrait?.nape(in:art,at:part.pivot),
+                   let end=points.indices.filter({ range.contains(points[$0].ref.shape) }).max(by:{ rest[$0].y<rest[$1].y }) {
+                    tips.append(end)
+                }
                 for lock in part.hair ?? [] {
                     guard let range=lock.slots(in:art) else { continue }
                     let sites=points.indices.filter { range.contains(points[$0].ref.shape) }
@@ -6618,7 +6833,7 @@ enum DirectorStage {
             for frame in cut {
                 let time=clock.seconds(frame)
                 let sign=p.layers[rig.base].anim.scaleX.value(at:time)<0 ? -1.0 : 1.0
-                let target = -sign*0.56*wind.pressure(frame)
+                let target = -sign*0.56*min(1.42,max(-1.42,wind.pressure(frame)))
                 for i in slots.indices {
                     let omega=i==0 ? 11.0 : 13.0
                     // Semi-implicit substeps for the stiff return on release.
@@ -6739,7 +6954,10 @@ enum DirectorStage {
                 let finish=joins.contains(cut.upperBound) ? 4 : cut.upperBound-1-frame
                 let fade=Double(min(4,start,finish))/4
                 let sign=p.layers[rig.base].anim.scaleX.value(at:time)<0 ? -1.0 : 1.0
-                let dx=sign*fade*reach*drift
+                // A passing train billows the lee edge. A planted
+                // waistband cannot slide along with the loose fabric.
+                let push=drift+0.48*(wind?.lag(frame) ?? 0)
+                let dx=sign*fade*reach*min(1.72,max(-1.72,push))
                 if abs(dx)>0.001 {
                     for i in base.indices where billow[i]>0 {
                         let offset=dx*billow[i]
@@ -9342,7 +9560,11 @@ enum DirectorStage {
         }
         let light = try lightProgram(board,seconds:seconds)
         p.layers.append(contentsOf:light.layers)
+        let actorWinds=rigs.map { rig in
+            Wind.atActor(wind,body:p.layers[rig.base],places:locations,cuts:cuts,in:p)
+        }
         for (actor,rig) in rigs.enumerated() {
+            let wind=actorWinds[actor]
             guard case .drawing(let parts) = sources[actor] else { continue }
             _ = try detailNotes(parts,root:p.layers[rig.base],in:p)
             let visible = cuts.enumerated().map { i,cut -> Range<Int> in
@@ -9472,7 +9694,7 @@ enum DirectorStage {
         _ = try strideNotes(board,seconds:seconds,in:p)
         _ = try originalPerformanceNotes(board,in:p)
         let alternates = try installActorAngles(board,cuts:cuts,blocking:blocking,walks:walks,rigs:rigs,
-                                                sources:sources,art:actorAngles,possessions:possessions,original:original,wind:wind,in:&p)
+                                                sources:sources,art:actorAngles,possessions:possessions,original:original,winds:actorWinds,in:&p)
         _ = try handoffNotes(board,seconds:seconds,in:p)
         try bakeHandoffCarry(board,brief:brief,seconds:seconds,in:&p)
         _ = try drapeNotes(in:p)
@@ -11948,7 +12170,7 @@ enum DirectorStage {
     private static func installActorAngles(_ board:DirectorBoard,cuts:[Range<Int>],
                                            blocking:[FilmSceneContinuity.Staging],walks:[FilmWalkMatch.Run],rigs:[Rig],sources:[Source],
                                            art:[DirectorBoard.ActorView:[DirectorPart]],
-                                           possessions:[String:PropContinuity],original:Project,wind:Wind?,
+                                           possessions:[String:PropContinuity],original:Project,winds:[Wind?],
                                            in p:inout Project) throws -> [Int:[Layer]] {
         let views = board.actorViews
         guard Set(art.keys) == views else { throw DirectionFailure("分镜使用的角色角度原画尚未齐备。") }
@@ -11961,6 +12183,7 @@ enum DirectorStage {
             }
             let primary = rigs[actor].base
             let primaryLayer = p.layers[primary]
+            let wind=winds[actor]
             var baseVisible = Track(defaultValue:1,isDiscrete:true)
             for (shot,cut) in cuts.enumerated() {
                 let row = board.shots[shot]
@@ -14067,7 +14290,9 @@ extension DirectorStage {
                 gust=hair ? Self.breeze(portrait,time:clock.seconds(frame)) : 0
             }
             let rate=hair ? frequency*sqrt(80/max(40,length)) : frequency
-            let (upper,hem) = motion.advance(matrix,sample:sample,dt:dt,frequency:rate,limit:limit,breeze:gust)
+            let boost=min(1,abs(wind?.lag(frame) ?? 0))
+            let throwLimit=limit*(1+boost*(hair ? 0.74 : 0.30))
+            let (upper,hem) = motion.advance(matrix,sample:sample,dt:dt,frequency:rate,limit:throwLimit,breeze:gust)
             // The live contact pass evaluates the interpolated positions
             // against the actual body pose at render time.
             guard end==0 || start%max(1,step)==0 else { return }
@@ -14441,7 +14666,8 @@ extension DirectorStage {
                 candidate.layers[i].anim=detailMotion(candidate.layers[driver].anim)
             }
         }
-        let wind=Wind(board,places:places,cuts:cuts,clock:clock)
+        let air=Wind(board,places:places,cuts:cuts,clock:clock)
+        let wind=Wind.atActor(air,body:body,places:places,cuts:cuts,in:p)
         var directions=[Int:Vec2](),glancing=body
         for (i,cut) in cuts.enumerated() where plan[cut.lowerBound] != nil {
             for f in cut {
