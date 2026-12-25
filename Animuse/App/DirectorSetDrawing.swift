@@ -53,8 +53,8 @@ enum DirectorSetDrawing {
     /// the director. Saved art has no layout and never passes through it.
     struct FixtureSpace:Sendable {
         static let key=CodingUserInfoKey(rawValue:"animuse.fixtureSpace")!
-        private let marks:[Int]
-        private let lamp,clock:Bool
+        fileprivate let marks:[Int]
+        fileprivate let lamp,clock:Bool
 
         init?(board:DirectorBoard,places:[String],location:String,marks:[Int]?) {
             guard board.cast.count==1,board.originalLook?.style != nil,
@@ -131,6 +131,90 @@ enum DirectorSetDrawing {
             landmark=try box.decodeIfPresent(Bool.self,forKey:.landmark) ?? false
         }
     }
+    // Both staging and ink use the same integer projection. A flat
+    // screen-space offset would break the vanishing point, the rail
+    // joint and the common sill of the reflected panes.
+    private struct Facade {
+        let v,h,x,y,height:Int
+        func project(_ u:Int,_ elevation:Int) -> (x:Int,y:Int) {
+            let scale=1000+u*5
+            return (v+(x-v)*1000/scale,h+((y-h)*1000-height*elevation)/scale)
+        }
+
+        // Score segments across the whole head width. Include the
+        // temples and the space in front of a turned nose. Farther
+        // away than the outer margin the cost is exactly zero.
+        func interference(at centre:Int) -> Int {
+            var darkest=0,detail=0
+            func line(_ u:Int,_ a:Int,_ w:Int,_ b:Int,_ weight:Int) {
+                let p=project(u,a),q=project(w,b)
+                let left=max(centre-92,min(p.x,q.x)),right=min(centre+92,max(p.x,q.x))
+                guard left<=right else { return }
+                func ordinate(_ x:Int) -> Int { p.y+(q.y-p.y)*(x-p.x)/(q.x-p.x) }
+                let y0=p.x==q.x ? p.y : ordinate(left)
+                let y1=p.x==q.x ? q.y : ordinate(right)
+                let dx=max(0,left-centre,centre-right)
+                let dy=max(0,min(y0,y1)-413,413-max(y0,y1))
+                let hit=min(36,92-dx,98-dy)*weight
+                guard hit>0 else { return }
+                darkest=max(darkest,hit)
+                detail+=hit
+            }
+            line(0,0,0,1000,10)
+            line(1050,0,1050,1000,10)
+            for z in [1000,900,853,765,0] { line(0,z,1050,z,z==1000 ? 14 : 8) }
+            for i in 0..<4 {
+                let u=i*260
+                line(u+24,88,u+24,490,9)
+                line(u+24,490,u+56,663,9)
+                line(u+56,663,u+130,722,9)
+                line(u+130,722,u+204,663,9)
+                line(u+204,663,u+236,490,9)
+                line(u+236,490,u+236,88,9)
+                line(u+128,88,u+128,702,7)
+                for z in [88,231,460] { line(u+32,z,u+228,z,7) }
+            }
+            return darkest+detail/6
+        }
+    }
+
+    private static func stageFacade(_ planes:inout [Plane],layout:Layout,space:FixtureSpace) {
+        let galleries=planes.indices.filter { planes[$0].paint?.kind == .arcade }
+        guard galleries.count==1,let i=galleries.first,var b=planes[i].paint else { return }
+        let piece=planes[i].piece
+        guard piece.depth == .mid,piece.foreground != true,piece.paths.isEmpty,
+              piece.lights?.isEmpty != false,piece.cutouts?.isEmpty != false else { return }
+        let v=layout.vanish,h=layout.horizon
+        let x=b.x ?? (v>960 ? 0 : 1920),y=b.y ?? 805,height=b.size ?? 620
+        guard abs(x-v)>=320,y>h,height>=240 else { return }
+        func cost(_ near:Int,_ size:Int) -> Int {
+            let wall=Facade(v:v,h:h,x:near,y:y,height:size)
+            var peak=0,sum=0
+            for mark in space.marks {
+                let value=wall.interference(at:mark)
+                peak=max(peak,value)
+                sum+=value
+            }
+            // Preserve the drawing when there is no tangent. Prefer
+            // small changes and a readable opening over a squat wall.
+            let change=abs(near-x)/3+abs(size-height)*(size<height ? 360 : 235)/height
+            return peak+sum/space.marks.count+change
+        }
+        var best=cost(x,height)
+        guard best>0 else { return }
+        for dx in stride(from:-168,through:168,by:24) {
+            let near=x+dx
+            guard (-100...2020).contains(near),abs(near-v)>=320 else { continue }
+            for percent in stride(from:56,through:152,by:4) {
+                let size=height*percent/100
+                guard size>=min(360,height),size<=1100,y-size >= min(-300,y-height) else { continue }
+                let penalty=cost(near,size)
+                if penalty<best { best=penalty; b.x=near; b.size=size }
+            }
+        }
+        planes[i].paint=b
+    }
+
     // Resolve the ceiling and the suspended object together, before
     // painting the sky, the lamp spill or the dial's bevels. Moving the
     // finished drawing would strand every dependent reflection.
@@ -155,7 +239,9 @@ enum DirectorSetDrawing {
         let ceiling=overheadLimit
         let crown=clock ? 17 : 20
         let reserve=roofs.isEmpty ? 18 : 88
-        let radius=min(proposed,(ceiling-reserve)*10/crown)
+        // A dedicated dial shot supplies legibility. In the master
+        // keep the housing below two thirds of a standing figure.
+        let radius=min(proposed,(ceiling-reserve)*10/crown,clock && space.clock ? 104 : proposed)
         let requested=b.x ?? (clock ? 300 : 1400)
         let x=space.fittedX(requested,radius:radius,isClock:clock)
         let top=radius*crown/10
@@ -191,8 +277,22 @@ enum DirectorSetDrawing {
     // The brush locates the bottom crossbar. Keep both bars in place
     // when only the post bases need to reach the lip of the platform.
     private struct Rail {
-        let y,height,foot:Int
+        let y,foot:Int
+        private(set) var height:Int
         let stone:Bool
+
+        // A horizontal bar passing behind the jaw reads as part of it.
+        // Keep the feet and the deck fixed. If the entire bar cannot
+        // clear the chin without crushing the posts, leave it alone.
+        mutating func clearPortraits(_ marks:[Int]) {
+            let margin=stone ? 10 : 0
+            let goal=y-488-margin
+            guard goal<height,goal>=max(48,height*2/3),
+                  spans.contains(where:{ span in marks.contains { x in
+                      x+88>=span.lowerBound && x-88<=span.upperBound
+                  } }) else { return }
+            height=goal
+        }
         var wall:ClosedRange<Int>?
 
         var shaft:Int { min(22,max(10,height/7)) }
@@ -365,6 +465,7 @@ enum DirectorSetDrawing {
         }
         if let space=decoder.userInfo[FixtureSpace.key] as? FixtureSpace {
             hangAboveEyes(&planes,landmark:landmark,space:space)
+            stageFacade(&planes,layout:layout,space:space)
         }
         if layout.lightX==nil {
             let suns=planes.compactMap { row -> Brush? in
@@ -433,6 +534,7 @@ enum DirectorSetDrawing {
                 wall=(x,h+foot/1000,end,h+foot/6250)
             }
         }
+        let space=decoder.userInfo[FixtureSpace.key] as? FixtureSpace
         func supportedRail(_ row:Plane) -> Rail? {
             guard row.piece.depth == .mid,row.piece.foreground != true,
                   row.piece.paths.isEmpty,(row.piece.opacity ?? 100)==100,
@@ -454,6 +556,10 @@ enum DirectorSetDrawing {
                     }
                 }
                 if abs(end-x)>=10 { rail.wall=min(x,end)...max(x,end) }
+            }
+            if let space,row.piece.name != landmark,row.piece.lights?.isEmpty != false,
+               row.piece.cutouts?.isEmpty != false {
+                rail.clearPortraits(space.marks)
             }
             return rail
         }
@@ -572,6 +678,10 @@ enum DirectorSetDrawing {
                 // A stack of ridges with no elevation at one horizon must not
                 // retrace the same peaks. Explicit relief still wins.
                 if b.kind == .ridge {
+                    if let space,piece.depth == .far,pen.brushOnly,piece.foreground != true,
+                       piece.lights?.isEmpty != false,piece.cutouts?.isEmpty != false {
+                        pen.portraitMarks=space.marks
+                    }
                     if result.count==frontRange,pen.brushOnly,piece.foreground != true,
                        (piece.opacity ?? 100)==100,piece.lights?.isEmpty != false {
                         // Estimate how much valley is exposed in front of
@@ -1013,6 +1123,7 @@ enum DirectorSetDrawing {
 
     private final class Pen {
         var shore:MountainRange?
+        var portraitMarks=[Int]()
         var lightBudget=8
         var landmark=false
         var defaultRelief=150
@@ -1264,6 +1375,38 @@ enum DirectorSetDrawing {
             return " C "+(a<b ? p+" "+q : q+" "+p)+" "+target
         }
 
+        // A peak appearing to grow out of the hair is as distracting
+        // as a roof line through the mouth. Keep the original relief,
+        // horizontally slide at most 168 of the 244 overscan units and
+        // favour a calm stretch behind every standing or travelling mark.
+        private func skylineOffset(_ ridge:[Int]) -> Int {
+            func cost(_ shift:Int) -> Int {
+                var worst=0,total=0
+                for mark in portraitMarks {
+                    let centre=(mark+244+7)/14
+                    var risk=0
+                    for dx in -6...6 {
+                        let j=centre+dx-shift
+                        guard j>0,j+1<ridge.count else { continue }
+                        let proximity=max(0,100-abs(ridge[j]-412))
+                        let slope=min(40,abs(ridge[j-1]-ridge[j+1]))
+                        let weight=8-abs(dx)
+                        risk+=proximity*(40+slope)*weight
+                    }
+                    worst=max(worst,risk)
+                    total+=risk
+                }
+                return worst+total/portraitMarks.count+abs(shift)*5400
+            }
+            var offset=0,best=cost(0)
+            guard best>0 else { return 0 }
+            for step in -12...12 where step != 0 {
+                let next=cost(step)
+                if next<best { best=next; offset=step }
+            }
+            return offset
+        }
+
         func ridge(_ y:Int,_ relief:Int) {
             let tint=b.tint ?? mix(dark,air,60)
             let floor=min(1320,y+212),height=min(y+284,relief)
@@ -1313,6 +1456,24 @@ enum DirectorSetDrawing {
                     ridge[shoulder]=max(ridge[peak.top]+3,ridge[shoulder]-rise)
                     let lip=shoulder+dir
                     ridge[lip]=max(ridge[shoulder]+1,ridge[lip]-rise*3/4)
+                }
+            }
+            // Shift the intact range into the overscan before cutting
+            // panels or inking its spurs. Keep the skyline continuous
+            // across the cast, even when someone walks through a valley.
+            if !portraitMarks.isEmpty,height>=44 {
+                let shift=skylineOffset(ridge)
+                if shift != 0 {
+                    let moved=peaks.compactMap { p -> (left:Int,top:Int,right:Int)? in
+                        let lo=max(0,p.left+shift),hi=min(count,p.right+shift),tip=p.top+shift
+                        guard tip-lo>=2,hi-tip>=2 else { return nil }
+                        return (lo,tip,hi)
+                    }
+                    if moved.count>=4 {
+                        let source=ridge
+                        ridge=source.indices.map { source[min(count,max(0,$0-shift))] }
+                        peaks=moved
+                    }
                 }
             }
             // The lake sees the same silhouette. Lighting cannot move
@@ -2366,11 +2527,10 @@ enum DirectorSetDrawing {
             guard abs(x-v)>=320,y>h else { throw DirectionFailure("拱廊近端要在地平线下，距消失点至少 320") }
             let c=b.tint ?? dark
             let edge=mix(c,air,56),trim=mix(c,fire,52)
+            let wall=Facade(v:v,h:h,x:x,y:y,height:height)
             func project(_ u:Int,_ elevation:Int,_ dx:Int=0) -> String {
-                let scale=1000+u*5
-                let px=v+(x-v)*1000/scale
-                let py=h+((y-h)*1000-height*elevation)/scale
-                return point(px+dx,py)
+                let p=wall.project(u,elevation)
+                return point(p.x+dx,p.y)
             }
             func beam(_ color:String,_ u:Int,_ a:Int,_ w:Int,_ d:Int) {
                 path(color,"\(project(u,a)) L \(project(u+w,a)) L \(project(u+w,a+d)) L \(project(u,a+d))")
@@ -2489,8 +2649,10 @@ enum DirectorSetDrawing {
                     path(c,line+" L "+project(1050,4)+" L "+project(0,4))
                 }
             } else { beam(c,0,-48,1050,52) }
-            beam(edge,0,0,1050,1000)
-            fade(c,0)
+            // The lit return faces the vanishing point, on either side
+            // of the canvas. Carry the same air colour into the ironwork.
+            beam(x<v ? c : edge,0,0,1050,1000)
+            fade(x<v ? edge : c,0)
             // Project recesses in the cornice on the same depth grid.
             var crown=project(0,1000)+" L "+project(1050,1000)+" L "+project(1050,900)
             for n in (0..<10).reversed() {
@@ -2505,6 +2667,8 @@ enum DirectorSetDrawing {
             beam(trim,0,76,1050,8)
             for i in 0..<4 {
                 let u=i*260,light=pane(i)
+                let ink=mix(c,air,i*13)
+                let rim=mix(trim,air,i*11)
                 func arch(_ color:String,_ a:Int,_ d:Int) {
                     let left=u+a,right=u+260-a
                     // Split the arch before projection. Its centre has
@@ -2514,7 +2678,7 @@ enum DirectorSetDrawing {
                     let crown="C \(project(left,shoulder)) \(project((left+mid)/2,top)) \(project(mid,top)) C \(project((right+mid)/2,top)) \(project(right,shoulder)) \(project(right,490))"
                     path(color,"\(project(left,88)) L \(project(left,490)) \(crown) L \(project(right,88))")
                 }
-                arch(trim,24,310)
+                arch(rim,24,310)
                 arch(light.head,32,282)
                 lights.append(.init(path:paths.count-1,to:light.sill,angle:90,field:.glass))
                 func p(_ x:Int,_ y:Int) -> String { project(u+x,y) }
@@ -2524,11 +2688,11 @@ enum DirectorSetDrawing {
                 // the glass. Stop at the inner edge of the arched reveal.
                 path(mix(light.head,light.sill,62),"\(p(34,246)) L \(p(86,588)) L \(p(100,618)) L \(p(64,291)) L \(p(128,651)) L \(p(151,652)) L \(p(70,210)) L \(p(42,170))")
                 if i<lightBudget-5 { fade(light.sill) }
-                path(c,"\(p(122,88)) L \(p(122,225)) L \(p(32,225)) L \(p(32,237)) L \(p(122,237)) L \(p(122,477)) Q \(p(98,546)) \(p(33,566)) L \(p(34,582)) Q \(p(91,573)) \(p(125,510)) L \(p(125,702)) L \(p(133,702)) L \(p(133,512)) Q \(p(165,573)) \(p(226,582)) L \(p(227,566)) Q \(p(161,546)) \(p(134,477)) L \(p(134,237)) L \(p(228,237)) L \(p(228,225)) L \(p(134,225)) L \(p(134,88))")
-                beam(c,u+32,454,196,13)
+                path(ink,"\(p(122,88)) L \(p(122,225)) L \(p(32,225)) L \(p(32,237)) L \(p(122,237)) L \(p(122,477)) Q \(p(98,546)) \(p(33,566)) L \(p(34,582)) Q \(p(91,573)) \(p(125,510)) L \(p(125,702)) L \(p(133,702)) L \(p(133,512)) Q \(p(165,573)) \(p(226,582)) L \(p(227,566)) Q \(p(161,546)) \(p(134,477)) L \(p(134,237)) L \(p(228,237)) L \(p(228,225)) L \(p(134,225)) L \(p(134,88))")
+                beam(ink,u+32,454,196,13)
                 // A cast-iron pier has a broad foot and a flared capital.
-                path(c,"\(p(0,6)) L \(p(25,6)) L \(p(25,68)) L \(p(19,83)) L \(p(15,112)) L \(p(15,556)) Q \(p(16,646)) \(p(54,712)) L \(p(54,732)) L \(p(29,732)) L \(p(29,763)) L \(p(0,763))")
-                path(trim,"\(p(3,17)) L \(p(21,17)) L \(p(21,26)) L \(p(9,29)) L \(p(9,75)) L \(p(7,85)) L \(p(6,561)) Q \(p(7,686)) \(p(44,719)) L \(p(4,713))")
+                path(ink,"\(p(0,6)) L \(p(25,6)) L \(p(25,68)) L \(p(19,83)) L \(p(15,112)) L \(p(15,556)) Q \(p(16,646)) \(p(54,712)) L \(p(54,732)) L \(p(29,732)) L \(p(29,763)) L \(p(0,763))")
+                path(rim,"\(p(3,17)) L \(p(21,17)) L \(p(21,26)) L \(p(9,29)) L \(p(9,75)) L \(p(7,85)) L \(p(6,561)) Q \(p(7,686)) \(p(44,719)) L \(p(4,713))")
             }
         }
 

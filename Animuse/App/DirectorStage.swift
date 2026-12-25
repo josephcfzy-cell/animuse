@@ -5913,6 +5913,74 @@ enum DirectorStage {
         }
     }
 
+    // Only soften native scenery behind a successfully framed face.
+    // A push already magnifies a layer's blur by the camera zoom. Use a
+    // bounded screen-space radius so an eye insert cannot dissolve the
+    // entire set. Keep the focus track independent of blinking and sway.
+    private static func portraitBackground(_ portraits:Set<Int>,cuts:[Range<Int>],places:[String],
+                                           sets:[String:DirectorScenery],in p:inout Project) throws {
+        var draft=p,changed=false
+        for j in p.layers.indices {
+            let layer=p.layers[j]
+            guard layer.effects==nil,layer.tags.contains("film-original-set"),
+                  !layer.tags.contains("film-original-foreground"),
+                  let place=places.first(where:{ layer.tags.contains("film-set:"+$0) }),
+                  let item=sets[place]?.pieces.first(where:{ layer.name==place+" · "+$0.name }) else { continue }
+            let far=layer.tags.contains("film-design-mountain") || layer.tags.contains("film-design-terrace")
+            let arcade=item.depth == .mid && item.paths.count>=36 &&
+                item.lights?.filter({ $0.field == .glass }).count==4
+            guard let art=layer.art else { continue }
+            // Metal posts are separate contours. Stone piers share
+            // contours in groups of up to four. The top and bottom
+            // bars belong to the same depth as the uprights.
+            let rail=item.depth == .mid && item.surface==nil &&
+                (6...40).contains(art.shapes.count) && art.bounds.width>=192 &&
+                art.bounds.height<=320 && art.pointTopology.first?.hasPrefix("MLLLLLLLZ")==true &&
+                art.pointTopology.filter({ $0=="MLLLZ" }).count>=4
+            guard far || arcade || rail else { continue }
+            let bounds=art.bounds
+            var keys=[LayerEffects.Key]()
+            func radius(_ t:Double) -> Double {
+                let z=p.camera.zoom.value(at:t)
+                let cap=far ? 36.0 : 27.0
+                return min(cap,max(0,z-1.65)*(far ? 4.5 : 3.3))/max(1,z)
+            }
+            for i in cuts.indices where !cuts[i].isEmpty {
+                let cut=cuts[i],start=p.frameClock.seconds(cut.lowerBound)
+                let z=max(1,p.camera.zoom.value(at:start))
+                let x=p.camera.x.value(at:start),y=p.camera.y.value(at:start)
+                var e=LayerEffects()
+                guard portraits.contains(i),places[i]==place,
+                      bounds.minX<x+990/z,bounds.maxX>x-990/z,
+                      bounds.minY<y+570/z,bounds.maxY>y-570/z else {
+                    if keys.last?.enabled==true { keys.append(e.state(.blur,at:start,mode:.hold)) }
+                    continue
+                }
+                // Interpolate within the cut, then hold to the incoming
+                // frame. Never leak softness back into a dial or a wide.
+                let end=cut.upperBound-1
+                for f in stride(from:cut.lowerBound,to:end,by:6) {
+                    let t=p.frameClock.seconds(f)
+                    e.blur=radius(t)
+                    keys.append(e.state(.blur,at:t))
+                }
+                let t=p.frameClock.seconds(end)
+                e.blur=radius(t)
+                keys.append(e.state(.blur,at:t,mode:.hold))
+            }
+            guard keys.contains(where:{ $0.enabled }),keys.count<=4096 else { continue }
+            var effects=LayerEffects()
+            try effects.replaceKeys(keys)
+            draft.layers[j].effects=effects
+            changed=true
+        }
+        guard changed else { return }
+        do { try ProjectFile.validate(draft) }
+        catch is CancellationError { throw CancellationError() }
+        catch { return }
+        p=draft
+    }
+
     private static let portraitRamps = "director:portrait-ramps:"
 
     private struct PortraitLens {
@@ -9025,6 +9093,7 @@ enum DirectorStage {
         }
         let lockedCamera = FilmSceneContinuity.cameraLocks(blocking)
         var inserts=[Int:UUID]()
+        var portraits=Set<Int>()
         if rigs.count==1,board.originalLook != nil,case .drawing(let parts)=sources[0],
            let skull=parts.first(where:{ $0.joint=="头" }),
            !requestsStageFocus(brief) {
@@ -9048,10 +9117,12 @@ enum DirectorStage {
                                                  set:originalSets?[locations[i]],in:&p) {
                         p.layers[target].tags.append("director:detail:\(i+1):"+lens.rawValue)
                         if lens.isInsert { inserts[i]=p.layers[target].id }
+                        else if skull.portrait != nil { portraits.insert(i) }
                     }
                 } else if skull.portrait?.figure != nil,
-                          try portraitPush(rigs[0],shot:shot,cut:cut,in:&p),shot.cameraTiming != nil {
-                    ramps.append(String(i))
+                          try portraitPush(rigs[0],shot:shot,cut:cut,in:&p) {
+                    portraits.insert(i)
+                    if shot.cameraTiming != nil { ramps.append(String(i)) }
                 }
             }
             if !ramps.isEmpty,let head=rigs[0].joints["头"] {
@@ -9143,6 +9214,10 @@ enum DirectorStage {
                 catch { continue }
                 p=candidate
             }
+        }
+        if includeScenery,let originalSets,board.originalLook?.style != nil,
+           !portraits.isEmpty,!explicitCamera,!requestsStageDepth(brief),p.camera.multiplane==nil {
+            try portraitBackground(portraits,cuts:cuts,places:locations,sets:originalSets,in:&p)
         }
         for actor in profilePlates.keys {
             p.layers[rigs[actor].base].tags.append(FilmFootstepFoley.referenceTag)

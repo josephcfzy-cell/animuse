@@ -3419,14 +3419,20 @@ struct DirectorService {
                     trace.step("角色绘制 · 沿用本次已验收量体并逐镜检查动作")
                     return measured
                 }
-                // An answer cut off at the output limit is a bad answer, not a
-                // failed request. GLM may truncate a correction to a
-                // rejected figure. Use its remaining drawing attempt
-                // without increasing the existing per-stage limit.
+                // A truncated board or figure can still use its last
+                // commissioned correction. Keep the same request budget,
+                // authorization checks and per-response token ceiling.
+                let boardRetry=glm && type==DirectorBoard.self
                 if let failure = error as? FilmRequestError, case .cutOff = failure,
-                   attempt==1 || (glm && drawing && attempt<attempts) {
+                   attempt<attempts,attempt==1 || (glm && drawing) || boardRetry {
                     trace.step("\(stage) · 回答在输出上限处被截断 · 重新求一次完整 JSON",failed:true)
-                    hint += "\nYour previous answer was cut off at the output limit before its JSON was complete. Return the whole JSON and nothing else."
+                    let truncated="\nYour previous answer was cut off at the output limit before its JSON was complete. Return the whole JSON and nothing else."
+                    if !hint.contains(truncated) {
+                        hint += truncated
+                        if boardRetry {
+                            hint += "\n分镜请直接给出紧凑 JSON。按原文顺序保留所有指定镜头、必填字段、对白和动作。共用设计只在顶层写一次，beat 只写本镜可见的变化。省略无关的可选字段、分析和备选方案。"
+                        }
+                    }
                     // A truncated measurement record says nothing about
                     // whether the costume needs custom paths. Keep this
                     // correction small. A deliberate custom reply still

@@ -4426,7 +4426,15 @@ struct DirectorScenery: Codable, Sendable {
         let floor=marks.isEmpty ? "" : "\nActor foot marks on this set (% stage width; floor y≈880): "+marks.map { String($0) }.joined(separator:", ")
         let original=FilmAgentStory.storyBody(FilmAgentStory.routingBrief(brief)).map { FilmAgentStory.shotBeatAlignment(FilmAgentStory.storyBeats($0)) } ?? []
         let aligned=original.count==board.shots.count ? local.compactMap { original[$0] } : []
-        let context=board.originalLook != nil && !aligned.isEmpty ? aligned.joined(separator:" / ") : brief
+        // Associate each source line with its actual local exposure.
+        // A cut to an eye may still belong to the previous fixation.
+        // Do not compress away an unassigned establishing or exit shot.
+        let context:String
+        if board.originalLook?.style != nil,!aligned.isEmpty {
+            context=local.enumerated().compactMap { n,i in
+                original[i].map { "本场第\(n+1)镜原文「\($0)」" }
+            }.joined(separator:" / ")
+        } else { context=board.originalLook != nil && !aligned.isEmpty ? aligned.joined(separator:" / ") : brief }
         let layout=board.originalLook?.style.map {
             "\n"+$0.setting+" Dedicate the sharpest edges to the landmark outside the actor corridor. Keep high-contrast trim, posts and horizon tangencies away from the actors' heads above the listed marks."
         } ?? ""
@@ -4449,7 +4457,7 @@ struct DirectorScenery: Codable, Sendable {
             本场有一处叙事痕迹特写，另有挂钟或灯时仍可独立作为地标。请在唯一一件不透明的中景 \(host) 的 paint 内加 mark 对象。kind 必须是 \(mark.rawValue)，x 是痕迹所在的画布横坐标，整数 100 到 1820，避开给出的演员站位左右各 240 像素，避开墙面、遮挡和画框边缘。trace 用 4 至 9 个 -8 到 8 的整数描述从左到右的笔迹起伏，正值向下，用故事决定形状。只在这个物件写 mark，勿另画局部图层。用 layout 和笔刷。栏杆靠着铺装边缘时放在拱窗之后绘制，石面可选 mark.y（在地面上）。本机将痕迹贴合实际轮廓。\(fork)
             """
         } else { detail="" }
-        let attention=solo ? "\n独角戏。人物注视的目标可选主景吊灯、钟或远处的光点 beacon。只在这一件景物的 paint 内用 watch 数组列出人物注视它的本场镜号（从 1 开始）。人物垂眼、看别处或仅仅同框的镜头不要列入。单人自然面向画面右方，尽量在视线前方留出空间。没有注视则省略 watch。若剧情中人物抬头或仰望悬挂的钟或吊灯，在该物件的 paint 中同时给出 watch 和 \"overhead\":true，表示悬在眼睛上方。站立时眼睛约在 y=410，本机会给悬挂处留空间。平视、俯视、远方光点或找不到注视对象时省略 overhead。" : ""
+        let attention=solo ? "\n独角戏。人物注视的目标可选主景吊灯、钟或远处的光点 beacon。只在这一件景物的 paint 内用 watch 数组列出人物注视它的本场镜号（从 1 开始）。逐镜核对原文和分镜。切到眼神或面部时，若仍在注视、眼中映出该物或眨眼后接着看，把这一镜也写入 watch，系统按该镜的注视关系在瞳孔上画倒影。不要只写开始注视的镜号。人物垂眼、看别处或仅仅同框的镜头不要列入。单人自然面向画面右方，尽量在视线前方留出空间。没有注视则省略 watch。若剧情中人物抬头或仰望悬挂的钟或吊灯，在该物件的 paint 中同时给出 watch 和 \"overhead\":true，表示悬在眼睛上方。站立时眼睛约在 y=410，本机会给悬挂处留空间。平视、俯视、远方光点或找不到注视对象时省略 overhead。" : ""
         return "Location: \(name)\nShared art direction: \(board.sharedAssetDirection)\(layout)\nStory data: \(context)\nShots staging here: " +
             beats.joined(separator:" / ")+floor+attention+subject+detail+focus.directions +
             (board.originalLook?.style == nil ? "" : DirectorSetDrawing.instructions)

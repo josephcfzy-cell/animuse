@@ -85,8 +85,21 @@ actor GLM54LiveTest {
             for row in pieces {
                 guard let paint=row["paint"] as? [String:Any],let kind=paint["kind"] as? String else { continue }
                 let selected=row["landmark"] as? Bool==true || (landmark != nil && row["name"] as? String==landmark)
+                if kind=="arcade",let layout=object["layout"] as? [String:Any],
+                   let v=layout["vanish"] as? Int,(0...1920).contains(v),
+                   let h=layout["horizon"] as? Int,(380...680).contains(h) {
+                    let x=paint["x"] as? Int ?? (v>960 ? 0 : 1920)
+                    let y=paint["y"] as? Int ?? 805,size=paint["size"] as? Int ?? 620
+                    if (-100...2020).contains(x),(0...1080).contains(y),(8...1100).contains(size) {
+                        print("Online facade request · vanish \(v),\(h) · foot \(x),\(y) · height \(size)")
+                    }
+                }
                 if kind=="rail" {
                     print("Online rail · stone \(paint["stone"] as? Bool == true) · landmark \(selected)")
+                    if let y=paint["y"] as? Int,(0...1080).contains(y),
+                       let size=paint["size"] as? Int,(48...240).contains(size) {
+                        print("Online rail request · top \(y-size) · height \(size)")
+                    }
                 }
                 if selected,["lake","rail","paving","arcade","town","pine","pagoda"].contains(kind) {
                     print("Online midground · \(kind)")
@@ -438,6 +451,9 @@ actor GLM54LiveTest {
         let surface=DirectorPart("墙",0,0,wall.paths[1]).art
         guard let facade=surface.shapes.first else { throw FilmRequestError.failed }
         let span=Rect.bounding(points:LiveCloth.polygon(facade))
+        if facade.commands.count>=4,case .move(let foot)=facade.commands.first,case .line(let roof)=facade.commands[3] {
+            print("Online facade staged · foot \(Int(foot.x)),\(Int(foot.y)) · height \(Int(foot.y-roof.y))")
+        }
         let base=DirectorPart("墙裙",0,0,wall.paths[0]).art
         guard let plinth=base.shapes.first else { throw FilmRequestError.failed }
         for piece in set.pieces where piece.depth == .mid && (6...26).contains(piece.paths.count) {
@@ -1417,6 +1433,76 @@ actor GLM54LiveTest {
         }
     }
 
+    // Measure the painted cornice against posed eyes, independently
+    // of the staging corridor. Check outgoing and incoming frames too.
+    static func inspectPortraitSet(_ p:Project,board:DirectorBoard,cuts:[Range<Int>],places:[String],
+                                   sets:[String:DirectorScenery]) throws {
+        guard let head=p.layers.first(where:{ $0.tags.contains("director:body:头") }),
+              let art=head.art else { return }
+        let eyes=art.shapes.indices.filter { art.shapes[$0].gradient?.stops?.map(\.offset)==DirectorPortrait.archedLid }
+        let backgrounds=p.layers.filter { $0.tags.contains("film-original-set") && $0.effects?.keys != nil }
+        for layer in p.layers where layer.tags.contains("film-design-depth:mid") {
+            guard let metal=layer.art,postCount(metal) != nil else { continue }
+            print("Online rail staged · top \(Int(metal.bounds.minY)) · foot \(Int(metal.bounds.maxY)) · focus \(backgrounds.contains { $0.id==layer.id })")
+        }
+        var checked=0,peak=0.0,clear=0
+        for (i,cut) in cuts.enumerated() where !cut.isEmpty {
+            guard let set=sets[places[i]] else { continue }
+            let close=board.shots[i].lens=="推进" || [DirectorBoard.DetailLens.eyes,.face].contains {
+                head.tags.contains("director:detail:\(i+1):"+$0.rawValue)
+            }
+            let wall=set.pieces.first { item in
+                item.depth == .mid && item.paths.count>=36 && item.lights?.filter({ $0.field == .glass }).count==4
+            }
+            let facade=wall.flatMap { item in p.layers.first { $0.name==places[i]+" · "+item.name } }
+            let ridges=p.layers.filter { $0.tags.contains("film-design-mountain") && $0.tags.contains("film-set:"+places[i]) }
+            var gap=Double.infinity,extent=0.0,ridgeGap=Double.infinity
+            for f in Set([cut.lowerBound,(cut.lowerBound+cut.upperBound)/2,cut.upperBound-1]).sorted() {
+                try Task.checkCancellation()
+                let t=p.frameClock.seconds(f),pose=Pose(project:p,time:t)
+                let z=p.camera.zoom.value(at:t)
+                let blur=backgrounds.map { pose.evaluatedEffects($0).blur*z }.max() ?? 0
+                guard blur<=37,close || blur==0,pose.evaluatedEffects(head).blur==0 else {
+                    throw FilmRequestError.failed
+                }
+                if blur>0 { checked+=1; peak=max(peak,blur) }
+                else if !close { clear+=1 }
+                if pose.isVisible(head),let box=EvaluatedFraming.bounds(head.id,pose:pose) {
+                    // The first four panels run from the valley to
+                    // the crest, across the ridge, then back down.
+                    for ridge in ridges {
+                        guard let hills=VectorPointPose(layer:ridge,pose:pose)?.canvas else { continue }
+                        for shape in hills.shapes.prefix(4) {
+                            let points=LiveCloth.polygon(shape)
+                            for (a,b) in zip(points,points.dropFirst()) where abs(a.x-b.x)>0.01 && abs(a.x-b.x)<=14.01 {
+                                let t=(box.center.x-a.x)/(b.x-a.x)
+                                if (0...1).contains(t) {
+                                    let y=a.y+t*(b.y-a.y)
+                                    ridgeGap=min(ridgeGap,max(box.minY-y,y-box.maxY))
+                                }
+                            }
+                        }
+                    }
+                }
+                guard let facade,pose.isVisible(head),
+                      let shape=VectorPointPose(layer:facade,pose:pose)?.canvas.shapes.dropFirst().first,
+                      shape.commands.count>=4,
+                      case .line(let b)=shape.commands[2],case .line(let a)=shape.commands[3],
+                      let ink=VectorPointPose(layer:head,pose:pose)?.canvas else { continue }
+                extent=abs(a.x-b.x)
+                let d=b-a
+                for index in eyes where ink.shapes.indices.contains(index) {
+                    let eye=Rect.bounding(points:LiveCloth.polygon(ink.shapes[index])).center
+                    let u=((eye.x-a.x)*d.x+(eye.y-a.y)*d.y)/max(1,d.x*d.x+d.y*d.y)
+                    gap=min(gap,eye.distance(to:a+d*min(1,max(0,u))))
+                }
+            }
+            if ridgeGap.isFinite { print("Online skyline · shot \(i+1) · vertical gap at head centre \(Int(ridgeGap))") }
+            if gap.isFinite { print("Online cornice · shot \(i+1) · span \(Int(extent)) · eye distance \(Int(gap))") }
+        }
+        print("Online portrait focus · \(backgrounds.count) layers · \(checked) soft samples · peak \(peak) · \(clear) sharp samples outside portraits")
+    }
+
     static func inspectActing(_ project:Project,board:DirectorBoard,cuts:[Range<Int>],places:[String],
                               sets:[String:DirectorScenery]?) throws {
         guard board.cast.count==1,cuts.count==board.shots.count,places.count==cuts.count else { return }
@@ -1433,6 +1519,7 @@ actor GLM54LiveTest {
                 try inspectSurfaces(project,set:set,place:place,places:places,cuts:cuts)
             }
         }
+        if let sets { try inspectPortraitSet(project,board:board,cuts:cuts,places:places,sets:sets) }
         try inspectWind(project,board:board,cuts:cuts)
         try inspectFringe(project,cuts:cuts)
         try inspectWetRim(project,board:board,cuts:cuts)
