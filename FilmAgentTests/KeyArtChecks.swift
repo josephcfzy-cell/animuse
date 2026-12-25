@@ -4100,6 +4100,49 @@ extension FilmAgentTests {
         }
     }
 
+    /// Check the actual four local gradients in canvas coordinates.
+    /// The shared elevation may not be the same fraction of each box.
+    private static func valleyLightChecks(_ layers:[Layer],style:DirectorBoard.OriginalLook.Style) throws {
+        let ranges=layers.filter { $0.tags.contains("film-design-mountain") }
+        guard ranges.count==2,let back=ranges[0].art,let front=ranges[1].art else { throw DirectorFigure.invalid }
+        check(zip(back.shapes.dropFirst(4),front.shapes.dropFirst(4)).allSatisfy { $0.opacity<$1.opacity },
+              "distant ridge breaks stay quieter than the foreground rock")
+        for art in [back,front] {
+            let panels=art.shapes.prefix(4)
+            let boxes=panels.map { VectorArt.computeBounds([$0]) }
+            guard let high=boxes.map(\.minY).min(),let floor=boxes.map(\.maxY).max() else { throw DirectorFigure.invalid }
+            let gradient=try panels.map { shape -> Gradient in
+                guard let g=shape.gradient else { throw DirectorFigure.invalid }
+                try PaintStyle.check(g)
+                return g
+            }
+            if style == .comic {
+                check(gradient.allSatisfy { $0.stops?.count==2 },"graphic planes retain the two-tone wash")
+                continue
+            }
+            check(gradient.contains { $0.stops?.count==5 },"light gathers at the foot of the range")
+            func channels(_ i:Int,_ y:Double) throws -> [Int] {
+                let u=(y-boxes[i].minY)/boxes[i].height
+                guard let stops=gradient[i].stops,
+                      let j=stops.indices.dropFirst().first(where:{ stops[$0].offset>=u }) else { throw DirectorFigure.invalid }
+                let a=stops[j-1],b=stops[j]
+                let t=(u-a.offset)/(b.offset-a.offset)
+                guard let rgb=DirectorCelPaint.rgb(HexColor.mix(a.hex,b.hex,t)) else { throw DirectorFigure.invalid }
+                return rgb
+            }
+            var error=0
+            for i in 1...3 {
+                let top=max(boxes[i-1].minY,boxes[i].minY)
+                for step in 0...30 {
+                    let y=top+(floor-top)*Double(step)/30
+                    let a=try channels(i-1,y),b=try channels(i,y)
+                    for j in 0...2 { error=max(error,abs(a[j]-b[j])) }
+                }
+            }
+            check(error<=1 && high<floor-212,"no colour step larger than rounding at any adjacent panels")
+        }
+    }
+
     static func landscapeBrushChecks(_ scene:DirectorScenery,board:DirectorBoard,layers:[Layer]) throws {
         guard let sky=layers.first(where:{ $0.name=="鎏金积云天" })?.art,
               let town=layers.first(where:{ $0.name=="谷底小镇" })?.art,
@@ -4114,6 +4157,8 @@ extension FilmAgentTests {
               "the two ranges share the spare detail budget without dropping a street")
         for layer in peaks {
             guard let hill=layer.art else { throw DirectorFigure.invalid }
+            check(hill.pointTopology.prefix(4).allSatisfy { $0.contains("C") && $0.contains("L") },
+                  "some shoulders turn over softly while ledges keep a broken line")
             let inside=DirectorDrawing.Retouch.paintCoverage(VectorArt(shapes:Array(hill.shapes.prefix(4))),tolerance:0.1)
             check(hill.shapes.dropFirst(4).allSatisfy { LiveCloth.polygon($0).allSatisfy(inside) },
                   "each lit and shaded slope stays inside its own mountain silhouette")
@@ -4131,6 +4176,7 @@ extension FilmAgentTests {
         for style in DirectorBoard.OriginalLook.Style.allCases {
             look.style=style
             let styled=DirectorScenery.lightSet(layers,look:look,marks:[34])
+            try valleyLightChecks(styled,style:style)
             _=try scene.measureProduction(styled,marks:[34])
             guard let houses=styled.first(where:{ $0.name=="谷底小镇" })?.art else { throw DirectorFigure.invalid }
             check(houses.pointTopology==town.pointTopology && (houses.shapes[20].gradient != nil)==(style == .anime),
@@ -4150,6 +4196,13 @@ extension FilmAgentTests {
                         return HexColor.parse(g.fromHex).a==1 && HexColor.parse(g.toHex).a==0
                     }
                 },"the ridge crest keeps its pigment as the lower ribs dissolve into valley haze")
+                var invisible=styled
+                guard let icon=invisible.firstIndex(where:{ $0.name==scene.landmark }),
+                      var art=invisible[icon].art else { throw DirectorFigure.invalid }
+                for j in art.shapes.indices { art.shapes[j].opacity=0 }
+                invisible[icon].art=art
+                check((try? scene.measureProduction(invisible,marks:[34]))==nil,
+                      "a clock with fully transparent strokes cannot qualify as a visible landmark")
                 let trail=weather.shapes[5].gradient
                 check(trail?.stops?.count==4 && trail?.toHex.suffix(2)=="00",
                       "distant streaks fade out instead of cutting across the close-up")
@@ -4967,7 +5020,8 @@ extension FilmAgentTests {
         for i in 0..<4 {
             let upper=LiveCloth.polygon(hills.shapes[i]).dropFirst().dropLast()
             let lower=LiveCloth.polygon(water.shapes[i+1]).dropFirst().dropLast()
-            check(upper.count==lower.count && upper.count>40 && zip(upper,lower).allSatisfy { a,b in
+            check(upper.count==lower.count && upper.count>40 && hills.pointTopology[i].contains("C") &&
+                  hills.pointTopology[i]==water.pointTopology[i+1] && zip(upper,lower).allSatisfy { a,b in
                 abs(a.x-b.x)<1e-6 && b.y>673 && b.y-673 <= (673-a.y)*0.64
             },"mountain reflection stays at its horizontal bearing beneath the waterline")
         }

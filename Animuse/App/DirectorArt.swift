@@ -4758,6 +4758,9 @@ extension DirectorScenery {
         guard let style=look.style,let light=DirectorCelPaint.rgb(look.light),
               let air=DirectorCelPaint.rgb(look.air),let shadow=DirectorCelPaint.rgb(look.shadow) else { return layers }
         var result=aerialPerspective(layers,look:look)
+        // The set is already in painter order. Keep distant ranges quiet
+        // even when both mountains belong to the same far parallax plane.
+        let ridges=layers.indices.filter { layers[$0].tags.contains("film-design-mountain") }
         let angle:Double
         switch look.key {
         case .upperLeft: angle=42
@@ -4809,7 +4812,11 @@ extension DirectorScenery {
                 art.shapes[j].gradient=fill
             }
             if far {
-                DirectorSetDrawing.finishLandscape(&art,tags:layer.tags,look:look)
+                var distance=0.25
+                if ridges.count>1,let rank=ridges.firstIndex(of:i) {
+                    distance=1-Double(rank)/Double(ridges.count-1)
+                }
+                DirectorSetDrawing.finishLandscape(&art,tags:layer.tags,look:look,distance:distance)
                 DirectorSetDrawing.finishClouds(&art,look:look)
             }
             result[i].art=art
@@ -4826,6 +4833,7 @@ extension DirectorScenery {
     private struct ProductionContour {
         let bounds:Rect
         let lines:[[Vec2]]
+        let opacity:Double
         let base:HexColor.RGBA
         let end:HexColor.RGBA?
         let direction:Vec2
@@ -4833,6 +4841,7 @@ extension DirectorScenery {
         let stops:[(Double,HexColor.RGBA)]
 
         init(_ shape:VectorShape) {
+            opacity=shape.opacity
             bounds=VectorArt.computeBounds([shape])
             lines=HTMExport.flatten(shape.commands)
             base=HexColor.parse(shape.gradient?.fromHex ?? shape.fillHex)
@@ -4893,7 +4902,9 @@ extension DirectorScenery {
             var r=0.0,g=0.0,b=0.0,alpha=0.0
             for i in ink.indices.reversed() where ink[i].contains(p) {
                 let c=ink[i].color(p)
-                let weight=c.a*(1-alpha)
+                // A faint distant facet must reveal its own base wash
+                // before this layer is composited over the sky.
+                let weight=c.a*ink[i].opacity*(1-alpha)
                 if weight>largest { slot=i; largest=weight }
                 r+=c.r*weight; g+=c.g*weight; b+=c.b*weight; alpha+=weight
                 if alpha>=1 { break }

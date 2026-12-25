@@ -308,7 +308,11 @@ enum DirectorSetDrawing {
         static let span=43
         static let panels=4
         static func x(_ i:Int) -> Int { -244+i*14 }
+        struct Bend {
+            let x1,x2,lift1,lift2:Int
+        }
         let crest:[Int]
+        let bends:[Bend?]
         let pigment:String
         let base:Int
         static func indices(_ panel:Int) -> ClosedRange<Int> {
@@ -538,6 +542,23 @@ enum DirectorSetDrawing {
             }
         }
 
+        // Traverse the same two handles in either direction on an exposed
+        // edge. On water preserve the horizontal parameterisation but
+        // shorten the relief to the neighbouring reflected heights.
+        func crestEdge(_ hill:MountainRange,_ a:Int,_ b:Int,water:[Int]?=nil) -> String {
+            let i=min(a,b),x=MountainRange.x
+            let levels=water ?? hill.crest
+            let target=point(x(b),levels[b])
+            guard let elbow=hill.bends[i] else { return " L "+target }
+            func control(_ u:Int,_ v:Int) -> String {
+                let z=levels[i]*(14-u)+levels[i+1]*u
+                let chord=Int(floor(Double(z)/14))
+                return point(x(i)+u,chord-(water==nil ? v : 0))
+            }
+            let p=control(elbow.x1,elbow.lift1),q=control(elbow.x2,elbow.lift2)
+            return " C "+(a<b ? p+" "+q : q+" "+p)+" "+target
+        }
+
         func ridge(_ y:Int,_ relief:Int) {
             let tint=b.tint ?? mix(dark,air,60)
             let floor=min(1320,y+212),height=min(y+284,relief)
@@ -571,10 +592,42 @@ enum DirectorSetDrawing {
                 } else { shoulder(start,end,height/10) }
                 start=end
             }
+            // Break the long incline with a subordinate outcrop on its
+            // shoulder. Its higher lip and the saddle beside it belong to
+            // the terrain, before either the sun or the lake sees it.
+            for peak in peaks where y-ridge[peak.top]>=44 {
+                let depth=y-ridge[peak.top]
+                for dir in [-1,1] {
+                    let steps=dir<0 ? peak.top-peak.left : peak.right-peak.top
+                    guard steps>=6 else { continue }
+                    let j=pick(2...min(steps-2,steps*2/3))
+                    let shoulder=peak.top+dir*j
+                    let rise=depth*pick(4...14)/100
+                    let saddle=shoulder-dir
+                    ridge[saddle]=min(y,ridge[saddle]+rise/4)
+                    ridge[shoulder]=max(ridge[peak.top]+3,ridge[shoulder]-rise)
+                    let lip=shoulder+dir
+                    ridge[lip]=max(ridge[shoulder]+1,ridge[lip]-rise*3/4)
+                }
+            }
             // The lake sees the same silhouette. Lighting cannot move
             // the crest or change the spacing of the spurs.
             let pigment=mix(tint,air,distance*18/100)
-            shore=MountainRange(crest:ridge,pigment:pigment,base:y)
+            // Round over some shoulders, retaining a few straight breaks.
+            // Lift only above the chord so inset brushwork is still inside.
+            // At most two cubic edges in three keep even a full panel
+            // inside the scenery grammar's 1,200-byte limit.
+            var bends=[MountainRange.Bend?]()
+            for j in 0..<count {
+                let rise=abs(ridge[j+1]-ridge[j])
+                guard j%3 != 0,rise>=3,height>=44 else { bends.append(nil);continue }
+                let lift=pick(1...min(8,1+rise/3))
+                let turn=ridge[j]<ridge[j+1]
+                bends.append(.init(x1:pick(2...7),x2:pick(8...13),
+                                   lift1:turn ? lift : 0,lift2:turn ? 0 : lift))
+            }
+            let hill=MountainRange(crest:ridge,bends:bends,pigment:pigment,base:y)
+            shore=hill
             let high=ridge.min() ?? y
             let vapour=mix(air,mix(fire,lit,77),52+distance/4)
             func haze(_ z:Int) -> String {
@@ -584,7 +637,8 @@ enum DirectorSetDrawing {
                 let indices=MountainRange.indices(i)
                 let a=indices.lowerBound,end=indices.upperBound
                 var line=point(x(a),floor)
-                for j in indices { line+=" L "+point(x(j),ridge[j]) }
+                line+=" L "+point(x(a),ridge[a])
+                for j in indices.dropFirst() { line+=crestEdge(hill,j-1,j) }
                 let top=ridge[a...end].min() ?? y
                 path(haze(top),line+" L "+point(x(end),floor))
                 if lights.count<lightBudget { fade(vapour) }
@@ -612,23 +666,39 @@ enum DirectorSetDrawing {
                     }
                 }
                 let lee=relief(-side,shade),sunward=relief(side,sun)
-                // Trace the skyline at its original samples. Spend the
-                // remaining line segments on tapered, uneven cuts along
-                // the downhill edge. Interpolate each cut on this slope
-                // so even its deepest notch cannot cross the skyline.
-                func facet(_ dir:Int,_ ribs:[Int],_ amount:Int,
+                // Both sides of the projecting spur meet on the same
+                // ledges. Measure their depth below the local skyline
+                // so a shallow saddle cannot leak.
+                let reach=min(sun-1,min(5,max(0,depth/30)))
+                var divide=[0]
+                for j in 1..<(reach+1) {
+                    let t=j*100/reach
+                    let shelf=(sunward[j]-88)/5
+                    let drop=depth*(t*cast/112+shelf)/100
+                    let fall=ridge[i+side*j]-ridge[i]
+                    divide.append(max(2,drop-fall*3/5))
+                }
+                // Trace the skyline at its original samples. Negative
+                // columns extend the lee face across the projected spur.
+                // Reserve both boundaries before adding eroded edges.
+                func facet(_ dir:Int,_ ribs:[Int],_ amount:Int,overlap:Int=0,focus:Int?=nil,
                            _ edges:(Int,Int,Int)->(Int,Int)) -> (String,Int) {
-                    var outer=[String](),inner=[String]()
-                    let n=ribs.count-1
-                    var bottom=ridge[i],spare=47-2*n
+                    var outer="",inner=[String]()
+                    let n=min(ribs.count-1,22-overlap)
+                    let first=focus.map { max(0,$0-3) } ?? -overlap
+                    let last=focus.map { min(n,$0+2) } ?? n
+                    var bottom=ridge[i],spare=47-2*(last-first)
                     var previous=(x:x(i),top:ridge[i],foot:ridge[i])
-                    for j in 0...n {
+                    for j in first...last {
                         let k=i+dir*j,z=ridge[k]
-                        let (lo,hi)=edges(j,n,ribs[j])
+                        let (lo,hi)=edges(j,n,j<0 ? sunward[-j] : ribs[j])
                         let a=min(floor-1,z+max(0,lo))
                         let b=min(floor,max(a+1,z+hi))
-                        outer.append(point(x(k),a))
-                        if j>0,spare>=2,min(b-a,previous.foot-previous.top)>5,pick(0...99)<amount {
+                        if j == first { outer=point(x(k),a) }
+                        else if a==z,previous.top==ridge[k-dir] {
+                            outer+=crestEdge(hill,k-dir,k)
+                        } else { outer+=" L "+point(x(k),a) }
+                        if j>max(first,dir==side ? reach : 0),spare>=2,min(b-a,previous.foot-previous.top)>5,pick(0...99)<amount {
                             // A stroke travels down the slope before
                             // returning towards the ridge. Preserve the
                             // narrow tip even when the surface tilts.
@@ -638,7 +708,7 @@ enum DirectorSetDrawing {
                             let back=t-pick(3...7)
                             let roof=(previous.top*(14-back)+a*back+13)/14
                             let toe=(previous.foot*(14-back)+b*back)/14
-                            let cut=max(1,(toe-roof)*pick(47...78)/100)
+                            let cut=max(1,(toe-roof)*pick(60...89)/100)
                             inner.append(point(previous.x+dir*back,roof+cut))
                             spare-=2
                         }
@@ -646,38 +716,58 @@ enum DirectorSetDrawing {
                         previous=(x(k),a,b)
                         bottom=max(bottom,b)
                     }
-                    return ((outer+inner.reversed()).joined(separator:" L "),bottom)
+                    return (outer+" L "+inner.reversed().joined(separator:" L "),bottom)
                 }
                 let ink=mix(haze(ridge[i]),dark,51-distance/4)
-                let (face,foot)=facet(-side,lee,32) { j,n,spur in
+                let (face,foot)=facet(-side,lee,50,overlap:reach) { j,n,spur in
+                    if j<0 {
+                        let cut=divide[-j]
+                        let thickness=depth*cast*(reach+j)/(82*reach)
+                        return (cut,cut+thickness)
+                    }
                     let t=j*100/n
-                    let flank=t<32 ? 3+t*3 : 100-(t-32)*7/5
+                    let flank=min(100,104-t)
                     let wall=depth*cast*flank/10000
-                    return (0,max(2,wall*(154+spur)/240))
+                    return (0,max(2,wall*(150+spur)/230))
                 }
                 path(ink,face)
                 if lights.count<lightBudget { fade(haze(foot)) }
                 let reflected=mix(fire,lit,42+heat/3)
                 let (plane,_)=facet(side,sunward,53) { j,n,spur in
                     let t=j*100/n
-                    let thickness=depth*min(100-t,6+4*t)/144
-                    return (0,max(1,thickness*spur/100))
+                    let thickness=depth*(100-t)*spur/13000
+                    if j<=reach { return (0,divide[j]) }
+                    return (0,max(1,thickness))
                 }
-                let wash=mix(haze(ridge[i]+depth/4),reflected,19+heat/4+distance/14)
+                let wash=mix(haze(ridge[i]+depth/4),reflected,20+heat/4-distance/14)
                 glints.append("\(wash) M \(plane) Z")
-                let (fold,_)=facet(-side,lee,56) { j,n,spur in
-                    let t=j*100/n
-                    let start=depth*t/320
-                    let width=depth*min(t,100-t)*spur/18300
-                    return (start,start+width)
+                // The ledge with the greatest local drop interrupts
+                // the shadow. Its sunward wall narrows to a long point
+                // down the valley, split by a few darker clefts.
+                let shoulder=(1..<max(2,shade*2/3)).max { a,b in
+                    func lip(_ j:Int) -> Int {
+                        let k=i-side*j
+                        return ridge[k+side]+ridge[k-side]-2*ridge[k]-(ridge[k]-ridge[i])/6
+                    }
+                    return lip(a)<lip(b)
+                } ?? 1
+                let (fold,_)=facet(-side,lee,77,focus:shoulder) { j,n,spur in
+                    let offset=abs(j-shoulder)
+                    let rise=depth*offset*(j<shoulder ? 11 : 20)/100
+                    let drop=max(0,51-offset*(j<shoulder ? 17 : 26))
+                    // A short flank can clip the shoulder before the
+                    // taper finishes. Close it at the summit or saddle.
+                    let width=(j==0 || j==n) ? 0 : depth*drop*spur/10200
+                    return (rise,rise+width)
                 }
-                let reflectedShade=mix(haze(ridge[i]+depth/2),dark,32-distance/6)
+                let reflectedShade=mix(haze(ridge[i]+depth/4),reflected,11+heat/8)
                 folds.append("\(reflectedShade) M \(fold) Z")
                 let (rim,_)=facet(side,sunward,83) { j,n,spur in
                     let t=j*100/n
-                    return (0,max(1,(100-t)*depth*max(10,spur-45)/61000))
+                    let skim=(100-t)*depth*max(5,spur-55)/70000
+                    return (0,max(1,j<=reach ? min(divide[j],skim) : skim))
                 }
-                let light=mix(wash,lit,30+heat/3)
+                let light=mix(wash,lit,23+heat/3-distance/8)
                 folds.append("\(light) M \(rim) Z")
             }
             accents=glints+folds
@@ -697,11 +787,13 @@ enum DirectorSetDrawing {
                     max(2,min(1320-y,(y-z)*pick(48...63)/100))
                 }
                 let extent=spans.max() ?? 2
+                let reflectedEdge=spans.map { y+$0 }
                 let water=mix(surface,c,extent*100/(1360-y))
                 for i in 0..<MountainRange.panels {
                     let indices=MountainRange.indices(i)
                     var line=point(x(indices.lowerBound),y)
-                    for j in indices { line+=" L "+point(x(j),y+spans[j]) }
+                    line+=" L "+point(x(indices.lowerBound),reflectedEdge[indices.lowerBound])
+                    for j in indices.dropFirst() { line+=crestEdge(shore,j-1,j,water:reflectedEdge) }
                     line+=" L "+point(x(indices.upperBound),y)
                     let bottom=indices.map { spans[$0] }.max() ?? 2
                     if lightBudget>MountainRange.panels {
@@ -2010,10 +2102,44 @@ extension DirectorSetDrawing {
         layer.tags.append("film-weather:rainGlass")
     }
 
+    /// A single mist level for the whole valley. The four overlapping
+    /// panels have different top elevations. Clip the same vertical
+    /// colour function into each local box so the haze stays horizontal.
+    private static func valleyHaze(_ art:inout VectorArt,distance:Double,ink:Bool) {
+        let box=art.shapes.prefix(MountainRange.panels).map { VectorArt.computeBounds([$0]) }
+        guard let start=box.indices.min(by:{ box[$0].minY<box[$1].minY }),
+              let paint=art.shapes[start].gradient else { return }
+        let top=box[start].minY,floor=box[start].maxY
+        let depth=floor-212-top
+        guard depth>=24,box.allSatisfy({ $0.maxY==floor && $0.height>0 }) else { return }
+        let ground=paint.toHex
+        func mix(_ t:Double) -> String { HexColor.mix(paint.fromHex,ground,t) }
+        let low=(ink ? 0.46 : 0.28)+distance*0.45
+        let bands:[(Double,String)]=[
+            (top,mix(distance*0.07)),
+            (top+depth*0.24,mix(0.05+distance*0.10)),
+            (top+depth*0.57,mix(low*0.50)),
+            (top+depth*0.92,mix(low)),
+            (floor,ground)
+        ]
+        for i in box.indices {
+            let y=box[i].minY
+            guard let next=bands.firstIndex(where:{ $0.0>y }),next>0 else { continue }
+            let a=bands[next-1],b=bands[next]
+            let first=HexColor.mix(a.1,b.1,(y-a.0)/(b.0-a.0))
+            var stops=[(0.0,first)]
+            for (z,colour) in bands[next...] {
+                stops.append(((z-y)/box[i].height,colour))
+            }
+            art.shapes[i].fillHex=first
+            art.shapes[i].gradient = .ramp(stops)
+        }
+    }
+
     /// Only complete brush planes carry the wash marker. The four base
     /// panels share a vertical colour ramp, including in ink and comics.
     /// Grade corresponding stops identically so the joins stay invisible.
-    static func finishLandscape(_ art:inout VectorArt,tags:[String],look:DirectorBoard.OriginalLook) {
+    static func finishLandscape(_ art:inout VectorArt,tags:[String],look:DirectorBoard.OriginalLook,distance:Double) {
         guard let style=look.style else { return }
         let range=tags.contains("film-design-mountain")
         let town=tags.contains("film-design-terrace")
@@ -2070,8 +2196,12 @@ extension DirectorSetDrawing {
                     shape.opacity *= 0.82
                 }
             }
+            if range && !base {
+                shape.opacity *= 1-distance*(style == .comic ? 0.30 : 0.44)
+            }
             art.shapes[i]=shape
         }
+        if range,style != .comic { valleyHaze(&art,distance:distance,ink:style == .ink) }
     }
 
     /// Style only the four known banks. Older skies, freehand art, the
