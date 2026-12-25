@@ -635,7 +635,12 @@ actor GLM54LiveTest {
         for (i,cut) in cuts.enumerated() {
             guard let request=DirectorBoard.DetailLens(rawValue:board.shots[i].lens) else { continue }
             let prefix="director:detail:\(i+1):"
-            guard let layer=p.layers.first(where:{ $0.tags.contains(where:{ $0.hasPrefix(prefix) }) }),
+            let entry=Pose(project:p,time:p.frameClock.seconds(cut.lowerBound))
+            let alternate=p.layers.first { layer in
+                layer.tags.contains(where:{ $0.hasPrefix("director:glance-angle:") }) &&
+                    layer.tags.contains(where:{ $0.hasPrefix(prefix) }) && entry.isVisible(layer)
+            }
+            guard let layer=alternate ?? p.layers.first(where:{ $0.tags.contains(where:{ $0.hasPrefix(prefix) }) }),
                   let lens=DirectorBoard.DetailLens.allCases.first(where:{ layer.tags.contains(prefix+$0.rawValue) }) else {
                 print("Online detail · shot \(i+1) · \(request.rawValue) · ordinary framing")
                 continue
@@ -730,7 +735,7 @@ actor GLM54LiveTest {
                 paths=[]
             }
             let actor=lens.isInsert ? p.layers.filter { layer in
-                layer.tags.contains(where:{ $0.hasPrefix("director:body:") })
+                layer.tags.contains(where:{ $0.hasPrefix("director:body:") || $0.hasPrefix("director:glance-angle:") })
             } : []
             if lens.isInsert && actor.isEmpty { throw FilmRequestError.failed }
             var width=0.0,height=0.0,start:CameraState?
@@ -1077,8 +1082,13 @@ actor GLM54LiveTest {
         let fibres=p.layers.filter { $0.tags.contains("director:iris-fibres") }
         let images=p.layers.filter { $0.tags.contains(where:{ $0.hasPrefix("director:cornea:") }) }
         let details=fibres+images
-        guard details.allSatisfy({ $0.parentID==head.id && $0.pointAnimation != nil &&
-                                   $0.boundBoneIDs==head.boundBoneIDs && $0.bindingMode == .rigid }) else {
+        let banks=p.layers.filter { $0.tags.contains("director:glance") }
+        let plates=Set([head.id]+banks.flatMap(\.childIDs))
+        guard details.allSatisfy({ layer in
+            guard let owner=layer.parentID else { return false }
+            return plates.contains(owner) && layer.pointAnimation != nil &&
+                layer.boundBoneIDs==head.boundBoneIDs && layer.bindingMode == .rigid
+        }) else {
             throw FilmRequestError.failed
         }
         let watched=DirectorStage.watchedFixtures(board,locations:places,sets:sets,in:p)
@@ -1094,12 +1104,22 @@ actor GLM54LiveTest {
             var chosen:Int?,first:Int?,angles:[Int]?
             for tick in (2*cut.lowerBound)...(2*(cut.upperBound-1)) {
                 let t=Double(tick)/(2*clock.rate)
-                let active=details.filter { $0.anim.opacity.value(at:t)>0.001 }
-                guard close || !active.isEmpty else { continue }
+                let litLayers=details.filter { $0.anim.opacity.value(at:t)>0.001 }
+                guard close || !litLayers.isEmpty else { continue }
                 try Task.checkCancellation()
                 let pose=Pose(project:p,time:t)
-                guard let drawing=VectorPointPose(layer:head,pose:pose) else { throw FilmRequestError.failed }
+                let turn=banks.compactMap { pose.activeSwitchChild($0) }.first { pose.isVisible($0) }
+                let current=turn ?? head
+                let active=litLayers.filter { $0.parentID==current.id }
+                guard let drawing=VectorPointPose(layer:current,pose:pose) else { throw FilmRequestError.failed }
                 let ink=drawing.canvas
+                let sockets=ink.shapes.indices.filter {
+                    ink.shapes[$0].gradient?.stops?.map(\.offset)==DirectorPortrait.archedLid
+                }
+                guard (1...2).contains(sockets.count) else {
+                    if !close,active.isEmpty { continue }
+                    throw FilmRequestError.failed
+                }
                 let boxes=sockets.map { Rect.bounding(points:LiveCloth.polygon(ink.shapes[$0+1])) }
                 let diameter=boxes[0].width*p.camera.zoom.value(at:t)
                 peak=max(peak,diameter)
@@ -1678,6 +1698,95 @@ actor GLM54LiveTest {
 
     // Check the deformed ink, including turns and cuts that swap views.
     // A shared pivot alone cannot catch a gap between the painted panels.
+    // Sample the assembled pose on both sides of a switch. Count actual
+    // drawings, not switch indices. A misplaced parent can expose two heads.
+    static func inspectGlances(_ p:Project,board:DirectorBoard,cuts:[Range<Int>]) throws {
+        guard board.shots.contains(where:{ $0.moves.contains("回望") }) else { return }
+        guard let bank=p.layers.first(where:{ $0.tags.contains("director:glance") }) else {
+            print("Online glance · retained original performance")
+            return
+        }
+        let cels=bank.childIDs.compactMap { p.layer($0) },clock=p.frameClock
+        guard let source=p.layers.first(where:{ $0.tags.contains("director:body:头") }),
+              let coat=p.layers.first(where:{ $0.tags.contains("director:body:躯干") }),
+              let collar=p.layers.first(where:{ $0.name.hasSuffix(" · 衣领") }) else { throw FilmRequestError.failed }
+        let arms=p.layers.filter { $0.tags.contains("director:body:近臂") || $0.tags.contains("director:body:远臂") }
+        for (i,cut) in cuts.enumerated() where !cut.isEmpty {
+            let start=cut.lowerBound,end=cut.upperBound-1
+            guard bank.anim.opacity.value(at:clock.seconds(start))>0 else { continue }
+            var seen=Set<UUID>(),samples=[Int](),offsets=[Double](),gap=0.0,peak=0.0
+            let push=source.tags.contains("director:portrait-push:\(i+1)")
+            var gaze=[Double](),height=0.0,firstShoulder:Int?
+            for tick in max(0,start*2-1)...min(2*end+2,2*((cuts.last?.upperBound ?? 1)-1)) {
+                let t=Double(tick)/(2*clock.rate),pose=Pose(project:p,time:t)
+                let visible=([source]+cels).filter { pose.isVisible($0) }
+                guard visible.count==1,let head=visible.first else {
+                    print("Online glance · \(visible.count) drawings at \(Double(tick)/2)")
+                    throw FilmRequestError.failed
+                }
+                if tick<start*2 || tick>2*end { continue }
+                guard pose.activeSwitchChild(bank)?.id==head.id,
+                      let skull=pose.layerTransform[head.id],let torso=pose.layerTransform[coat.id],
+                      let band=pose.layerTransform[collar.id] else { throw FilmRequestError.failed }
+                let seat=torso.apply(source.pivot)
+                gap=max(gap,skull.apply(head.pivot).distance(to:seat),band.apply(source.pivot).distance(to:seat))
+                for arm in arms {
+                    guard let joint=p.bone(arm.boundBoneIDs.first),let m=pose.layerTransform[arm.id] else { throw FilmRequestError.failed }
+                    gap=max(gap,m.apply(pose.boneHead(joint)).distance(to:torso.apply(arm.pivot)))
+                }
+                peak=max(peak,abs(coat.anim.rotation.value(at:t)))
+                if firstShoulder==nil,peak>0.01 { firstShoulder=tick }
+                if push {
+                    guard let bounds=EvaluatedFraming.bounds(head.id,pose:pose),
+                          DirectorStage.ensembleFits(bounds,centre:pose.camera.center,zoom:pose.camera.zoom,
+                            width:p.canvasWidth,height:p.canvasHeight,safeFraction:0.96) else { throw FilmRequestError.failed }
+                    height=max(height,bounds.height*pose.camera.zoom)
+                }
+                if tick%2==0,tick<=2*(start+3),let art=VectorPointPose(layer:head,pose:pose)?.local {
+                    let shifts=art.shapes.indices.compactMap { j -> Double? in
+                        let pattern=art.shapes[j].gradient?.stops?.map(\.offset)
+                        guard j+1<art.shapes.count,pattern==DirectorPortrait.archedLid || pattern==DirectorPortrait.classicLid
+                        else { return nil }
+                        let lid=Rect.bounding(points:LiveCloth.polygon(art.shapes[j]))
+                        let iris=Rect.bounding(points:LiveCloth.polygon(art.shapes[j+1]))
+                        guard lid.width>0.01,lid.height>0.1 else { return nil }
+                        return (iris.center.x-lid.center.x)/lid.width
+                    }
+                    if !shifts.isEmpty { gaze.append(shifts.reduce(0,+)/Double(shifts.count)) }
+                }
+                if tick%2==0,seen.insert(head.id).inserted {
+                    guard let ink=VectorPointPose(layer:head,pose:pose)?.canvas else { throw FilmRequestError.failed }
+                    let eyes=ink.shapes.filter { shape in
+                        let offsets=shape.gradient?.stops?.map(\.offset)
+                        return offsets==DirectorPortrait.archedLid || offsets==DirectorPortrait.classicLid
+                    }
+                    let x=eyes.map { skull.inverted.apply(VectorArt(shapes:[$0]).bounds.center).x-head.pivot.x }
+                    guard !x.isEmpty else { throw FilmRequestError.failed }
+                    offsets.append(x.reduce(0,+)/Double(x.count))
+                    samples.append(tick/2)
+                }
+            }
+            let sequence=offsets.map { String(format:"%.2f",$0) }.joined(separator:"/")
+            let lead=gaze.map { String(format:"%.3f",$0) }.joined(separator:"/")
+            print("Online glance lead · shot \(i+1) · irises \(lead) · shoulder \(Double(firstShoulder ?? -1)/2) · push \(Int(height)) px")
+            print("Online glance · shot \(i+1) · frames \(samples) · eye centre \(sequence) · jacket \(peak)° · gap \(gap) px")
+            if let path=ProcessInfo.processInfo.environment["ANIMUSE_GLM54_PREVIEWS"],!path.isEmpty {
+                let folder=URL(fileURLWithPath:path,isDirectory:true).appendingPathComponent("turn")
+                try FileManager.default.createDirectory(at:folder,withIntermediateDirectories:true)
+                for f in Set(samples+[min(end,start+3),(start+end)/2,end]).sorted() {
+                    let data=try StandaloneSVG.encode(p,time:clock.seconds(f))
+                    try data.write(to:folder.appendingPathComponent("frame-\(f)-\(UUID().uuidString).svg"),options:.withoutOverwriting)
+                }
+            }
+            guard gap<0.10 else { throw FilmRequestError.failed }
+            if board.shots[i].moves.contains("回望") {
+                guard seen.count>=3,peak>0.2,(offsets.min() ?? 0) < -1,(offsets.max() ?? 0)>1 else {
+                    throw FilmRequestError.failed
+                }
+            }
+        }
+    }
+
     static func inspectGarments(_ p:Project,cuts:[Range<Int>]) throws {
         for torso in p.layers where torso.tags.contains("director:body:躯干") {
             let parts=p.layers.filter { $0.parentID==torso.parentID }
@@ -1738,6 +1847,7 @@ actor GLM54LiveTest {
             }
         }
         if let sets { try inspectPortraitSet(project,board:board,cuts:cuts,places:places,sets:sets) }
+        try inspectGlances(project,board:board,cuts:cuts)
         try inspectWind(project,board:board,cuts:cuts)
         try inspectFringe(project,cuts:cuts)
         try inspectWetRim(project,board:board,cuts:cuts)
@@ -1965,7 +2075,7 @@ actor GLM54LiveTest {
         struct Story:Decodable { let brief:String }
         let env=ProcessInfo.processInfo.environment
         let example=env["ANIMUSE_GLM54_STORY"] ?? "returnhome"
-        guard ["summit","recognition","nightwatch","lasttrain","returnhome","seaside","gallery","courtyard","farewell","headwind","pier","breakwater","minutehand","glasslight","ridgeline","clockglass","ferryman","windbreak"].contains(example) else { throw FilmRequestError.notConfigured }
+        guard ["summit","recognition","nightwatch","lasttrain","returnhome","seaside","gallery","courtyard","farewell","headwind","pier","breakwater","minutehand","glasslight","ridgeline","clockglass","ferryman","windbreak","clockwork"].contains(example) else { throw FilmRequestError.notConfigured }
         let url=URL(fileURLWithPath:"FilmAgentTests/sets/glm54-\(example).json")
         let story=try JSONDecoder().decode(Story.self,from:Data(contentsOf:url))
         let brief:String

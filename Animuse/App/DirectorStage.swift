@@ -590,15 +590,18 @@ enum DirectorStage {
             guard let parent = rig.joints[owner],p.layers.indices.contains(index),
                   p.layers.indices.contains(parent),p.layers[index].tags.contains("director:detail-of:"+owner)
             else { throw DirectionFailure("缺少\(joint)对应的\(owner)动作层。") }
-            let source = p.layers[parent].anim
-            var result = LayerAnimation()
-            for channel in detailChannels {
-                var track = source[keyPath:channel]
-                for i in track.keys.indices { track.keys[i].id = UUID() }
-                result[keyPath:channel] = track
-            }
-            p.layers[index].anim = result
+            p.layers[index].anim=detailMotion(p.layers[parent].anim)
         }
+    }
+
+    private static func detailMotion(_ source:LayerAnimation) -> LayerAnimation {
+        var result=LayerAnimation()
+        for channel in detailChannels {
+            var track=source[keyPath:channel]
+            for i in track.keys.indices { track.keys[i].id=UUID() }
+            result[keyPath:channel]=track
+        }
+        return result
     }
 
     static func detailNotes(_ parts:[DirectorPart],root:Layer,in p:Project) throws -> [String] {
@@ -5995,11 +5998,15 @@ enum DirectorStage {
               p.camera.subjectCues==nil,p.camera.smartChannels==nil else { return nil }
         let times=try drawnWalkSampleTimes(cut,in:p,shutter:true)
         guard !times.isEmpty,p.layers.count+p.bones.count<=180_000/times.count else { return nil }
-        var envelope:Rect?
+        let bank=p.layers.first { $0.parentID==root.id && $0.tags.contains("director:glance") }
+        var envelope:Rect?,turn=false
         for t in times {
             try Task.checkCancellation()
             let pose=Pose(project:p,time:t)
-            guard pose.isVisible(head),let box=EvaluatedFraming.bounds(head.id,pose:pose) else { return nil }
+            let alternate=bank.flatMap { pose.activeSwitchChild($0) }
+            guard let visible=pose.isVisible(head) ? head : alternate,pose.isVisible(visible),
+                  let box=EvaluatedFraming.bounds(visible.id,pose:pose) else { return nil }
+            if visible.id != head.id { turn=true }
             envelope=envelope?.union(box) ?? box
         }
         guard let box=envelope,box.height>0 else { return nil }
@@ -6007,7 +6014,9 @@ enum DirectorStage {
         guard end>=3 else { return nil }
         let sign = root.anim.scaleX.value(at:p.frameClock.seconds(cut.lowerBound))<0 ? -1.0 : 1.0
         let start=end*0.70
-        let cx=min(1920-960/start,max(960/start,box.center.x+sign*205/end))
+        // During a change of direction, leave room on both sides.
+        let lead=turn ? 0 : sign*205/end
+        let cx=min(1920-960/start,max(960/start,box.center.x+lead))
         let cy=min(1080-540/start,max(540/start,box.center.y+175/end))
         let centre=Vec2(cx,cy)
         for zoom in [start,end] {
@@ -6017,12 +6026,12 @@ enum DirectorStage {
         return PortraitLens(centre:centre,start:start,end:end)
     }
 
-    private static func portraitPush(_ rig:Rig,shot:DirectorBoard.Shot,cut:Range<Int>,in p:inout Project) throws -> Bool {
-        guard shot.lens=="推进",shot.faceBeat?.actor==0,shot.actorView==nil,
+    private static func portraitPush(head:Layer,root:Layer,shot:DirectorBoard.Shot,
+                                     cut:Range<Int>,in p:inout Project) throws -> Bool {
+        guard shot.lens=="推进",shot.faceBeat?.actor==0 || shot.moves==["回望"],shot.actorView==nil,
               shot.focusTiming==nil,shot.originalPerformance?.isEmpty != false,
               shot.prop==nil,shot.listenerReaction==nil,shot.duel==nil,shot.handoff==nil,
-              let head=rig.joints["头"],
-              let lens=try portraitLens(head:p.layers[head],root:p.layers[rig.base],cut:cut,in:p) else { return false }
+              let lens=try portraitLens(head:head,root:root,cut:cut,in:p) else { return false }
         // The model's timing defines when to push, not the size of the
         // actor. Replace only the values of the existing hold/travel keys.
         if let timing=shot.cameraTiming {
@@ -6086,9 +6095,10 @@ enum DirectorStage {
     // A detail is an optical cut into existing editable artwork. Measure
     // the rest sockets through every posed skull, so a blink cannot pump
     // the lens. A glass pane or dial must belong to this location's plate.
-    private static func detailLens(_ lens:DirectorBoard.DetailLens,rig:Rig,head:DirectorPart,cut:Range<Int>,
-                                   location:String,set:DirectorScenery?,in p:inout Project) throws -> Int? {
-        guard let index=rig.joints["头"],(3...240).contains(cut.count),p.camera.useTrackCenter,
+    private static func detailLens(_ lens:DirectorBoard.DetailLens,base:Int,index:Int,head:DirectorPart,
+                                   cut:Range<Int>,location:String,set:DirectorScenery?,insertRig:Rig?=nil,reversed:Bool=false,
+                                   in p:inout Project) throws -> Int? {
+        guard (!lens.isInsert || insertRig != nil),(3...240).contains(cut.count),p.camera.useTrackCenter,
               p.camera.multiplane==nil,p.camera.subjectCues==nil,p.camera.smartChannels==nil else { return nil }
         let skull=p.layers[index]
         let target:Int,local:Rect,glass:Bool,profile:Bool
@@ -6154,7 +6164,7 @@ enum DirectorStage {
         let times=try drawnWalkSampleTimes(cut,in:p,shutter:true)
         guard !times.isEmpty,p.layers.count+p.bones.count<=180_000/times.count else { return nil }
         let subject=p.layers[target]
-        let body=lens.isInsert ? framingMembers([rig],in:p)[0] : []
+        let body=lens.isInsert ? insertRig.map { framingMembers([$0],in:p)[0] } ?? [] : []
         var envelope:Rect?,outer:Rect?
         var swept=[UUID:Rect]()
         for time in times {
@@ -6205,7 +6215,8 @@ enum DirectorStage {
             drop=glass ? -38 : 0
         }
         guard end.isFinite,end>=2 else { return nil }
-        let sign=p.layers[rig.base].anim.scaleX.value(at:p.frameClock.seconds(cut.lowerBound))<0 ? -1.0 : 1.0
+        let mirror=p.layers[base].anim.scaleX.value(at:p.frameClock.seconds(cut.lowerBound))<0 ? -1.0 : 1.0
+        let sign=reversed ? -mirror : mirror
         let canvas=Vec2(p.canvasWidth,p.canvasHeight)
         let obstacles=body.compactMap { swept[$0.id] }
         let framed=outer?.union(box) ?? box
@@ -6886,7 +6897,7 @@ enum DirectorStage {
                     layer.tags.contains("director:drawn-rig") && film.descendants(ofLayer:layer.id).contains(head.id)
                 }
                 guard heads.count==1,head.tags.contains("director:body:头"),roots.count==1,let root=roots.first,
-                      board.cast.count==1,shot.lens=="推进",shot.faceBeat?.actor==0,
+                      board.cast.count==1,shot.lens=="推进",shot.faceBeat?.actor==0 || shot.moves==["回望"],
                       staging[i].start==staging[i].end,!staging[i].matchCamera,
                       let lens=try portraitLens(head:head,root:root,cut:cut,in:film) else { throw problem }
                 writeRamp(timing,window:window,cut:cut,start:lens.centre,end:lens.centre,
@@ -9189,14 +9200,16 @@ enum DirectorStage {
                     // A fixture depends on the painted set, even for a
                     // custom body. Eye inserts need a verified portrait.
                     guard lens != .eyes || skull.portrait != nil else { continue }
-                    if let target=try detailLens(lens,rig:rigs[0],head:skull,cut:cut,location:locations[i],
-                                                 set:originalSets?[locations[i]],in:&p) {
+                    if let index=rigs[0].joints["头"],
+                       let target=try detailLens(lens,base:rigs[0].base,index:index,head:skull,cut:cut,
+                            location:locations[i],set:originalSets?[locations[i]],insertRig:rigs[0],in:&p) {
                         p.layers[target].tags.append("director:detail:\(i+1):"+lens.rawValue)
                         if lens.isInsert { inserts[i]=p.layers[target].id }
                         else if skull.portrait != nil { portraits.insert(i) }
                     }
-                } else if skull.portrait?.figure != nil,
-                          try portraitPush(rigs[0],shot:shot,cut:cut,in:&p) {
+                } else if skull.portrait?.figure != nil,let index=rigs[0].joints["头"],
+                          try portraitPush(head:p.layers[index],root:p.layers[rigs[0].base],shot:shot,cut:cut,in:&p) {
+                    p.layers[index].tags.append("director:portrait-push:\(i+1)")
                     portraits.insert(i)
                     if shot.cameraTiming != nil { ramps.append(String(i)) }
                 }
@@ -13978,5 +13991,283 @@ extension DirectorStage {
             notes.append("\(layer.name) · \(mode) · 已复核固定点和 \(track.keys.count) 个节点关键帧")
         }
         return notes
+    }
+}
+
+extension DirectorStage {
+    // A change of drawing at the neck belongs to the assembled face,
+    // after the speaker pass, in both the review and the delivered scene.
+    static func glances(_ board:DirectorBoard,cuts:[Range<Int>],sources:[Source],places:[String],
+                        fixtures:[Int:Vec2],sets:[String:DirectorScenery]?,
+                        slots:[FilmAgentStory.VoicePlan.Slot],roles:[Int:Int],
+                        lead:Bool,in p:inout Project) throws -> [String] {
+        guard let look=board.originalLook,look.style != nil,!lead,
+              cuts.count==board.shots.count,cuts.count==places.count else { return [] }
+        var notes=[String]()
+        for actor in board.cast.indices where sources.indices.contains(actor) {
+            guard board.shots.contains(where:{ $0.moves[actor]=="回望" }),
+                  case .drawing(let parts)=sources[actor],
+                  let head=parts.first(where:{ $0.joint=="头" }),head.portrait?.figure != nil,
+                  let root=p.layers.firstIndex(where:{ $0.parentID==nil && $0.name==board.cast[actor].name &&
+                      $0.kind == .group && $0.order==30+actor*50 && $0.tags.contains(DirectorFigure.Wave.tag) }) else { continue }
+            let spoken=slots.indices.filter { slots[$0].actor != nil && (roles[$0] == actor || roles[$0]==nil) }
+            let blocked=Set(cuts.indices.filter { i in spoken.contains { cuts[i].overlaps(slots[$0].frames) } })
+            let turns=try installGlance(board,actor:actor,head:head,root:root,cuts:cuts,places:places,
+                                         fixtures:fixtures,sets:sets,blocked:blocked,look:look,in:&p)
+            if !turns.isEmpty {
+                let shots=turns.map { String($0+1) }.joined(separator:"、")
+                notes.append("\(board.cast[actor].name) · 镜 \(shots) 回望 · 眼神先行，头部换向原画与肩部跟随")
+            }
+        }
+        return notes
+    }
+
+    private struct GlanceKey {
+        var yaw:Int
+        var roll:Double
+        var shoulders:Double
+        var sight:Vec2
+    }
+
+    // Frame numbers, not fractions of the whole shot. A longer reaction
+    // should hold the new pose, not drag the eyes through a slower turn.
+    private static func glanceKeys(_ cut:Range<Int>,through end:Int,returning:Bool,
+                                   angles:[Int],side:Double,targets:[Int:Vec2]) -> [Int:GlanceKey] {
+        let start=cut.lowerBound
+        let duration=min(2*angles.count+3,returning && end==cut.upperBound-1 ? cut.count/2 : cut.count-2)
+        let lead=min(4,max(2,duration/3))
+        let back=returning ? max(start+duration,end-min(duration,(end-start)/3)) : end+duration+1
+        func progress(_ frame:Int,_ a:Int,_ b:Int) -> Double {
+            let u=max(0,min(1,Double(frame-a)/Double(max(1,b-a))))
+            return u*u*(3-2*u)
+        }
+        var keys=[Int:GlanceKey]()
+        for f in start...end {
+            let out=progress(f,start+lead-1,start+duration)
+            let home=progress(f,back+1,end)
+            let turn=out*(1-home)
+            let index=min(angles.count-1,Int((turn*Double(angles.count-1)).rounded()))
+            let carry=progress(f,start+lead+2,start+duration+3)
+            let settle=progress(f,start+duration+3,start+duration+9)
+            let shoulder=carry*(1-0.17*settle)*(1-progress(f,back+2,end))
+            let pitch=4.5*sin(Double.pi*turn)-2.7*(out-settle)*(1-home)
+            let aim=progress(f,start,start+lead-1)-2*progress(f,back-2,back+1)+progress(f,end-2,end)*(returning ? 1 : 0)
+            let ray=targets[f] ?? Vec2(-side*aim,0)
+            keys[f]=GlanceKey(yaw:angles[index],roll:side*pitch,shoulders:shoulder,sight:ray)
+        }
+        return keys
+    }
+
+    private static func installGlance(_ board:DirectorBoard,actor:Int,head:DirectorPart,root:Int,
+                                      cuts:[Range<Int>],places:[String],fixtures:[Int:Vec2],
+                                      sets:[String:DirectorScenery]?,blocked:Set<Int>,
+                                      look:DirectorBoard.OriginalLook,in p:inout Project) throws -> [Int] {
+        let body=p.layers[root],clock=p.frameClock
+        guard let model=head.portrait,model.view == .right || model.view == .left,
+              let original=p.layers.first(where:{ layer in
+                  layer.tags.contains("director:body:头") && (layer.parentID==body.id ||
+                      p.layer(layer.parentID)?.parentID==body.id)
+              }),original.bindingMode == .rigid,original.boundBoneIDs.count==1,
+              let driverID=original.parentID==body.id ? original.id : original.parentID,
+              let driver=p.layerIndex(driverID),let slot=body.childIDs.firstIndex(of:driverID),
+              p.layers[driver].anim.opacity.keys.isEmpty,
+              let chest=p.layers.firstIndex(where:{ $0.parentID==body.id && $0.tags.contains("director:body:躯干") })
+        else { return [] }
+        let arms=p.layers.compactMap { layer -> (Vec2,Int)? in
+            guard layer.parentID==body.id,
+                  layer.tags.contains("director:body:近臂") || layer.tags.contains("director:body:远臂"),
+                  let id=layer.boundBoneIDs.first,let joint=p.bones.firstIndex(where:{ $0.id==id })
+            else { return nil }
+            return (layer.pivot,joint)
+        }
+        guard arms.count==2 else { return [] }
+        func free(_ i:Int) -> Bool {
+            let shot=board.shots[i]
+            return !cuts[i].isEmpty && !blocked.contains(i) && body.tags.contains("director:rest-arms:\(i+1)") &&
+                shot.originalPerformance?.contains(where:{ $0.actor==actor }) != true &&
+                shot.actorView==nil && shot.turnIntoView != true && shot.duel==nil && shot.listenerReaction==nil &&
+                shot.faceBeat?.detail==nil &&
+                !body.tags.contains("director:lower-head:\(i+1)") && !body.tags.contains("director:head-recovery:\(i+1)")
+        }
+        func detail(_ i:Int) -> DirectorBoard.DetailLens? {
+            [DirectorBoard.DetailLens.eyes,.face].first {
+                original.tags.contains("director:detail:\(i+1):"+$0.rawValue)
+            }
+        }
+        let turns=cuts.indices.filter {
+            free($0) && cuts[$0].count>=14 && board.shots[$0].moves[actor]=="回望" &&
+                DirectorBoard.DetailLens(rawValue:board.shots[$0].lens)==nil
+        }
+        guard !turns.isEmpty else { return [] }
+        let side:Double=model.view == .left ? -1 : 1
+        let origin=model.threeQuarter?.degrees ?? 90
+        var angles=[origin]
+        if origin==90 { angles.append(42) }
+        if origin>24 { angles.append(18) }
+        angles += [0,-18,-30,-42]
+        if origin==90 { angles.append(-90) }
+        var drawings=[Int:DirectorPart]()
+        for angle in angles {
+            try Task.checkCancellation()
+            if let cel=try? model.glanceHead(angle,at:head.pivot,light:look) { drawings[angle]=cel }
+        }
+        angles.removeAll { drawings[$0]==nil }
+        guard angles.first==origin,angles.contains(0),let final=angles.last,final <= -30 else { return [] }
+        let rays=try sightLines(head,head:original,cuts:cuts,targets:fixtures,in:p)
+        var plan=[Int:GlanceKey]()
+        for i in turns {
+            var next=i+1
+            // Carry across an insert only while the same actor continues
+            // to watch a real fixture on the newly exposed side.
+            while cuts.indices.contains(next),free(next),places[next]==places[i],
+                  board.shots[next].end[actor]==board.shots[i].end[actor],
+                  ["静候","表情"].contains(board.shots[next].moves[actor]),
+                  let aim=rays[cuts[next].lowerBound],aim.x*side < -0.15 {
+                next+=1
+            }
+            // A tight detail must use a single registered drawing. If
+            // the actor needs to turn back, recover before that close-up.
+            while next<cuts.count,next>i+1,detail(next-1) != nil { next-=1 }
+            let keys=glanceKeys(cuts[i],through:cuts[next-1].upperBound-1,returning:next<cuts.count,
+                                angles:angles,side:side,targets:rays)
+            plan.merge(keys) { _,new in new }
+        }
+        let frames=plan.keys.sorted()
+        let source=p.layers[driver]
+        var bank=Layer(name:body.name+" · 回望",kind:.switchLayer,parentID:body.id,order:source.order,
+                       pivot:head.pivot,bounds:head.art.bounds,tags:["director:glance"])
+        var candidate=p
+        bank.anim.opacity=Track(defaultValue:0,isDiscrete:true)
+        bank.holdOpacityShutter=true
+        candidate.layers[driver].anim.opacity=Track(defaultValue:1,isDiscrete:true)
+        candidate.layers[driver].holdOpacityShutter=true
+        let waist=p.layers[chest].pivot
+        var previous:Int?
+        for f in frames {
+            guard let key=plan[f],let index=angles.firstIndex(of:key.yaw) else { continue }
+            let t=clock.seconds(f),last=plan[f+1]==nil
+            if plan[f-1]==nil {
+                bank.anim.opacity.setKey(time:t,value:1)
+                candidate.layers[driver].anim.opacity.setKey(time:t,value:0)
+            }
+            if index != previous {
+                bank.anim.switchIndex.setKey(time:t,value:Double(index),easing:.segmentStep)
+                previous=index
+            }
+            if last,f+1<(cuts.last?.upperBound ?? 0) {
+                bank.anim.opacity.setKey(time:clock.seconds(f+1),value:0)
+                candidate.layers[driver].anim.opacity.setKey(time:clock.seconds(f+1),value:1)
+            }
+            let ease:Easing=last ? .segmentStep : .linear
+            let angle = -2.2*side*key.shoulders
+            let scale=1+0.046*key.shoulders
+            func offset(_ site:Vec2) -> Vec2 {
+                let v=site-waist
+                return Vec2(v.x*scale,v.y).rotated(by:angle*Angle.deg2rad)-v
+            }
+            // Jacket, neck and both sleeves use the very same socket map.
+            // Keep the independent elbow, cuff and finger performances.
+            let seat=offset(head.pivot)
+            candidate.layers[chest].anim.rotation.setKey(time:t,value:angle,easing:ease)
+            candidate.layers[chest].anim.scaleX.setKey(time:t,value:scale,easing:ease)
+            for (pivot,joint) in arms {
+                let shift=offset(pivot)
+                candidate.bones[joint].anim.x.setKey(time:t,value:shift.x,easing:ease)
+                candidate.bones[joint].anim.y.setKey(time:t,value:shift.y,easing:ease)
+            }
+            bank.anim.x.setKey(time:t,value:seat.x,easing:ease)
+            bank.anim.y.setKey(time:t,value:seat.y,easing:ease)
+            let lifted=body.tags.contains("director:raise-head:\((cuts.firstIndex { $0.contains(f) } ?? -1)+1)")
+            let accent=lifted ? -source.anim.rotation.value(at:t) : key.roll
+            bank.anim.rotation.setKey(time:t,value:angle+accent,easing:ease)
+        }
+
+        // The costume was registered before the speech pass. Rebind
+        // only the details whose owner has just changed, with fresh key IDs.
+        for i in candidate.layers.indices where candidate.layers[i].parentID==body.id {
+            let tags=candidate.layers[i].tags
+            if tags.contains("director:detail-of:躯干") {
+                candidate.layers[i].anim=detailMotion(candidate.layers[chest].anim)
+            } else if tags.contains("director:detail-of:头") {
+                candidate.layers[i].anim=detailMotion(candidate.layers[driver].anim)
+            }
+        }
+        let wind=Wind(board,places:places,cuts:cuts,clock:clock)
+        let directions=plan.mapValues(\.sight)
+        var leaves=[Layer](),activeCuts=[[Range<Int>]]()
+        for (index,yaw) in angles.enumerated() {
+            guard let part=drawings[yaw] else { return [] }
+            let visible=Set(frames.filter { plan[$0]?.yaw==yaw })
+            let active=cuts.map { cut in cut.contains(where:visible.contains) ? cut : cut.lowerBound..<cut.lowerBound }
+            var leaf=vector(body.name+" · 回望 \(yaw)°",part.art.shapes,index)
+            leaf.parentID=bank.id
+            leaf.pivot=head.pivot
+            leaf.tags.append("director:glance-angle:\(yaw)")
+            inheritDrawnHeadBinding(original,into:&leaf,in:p)
+            guard leaf.boundBoneIDs==original.boundBoneIDs else { return [] }
+            // Use the shot's original expression/blink clock for every
+            // drawing. Starting each clock at the swap repeats the blink.
+            try bakeHair(part,body:body,head:&leaf,cuts:active.filter { !$0.isEmpty },clock:clock,
+                         continuingAt:[],wind:wind)
+            try bakeEyes(part,body:body,head:&leaf,actor:actor,board:board,cuts:active,clock:clock,
+                         repair:nil,matches:[:],walks:[],glances:directions)
+            // Keep the interpolation samples bracketing each exposure.
+            if var track=leaf.pointAnimation {
+                let keys=track.keys
+                var keep=Set<Int>(),j=0
+                for f in visible.sorted() {
+                    let t=clock.seconds(f)
+                    while j+1<keys.count,keys[j+1].time<=t { j+=1 }
+                    keep.insert(j)
+                    keep.insert(j+1)
+                }
+                track.keys=keys.indices.filter(keep.contains).map { keys[$0] }
+                leaf.pointAnimation=track
+            }
+            bank.childIDs.append(leaf.id)
+            leaves.append(leaf)
+            activeCuts.append(active)
+        }
+        candidate.layers[root].childIDs.insert(bank.id,at:slot+1)
+        candidate.layers.append(bank)
+        let first=candidate.layers.count
+        candidate.layers+=leaves
+        // Respect framing locks and the model's hold/travel window.
+        // Only recompute lenses that the original camera pass accepted.
+        for i in cuts.indices where plan[cuts[i].lowerBound] != nil &&
+            original.tags.contains("director:portrait-push:\(i+1)") {
+            guard try portraitPush(head:original,root:body,shot:board.shots[i],cut:cuts[i],in:&candidate)
+            else { return [] }
+        }
+        for (j,yaw) in angles.enumerated() {
+            guard let part=drawings[yaw] else { return [] }
+            let active=activeCuts[j],index=first+j
+            // A close-up following a turn needs the newly exposed eyes,
+            // not the old sockets on the opposite side of the head.
+            for (i,cut) in active.enumerated() where !cut.isEmpty {
+                guard let lens=detail(i) else { continue }
+                guard yaw==final,try detailLens(lens,base:root,index:index,head:part,cut:cut,location:places[i],
+                                  set:sets?[places[i]],reversed:true,in:&candidate) != nil else { return [] }
+                candidate.layers[index].tags.append("director:detail:\(i+1):"+lens.rawValue)
+            }
+            // Refit fibres and set reflections in the newly projected
+            // iris. The switch carries the roll, not the individual cel.
+            var rolled=candidate.layers[index]
+            rolled.anim.rotation=bank.anim.rotation
+            let eyes=try DirectorPortrait.cornealPaint(part:part,head:rolled,body:body,board:board,
+                cuts:active,locations:places,sets:sets,targets:fixtures,in:candidate)
+            candidate.layers[index].childIDs+=eyes.map(\.id)
+            candidate.layers+=eyes
+        }
+        do { try ProjectFile.validate(candidate) }
+        catch is CancellationError { throw CancellationError() }
+        catch {
+            #if ANIMUSE_FILM_HOST
+            print("Online glance · project validation · \(error.localizedDescription)")
+            #endif
+            return []
+        }
+        p=candidate
+        return Array(turns)
     }
 }

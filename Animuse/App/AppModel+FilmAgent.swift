@@ -2885,6 +2885,11 @@ extension AppModel {
                         notes.append("\(name) · 瞳孔视线 · \(pupilKeys) 个节点关键帧，独立于眨眼")
                     }
                 }
+                // Only after the face has its final parent do we know
+                // which mouth, eyes and reflections belong to this head.
+                let turns=try DirectorStage.glances(board,cuts:cuts,sources:script.sources,places:locations,
+                    fixtures:fixtures,sets:script.originalSets,slots:pictureSlots,roles:roles,lead:voicePlan.lead,in:&project)
+                notes.append(contentsOf:turns)
                 if !drawnMouths.isEmpty {
                     notes.append("原画口型 \(drawnMouths.count) 位 · 可编辑眼眉 \(eyeGuides.count) 位")
                 }
@@ -2892,7 +2897,7 @@ extension AppModel {
             }
             // Refresh composite approvals after changing silhouette, ink
             // or acting. Saved scene artwork itself remains editable.
-            let reviewVersion = 23
+            let reviewVersion = 24
             let cachedVisualApproved = !rebuiltProductionSet && !finish.changed && reusableSceneDraft &&
                 (reusablePropDraft || (script.originalProps ?? [:]).isEmpty) && saved?.visualPassed == true &&
                 (board.originalLook == nil || saved?.faceReviewVersion == reviewVersion)

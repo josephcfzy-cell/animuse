@@ -39,7 +39,7 @@ struct DirectorPortrait: Codable, Equatable {
     /// left/right. Front and rear drawings inherit the same construction.
     struct ThreeQuarter:Codable,Equatable {
         enum Fringe:String,Codable { case sweep, curtain, wisps }
-        let degrees:Int
+        var degrees:Int
         var bridge:Int?
         var chin:Int?
         var fringe:Fringe?
@@ -3116,6 +3116,26 @@ extension DirectorPortrait {
         return nil
     }
 
+    // Signed relative to the actor's starting side, before stage reflection.
+    // Reconstruct eyes, cheek, nose and cast shadows at the new angle. The
+    // hair part stays on its original side of the skull through the front.
+    func glanceHead(_ yaw:Int,at pivot:Vec2,light:DirectorBoard.OriginalLook) throws -> DirectorPart {
+        guard view == .right || view == .left,features.count>=7 else { throw Self.invalid }
+        var drawing=self
+        let left=(view == .left) != (yaw<0)
+        drawing.view=yaw==0 ? .front : (left ? .left : .right)
+        if (view == .left) != (drawing.view == .left) {
+            drawing.features[3] *= -1
+            drawing.features[5] *= -1
+        }
+        if abs(yaw)<90 {
+            var design=threeQuarter ?? ThreeQuarter(degrees:18)
+            design.degrees=max(18,abs(yaw))
+            drawing.threeQuarter=design
+        }
+        return try drawing.head(at:pivot,speaking:false,light:light)
+    }
+
     func head(at pivot:Vec2,speaking:Bool) throws -> DirectorPart {
         try head(at:pivot,speaking:speaking,light:nil)
     }
@@ -4033,6 +4053,28 @@ extension DirectorPortrait {
             height=max(0,p[7].y-(p[2].y+p[3].y)*0.5)
         }
 
+        // A clock is read in the coordinate system of its own reflected
+        // rim. Mapping the hand and the rim through different iris sectors
+        // can visibly change the indicated minute. Fit one ellipse inside
+        // all nine moving edges and use its axes for every mark and hand.
+        func dial(offset:Vec2,radius:Double,extent:Double) -> (Vec2,Vec2,Vec2) {
+            let origin=paint(Vec2(axis.x<0 ? -offset.x : offset.x,offset.y))
+            let u=axis.x<0 ? -axis : axis
+            let v=(nodes[7]-(nodes[2]+nodes[3])*0.5)*0.5
+            var size=radius
+            for i in nodes.indices {
+                let edge=nodes[(i+1)%nodes.count]-nodes[i]
+                var normal=Vec2(-edge.y,edge.x)
+                if (centre-nodes[i]).dot(normal)<0 { normal = -normal }
+                let reach=extent*hypot(u.dot(normal),v.dot(normal))
+                if reach>1e-10 {
+                    let room=max(0,(origin-nodes[i]).dot(normal))
+                    size=min(size,0.94*room/reach)
+                }
+            }
+            return (origin,u*size,v*size)
+        }
+
         // Use the *moving* nine-sided aperture. Convex combinations
         // of matching endpoints follow the same in-betweens as the
         // source curves, including the foreshortened far eye.
@@ -4250,6 +4292,9 @@ extension DirectorPortrait {
             guard !points.isEmpty,total>0,points.count<=min(4096,1_000_000/total)/slots.count else { return }
             var keys=[VectorPointKey](),alpha=[Keyframe]()
             let scale=source?.kind=="beacon" ? 0.39 : 0.563
+            let dial=source?.kind=="dial"
+            // Include off-curve controls in the inscribed reflection.
+            let extent=dial ? points.map { $0.length*(1.06-0.075*$0.dot($0)) }.max() ?? 1 : 1
             for (i,cut) in cuts.enumerated() where !cut.isEmpty {
                 guard shots.contains(i) else {
                     alpha.append(.init(time:clock.seconds(cut.lowerBound),value:0,easing:.segmentStep))
@@ -4281,12 +4326,18 @@ extension DirectorPortrait {
                         let white=Rect.bounding(points:LiveCloth.polygon(posed.shapes[slot-1]))
                         let drift=(disk.centre-white.center-centres[j])/abs(base[j].axis.x)
                         let offset=offsets[j]-Vec2(tanh(drift.x)*0.103,tanh(drift.y)*0.089)
+                        let face=dial ? disk.dial(offset:offset,radius:scale,extent:extent) : nil
                         for uv in points {
                             // Foreshorten the rim on the convex surface,
                             // and keep the reflected vertical in set space.
                             let ray=Vec2(mirror*uv.x,uv.y).rotated(by:roll)
-                            let q=offset+ray*(scale*(1.06-0.075*uv.dot(uv)))
-                            xy.append(disk.paint(Vec2(disk.axis.x<0 ? -q.x : q.x,q.y)))
+                            let projected=ray*(1.06-0.075*uv.dot(uv))
+                            if let (origin,u,v)=face {
+                                xy.append(origin+u*projected.x+v*projected.y)
+                            } else {
+                                let q=offset+projected*scale
+                                xy.append(disk.paint(Vec2(disk.axis.x<0 ? -q.x : q.x,q.y)))
+                            }
                         }
                     }
                     if let source {
