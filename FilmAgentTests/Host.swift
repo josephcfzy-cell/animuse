@@ -55,6 +55,9 @@ actor GLM54LiveTest {
                     }
                     print("Online shot wind · "+wind.joined(separator:"/"))
                     let ordinary=DirectorPortrait.Request.supportsFigure(board,actor:0)
+                    if board.shots.contains(where:{ $0.handBeat != nil }) {
+                        print("Online hand direction · "+board.shots.map { $0.handBeat?.rawValue ?? "·" }.joined(separator:"/"))
+                    }
                     let support=board.needsPerformanceSupport(0)
                     let drops=board.shots.indices.filter { board.shots[$0].faceBeat?.lowersGaze==true }
                     if !drops.isEmpty { print("Online cast · lowered gaze in shots \(drops.map { $0+1 })") }
@@ -674,6 +677,11 @@ actor GLM54LiveTest {
             let target:Layer,paths:[Int]
             var metal=[Int]()
             switch lens {
+            case .hand:
+                guard request==lens,layer.tags.contains("director:body:近臂"),
+                      let art=layer.art,art.shapes.count>=20 else { throw FilmRequestError.failed }
+                target=layer
+                paths=Array(art.shapes.indices.suffix(20))
             case .weld,.scratch,.crack:
                 guard request==lens,let kind=lens.mark,let set=sets?[places[i]],
                       let patch=set.pieces.first(where:{ $0.surface?.kind==kind }),
@@ -765,17 +773,27 @@ actor GLM54LiveTest {
             } : []
             if lens.isInsert && actor.isEmpty { throw FilmRequestError.failed }
             var width=0.0,height=0.0,start:CameraState?
+            let opposite=lens == .hand ? p.layers.first { $0.tags.contains("director:body:远臂") } : nil
+            var margin=Double.infinity
             var edge=Double.infinity,checks=0
             for tick in (2*cut.lowerBound)...(2*(cut.upperBound-1)) {
                 try Task.checkCancellation()
                 let pose=Pose(project:p,time:Double(tick)/(2*p.frameClock.rate))
                 let camera=pose.camera
                 if start==nil { start=camera }
-                guard pose.isVisible(target),let first=start,first.center.distance(to:camera.center)<0.01,
+                guard pose.isVisible(target),let first=start,
+                      lens == .hand ? abs(first.zoom-camera.zoom)<0.001 : first.center.distance(to:camera.center)<0.01,
                       camera.zoom>=first.zoom-0.001,camera.zoom<=first.zoom*1.05,
                       let art=VectorPointPose(layer:target,pose:pose)?.canvas,
                       paths.allSatisfy(art.shapes.indices.contains) else { throw FilmRequestError.failed }
                 let box=paths.isEmpty ? art.bounds : Rect.bounding(points:paths.flatMap { LiveCloth.polygon(art.shapes[$0]) })
+                if let opposite,pose.isVisible(opposite),
+                   let ink=VectorPointPose(layer:opposite,pose:pose)?.canvas,ink.shapes.count>=20 {
+                    let far=Rect.bounding(points:ink.shapes.suffix(20).flatMap { LiveCloth.polygon($0) })
+                    let x=max(far.minX-camera.center.x,camera.center.x-far.maxX)*camera.zoom-p.canvasWidth/2
+                    let y=max(far.minY-camera.center.y,camera.center.y-far.maxY)*camera.zoom-p.canvasHeight/2
+                    margin=min(margin,max(x,y))
+                }
                 if !metal.isEmpty {
                     let shell=Rect.bounding(points:metal.flatMap { LiveCloth.polygon(art.shapes[$0]) })
                     let horizontal=max(camera.center.x-shell.minX,shell.maxX-camera.center.x)*camera.zoom
@@ -810,6 +828,15 @@ actor GLM54LiveTest {
                 height=max(height,box.height*camera.zoom)
             }
             print("Online detail · shot \(i+1) · \(lens.rawValue) · \(cut) · peak \(Int(width)) × \(Int(height)) · zoom \(start?.zoom ?? 0)")
+            if lens == .hand,i>0,let start,let previous=cuts[i-1].last,
+               layer.tags.contains(where:{ $0.hasPrefix("director:hand-take:") &&
+                   $0.hasSuffix(":\(i+1)") && $0 != "director:hand-take:\(i+1):\(i+1)" }) {
+                let before=Pose(project:p,time:p.frameClock.seconds(previous)).camera
+                let pan=before.center.distance(to:start.center)*start.zoom
+                print("Online continuous hand · shot \(i+1) · zoom difference \(abs(before.zoom-start.zoom)) · pan \(pan) px")
+                guard abs(before.zoom-start.zoom)<0.00001 else { throw FilmRequestError.failed }
+            }
+            if margin.isFinite { print("Online opposite hand · minimum clearance \(margin) px") }
             if checks>0 { print("Online housing · \(checks) samples · minimum border \(Int(edge)) px") }
             if lens.isFixture,let art=target.art,let path=paths.first {
                 let x=Rect.bounding(points:LiveCloth.polygon(art.shapes[path])).center.x
@@ -817,7 +844,7 @@ actor GLM54LiveTest {
             }
             // Judge a narrow seam by its length across the screen.
             // Its thickness comes from the material, not the framing.
-            let span = lens == .eyes || lens.mark != nil ? width : height
+            let span = lens == .hand ? max(width,height) : (lens == .eyes || lens.mark != nil ? width : height)
             guard span>=360 else { throw FilmRequestError.failed }
         }
     }
@@ -875,6 +902,108 @@ actor GLM54LiveTest {
             }
             guard count>0 else { throw FilmRequestError.failed }
             print("Online surface · \(point.kind.rawValue) · x \(point.x) y \(point.y) · \(stroke.shapes.count) paths · \(count) contacts · reopened")
+        }
+    }
+
+    // Follow the staged near hand in jacket coordinates. Inspect the
+    // exposed knuckles rather than the bone length, which is identical
+    // in a fist and an open palm. Cut boundaries include the release.
+    static func inspectHandAct(_ p:Project,board:DirectorBoard,cuts:[Range<Int>]) throws {
+        let plan=DirectorFigure.HandAct.plan(board,cuts)
+        guard !plan.isEmpty else { return }
+        guard let root=p.layers.first(where:{ $0.tags.contains(DirectorFigure.Wave.tag) && $0.kind == .group }) else {
+            print("Online hand acting · custom figure")
+            return
+        }
+        let parts=p.layers.filter { $0.parentID==root.id }
+        guard let arm=parts.first(where:{ $0.tags.contains("director:body:近臂") }),
+              let coat=parts.first(where:{ $0.tags.contains("director:body:躯干") }),
+              let band=parts.first(where:{ $0.name.hasSuffix(" · 近袖口") }),
+              let hand=p.bone(arm.boundBoneIDs.last),hand.tags.contains("director:hand"),
+              let still=arm.art,still.shapes.count>=15,arm.order>coat.order,
+              arm.pointAnimation != nil,arm.tags.contains(DirectorStage.fingerTag) else { throw FilmRequestError.failed }
+        let shadow=p.layers.first { $0.parentID==arm.id && $0.tags.contains("director:arm-shadow") }
+        var last:Vec2?,seam=0.0
+        for (i,cut) in cuts.enumerated() {
+            guard let act=plan[i] else { last=nil;continue }
+            guard root.tags.contains("director:hand-act:\(i+1):"+act.end.rawValue) else {
+                print("Online hand mismatch · shot \(i+1) missing pose")
+                throw FilmRequestError.failed
+            }
+            let first=cut.lowerBound,end=cut.upperBound-1
+            var origin:Vec2?,seat:Vec2?,travel=0.0,drift=0.0,reach=[Double](),locked=0,clipped=0
+            var castGap=0.0,freeGap=0.0
+            let samples=Set((0...18).map { first+($0*(end-first)+9)/18 }).sorted()
+            for f in samples {
+                try Task.checkCancellation()
+                let t=p.frameClock.seconds(f),pose=Pose(project:p,time:t)
+                guard let local=pose.layerTransform[arm.id],let jacket=pose.layerTransform[coat.id],
+                      let sleeve=VectorPointPose(layer:band,pose:pose)?.canvas,
+                      let ink=VectorPointPose(layer:arm,pose:pose)?.canvas,
+                      let chest=VectorPointPose(layer:coat,pose:pose)?.canvas else { throw FilmRequestError.failed }
+                let wrist=local.apply(pose.boneHead(hand)),palm=local.apply(pose.boneTail(hand))
+                let point=jacket.inverted.apply(palm)
+                if let origin { travel=max(travel,origin.distance(to:point)) } else { origin=point }
+                if f==first,let last { seam=max(seam,last.distance(to:point)) }
+                if f==end { last=point }
+                guard DirectorDrawing.Retouch.paintCoverage(sleeve,tolerance:0.1)(wrist) else {
+                    print("Online wrist detached · shot \(i+1) frame \(f)")
+                    throw FilmRequestError.failed
+                }
+                let tips=ink.shapes.suffix(15).flatMap { LiveCloth.polygon($0) }
+                let axis=(palm-wrist).normalized
+                reach.append(tips.map { ($0-palm).dot(axis) }.max() ?? 0)
+                let pressure=act.sample(f).press
+                if let shadow {
+                    guard let plate=VectorPointPose(layer:shadow,pose:pose)?.canvas,
+                          plate.shapes.count==7 else { throw FilmRequestError.failed }
+                    // Compare all five posed outlines after both layer transforms.
+                    let digits=ink.shapes.count-15
+                    for j in 0..<5 {
+                        let a=LiveCloth.polygon(ink.shapes[digits+3*j])
+                        let b=LiveCloth.polygon(plate.shapes[2+j])
+                        guard !a.isEmpty,a.count==b.count else { throw FilmRequestError.failed }
+                        let offset=b[0]-a[0]
+                        guard zip(a,b).allSatisfy({ ($1-$0).distance(to:offset)<0.001 }) else {
+                            print("Online finger shadow mismatch · shot \(i+1) frame \(f)")
+                            throw FilmRequestError.failed
+                        }
+                        if pressure>=0.999999 { castGap=max(castGap,offset.length) }
+                        if pressure==0 { freeGap=max(freeGap,offset.length) }
+                    }
+                }
+                if pressure>=0.999999 {
+                    guard DirectorDrawing.Retouch.paintCoverage(chest,tolerance:0)(palm) else {
+                        print("Online palm missed jacket · shot \(i+1) frame \(f)")
+                        throw FilmRequestError.failed
+                    }
+                    if let seat { drift=max(drift,seat.distance(to:point)) } else { seat=point }
+                    locked+=1
+                }
+                if board.shots[i].lens=="推进",board.shots[i].cameraTiming==nil {
+                    let box=Rect.bounding(points:tips+[wrist])
+                    if !DirectorStage.ensembleFits(box,centre:pose.camera.center,zoom:pose.camera.zoom,
+                        width:p.canvasWidth,height:p.canvasHeight,safeFraction:0.99) { clipped+=1 }
+                }
+            }
+            if shadow != nil,locked>0 {
+                print("Online hand shadow · shot \(i+1) · on cloth \(castGap) · free \(freeGap)")
+                guard castGap>0,castGap<1.2,freeGap==0 || freeGap>3 else { throw FilmRequestError.failed }
+            }
+            let entry=reach.first ?? 0,exit=reach.last ?? 0
+            print("Online hand acting · shot \(i+1) · \(act.start.rawValue)→\(act.end.rawValue) · \(cut) · travel \(travel) · pad \(entry)/\(exit) · jacket \(locked) · drift \(drift) · seam \(seam) · clipped \(clipped)")
+            if let path=ProcessInfo.processInfo.environment["ANIMUSE_GLM54_PREVIEWS"],!path.isEmpty {
+                let folder=URL(fileURLWithPath:path,isDirectory:true).appendingPathComponent("hand")
+                try FileManager.default.createDirectory(at:folder,withIntermediateDirectories:true)
+                let middle=first+min(10,(end-first)/3)
+                let frames=act.start==act.end ? [first,end] : [first,(first+middle)/2,middle,(first+end)/2,end]
+                for f in Set(frames).sorted() {
+                    let data=try StandaloneSVG.encode(p,time:p.frameClock.seconds(f))
+                    try data.write(to:folder.appendingPathComponent("frame-\(f)-\(UUID().uuidString).svg"),options:.withoutOverwriting)
+                }
+            }
+            guard drift<0.2,seam<0.3,clipped==0,act.end != .chest || locked>0,
+                  act.start != .release || act.end != .fist || exit<entry*0.7 else { throw FilmRequestError.failed }
         }
     }
 
@@ -1532,7 +1661,11 @@ actor GLM54LiveTest {
         var checked=0,peak=0.0,clear=0
         for (i,cut) in cuts.enumerated() where !cut.isEmpty {
             guard let set=sets[places[i]] else { continue }
-            let close=board.shots[i].lens=="推进" || [DirectorBoard.DetailLens.eyes,.face].contains {
+            let nearHand=p.layers.first {
+                $0.tags.contains("director:body:近臂") &&
+                    $0.tags.contains("director:detail:\(i+1):"+DirectorBoard.DetailLens.hand.rawValue)
+            }
+            let close=board.shots[i].lens=="推进" || nearHand != nil || [DirectorBoard.DetailLens.eyes,.face].contains {
                 head.tags.contains("director:detail:\(i+1):"+$0.rawValue)
             }
             let wall=set.pieces.first { item in
@@ -1547,7 +1680,9 @@ actor GLM54LiveTest {
                 let current=bank.flatMap { pose.activeSwitchChild($0) }.flatMap { pose.isVisible($0) ? $0 : nil } ?? head
                 let z=p.camera.zoom.value(at:t)
                 let blur=backgrounds.map { pose.evaluatedEffects($0).blur*z }.max() ?? 0
-                guard blur<=37,close || blur==0,pose.evaluatedEffects(current).blur==0 else {
+                let handBlur=nearHand.map { pose.evaluatedEffects($0).blur } ?? 0
+                guard blur<=37,close || blur==0,pose.evaluatedEffects(current).blur==0,handBlur==0 else {
+                    print("Online focus mismatch · shot \(i+1) frame \(f) · close \(close) · set \(blur) · hand \(handBlur)")
                     throw FilmRequestError.failed
                 }
                 if blur>0 { checked+=1; peak=max(peak,blur) }
@@ -2024,6 +2159,7 @@ actor GLM54LiveTest {
                 try inspectSurfaces(project,set:set,place:place,places:places,cuts:cuts)
             }
         }
+        try inspectHandAct(project,board:board,cuts:cuts)
         if let sets {
             try inspectDialMotion(project,cuts:cuts,places:places,sets:sets)
             try inspectPortraitSet(project,board:board,cuts:cuts,places:places,sets:sets)
@@ -2264,7 +2400,7 @@ actor GLM54LiveTest {
         struct Story:Decodable { let brief:String }
         let env=ProcessInfo.processInfo.environment
         let example=env["ANIMUSE_GLM54_STORY"] ?? "returnhome"
-        guard ["summit","recognition","nightwatch","lasttrain","returnhome","seaside","gallery","courtyard","farewell","headwind","pier","breakwater","minutehand","glasslight","ridgeline","clockglass","ferryman","windbreak","clockwork","rewind"].contains(example) else { throw FilmRequestError.notConfigured }
+        guard ["summit","recognition","nightwatch","lasttrain","returnhome","seaside","gallery","courtyard","farewell","headwind","pier","breakwater","minutehand","glasslight","ridgeline","clockglass","ferryman","windbreak","clockwork","rewind","heartbeat","resolve","respite","pulse","recovery"].contains(example) else { throw FilmRequestError.notConfigured }
         let url=URL(fileURLWithPath:"FilmAgentTests/sets/glm54-\(example).json")
         let story=try JSONDecoder().decode(Story.self,from:Data(contentsOf:url))
         let brief:String

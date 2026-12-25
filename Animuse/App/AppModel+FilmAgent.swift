@@ -2472,7 +2472,7 @@ extension AppModel {
                         // as the jaw even if there is no landmark to watch.
                         // A distant light can also be independent of the
                         // midground landmark. Actual dialogue keeps its cels.
-                        let nativeActing = board.shots.contains { $0.faceBeat?.lowersHead==true } ||
+                        let nativeActing = board.shots.contains { $0.faceBeat?.lowersHead==true || $0.handBeat != nil } ||
                             originalSets.values.contains { set in
                                 set.pieces.contains { $0.name==set.landmark && $0.watch?.isEmpty==false }
                             }
@@ -2898,7 +2898,7 @@ extension AppModel {
             }
             // Refresh composite approvals after changing silhouette, ink
             // or acting. Saved scene artwork itself remains editable.
-            let reviewVersion = 26
+            let reviewVersion = 27
             let cachedVisualApproved = !rebuiltProductionSet && !finish.changed && reusableSceneDraft &&
                 (reusablePropDraft || (script.originalProps ?? [:]).isEmpty) && saved?.visualPassed == true &&
                 (board.originalLook == nil || saved?.faceReviewVersion == reviewVersion)

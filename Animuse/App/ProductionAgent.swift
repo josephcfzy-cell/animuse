@@ -1707,6 +1707,17 @@ struct DirectorBoard: Codable, Equatable {
                 turnIntoView != true && moves.allSatisfy { ["静候","表情"].contains($0) }
         }
         var faceBeat:FaceBeat? = nil
+
+        // The gesture is an event. Hold the result through subsequent
+        // quiet cuts, including off-screen inserts, until a release.
+        enum HandBeat:String,Codable { case chest="抚胸", fist="握拳", release="松开" }
+        var handBeat:HandBeat? = nil
+        var freeHandHold:Bool {
+            moves.count==1 && ["静候","表情","点头","摇头"].contains(moves[0]) &&
+                prop==nil && carry==nil && actorView==nil && turnIntoView != true &&
+                duel==nil && handoff==nil && listenerReaction==nil && gestureTiming==nil &&
+                originalPerformance?.isEmpty != false && avoidActorOverlap != true
+        }
         var listenerReaction: ListenerReaction? = nil
         // On the incoming walk shot only. Names, action and response
         // come from the two visual clauses. No timing field is required.
@@ -2095,12 +2106,32 @@ struct DirectorBoard: Codable, Equatable {
 
     static let lenses = ["全景","推进","双人","主角","对手","中间角色","拉远"]
 
+    /// Only an uninterrupted quiet performance can carry a gesture
+    /// over a cut. Share this decision with the camera and animator.
+    var handTransitions:[Int:(start:Shot.HandBeat,end:Shot.HandBeat)] {
+        guard cast.count==1,shots.contains(where:{ $0.handBeat != nil }) else { return [:] }
+        var result=[Int:(Shot.HandBeat,Shot.HandBeat)]()
+        var active=Shot.HandBeat.release,place:String?
+        for (i,shot) in shots.enumerated() {
+            if let change=shot.location {
+                if let place,change != place { active = .release }
+                place=change
+            }
+            guard shot.freeHandHold else { active = .release;continue }
+            let next=shot.handBeat ?? active
+            if active != .release || next != .release { result[i]=(active,next) }
+            active=next
+        }
+        return result
+    }
+
     enum DetailLens:String,CaseIterable {
         case eyes="眼神特写",face="面部特写",dial="表盘特写",lamp="吊灯特写"
         // Older boards address the unique landmark without naming its
         // kind. New commissions choose a concrete, drawable subject.
         case fixture="主景特写"
         case weld="焊痕特写",scratch="刻痕特写",crack="裂纹特写"
+        case hand="手部特写"
         var mark:DirectorScenery.Piece.Surface.Kind? {
             switch self {
             case .weld: return .weld
@@ -2120,7 +2151,7 @@ struct DirectorBoard: Codable, Equatable {
         guard count > 0 else { return nil }
         switch lens {
         case "主角": return 0
-        case DetailLens.eyes.rawValue,DetailLens.face.rawValue: return count==1 ? 0 : nil
+        case DetailLens.eyes.rawValue,DetailLens.face.rawValue,DetailLens.hand.rawValue: return count==1 ? 0 : nil
         case "对手": return count-1
         case "中间角色": return count == 3 ? 1 : nil
         default: return nil
@@ -2521,6 +2552,7 @@ struct DirectorBoard: Codable, Equatable {
         let matchedShots = FilmActionMatch.reservedShots(brief)
         let recalledShots = FilmSceneContinuity.recalledShots(brief)
         let sample = cast.count == 1 ? "[50]" : cast.count == 2 ? "[30,70]" : "[20,50,80]"
+        let gestures=handTransitions
         for (i,s) in shots.enumerated() {
             // This feedback is also the schema retry hint. Use fixed field names
             // and indices, never raw provider text, actor names, or the brief.
@@ -2532,7 +2564,15 @@ struct DirectorBoard: Codable, Equatable {
             guard valid(s.beat,90) else {
                 throw DirectionFailure("\(shot) 的描述 beat 需要 1–90 字，不可换行。")
             }
+            if s.handBeat != nil {
+                guard originalLook?.style != nil,cast.count==1,s.freeHandHold else {
+                    throw DirectionFailure("\(shot) 的 handBeat 仅用于单人原画静候、表情、点头或摇头。已有其他肢体动作、持物、视角切换时请省略。")
+                }
+            }
             if let detail=DetailLens(rawValue:s.lens) {
+                if detail == .hand,gestures[i]==nil {
+                    throw DirectionFailure("\(shot) 的手部特写需要本镜 handBeat 或同场延续的抚胸、握拳动作。没有对应动作请改用一般机位。")
+                }
                 guard originalLook?.style != nil,cast.count==1,s.moves.count==1,
                       ["静候","表情","点头","摇头"].contains(s.moves.first ?? ""),
                       s.actorView==nil,s.turnIntoView != true,s.duel==nil,s.prop==nil,s.carry==nil,
@@ -3360,6 +3400,7 @@ struct DirectorService {
             For a lasting mark on a surface that carries a memory, a clue or a reveal, isolate the mark itself for a beat when appropriate. Use 焊痕特写 for a weld on a metal railing, 刻痕特写 for a score or gouge in a rail, 裂纹特写 for a fracture in stone paving. Describe the actual surface and mark in beat. Keep the same location and use 静候 without faceBeat or speech. This is independent of the clock or lamp. Only one such mark per location. Never use a surface mark without support in the story. For any other object keep the actor and its surroundings visible with an ordinary lens. Never substitute a different object mentioned elsewhere in the story. Do not invent objects or extra beats for these lenses. All detail lenses require stationary acting (静候/表情/点头/摇头), unchanged x, no actorView, prop, originalPerformance or camera/focus timing. Use ordinary lenses for travel, physical action and ensembles. Respect explicit framing.
             When the story has wind moving hair, fabric, foliage or water, put a signed integer "wind" (-10...10) on the affected SHOT. Positive blows toward screen right (从左吹来), negative toward screen left (从右吹来). Choose strength from the story. Repeat on consecutive shots for a continuing breeze, use 0 when it dies down. Omit for unrelated stories. Stage a gust when it happens, not as a permanent hairstyle.
             Match the acting controls to the visible change. A silent look, a smile or a pause can be played with faceBeat alone. Reserve originalPerformance.body and steps for a weight shift or footwork the audience needs to see. Keep the feet planted when only the expression changes.
+            For a solo standing adult with a free hand, use the optional SHOT field "handBeat" for physical gestures explicitly present in the story. Use "抚胸" when a hand comes to rest against their own chest, "握拳" when they clench a fist at their side, "松开" when they unclench or lower the hand. Put the event on the matching source beat. The pose persists across quiet cuts until changed. Only with moves 静候, 表情, 点头 or 摇头, no prop, gestureTiming, actorView or originalPerformance. It may accompany faceBeat. When the fingers closing, opening or resting against cloth carry a silent beat, choose lens 手部特写 to isolate that gesture. Pair it with handBeat or cut to the held gesture in the same scene. Use 推进 when the face and hand need to be seen together. Omit for ordinary emotion, touching someone else, holding an object, or actions that require two hands.
             Distinguish wet eyes from a tear that actually rolls down the cheek. When the prose explicitly describes either, use faceBeat mood 担心 and choose detail 含泪 for pooling or 落泪 for release. Both can be performed with a three-quarter face. For a tear leaving the eye, include the cheek in the shot. Use blink only if supported. Never add tears just because a character is sad. Keep settle absent when the expression persists through the end of a beat.
             When the story explicitly describes a solo actor looking down, distinguish the action. For the eyes alone choose faceBeat.detail "垂眼". For lowering the head (e.g. 低下头, 垂首, 低头看) choose faceBeat.detail "低头" with moves ["静候"] or ["表情"], no originalPerformance or gestureTiming. The gaze leads a single downward head turn followed by the shoulders. Keep enough of the actor visible to read the change. Neither is a repeated nod or a greeting bow. Both release the previous fixation. Omit toward and actorView. Never add either for ordinary worry or a continued stare.
 

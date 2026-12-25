@@ -161,6 +161,54 @@ extension DirectorFigure {
         }
     }
 
+    /// A hand event has one clock for the upper arm, wrist and five
+    /// digits. The exit pose is the next cut's entry pose. Do not
+    /// inherit a gesture from another location, a walk or a busy hand.
+    struct HandAct {
+        typealias Event=DirectorBoard.Shot.HandBeat
+        let start,end:Event
+        let cut:Range<Int>
+
+        static func plan(_ board:DirectorBoard,_ cuts:[Range<Int>]) -> [Int:Self] {
+            guard board.shots.count==cuts.count else { return [:] }
+            var result=[Int:Self]()
+            for (i,gesture) in board.handTransitions where !cuts[i].isEmpty {
+                result[i]=Self(start:gesture.start,end:gesture.end,cut:cuts[i])
+            }
+            return result
+        }
+
+        struct Sample {
+            let lift,fold,press,clench,follow,lead:Double
+            var hand:DirectorStage.HandPose {
+                let gather=0.22*lead
+                return .init(curl:max(clench,gather),spread:0.42*press+0.15*lift,pressure:0.28*press)
+            }
+        }
+
+        func sample(_ frame:Int) -> Sample {
+            let rate=end == .fist ? 0.44 : 0.61
+            let length=min(end == .fist ? 14.0 : 23.0,max(1,Double(cut.count-1)*rate))
+            let t=Double(frame-cut.lowerBound)/length
+            func ease(_ a:Double,_ b:Double) -> Double {
+                let u=min(1,max(0,(t-a)/(b-a)))
+                return u*u*(3-2*u)
+            }
+            func amount(_ state:Event,_ up:Double,_ down:Double) -> Double {
+                if start==end { return end==state ? 1 : 0 }
+                if end==state { return up }
+                return start==state ? 1-down : 0
+            }
+            let reach=amount(.chest,ease(0.06,0.92),ease(0.06,0.98))
+            let elbow=amount(.chest,ease(0.12,0.92),ease(0.15,1))
+            let palm=amount(.chest,ease(0.56,1),ease(0,0.33))
+            let fist=amount(.fist,ease(0,0.78),ease(0.03,0.86))
+            let settle=amount(.fist,ease(0.19,1),ease(0.12,1))
+            let transient=4*reach*(1-reach)
+            return Sample(lift:reach,fold:elbow,press:palm,clench:fist,follow:settle,lead:transient)
+        }
+    }
+
     /// The far sleeve passes behind the coat. Measure the exposed edge
     /// over the wrist and cuff, in the same coordinates as the bind pose.
     /// A wider hem needs a slightly more open resting shoulder.
@@ -1026,22 +1074,28 @@ private struct FigureDraft {
             // Palm-facing curled pads overlap the palm. From the back
             // only the knuckle ridge and the first foreshortened plane show.
             let root=folded && !dorsal ? y-[19,23,20,13][i] : y-5
-            let corner=comic ? 4 : 2
+            // Viewed from the back, the turning plane of each knuckle
+            // has a flatter edge than a fingertip. Offset the high
+            // points across the arc instead of repeating four domes.
+            let ridge=folded && dorsal
+            let rise=ridge ? [1,0,-1,-2][i] : 0
+            let corner=ridge ? min(h-2,5) : (comic ? 4 : 2)
             let edge="\(x-9) \(root) Q \(x-2) \(root-6) \(x+9) \(root-1) L \(m+w) \(a-4) " +
                 "Q \(m+w+1) \(a-1) \(m+w-1) \(a+3) L \(d+h) \(b) L \(u+h) \(t-4) " +
-                "Q \(u+h) \(t-1) \(u+corner) \(t+1) L \(u-corner) \(t+1) " +
+                "Q \(u+h) \(t-1) \(u+corner) \(t+1+rise) L \(u-corner) \(t+1-rise) " +
                 "Q \(u-h-1) \(t-1) \(u-h) \(t-5) L \(d-h) \(b-1) L \(m-w) \(a+1) L \(x-9) \(root)"
             panel.fill(skinLine,edge)
             let join=folded && !dorsal ? root+3 : root-3
             let pad="\(x-7) \(join) Q \(x-1) \(join-6) \(x+7) \(join) L \(m+r) \(a-3) " +
                 "Q \(m+r+1) \(a) \(m+r-1) \(a+3) L \(d+tip) \(b) L \(u+tip) \(t-4) " +
-                "Q \(u+tip-1) \(t) \(u-1) \(t-1) L \(u-tip) \(t-4) L \(d-tip) \(b) L \(m-r) \(a-1)"
+                "Q \(u+tip-1) \(t+rise) \(u-1) \(t-1) L \(u-tip) \(t-4-rise) L \(d-tip) \(b) L \(m-r) \(a-1)"
             panel.fill(skin,pad)
             if dorsal {
                 if folded {
                     // The nail has turned behind the knuckle. A short,
                     // transverse highlight now describes its bony ridge.
-                    panel.fill(skinLight,"\(x-5) \(z-12) L \(x-1) \(z-16) Q \(x+4) \(z-17) \(x+5) \(z-10) L \(x+1) \(z-13) L \(x-2) \(z-12)")
+                    let light=x+[2,1,0,-2][i]
+                    panel.fill(skinLight,"\(light-5) \(z-13) L \(light-2) \(z-18) Q \(light) \(z-19) \(light+4) \(z-15) L \(light+1) \(z-16) L \(light-4) \(z-10)")
                 } else {
                     panel.fill(skinLight,"\(u-3) \(t-6) L \(d-3) \(t-11) Q \(d) \(t-14) \(d+2) \(t-11) L \(u+2) \(t-5) L \(u-1) \(t-4)")
                 }

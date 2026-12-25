@@ -1052,6 +1052,7 @@ enum DirectorStage {
         }
         let near = part.joint == "近臂"
         let waveArm=near && layer.tags.contains(DirectorFigure.Wave.tag)
+        let actions=waveArm ? DirectorFigure.HandAct.plan(board,cuts) : [:]
         let roll=waveArm && board.shots.contains(where:{ ["挥手","前行挥手"].contains($0.moves[actor]) })
             ? DirectorFigure.WristTurn(part,head:head) : nil
         struct Sample {
@@ -1081,6 +1082,7 @@ enum DirectorStage {
             var angles=Array(repeating:0.0,count:cut.count)
             let poses = cut.map { frame -> HandPose in
                 if let script { return script.pose(at:frame) }
+                if let gesture=actions[i],!holding { return gesture.sample(frame).hand }
                 if measured,let wave=waveBeat(shot,actor:actor,span:span,frame:frame,release:recovery) {
                     if roll != nil { angles[frame-cut.lowerBound]=wave.wristRoll }
                     return .init(spread:wave.spread,bends:wave.bends)
@@ -1639,6 +1641,86 @@ enum DirectorStage {
                     p.bones[upper].anim.rotation.setKey(time:time,value:turn,easing:easing)
                 }
             }
+        }
+    }
+
+    /// Solve after the head and torso pass. A palm on the sternum must
+    /// travel with the jacket even while the shoulders drop. The near
+    /// forearm recedes in depth; restore the palm's model-sheet scale
+    /// at the wrist. Root facing is applied once by the actor group.
+    private static func placeHand(_ rig:Rig,board:DirectorBoard,cuts:[Range<Int>],in p:inout Project) throws {
+        let plan=DirectorFigure.HandAct.plan(board,cuts)
+        guard !plan.isEmpty,let arm=rig.joints["近臂"],let far=rig.joints["远臂"],
+              let chest=rig.joints["躯干"],let head=rig.joints["头"],
+              let bones=rig.drawnLimbs["近臂"],bones.count==3,
+              p.layers[arm].tags.contains(DirectorFigure.Wave.tag) else { return }
+        let socket=p.layers[arm].pivot,coat=p.layers[chest]
+        let side=p.layers[far].pivot.x>socket.x ? 1.0 : -1.0
+        let neck=p.layers[head].pivot,span=coat.pivot.y-neck.y
+        guard span>50 else { return }
+        let target=neck.lerp(coat.pivot,0.53)+Vec2(6*side,0)
+        let a=p.bones[bones[0]],b=p.bones[bones[1]],c=p.bones[bones[2]]
+        // Keep the original quiet pose for interpolation. Reading the
+        // modified curves here would let the arm accumulate each key.
+        var scaled=false
+        for i in cuts.indices {
+            let cut=cuts[i]
+            guard !cut.isEmpty else { continue }
+            guard let gesture=plan[i],p.layers[rig.base].tags.contains("director:rest-arms:\(i+1)") else {
+                // A new action can start at any cut. Do not interpolate
+                // forearm shortening across a walk or an authored gesture.
+                if scaled || plan[i+1] != nil {
+                    for frame in [cut.lowerBound,cut.upperBound-1] {
+                        let t=p.frameClock.seconds(frame)
+                        for bone in bones.dropFirst() {
+                            p.bones[bone].anim.scaleX.setKey(time:t,value:1,easing:.segmentStep)
+                            p.bones[bone].anim.scaleY.setKey(time:t,value:1,easing:.segmentStep)
+                        }
+                    }
+                }
+                scaled=false
+                continue
+            }
+            p.layers[rig.base].tags.append("director:hand-act:\(i+1):"+gesture.end.rawValue)
+            p.layers[rig.base].tags.append("director:hand-frame:\(cut.lowerBound):\(i+1)")
+            for frame in cut {
+                try Task.checkCancellation()
+                let t=p.frameClock.seconds(frame)
+                let ease:Easing=frame==cut.upperBound-1 ? .segmentStep : .linear
+                let key=gesture.sample(frame)
+                let origin=socket+Vec2(a.anim.x.value(at:t),a.anim.y.value(at:t))
+                let tilt=coat.anim.rotation.value(at:t)*Angle.deg2rad
+                let v=target-coat.pivot
+                let hit=coat.pivot+Vec2(v.x,v.y*coat.anim.scaleY.value(at:t)).rotated(by:tilt)
+                let yaw=(side>0 ? -39.0 : -141.0)*Angle.deg2rad+tilt
+                let wrist=hit-Vec2(c.length,0).rotated(by:yaw)
+                // Keep enough projected reach for a wide chest or a
+                // sloping shoulder. Limit folding before the elbow pinches.
+                let r=(wrist-origin).length
+                let ratio=min(1,max(0.76,(a.length-r+6)/b.length,(r-a.length+6)/b.length))
+                let pose=IK.solve(root:origin,l1:a.length,l2:b.length*ratio,target:wrist,bend:side)
+                func delta(_ radians:Double,_ base:Double) -> Double {
+                    Angle.difference(radians,base*Angle.deg2rad)*Angle.rad2deg
+                }
+                func blend(_ x:Double,_ y:Double,_ u:Double) -> Double { x+(y-x)*u }
+                let shoulder=blend(a.anim.rotation.value(at:t),delta(pose.a,a.restAngle),key.lift)
+                let elbow=blend(b.anim.rotation.value(at:t),delta(pose.b-pose.a,b.restAngle),key.fold)
+                let palm=blend(c.anim.rotation.value(at:t),delta(yaw-pose.b,c.restAngle),key.fold)
+                // Draw back just before the hand rises, let the wrist
+                // trail the elbow, then flatten the fingers on contact.
+                let angles=[shoulder+side*(7*key.follow-8*key.lead),
+                            elbow-side*(32*key.follow+13*key.lead),
+                            palm+side*(9*key.lead-6*key.clench)]
+                for (bone,value) in zip(bones,angles) {
+                    p.bones[bone].anim.rotation.setKey(time:t,value:value,easing:ease)
+                }
+                let depth=blend(1,ratio,key.fold)
+                for (bone,value) in [(bones[1],depth),(bones[2],1/depth)] {
+                    p.bones[bone].anim.scaleX.setKey(time:t,value:value,easing:ease)
+                    p.bones[bone].anim.scaleY.setKey(time:t,value:value,easing:ease)
+                }
+            }
+            scaled=true
         }
     }
 
@@ -6013,6 +6095,12 @@ enum DirectorStage {
         let times=try drawnWalkSampleTimes(cut,in:p,shutter:true)
         guard !times.isEmpty,p.layers.count+p.bones.count<=180_000/times.count else { return nil }
         let bank=p.layers.first { $0.parentID==root.id && $0.tags.contains("director:glance") }
+        // A push on a physical beat includes the moving arm. Sample
+        // the full path so the camera can remain still during the lift.
+        let framesHand=root.tags.contains { $0.hasPrefix("director:hand-frame:\(cut.lowerBound):") }
+        let arm=framesHand ? p.layers.first {
+            $0.parentID==root.id && $0.tags.contains("director:body:近臂")
+        } : nil
         var envelope:Rect?,turn=false
         for t in times {
             try Task.checkCancellation()
@@ -6022,16 +6110,19 @@ enum DirectorStage {
                   let box=EvaluatedFraming.bounds(visible.id,pose:pose) else { return nil }
             if visible.id != head.id { turn=true }
             envelope=envelope?.union(box) ?? box
+            if let arm,let hand=EvaluatedFraming.bounds(arm.id,pose:pose) {
+                envelope=envelope?.union(hand)
+            }
         }
         guard let box=envelope,box.height>0 else { return nil }
-        let end=min(5.6,480/box.height)
-        guard end>=3 else { return nil }
+        let end=arm==nil ? min(5.6,480/box.height) : min(6.4,876/box.height)
+        guard end>=(arm==nil ? 3 : 1.8) else { return nil }
         let sign = root.anim.scaleX.value(at:p.frameClock.seconds(cut.lowerBound))<0 ? -1.0 : 1.0
         let start=end*0.70
         // During a change of direction, leave room on both sides.
         let lead=turn ? 0 : sign*205/end
         let cx=min(1920-960/start,max(960/start,box.center.x+lead))
-        let cy=min(1080-540/start,max(540/start,box.center.y+175/end))
+        let cy=min(1080-540/start,max(540/start,box.center.y+(arm==nil ? 175/end : 0)))
         let centre=Vec2(cx,cy)
         for zoom in [start,end] {
             guard ensembleFits(box,centre:centre,zoom:zoom,width:p.canvasWidth,height:p.canvasHeight,
@@ -6042,7 +6133,7 @@ enum DirectorStage {
 
     private static func portraitPush(head:Layer,root:Layer,shot:DirectorBoard.Shot,
                                      cut:Range<Int>,in p:inout Project) throws -> Bool {
-        guard shot.lens=="推进",shot.faceBeat?.actor==0 || shot.moves==["回望"],shot.actorView==nil,
+        guard shot.lens=="推进",shot.faceBeat?.actor==0 || shot.moves==["回望"] || shot.handBeat != nil,shot.actorView==nil,
               shot.focusTiming==nil,shot.originalPerformance?.isEmpty != false,
               shot.prop==nil,shot.listenerReaction==nil,shot.duel==nil,shot.handoff==nil,
               let lens=try portraitLens(head:head,root:root,cut:cut,in:p) else { return false }
@@ -6106,6 +6197,90 @@ enum DirectorStage {
         return best
     }
 
+    /// Frame the animated palm and fingertips. Keep the axis still for
+    /// a clench. For a long lift, follow only the broad arc and leave the
+    /// last part of the motion visible relative to the cloth.
+    private static func handLens(_ rig:Rig,cut:Range<Int>,in p:inout Project) throws -> Int? {
+        guard let index=rig.joints["近臂"],
+              p.layers[rig.base].tags.contains(where:{ $0.hasPrefix("director:hand-frame:\(cut.lowerBound):") }),
+              p.layers[index].tags.contains(DirectorFigure.Wave.tag),p.layers[index].tags.contains(fingerTag)
+        else { return nil }
+        let times=try drawnWalkSampleTimes(cut,in:p,shutter:true)
+        guard !times.isEmpty,p.layers.count+p.bones.count<=180_000/times.count else { return nil }
+        let arm=p.layers[index],other=rig.joints["远臂"].map { p.layers[$0] }
+        var samples=[(frame:Double,box:Rect,far:Rect?)](),centres=[Vec2]()
+        var sweep:Rect?,height=0.0
+        for t in times {
+            try Task.checkCancellation()
+            let pose=Pose(project:p,time:t)
+            guard pose.isVisible(arm),let ink=VectorPointPose(layer:arm,pose:pose)?.canvas,
+                  ink.shapes.count>=20 else { return nil }
+            // Five palm paths, then the outline, pad and detail of each digit.
+            let box=Rect.bounding(points:ink.shapes.suffix(20).flatMap { LiveCloth.polygon($0) })
+            guard !box.isEmpty else { return nil }
+            sweep=sweep?.union(box) ?? box
+            height=max(height,box.height)
+            var far:Rect?
+            if let other,pose.isVisible(other),let ink=VectorPointPose(layer:other,pose:pose)?.canvas,
+               ink.shapes.count>=20 {
+                far=Rect.bounding(points:ink.shapes.suffix(20).flatMap { LiveCloth.polygon($0) })
+            }
+            samples.append((t*p.frameClock.rate-Double(cut.lowerBound),box,far))
+            if t==p.frameClock.seconds(cut.lowerBound+centres.count) { centres.append(box.center) }
+        }
+        guard let sweep,centres.count==cut.count else { return nil }
+        var offsets=Array(repeating:Vec2.zero,count:cut.count)
+        if sweep.height>height*1.7 {
+            // Symmetric triangular filter. Clamp at the cut so that the
+            // next pose never influences the camera before the edit.
+            for i in centres.indices {
+                var sum=Vec2.zero
+                for j in -4...4 {
+                    let k=min(centres.count-1,max(0,i+j))
+                    sum+=(centres[k]-sweep.center)*Double(5-abs(j))
+                }
+                offsets[i]=sum*(0.88/25)
+            }
+        }
+        func offset(_ frame:Double) -> Vec2 {
+            let f=min(Double(cut.count-1),max(0,frame)),i=Int(f)
+            return offsets[i].lerp(offsets[min(i+1,cut.count-1)],f-Double(i))
+        }
+        // Test the same linear camera interpolation used by the shutter,
+        // and choose one magnification for the entire take.
+        var bounds:Rect?,opposite:Rect?
+        for (frame,box,far) in samples {
+            let shift = -offset(frame)
+            let local=box.offsetBy(shift)
+            bounds=bounds?.union(local) ?? local
+            if let far {
+                let other=far.offsetBy(shift)
+                opposite=opposite?.union(other) ?? other
+            }
+        }
+        guard let bounds else { return nil }
+        let zoom=min(26,1360/bounds.width,884/bounds.height)
+        guard zoom.isFinite,zoom>=2 else { return nil }
+        // A sliver of the inactive hand beside the frame reads as a
+        // second action. Move the optical axis within the safe margins
+        // when the two silhouettes can be separated for the whole shot.
+        let canvas=Vec2(p.canvasWidth,p.canvasHeight)
+        let axis=insertAxis(subject:bounds,focal:bounds.center,zoom:zoom,desired:bounds.center,
+                            obstacles:opposite.map { [$0] } ?? [],canvas:canvas) ?? bounds.center
+        guard samples.allSatisfy({
+            ensembleFits($0.box,centre:axis+offset($0.frame),zoom:zoom,
+                         width:p.canvasWidth,height:p.canvasHeight,safeFraction:0.92)
+        }) else { return nil }
+        for (i,frame) in cut.enumerated() {
+            let t=p.frameClock.seconds(frame),centre=axis+offsets[i]
+            let ease:Easing=frame==cut.upperBound-1 ? .segmentStep : .linear
+            p.camera.x.setKey(time:t,value:centre.x,easing:ease)
+            p.camera.y.setKey(time:t,value:centre.y,easing:ease)
+            p.camera.zoom.setKey(time:t,value:zoom,easing:ease)
+        }
+        return index
+    }
+
     // A detail is an optical cut into existing editable artwork. Measure
     // the rest sockets through every posed skull, so a blink cannot pump
     // the lens. A glass pane or dial must belong to this location's plate.
@@ -6114,6 +6289,10 @@ enum DirectorStage {
                                    in p:inout Project) throws -> Int? {
         guard (!lens.isInsert || insertRig != nil),(3...240).contains(cut.count),p.camera.useTrackCenter,
               p.camera.multiplane==nil,p.camera.subjectCues==nil,p.camera.smartChannels==nil else { return nil }
+        if lens == .hand {
+            guard let insertRig else { return nil }
+            return try handLens(insertRig,cut:cut,in:&p)
+        }
         let skull=p.layers[index]
         let target:Int,local:Rect,glass:Bool,profile:Bool
         var housing:Rect?
@@ -6207,6 +6386,7 @@ enum DirectorStage {
         guard let box=envelope,!box.isEmpty else { return nil }
         let end:Double,lead:Double,drop:Double
         switch lens {
+        case .hand: return nil // Articulated motion uses handLens above.
         case .eyes:
             end=min(64,(profile ? 1030 : 1470)/box.width,530/box.height)
             lead=profile ? 134 : 0
@@ -6911,7 +7091,7 @@ enum DirectorStage {
                     layer.tags.contains("director:drawn-rig") && film.descendants(ofLayer:layer.id).contains(head.id)
                 }
                 guard heads.count==1,head.tags.contains("director:body:头"),roots.count==1,let root=roots.first,
-                      board.cast.count==1,shot.lens=="推进",shot.faceBeat?.actor==0 || shot.moves==["回望"],
+                      board.cast.count==1,shot.lens=="推进",shot.faceBeat?.actor==0 || shot.moves==["回望"] || shot.handBeat != nil,
                       staging[i].start==staging[i].end,!staging[i].matchCamera,
                       let lens=try portraitLens(head:head,root:root,cut:cut,in:film) else { throw problem }
                 writeRamp(timing,window:window,cut:cut,start:lens.centre,end:lens.centre,
@@ -8675,7 +8855,7 @@ enum DirectorStage {
                 let middle = (positions[0]+positions[positions.count-1])*9.6
                 var z = 1.0, cx = 960.0, cy = 540.0
                 switch shot.lens {
-                case "主角","对手","中间角色",DirectorBoard.DetailLens.eyes.rawValue,DirectorBoard.DetailLens.face.rawValue:
+                case "主角","对手","中间角色",DirectorBoard.DetailLens.eyes.rawValue,DirectorBoard.DetailLens.face.rawValue,DirectorBoard.DetailLens.hand.rawValue:
                     guard let who = DirectorBoard.focusIndex(shot.lens,count:rigs.count) else {
                         throw DirectionFailure("特写角色与演员数量不一致。")
                     }
@@ -9052,6 +9232,7 @@ enum DirectorStage {
                 if let head=parts.first(where:{ $0.joint=="头" }) {
                     try raiseHead(rig,part:head,board:board,cuts:cuts,places:locations,targets:fixtures,in:&p)
                 }
+                try placeHand(rig,board:board,cuts:cuts,in:&p)
                 try syncDetails(rig,in:&p)
             }
         }
@@ -9202,15 +9383,50 @@ enum DirectorStage {
                        "locked","static camera","full body","wide shot"]
             var ramps=[String]()
             let authored=FilmAgentStory.shotBeatAlignment(FilmAgentStory.storyBeats(FilmAgentStory.storyBody(cameraIntent) ?? ""))
-            for (i,cut) in cuts.enumerated() where !lockedCamera.contains(i) && !matchedShots.contains(i) {
+            func eligible(_ i:Int) -> Bool {
+                !lockedCamera.contains(i) && !matchedShots.contains(i) &&
+                    blocking[i].start==blocking[i].end && blocking[i].recalled==nil &&
+                    shotRepair?.camera.contains(i) != true &&
+                    !fixed.contains(where:(cameraIntent+" "+board.shots[i].beat).lowercased().contains)
+            }
+            func detail(_ i:Int) -> DirectorBoard.DetailLens? {
                 let shot=board.shots[i]
-                guard blocking[i].start==blocking[i].end,blocking[i].recalled==nil,
-                      shotRepair?.camera.contains(i) != true,
-                      !fixed.contains(where:(cameraIntent+" "+shot.beat).lowercased().contains) else { continue }
-                if let requested=DirectorBoard.DetailLens(rawValue:shot.lens) {
-                    let line=authored.count==cuts.count ? authored[i] ?? "" : ""
-                    let speaking=shot.beat.contains("开口") || line.contains("开口")
-                    let lens:DirectorBoard.DetailLens=speaking ? .face : requested
+                guard let requested=DirectorBoard.DetailLens(rawValue:shot.lens) else { return nil }
+                let line=authored.count==cuts.count ? authored[i] ?? "" : ""
+                return shot.beat.contains("开口") || line.contains("开口") ? .face : requested
+            }
+            var framedThrough = -1
+            let handTags=Set(p.layers[rigs[0].base].tags)
+            for (i,cut) in cuts.enumerated() where i>framedThrough && eligible(i) {
+                let shot=board.shots[i]
+                if let lens=detail(i) {
+                    // Consecutive close-ups of the same hand can split
+                    // an action at a sentence boundary. Measure them
+                    // together so a clench and release share one axis.
+                    if lens == .hand {
+                        var last=i
+                        while cuts.indices.contains(last+1) {
+                            let next=last+1
+                            guard cuts[last].upperBound==cuts[next].lowerBound,
+                                  cuts[next].upperBound-cut.lowerBound<=240,
+                                  eligible(next),detail(next) == .hand,locations[next]==locations[i],
+                                  blocking[next].start==blocking[i].start,
+                                  handTags.contains("director:hand-frame:\(cuts[next].lowerBound):\(next+1)") else { break }
+                            last=next
+                        }
+                        if last>i,let index=rigs[0].joints["头"],
+                           let target=try detailLens(.hand,base:rigs[0].base,index:index,head:skull,
+                                cut:cut.lowerBound..<cuts[last].upperBound,location:locations[i],
+                                set:nil,insertRig:rigs[0],in:&p) {
+                            for j in i...last {
+                                p.layers[target].tags.append("director:detail:\(j+1):"+lens.rawValue)
+                                p.layers[target].tags.append("director:hand-take:\(i+1):\(j+1)")
+                                if skull.portrait != nil { portraits.insert(j) }
+                            }
+                            framedThrough=last
+                            continue
+                        }
+                    }
                     // A fixture depends on the painted set, even for a
                     // custom body. Eye inserts need a verified portrait.
                     guard lens != .eyes || skull.portrait != nil else { continue }
@@ -9273,7 +9489,8 @@ enum DirectorStage {
                 if var look=board.originalLook {
                     if board.omitsLinework(i,brief:brief) { look.style=nil }
                     try installCharacterLight(look,rig:rig,actor:i,parts:parts,angles:actorAngles,cuts:cuts,
-                                              allowOverlays:!turning && !board.needsHandoff,in:&p)
+                                              allowOverlays:!turning && !board.needsHandoff,
+                                              gestures:DirectorFigure.HandAct.plan(board,cuts),in:&p)
                 }
                 if !turning,let samples = try installDrawnFootShadows(rig,cuts:cuts,look:board.originalLook,in:&p) {
                     p.layers[rig.base].tags.append("director:foot-shadow-proof:\(samples)")
@@ -9331,11 +9548,17 @@ enum DirectorStage {
     // Shadow offsets are authored after skinning but before the two
     // layer transforms. Invert their linear part so a reflected actor
     // still casts away from the same stage light while nodding.
-    private static func projectLight(_ ray:Vec2,from part:Layer,on root:Layer,
-                                     cuts:[Range<Int>],clock:FrameClock,layer:inout Layer) throws -> Bool {
-        for cut in cuts {
+    private static func projectLight(_ direction:Vec2,from part:Layer,on root:Layer,
+                                     cuts:[Range<Int>],clock:FrameClock,layer:inout Layer,
+                                     gestures:[Int:DirectorFigure.HandAct]=[:]) throws -> Bool {
+        for (i,cut) in cuts.enumerated() {
             for frame in cut {
                 try Task.checkCancellation()
+                // A hand beside the body casts a separated silhouette.
+                // Let the shadow meet the fabric as the palm settles,
+                // retaining a small contact edge under the fingers.
+                let pressure=gestures[i]?.sample(frame).press ?? 0
+                let ray=direction*(1-0.92*pressure)
                 let t=clock.seconds(frame)
                 let origin=hairPosition(.zero,head:part,body:root,time:t)
                 let x=hairPosition(Vec2(1,0),head:part,body:root,time:t)-origin
@@ -9590,7 +9813,8 @@ enum DirectorStage {
     /// boxes. Keep each actor's optional finish transactional.
     static func installCharacterLight(_ look:DirectorBoard.OriginalLook,rig:Rig,actor:Int,
                                       parts:[DirectorPart],angles:[DirectorBoard.ActorView:[DirectorPart]],
-                                      cuts:[Range<Int>],allowOverlays:Bool,in p:inout Project) throws {
+                                      cuts:[Range<Int>],allowOverlays:Bool,
+                                      gestures:[Int:DirectorFigure.HandAct]=[:],in p:inout Project) throws {
         try look.checked()
         let clock=p.frameClock
         guard let total=clock.count(seconds:p.duration),clock.rate==24,(1...1440).contains(total),
@@ -9666,7 +9890,10 @@ enum DirectorStage {
                    var shade=try DirectorFigure.armShadow(part,head:portrait,arm:arm,
                         tint:HexColor.mix(look.shadow,"#080617",0.70)) {
                     let distance=min(14,max(5,arm.bounds.height*0.052))*(look.key == .overhead ? 0.65 : 1)
-                    if try projectLight(ray*distance,from:arm,on:root,cuts:cuts,clock:clock,layer:&shade) {
+                    let seated=gestures.filter { i,_ in
+                        root.tags.contains("director:hand-frame:\(cuts[i].lowerBound):\(i+1)")
+                    }
+                    if try projectLight(ray*distance,from:arm,on:root,cuts:cuts,clock:clock,layer:&shade,gestures:seated) {
                         // Translation of the actor cancels from the offset. In long
                         // holds and pans the projected direction is often constant.
                         for path in [\Layer.anim.x,\Layer.anim.y] {
