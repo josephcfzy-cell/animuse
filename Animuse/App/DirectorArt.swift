@@ -2000,6 +2000,7 @@ struct DirectorDrawing:Decodable {
     private enum TonalField {
         case solid(Pigment)
         case wash(shadow:Pigment,warm:Pigment)
+        case bounce(shadow:Pigment,warm:Pigment,center:Vec2,radius:Double)
         case cheek(base:Pigment,shade:Pigment,center:Vec2,radius:Double)
         case glint(base:Pigment,light:Pigment,center:Vec2,radius:Double)
         case iris([(offset:Double,paint:Pigment)])
@@ -2017,6 +2018,12 @@ struct DirectorDrawing:Decodable {
             if let stops=g.stops,stops.count==5,let warm=Pigment(stops[2].hex),
                g==DirectorPortrait.cheekWash(shadow:shape.fillHex,warm:stops[2].hex) {
                 self = .wash(shadow:paint,warm:warm)
+                return
+            }
+            if g.isRadial,let c=g.start,let radius=g.radius,let stops=g.stops,stops.count==5,
+               let warm=Pigment(stops[2].hex),
+               g==DirectorPortrait.cheekBounce(shadow:shape.fillHex,warm:stops[2].hex,right:c.x>0.5) {
+                self = .bounce(shadow:paint,warm:warm,center:c,radius:radius)
                 return
             }
             if g.isRadial,g.start==DirectorPortrait.irisCenter,let stops=g.stops,stops.count==8,
@@ -2075,6 +2082,10 @@ struct DirectorDrawing:Decodable {
         func at(_ p:Vec2,in box:Rect) -> Pigment {
             switch self {
             case .solid(let rgb): return rgb
+            case .bounce(let shadow,let warm,let center,let radius):
+                let q=Vec2((p.x-box.minX)/box.width,(p.y-box.minY)/box.height)
+                let t=q.distance(to:center)/radius
+                return shadow.blended(to:warm,amount:max(0,min(1,(0.94-t)/0.58)))
             case .wash(let shadow,let warm):
                 let t=(p.y-box.minY)/box.height,band=DirectorPortrait.bounce
                 guard t>band.start,t<band.end else { return shadow }
@@ -4408,7 +4419,7 @@ struct DirectorScenery: Codable, Sendable {
             if local.contains(i) {
                 let light=previous == lighting ? lighting.rawValue : previous.rawValue+" → "+lighting.rawValue
                 let framing=board.originalLook?.style == nil ? "" : " · \(shot.lens) · 本场第\(beats.count+1)镜"
-                let release=shot.faceBeat?.lowersGaze==true ? " · 垂眼，本镜不看地标，排除在 watch 外" : ""
+                let release=shot.faceBeat?.lowersGaze==true ? " · 视线下移，本镜不看地标，排除在 watch 外" : ""
                 beats.append("镜 \(i+1): \(shot.beat)\(framing)\(release) · light \(light)")
             }
         }
@@ -5183,9 +5194,34 @@ extension DirectorScenery {
         guard far>=24,mid>=24,near>=8 else {
             throw fail("实际可见远/中/近景格数 \(far)/\(mid)/\(near)；调整遮挡、透明度或明暗区别")
         }
-        guard (12...180).contains(iconSamples),iconContours.count>=3,iconSwatches.count>=2,shadedSamples>=12 else {
-            throw fail("中景标志在画面中须占 12–180 个格并露出至少三块、两种明暗原色的画面形体，同时保留可见渐变")
+        // A long rail can fall completely between the 60 px rows,
+        // or occupy a whole row with a single thin edge. Reintegrate
+        // shallow landmarks over 5 x 5 subcells in their actual bounds.
+        // Keep the same area, contrast, colour and occlusion criteria.
+        var unit=1
+        if let layer=plates.first(where:{ $0.name==landmark }),let first=layer.ink.first {
+            let box=layer.ink.dropFirst().reduce(first.bounds) { $0.union($1.bounds) }
+            if box.width>=960,box.width>=5*box.height {
+                unit=25
+                iconSamples=0
+                iconContours.removeAll()
+                iconSwatches.removeAll()
+                for y in stride(from:6,to:1080,by:12) where Double(y)>=box.minY && Double(y)<=box.maxY {
+                    try Task.checkCancellation()
+                    for x in stride(from:8,to:1920,by:16) where Double(x)>=box.minX && Double(x)<=box.maxX {
+                        if let icon=evaluate(Vec2(Double(x),Double(y))).first(where:{ plates[$0.plate].name==landmark && readable($0) }) {
+                            iconSamples+=1
+                            iconContours.insert(icon.contour)
+                            iconSwatches.insert(layer.ink[icon.contour].base)
+                        }
+                    }
+                }
+            }
         }
+        guard (12*unit...180*unit).contains(iconSamples),iconContours.count>=3,iconSwatches.count>=2,shadedSamples>=12 else {
+            throw fail("中景标志在画面中须占 12–180 个格并露出至少三块、两种明暗原色的画面形体，同时保留可见渐变。当前约 \(iconSamples/unit) 格、\(iconContours.count) 块、\(iconSwatches.count) 色，渐变 \(shadedSamples) 格")
+        }
+        iconSamples=(iconSamples+unit/2)/unit
         // Sample the core itself after compositing. A visible halo at
         // the edges of a roof is insufficient evidence of a clear light.
         for piece in pieces where piece.lights?.first?.field == .beacon {

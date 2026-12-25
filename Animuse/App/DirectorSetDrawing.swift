@@ -14,7 +14,7 @@ enum DirectorSetDrawing {
     far: sky (21, clear costs 5), ridge (8, y crest baseline, size relief), town (35, y base, size building height, roofs "gables" for receding tiled streets or "towers" for a tall skyline).
     Choose paint.clouds on sky for the story, e.g. "paint":{"kind":"sky","clouds":"veil","rise":24}. Use "cumulus" for sunlit billows, "storm" for a dark ceiling, "veil" for high thin streaks or "clear" for open sky. Omit clouds to infer storm with rain or cumulus otherwise. Use layout.accent for the horizon hue. Optional size controls cloud height, rise for wind shear (negative drifts left, positive right, 0 holds still, omit to follow rain).
     Landscape brushes for any depth: pine (33, x,y root, size height, rise signed sideways lean), pagoda (up to 39, x,y base, size height, tiers 2..7), lake (35, y waterline, reflects the last ridge by default or name a previous ridge in source). Mid and near pines of size 160+ sway with rain drift or, in dry weather, cloud drift. Set rise on the pine for its resting lean. A wash, sun or other custom shape can be its own paths piece. Set field:"vertical" on a light to span the exact contour height.
-    mid: paving (37, horizon<y<840), arcade (36, x,y near outside foot, y>horizon, x at least 320 from vanish on either side, size height), rail (24, y base, size height), eave (26, y lower edge at left, rise signed change at right), clock (22, x,y centre, size radius, minute 0..719 since twelve), lamp (14, x,y lit centre, size half-width), beacon (5, distant light point near horizon, x,y centre, size 8..24 diameter, independent of landmark, optional watch and ignite), glow (1, x,y centre, size radius, own layer opacity 20–65).
+    mid: paving (37, horizon<y<840), arcade (36, x,y near outside foot, y>horizon, x at least 320 from vanish on either side, size height), rail (y base, size height, metal by default, use stone:true for a stone balustrade, size 48..240), eave (26, y lower edge at left, rise signed change at right), clock (22, x,y centre, size radius, minute 0..719 since twelve), lamp (14, x,y lit centre, size half-width), beacon (5, distant light point near horizon, x,y centre, size 8..24 diameter, independent of landmark, optional watch and ignite), glow (1, x,y centre, size radius, own layer opacity 20–65).
     near: shimmer (20, moving glints, x aligned to light, y start on paving or water, size width), rain (32, one animated curtain, opacity 25–50, rise horizontal drift per 100 down, optional y first wet ground for splashes), or custom framing paths. For wet surfaces add {"name":"wet stone","depth":"mid","opacity":45,"paint":{"kind":"reflection","source":"exact earlier arcade name"}} (13 paths) after the arcade. Rain breaks the window reflections into moving ripples. glow and shimmer can take source naming an earlier lamp to align automatically. Integers x -100..2020, y 0..1080, size 8..1100, rise -500..500. Optional paint.tint overrides local colour. Omit layout for fully freehand sets.
     """
 
@@ -27,7 +27,7 @@ enum DirectorSetDrawing {
     顶层只填 background（底色）、layout、pieces。颜色均为六位十六进制，沿用分镜色板时可保留开头的 #。layout 含 vanish（消失点 x 0–1920）、horizon（地平线 y 380–680）、shadow、air、light、accent（天际色）、lightX（远光 x，-100–2020）、可选 wetness（地面湿度 0–100，雨后可用 65–90）、seed（整数）。已经入夜时在 layout 写 "night":true，air 取夜空环境色，light 只给灯火与窗光。日落、晚霞或黄昏省略 night。
     pieces 按远中近顺序，三种深度都要清楚可见，共约 6–10 件。画面合成后远、中景各至少占画幅约 6%，近景约 2% 以上。透明碎光、雨丝或小光点单独作为一层景深常常太弱。若人物脚下的铺地在中景水面前，paving 可以选 near，放在 lake 之后，地面上缘和水线之间留出能看清的水域。每件格式 {"name":"独立名称","depth":"far","paint":{"kind":"笔刷名"}}。从中景中选一件有辨识度的地标，只在该件上加 "landmark":true，与 name、depth 和 paint 并列，depth 必须是 "mid"。每件都有 depth，名称不可重复。画面 1920×1080，向下为正，用整数。地标在合成后应露出多块明暗面，避开演员头脸和近景遮挡。地面要覆盖所给站位的 y=880。按剧情选笔刷，省略无关参数。paint 中 x 为 -100 至 2020，y 为 0 至 1080，size 为 8 至 1100，rise 为 -500 至 500。可用 paint.tint 指定局部色。
     far 远景 sky（paint.clouds 选 cumulus 积云、storm 雨云、veil 薄云、clear 无云，rise 正数右漂负数左漂，size 云高 16–150），ridge 山脉（y 山脚，size 山高）、town 城镇（y 底线，size 高度，只有 town 的 roofs 可选 gables 坡屋顶或 towers 楼群）。
-    mid 中景 paving 地面（y 在地平线和 840 之间）、arcade 拱廊（x 靠边，距消失点至少 320，y 为近端地面，size 高）、rail 栏杆（y 底杆，size 高，设在站台远端时 y 取 paving.y 减 14，留出面前的地面）、clock 钟（仅剧情涉及时使用，x,y 中心，主景半径 size 96–140，minute 为从上一个十二点起算的分钟数 0–719）、lamp 吊灯（x,y 发光中心，size 半宽，做主景时用 62–84，灯身避开屋檐，paint.tint 指灯光颜色，默认用 layout.light，自带散光，无需另加 glow）、lake 水面（y 水线）。
+    mid 中景 paving 地面（y 在地平线和 840 之间）、arcade 拱廊（x 靠边，距消失点至少 320，y 为近端地面，size 高）、rail 栏杆（y 底杆，size 高，设在站台远端时 y 取 paving.y 减 14。石栏、石栏杆在 paint 内选 \"stone\":true，size 48–240。金属栏杆省略 stone，焊痕和刻痕只用金属栏杆）、clock 钟（仅剧情涉及时使用，x,y 中心，主景半径 size 96–140，minute 为从上一个十二点起算的分钟数 0–719）、lamp 吊灯（x,y 发光中心，size 半宽，做主景时用 62–84，灯身避开屋檐，paint.tint 指灯光颜色，默认用 layout.light，自带散光，无需另加 glow）、lake 水面（y 水线）。
     看不清灯具的遥远光点用 beacon，能看清悬吊灯具才用 lamp。beacon 用单独一层 far 或 mid，在绘制列表中排在远山之后，x,y 是光心，靠近地平线且避开遮挡，水面远灯要在水线上方留出光心的半径，size 为亮芯直径 8–24，tint 为灯色。光点很小，不能当 landmark，请另选有大块明暗面的中景地标，例如 lake 水面。人物注视远灯时可在 beacon 内写 watch。
     仅当剧情中有灯从暗到亮，在一件 lamp 或 beacon 的 paint 内写 ignite，值为亮起时的“本场第几镜”整数，从 1 起。一直亮着的灯省略 ignite。湿地上若画灯的倒影，用 shimmer 指向这盏灯，亮度会同步。
     near 近景 eave 屋檐（y 左下沿，rise 右侧高差）、rain 雨幕（rise 风向）、shimmer 水面或湿地碎光（x,y 起点，size 宽；映照灯具时写 paint.source 为前面那件 lamp 或 beacon 的完整名称，本机跟随灯位）。pine 松树（x,y 根部，size 高，rise 为树梢相对树根的水平偏移，中近景高度 160 以上随雨幕风向摆动，无雨时随云）、pagoda 塔（x,y 根部，size 高，tiers 层数 2–7）、glow 光晕（x,y 中心，size 半径）可选任意深度。雨幕、碎光和光晕可在该件用 opacity 25–60。
@@ -112,6 +112,7 @@ enum DirectorSetDrawing {
         var watch:[Int]?
         var mark:Mark?
         var tint,source:String?
+        var stone:Bool?
         var clouds:Clouds?
         enum Roofs:String,Decodable { case gables,towers }
         var roofs:Roofs?
@@ -134,7 +135,20 @@ enum DirectorSetDrawing {
     // when only the post bases need to reach the lip of the platform.
     private struct Rail {
         let y,height,foot:Int
+        let stone:Bool
         var wall:ClosedRange<Int>?
+
+        var shaft:Int { min(22,max(10,height/7)) }
+        var coping:Int { min(26,max(11,height/6)) }
+        var plinth:Int { min(32,max(12,height/5)) }
+        var piers:[Int] {
+            // Keep the whole cap on the exposed side of each arcade jamb.
+            let pad=shaft+8
+            return posts.compactMap { x in
+                guard let span=spans.first(where:{ $0.contains(x) }) else { return nil }
+                return max(span.lowerBound+pad,min(span.upperBound-pad,x+5))
+            }
+        }
 
         // Both ends of the platform may be exposed. Anchor the last post
         // against each jamb and keep the natural pitch towards the edges.
@@ -159,6 +173,7 @@ enum DirectorSetDrawing {
         }
 
         init(_ brush:Brush,horizon:Int,deck:Int?=nil,behindActors:Bool=false) {
+            stone=brush.stone==true
             let bar=brush.y ?? horizon+110
             let size=brush.size ?? 100
             let base=bar+14
@@ -231,6 +246,9 @@ enum DirectorSetDrawing {
                 if let tiers=b.tiers,!(2...7).contains(tiers) { issues.append("paint.tiers 应在 2 至 7") }
                 if let tint=b.tint,!pigment(tint) { issues.append("paint.tint 使用六位十六进制，可带一个前缀 #") }
                 if b.roofs != nil,b.kind != .town { issues.append("paint.roofs 仅适用于 town") }
+                if b.stone==true && (b.kind != .rail || b.mark != nil || !(48...240).contains(b.size ?? 100)) {
+                    issues.append("石栏 stone:true 只配 rail，size 48–240；金属栏杆的痕迹不能画在石栏上")
+                }
                 if let m=b.mark {
                     if plane.piece.depth != .mid || plane.piece.foreground==true || (plane.piece.opacity ?? 100) != 100 ||
                        !plane.piece.paths.isEmpty || (m.kind == .crack ? b.kind != .paving : b.kind != .rail) {
@@ -2080,7 +2098,71 @@ enum DirectorSetDrawing {
             return pigment.piece()
         }
 
+        // Bevels, joints and chipped edges are separate paint passes.
+        // The same spans and pier positions also drive the cast shadow.
+        func balustrade(_ rail:Rail) {
+            let top=rail.y-rail.height,end=rail.foot,base=end-rail.plinth
+            let stone=b.tint ?? mix(air,dark,35)
+            let shade=mix(stone,dark,68),sun=mix(stone,lit,48),edge=mix(sun,lit,38)
+            let lip=rail.coping,r=rail.shaft
+            let plane=max(3,min(lip/2,abs(top-h)/22+2))
+            let piers=rail.piers
+            // All islands in one path use the same winding. Four with
+            // ten sides each still fit the 48-command contour limit.
+            func facets(_ tone:String,_ sides:(Int)->[(Int,Int)]) {
+                for start in stride(from:0,to:piers.count,by:4) {
+                    let batch=piers[start..<min(start+4,piers.count)]
+                    shapes(tone,batch.map { x in sides(x).map { point($0.0,$0.1) } })
+                }
+            }
+            let step=max(3,r/3)
+            facets(shade) { x in
+                [(x-r,top),(x+r,top),(x+r,base-step),(x+r+step,base),
+                 (x+r+step,base+4),(x-r-step,base+4),(x-r-step,base),(x-r,base-step)]
+            }
+            facets(stone) { x in
+                let side=x<keyX ? 1 : -1
+                let l=x-r+(side>0 ? step : 2),u=x+r-(side>0 ? 2 : step)
+                return [(l,top+lip+4),(u,top+lip+3),(u,base-step),(l,base-step)]
+            }
+            facets(sun) { x in
+                let side=x<keyX ? 1 : -1
+                let a=x+side*(r-1),b=a-side*max(2,step-1)
+                return [(a,top+lip+2),(b,top+lip+3),(b,base-step),(a,base-step+1)]
+            }
+            for span in rail.spans {
+                let l=span.lowerBound,w=span.upperBound-l
+                bar(shade,l,base,w,rail.plinth)
+                bar(stone,l,base+3,w,rail.plinth-6)
+                if lights.count<lightBudget { fade(mix(stone,dark,43)) }
+                bar(sun,l,base,w,3)
+                bar(shade,l,top,w,lip)
+                bar(stone,l,top+2,w,lip-5)
+                if lights.count<lightBudget { fade(mix(stone,dark,38)) }
+                bar(top<h ? mix(shade,dark,24) : sun,l,top<h ? top+lip-plane : top,w,plane)
+                bar(edge,l,top,w,2)
+            }
+            // Capped piers interrupt the coping and catch light on
+            // individual corners. Vary chips with the scene seed.
+            facets(shade) { x in
+                let a=r+6
+                return [(x-a,top-5),(x-a+5,top-10),(x+a-5,top-10),(x+a,top-5),
+                        (x+a,top+lip),(x+r,top+lip+4),(x-r,top+lip+4),(x-a,top+lip)]
+            }
+            facets(mix(stone,air,16)) { x in
+                let a=r+4,d=pick(2...6)
+                return [(x-a,top-4),(x+a,top-4),(x+a,top+lip-3),
+                        (x-a+d,top+lip-3),(x-a,top+lip-6)]
+            }
+            facets(sun) { x in
+                let a=r+5,s=x<keyX ? 1 : -1
+                return [(x-a*s,top-5),(x-(a-4)*s,top-9),(x+(a-4)*s,top-9),
+                        (x+a*s,top-5),(x+a*s,top+lip-3),(x+(a-3)*s,top+lip-4),(x+(a-3)*s,top-5)]
+            }
+        }
+
         func rail(_ rail:Rail) {
+            if rail.stone { balustrade(rail);return }
             let posts=rail.posts
             let y=rail.y,height=rail.height,base=rail.foot-14
             let c=b.tint ?? mix(dark,air,22),top=y-height
@@ -2119,18 +2201,21 @@ enum DirectorSetDrawing {
             }
             let far=z(length)
             let offset=Int((Double(length)*dx).rounded())
-            let posts=rail.posts
+            let posts=rail.stone ? rail.piers.map { $0-rail.shaft } : rail.posts
+            let width=rail.stone ? rail.shaft*2 : 10
             for start in stride(from:0,to:posts.count,by:8) {
                 let row=posts[start..<min(start+8,posts.count)].map { x in
-                    [point(x,ground),point(x+10,ground),point(x+offset+10,far),point(x+offset,far)]
+                    [point(x,ground),point(x+width,ground),point(x+offset+width,far),point(x+offset,far)]
                 }
                 shapes(tone,row)
             }
-            if rail.wall==nil {
+            if !rail.stone,rail.wall==nil {
                 bar(tone,-210,z(length-height*3/5-5),2340,2)
                 bar(tone,-210,z(length-12),2340,far-z(length-12)+1)
             } else {
-                for (rise,depth) in [(length-height*3/5-5,5),(length-12,12)] {
+                let bars=rail.stone ? [(0,rail.plinth),(length-rail.coping,rail.coping)]
+                                    : [(length-height*3/5-5,5),(length-12,12)]
+                for (rise,depth) in bars {
                     let u=Int((Double(rise)*dx).rounded()),v=Int((Double(rise+depth)*dx).rounded())
                     let top=z(rise),bottom=max(top+1,z(rise+depth))
                     shapes(tone,rail.spans.map { span in

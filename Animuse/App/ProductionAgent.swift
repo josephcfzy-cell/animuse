@@ -1666,7 +1666,8 @@ struct DirectorBoard: Codable, Equatable {
 
             // A deliberate drop of the eyes releases a fixation. The set
             // painter cannot reinstate it on top of the actor's direction.
-            var lowersGaze:Bool { detail=="垂眼" }
+            var lowersHead:Bool { detail=="低头" }
+            var lowersGaze:Bool { detail=="垂眼" || lowersHead }
 
             // The target must have a distinct, stationary screen position.
             // A reflected drawing needs the inverse local displacement.
@@ -2555,10 +2556,12 @@ struct DirectorBoard: Codable, Equatable {
                       s.moves.indices.contains(face.actor),["表情","静候","点头","摇头"].contains(s.moves[face.actor]),
                       Self.focusIndex(s.lens,count:cast.count).map({ $0==face.actor }) ?? true,
                       !face.lowersGaze || (cast.count==1 && s.actorView==nil),
+                      !face.lowersHead || (["静候","表情"].contains(s.moves[face.actor]) &&
+                                          s.originalPerformance?.isEmpty != false && s.gestureTiming?.isEmpty != false),
                       s.listenerReaction==nil,s.duel==nil,s.handoff==nil,s.permitsFaceView,
                       s.prop==nil,s.turnIntoView != true,s.handshakeBeat==nil,
                       !s.moves.contains(where:Self.contactMoves.contains) else {
-                    throw DirectionFailure("\(shot) 的 faceBeat 仅用于原画精制的可见静止演员。请用正确的 actor、情绪和 20–50 的 peak，避开互动、转身和听者反应。指定视角时仅支持同一演员静止的正面镜头。垂眼只用于独角戏且不填 toward 或 actorView。含泪、落泪、强忍须搭配担心，爆发须搭配生气。")
+                    throw DirectionFailure("\(shot) 的 faceBeat 仅用于原画精制的可见静止演员。请用正确的 actor、情绪和 20–50 的 peak，避开互动、转身和听者反应。指定视角时仅支持同一演员静止的正面镜头。垂眼或低头只用于独角戏且不填 toward 或 actorView。低头使用静候或表情，不叠加 originalPerformance 或 gestureTiming。含泪、落泪、强忍须搭配担心，爆发须搭配生气。")
                 }
             }
             try s.checkedCue(number:i+1)
@@ -3358,7 +3361,7 @@ struct DirectorService {
             When the story has wind moving hair, fabric, foliage or water, put a signed integer "wind" (-10...10) on the affected SHOT. Positive blows toward screen right (从左吹来), negative toward screen left (从右吹来). Choose strength from the story. Repeat on consecutive shots for a continuing breeze, use 0 when it dies down. Omit for unrelated stories. Stage a gust when it happens, not as a permanent hairstyle.
             Match the acting controls to the visible change. A silent look, a smile or a pause can be played with faceBeat alone. Reserve originalPerformance.body and steps for a weight shift or footwork the audience needs to see. Keep the feet planted when only the expression changes.
             Distinguish wet eyes from a tear that actually rolls down the cheek. When the prose explicitly describes either, use faceBeat mood 担心 and choose detail 含泪 for pooling or 落泪 for release. Both can be performed with a three-quarter face. For a tear leaving the eye, include the cheek in the shot. Use blink only if supported. Never add tears just because a character is sad. Keep settle absent when the expression persists through the end of a beat.
-            For a solo actor explicitly lowering or averting their eyes downwards, mark that beat with faceBeat.detail "垂眼", no toward or actorView. It releases a previous fixation and lowers the irises before the expression peaks. Use only when the story describes this action, never for ordinary worry or a continued stare.
+            When the story explicitly describes a solo actor looking down, distinguish the action. For the eyes alone choose faceBeat.detail "垂眼". For lowering the head (e.g. 低下头, 垂首, 低头看) choose faceBeat.detail "低头" with moves ["静候"] or ["表情"], no originalPerformance or gestureTiming. The gaze leads a single downward head turn followed by the shoulders. Keep enough of the actor visible to read the change. Neither is a repeated nod or a greeting bow. Both release the previous fixation. Omit toward and actorView. Never add either for ordinary worry or a continued stare.
 
             Keep the stated age group, exact garment type, trousers and footwear in cast.design using the story's words. Describe only visible features there. Do not list absent items or infer facial hair, headwear or equipment from an occupation. Leave fixed architecture and fixtures in the location design and shot beat. Only use prop for a separately staged object. Preserve explicit object actions and close-ups.
             """
@@ -4537,7 +4540,9 @@ extension DirectorService {
             if let face=shot.faceBeat,face.valid,
                let marks=DirectorBoard.Shot.FaceBeat.landmarks(cuts[i],peak:face.peak) {
                 shotData += " / Actor \(face.actor) has a facial beat at F\(marks.peak), settling at F\(marks.settle). Check visible eye and brow continuity only when readable. Do not infer dialogue or lip sync."
-                if face.lowersGaze {
+                if face.lowersHead {
+                    shotData += " / The actor drops their gaze and lowers their head once. Check the neck and shoulder connections where visible."
+                } else if face.lowersGaze {
                     shotData += " / The actor deliberately lowers their gaze before the expression peaks."
                 } else if let detail=face.detail {
                     shotData += " / The first expression has a brief controlled emphasis (\(detail)). Check for floating facial marks, doubled features or ink crossing the mouth. Check that a falling tear stays on the cheek and a moving jaw remains joined to the neck. Supplemental line art is optional."

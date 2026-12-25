@@ -2467,12 +2467,17 @@ extension AppModel {
                         // eyelids and lips on the original head. Splitting
                         // a silent profile into dialogue cels would remove
                         // its only eye before the stage could aim it.
-                        let silentPortrait = !needsMouth && board.cast.count==1 &&
-                            portrait?.figureTrial==true && !groundFeet &&
-                            board.shots.allSatisfy { $0.listenerReaction==nil && $0.actorView==nil } &&
+                        // A downward turn needs the lips on the same plate
+                        // as the jaw even if there is no landmark to watch.
+                        // A distant light can also be independent of the
+                        // midground landmark. Actual dialogue keeps its cels.
+                        let nativeActing = board.shots.contains { $0.faceBeat?.lowersHead==true } ||
                             originalSets.values.contains { set in
                                 set.pieces.contains { $0.name==set.landmark && $0.watch?.isEmpty==false }
                             }
+                        let silentPortrait = !needsMouth && board.cast.count==1 &&
+                            portrait?.figureTrial==true && !groundFeet && nativeActing &&
+                            board.shots.allSatisfy { $0.listenerReaction==nil && $0.actorView==nil }
                         if needsMouth || (reacts && !silentPortrait) {
                             var acting = paragraph ? "\n" + DirectorDrawing.Speaking.actingInstructions : ""
                             if paragraph,board.originalLook != nil {

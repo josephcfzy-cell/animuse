@@ -48,6 +48,7 @@ actor GLM54LiveTest {
                 print("Online director · \(style.rawValue)")
                 if let board=try? JSONDecoder().decode(DirectorBoard.self,from:Data(reply[start...end].utf8)),
                    board.cast.count==1,board.shots.count<=24 {
+                    if let key=board.originalLook?.key { print("Online key light · \(key.rawValue)") }
                     let wind=board.shots.map { s -> String in
                         guard let force=s.wind,(-10...10).contains(force) else { return "·" }
                         return String(force)
@@ -57,6 +58,8 @@ actor GLM54LiveTest {
                     let support=board.needsPerformanceSupport(0)
                     let drops=board.shots.indices.filter { board.shots[$0].faceBeat?.lowersGaze==true }
                     if !drops.isEmpty { print("Online cast · lowered gaze in shots \(drops.map { $0+1 })") }
+                    let dips=board.shots.indices.filter { board.shots[$0].faceBeat?.lowersHead==true }
+                    if !dips.isEmpty { print("Online cast · lowered head in shots \(dips.map { $0+1 })") }
                     let options=DirectorBoard.lenses+DirectorBoard.DetailLens.allCases.map(\.rawValue)
                     print("Online lenses · "+board.shots.map { options.contains($0.lens) ? $0.lens : "?" }.joined(separator:"/"))
                     let pool=board.shots.indices.filter { board.shots[$0].faceBeat?.detail=="含泪" }
@@ -82,6 +85,9 @@ actor GLM54LiveTest {
             for row in pieces {
                 guard let paint=row["paint"] as? [String:Any],let kind=paint["kind"] as? String else { continue }
                 let selected=row["landmark"] as? Bool==true || (landmark != nil && row["name"] as? String==landmark)
+                if kind=="rail" {
+                    print("Online rail · stone \(paint["stone"] as? Bool == true) · landmark \(selected)")
+                }
                 if selected,["lake","rail","paving","arcade","town","pine","pagoda"].contains(kind) {
                     print("Online midground · \(kind)")
                 }
@@ -147,7 +153,7 @@ actor GLM54LiveTest {
            let model=try? JSONDecoder().decode(DirectorPortrait.self,from:Data(text[start...end].utf8)),
            (try? model.check()) != nil,let q=model.threeQuarter {
             let style=q.fringe ?? .sweep
-            print("Online age design · maturity \(q.maturity ?? 0)")
+            print("Online age design · maturity \(q.maturity ?? 0) · yaw \(q.degrees)")
             print("Online haircut · \(style.rawValue) · length \(model.features[4]) · wind \(model.features[5]) · wave \(q.hairWave ?? 0)")
         }
         // Numeric accounting only. Neither text nor reasoning is logged.
@@ -1086,12 +1092,121 @@ actor GLM54LiveTest {
 
     /// Measure the actual animated skeleton in set coordinates. A camera
     /// move changes screen x even when both boots are firmly planted.
+    // Compare the live bone origins to the corresponding jacket
+    // landmarks. A tag alone does not prove the sleeves stayed attached.
+    static func inspectHeadTurns(_ p:Project,board:DirectorBoard,cuts:[Range<Int>]) throws {
+        guard board.shots.contains(where:{ $0.faceBeat?.lowersHead==true }),
+              let skull=p.layers.first(where:{ $0.tags.contains("director:body:头") }),
+              let parent=p.layer(skull.parentID) else { return }
+        // prepareSpeaker moves head keys up to a face group. Measure
+        // that track and check the actual ink below it against the coat.
+        let nested=parent.kind == .group && parent.name.hasSuffix(" · 面部") &&
+            parent.childIDs.first==skull.id && skull.anim.rotation.keys.isEmpty
+        let driver=nested ? parent : skull
+        guard let root=p.layer(driver.parentID) else { throw FilmRequestError.failed }
+        print("Online head driver · "+(nested ? "facial group" : "head plate"))
+        let parts=p.layers.filter { $0.parentID==root.id }
+        let clock=p.frameClock
+        for (i,cut) in cuts.enumerated() {
+            let active=root.tags.contains("director:lower-head:\(i+1)")
+            let recovering=root.tags.contains("director:head-recovery:\(i+1)")
+            let requested=board.shots[i].faceBeat?.lowersHead==true
+            guard requested==active else {
+                print("Online inclination · shot \(i+1) · requested \(requested) staged \(active)")
+                if active || root.tags.contains(DirectorFigure.Wave.tag) { throw FilmRequestError.failed }
+                continue
+            }
+            guard active || recovering else { continue }
+            let arms=parts.filter { $0.tags.contains("director:body:近臂") || $0.tags.contains("director:body:远臂") }
+            guard arms.count==2,let coat=parts.first(where:{ $0.tags.contains("director:body:躯干") }),
+                  let collar=parts.first(where:{ $0.name.hasSuffix(" · 衣领") }) else { throw FilmRequestError.failed }
+            var gap=0.0,turn=0.0,drop=0.0,headAt=cut.lowerBound*2,chestAt=headAt
+            let first=clock.seconds(cut.lowerBound),last=clock.seconds(cut.upperBound-1)
+            let ticks=2*cut.lowerBound...2*(cut.upperBound-1)
+            for tick in ticks {
+                try Task.checkCancellation()
+                let t=Double(tick)/(clock.rate*2)
+                let pose=Pose(project:p,time:t)
+                guard let torso=pose.layerTransform[coat.id],let head=pose.layerTransform[skull.id],
+                      let band=pose.layerTransform[collar.id] else { throw FilmRequestError.failed }
+                let seat=torso.apply(skull.pivot)
+                gap=max(gap,head.apply(skull.pivot).distance(to:seat),band.apply(skull.pivot).distance(to:seat))
+                for arm in arms {
+                    guard let joint=p.bone(arm.boundBoneIDs.first),let m=pose.layerTransform[arm.id] else {
+                        throw FilmRequestError.failed
+                    }
+                    gap=max(gap,m.apply(pose.boneHead(joint)).distance(to:torso.apply(arm.pivot)))
+                }
+                let rotation=driver.anim.rotation.value(at:t)-coat.anim.rotation.value(at:t)
+                if rotation>turn { turn=rotation;headAt=tick }
+                let shift=driver.anim.y.value(at:t)
+                if shift>drop { drop=shift;chestAt=tick }
+            }
+            let start=driver.anim.rotation.value(at:first),end=driver.anim.rotation.value(at:last)
+            print("Online inclination · shot \(i+1) · \(ticks.count) samples · neck \(turn) degrees at \(Double(headAt)/2) · seat \(drop) px at \(Double(chestAt)/2) · gap \(gap) · angle \(start) to \(end)")
+            guard gap<0.10,drop>0,turn>0 else { throw FilmRequestError.failed }
+            if active {
+                guard abs(start)<0.001,headAt<=chestAt else { throw FilmRequestError.failed }
+                // Compare the two sockets with an independent ear
+                // contour, before the camera and the skull transform.
+                // A sideways hinge rotation cannot produce this change.
+                if let original=skull.art,let start=skull.vectorArt(at:first,samplingPaint:false),
+                   let peak=skull.vectorArt(at:Double(headAt)/(2*clock.rate),samplingPaint:false) {
+                    let topology=original.pointTopology
+                    let ears=topology.indices.filter { j in
+                        topology[j]=="MCCQCQZ" && j+1<topology.count && topology[j+1]==topology[j]
+                    }
+                    let eyes=original.shapes.indices.filter {
+                        original.shapes[$0].gradient?.stops?.map(\.offset)==DirectorPortrait.archedLid
+                    }
+                    func centre(_ ink:VectorArt,_ j:Int) -> Vec2 {
+                        Rect.bounding(points:LiveCloth.polygon(ink.shapes[j])).center
+                    }
+                    if eyes.count==2,let ear=ears.first {
+                        let anchor=centre(peak,ear)-centre(start,ear)
+                        let descent=eyes.map { centre(peak,$0).y-centre(start,$0).y-anchor.y }
+                        print("Online face depth · ear \(anchor.length) px · eyes \(descent) px relative to ear")
+                        guard anchor.length<0.01 else { throw FilmRequestError.failed }
+                        if !nested,root.tags.contains(DirectorFigure.Wave.tag) {
+                            guard descent.allSatisfy({ $0>0.5 }) else { throw FilmRequestError.failed }
+                        }
+                    }
+                }
+            } else {
+                guard i>0,let before=cuts[i-1].last,abs(end)<0.001 else { throw FilmRequestError.failed }
+                let then=clock.seconds(before)
+                for layer in [driver,coat] {
+                    for track in [layer.anim.x,layer.anim.y,layer.anim.rotation,layer.anim.scaleY] {
+                        guard abs(track.value(at:then)-track.value(at:first))<0.001 else { throw FilmRequestError.failed }
+                    }
+                }
+                print("Online inclination · pose carried over cut \(i)")
+            }
+            if active,let path=ProcessInfo.processInfo.environment["ANIMUSE_GLM54_PREVIEWS"],!path.isEmpty {
+                let folder=URL(fileURLWithPath:path,isDirectory:true).appendingPathComponent("incline")
+                try FileManager.default.createDirectory(at:folder,withIntermediateDirectories:true)
+                for frame in Set([cut.lowerBound,headAt/2,chestAt/2,cut.upperBound-1]).sorted() {
+                    let data=try StandaloneSVG.encode(p,time:clock.seconds(frame))
+                    let file=folder.appendingPathComponent("frame-\(frame)-\(UUID().uuidString).svg")
+                    try data.write(to:file,options:.withoutOverwriting)
+                }
+            }
+        }
+    }
+
     static func inspectActing(_ project:Project,board:DirectorBoard,cuts:[Range<Int>],places:[String],
                               sets:[String:DirectorScenery]?) throws {
         guard board.cast.count==1,cuts.count==board.shots.count,places.count==cuts.count else { return }
         if let sets {
             for (place,set) in sets {
                 try inspectGallery(set)
+                if let name=set.landmark,let plate=project.layers.first(where:{ $0.name==place+" · "+name }),
+                   let art=plate.art,art.bounds.width>=960,art.bounds.width>=5*art.bounds.height {
+                    let marks=places.indices.filter { places[$0]==place }.compactMap { board.shots[$0].end.first }
+                    if let measurement=try? set.productionEvidence(marks:marks) {
+                        print("Online wide landmark · \(art.shapes.count) contours · \(art.shapes.filter { $0.gradient != nil }.count) washes · \(measurement.landmark) visible cells")
+                    }
+                }
                 try inspectSurfaces(project,set:set,place:place,places:places,cuts:cuts)
             }
         }
@@ -1099,6 +1214,7 @@ actor GLM54LiveTest {
         try inspectFringe(project,cuts:cuts)
         try inspectWetRim(project,board:board,cuts:cuts)
         try inspectRestArms(project,cuts:cuts)
+        try inspectHeadTurns(project,board:board,cuts:cuts)
         try inspectDetails(project,board:board,cuts:cuts,places:places,sets:sets)
         let feet=["近腿","远腿"].compactMap { label -> (Layer,Bone)? in
             guard let leg=project.layers.first(where:{ $0.tags.contains("director:body:"+label) }),
@@ -1302,7 +1418,7 @@ actor GLM54LiveTest {
         struct Story:Decodable { let brief:String }
         let env=ProcessInfo.processInfo.environment
         let example=env["ANIMUSE_GLM54_STORY"] ?? "returnhome"
-        guard ["summit","recognition","nightwatch","lasttrain","returnhome","seaside","gallery","courtyard","farewell","headwind","pier","breakwater","minutehand","glasslight"].contains(example) else { throw FilmRequestError.notConfigured }
+        guard ["summit","recognition","nightwatch","lasttrain","returnhome","seaside","gallery","courtyard","farewell","headwind","pier","breakwater","minutehand","glasslight","ridgeline"].contains(example) else { throw FilmRequestError.notConfigured }
         let url=URL(fileURLWithPath:"FilmAgentTests/sets/glm54-\(example).json")
         let story=try JSONDecoder().decode(Story.self,from:Data(contentsOf:url))
         let brief:String

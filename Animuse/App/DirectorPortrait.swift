@@ -249,7 +249,7 @@ struct DirectorPortrait: Codable, Equatable {
 /// neck. A fine lash can be smaller than a single integer story coordinate.
 /// Every row is a separate opaque Bézier fill, including the pressure lines.
 private final class PortraitPen {
-    let comic,ink,side,back:Bool
+    let comic,ink,side,back,mirror:Bool
     let jaw,opening,tilt,part,length,curl,smile,brow,spacing,gaze:Int
     let irisSize,lashWeight:Int
     let edge,skin,shade,blush,lip,pearl,hair,root,sheen,shine,iris,deep,glow,line,wash:String
@@ -302,6 +302,7 @@ private final class PortraitPen {
         let comic=p.style == .comic,ink=p.style == .ink
         self.comic=comic
         self.ink=ink
+        mirror=p.view == .left
         side=p.view == .right || p.view == .left
         back=p.view == .back
         anatomy=p.anatomy
@@ -365,6 +366,14 @@ private final class PortraitPen {
             shadowInk=tones.dark
             bounceInk=tones.reflected
             catchInk=tint("FFFEF9",source,diffuse ? 51 : 24)
+        } else if !comic,p.threeQuarter != nil {
+            // The model sheet is drawn before the shot lamp is known.
+            // Give its unlit side the same value hierarchy as the final cel.
+            let tones=DirectorPortrait.faceTones(base:skin,pigment:shade,warm:wash,
+                graphic:false,diffuse:false,bounce:ink ? 52 : 43)
+            shadowInk=tones.dark
+            bounceInk=tones.reflected
+            catchInk="FFFEF9"
         } else {
             shadowInk=shade
             bounceInk=wash
@@ -647,9 +656,9 @@ private final class PortraitPen {
         // cheek width, independent of gaze and of the moving mouth.
         let span=centre-l
         let socket=centre+(comic ? (side ? -4 : 19) : -25-Int(across*12))
-        let ridge=l+span*(ink ? 35 : 31)/100
+        let ridge=l+span*(ink ? 44 : 40)/100
         let high=237+fullness/3
-        let hollow=l+span*(ink ? 46 : 51)/100
+        let hollow=l+span*(ink ? 59 : 61)/100
         let low=corner-8+lift/3
         let shadow="\(temple+d) 178 Q 128 81 233 99 Q 302 94 322 166 Q 287 153 \(centre) 134 "
         let planeEdge:String
@@ -686,7 +695,7 @@ private final class PortraitPen {
         // reusing the exact far jaw rather than flipping the near plane.
         let far=r-d,b=centre+receding-d
         let farWidth=far-centre
-        let rim=far-max(6,farWidth*(comic ? 50 : ink ? 32 : 28)/100)
+        let rim=far-max(6,farWidth*(comic ? 50 : ink ? 45 : 41)/100)
         let arch=centre+farWidth*(comic ? 17 : 32)/100
         let templeArc="\(temple+d) 178 Q 126 88 208 101 Q 297 87 \(farTemple-d) 178 "
         // A graphic jaw holds one connected mass from the ear down
@@ -710,10 +719,6 @@ private final class PortraitPen {
         case .overhead,.diffuse:
             // A high source leaves a fringe cast across the forehead.
             // Soft light shortens it and reduces the contrast at the edge.
-            let drop=lamp == .overhead ? 19 : 0
-            let split=centre-24
-            let fringe="Q \(centre+53) \(126+drop) \(split+31) \(144+drop) L \(split+13) \(133+drop) " +
-                "L \(split+18) \(152+drop) Q 154 \(122+drop) \(temple+d) 178"
             if comic {
                 let slope=centre-45
                 let cut=min(far-24,farAngle-d-6)
@@ -725,7 +730,21 @@ private final class PortraitPen {
                     "L \(far-53) 276 L \(far-65) 263 L \(far-12) 237"
                 let plane="\(r-d) \(cheek) "+underJaw+cheekPlane
                 put(shadowInk,plane)
-            } else { put(shadowInk,templeArc+fringe) }
+            } else {
+                // The hair may hide the entire forehead shadow. Continue
+                // the temple into the underside of the cheek, following the
+                // actual jaw back to the ear. Leave the lower lip in light.
+                let hard=lamp == .overhead
+                let drop=hard ? 19 : 0,split=centre-24
+                let band=hard ? 36 : 30
+                let crest=l+d+span*(hard ? 33 : 27)/100
+                let fringe="Q \(centre+53) \(126+drop) \(split+31) \(144+drop) L \(split+13) \(133+drop) " +
+                    "L \(split+18) \(152+drop) Q \(centre-55) \(128+drop) \(temple+d+26) 178 "
+                let jaw="Q \(crest-13) 215 \(crest) \(cheek) " +
+                    "C \(crest+10) \(corner) \(centre-47) \(z-band) \(centre) \(z-band) " +
+                    "Q \(far-17) \(z-band) \(far) \(cheek) "
+                put(shadowInk,templeArc+fringe+jaw+jawline(d)+nearJaw(d))
+            }
         case .upperRight,nil:
             put(shadowInk,shadow+planeEdge+nearJaw(d))
         }
@@ -733,7 +752,8 @@ private final class PortraitPen {
             // A warm bounce on the cheek keeps the cel boundary sharp at
             // the hairline and jaw. It stays attached to the head on turns.
             let dark="#"+shadowInk
-            lights[rows.count-1] = DirectorPortrait.cheekWash(shadow:dark,warm:"#"+bounceInk)
+            let right=(lamp == .upperLeft) != mirror
+            lights[rows.count-1] = DirectorPortrait.cheekBounce(shadow:dark,warm:"#"+bounceInk,right:right)
         }
         let x=centre+Int(across*10)
         nose(x,bridge:bridge,cheek:fullness,limit:far)
@@ -2282,7 +2302,7 @@ extension DirectorPortrait {
         let target=value(skin)*(graphic ? 71 : 82)/100
         let level=max(1,value(tint))
         let shadow=tint.map { $0*min(target,level)/level }
-        let dark=diffuse ? blend(skin,shadow,33) : shadow
+        let dark=diffuse ? blend(skin,shadow,graphic ? 33 : 52) : shadow
         // The reflected patch belongs to the shadow family. Use the
         // base colour as a fallback if the scene's fill is too dark.
         let cap=zip(skin,fill).map { min($0,$1) }
@@ -2290,6 +2310,15 @@ extension DirectorPortrait {
         let reflected=blend(dark,light,diffuse ? 34 : bounce)
         func rgb(_ c:[Int]) -> String { String(DirectorCelPaint.colour(c).dropFirst()) }
         return (rgb(dark),rgb(reflected))
+    }
+
+    // A small pool of reflected colour at the outer cheek leaves a
+    // continuous shadow from socket to jaw. The old full-width wash
+    // remains readable on previously painted heads.
+    static func cheekBounce(shadow:String,warm:String,right:Bool) -> Gradient {
+        let centre=Vec2(right ? 0.934 : 0.066,0.64)
+        return .ramp([(0,warm),(0.18,warm),(0.36,warm),(0.94,shadow),(1,shadow)],
+                     from:centre,to:centre,radius:0.135)
     }
 
     // Shared with the final art sampler. Keep the light off the lash line.
@@ -3114,6 +3143,15 @@ extension DirectorPortrait {
         return result
     }
 
+    // Project a nod about the face's transverse axis. A profile shows
+    // the hinge in silhouette. As the face turns toward the viewer,
+    // the same angle moves the features down relative to the ears.
+    var inclinationProjection:Vec2 {
+        guard let design=threeQuarter,view == .left || view == .right else { return Vec2(1,0) }
+        let turn=Double(design.degrees)*Angle.deg2rad
+        return Vec2(sin(turn),cos(turn))
+    }
+
     /// Shorten the lower face on a downward turn. The ear and nape
     /// are landmarks, the two sockets are rigid, and the cheek shadow
     /// uses the same relief as the contour underneath it. A head with
@@ -3122,8 +3160,12 @@ extension DirectorPortrait {
         guard threeQuarter != nil,view == .left || view == .right,part.portrait==self,
               let eyes=part.eyeGroups,eyes.count==2 else { return nil }
         for light in look == nil ? [nil] : [look,nil] {
+            // A finishing pass can add a hair gradient after drawing.
+            // Match every contour, eye group and lock, keeping the
+            // finished pigment. A speech mouth or redrawn path must fail.
             guard let proof=try? head(at:part.pivot,speaking:false,light:light),
-                  proof.art==part.art,proof.eyeGroups==eyes else { continue }
+                  proof.eyeGroups==eyes,proof.hair==part.hair,
+                  proof.art.shapes.elementsEqual(part.art.shapes,by:{ $0.commands==$1.commands }) else { continue }
             let pen=PortraitPen(self,light:light)
             pen.base()
             let outline=pen.rows.count
@@ -3131,6 +3173,24 @@ extension DirectorPortrait {
             guard let cheeks=pen.cheekRange,let near=eyes[0].range(in:part.art),
                   let far=eyes[1].range(in:part.art) else { return nil }
             let map=placement(part.pivot)
+            func fringeDrop(_ x:Double,_ y:Double) -> Double {
+                let edge=max(0,1-pow(x/167,2))
+                return 24*edge*max(0,1-abs(y-149)/152)
+            }
+            // A pointwise relief field moves a loose fringe's scalp
+            // anchor, and applying it separately to the highlight can
+            // bend the two sides of its cubic by different amounts.
+            // Measure the drop at the tip, then project the entire lock
+            // with one vertical scale about its stationary parting.
+            var fringe=[Int:(anchor:Double,gain:Double)]()
+            for lock in proof.hair ?? [] where lock.count==4 {
+                guard let slots=lock.slots(in:part.art),
+                      lock.tip.y>lock.root.y+1 else { continue }
+                let x=(lock.tip.x-part.pivot.x)/map.a
+                let y=(lock.tip.y-part.pivot.y)/map.d+400
+                let gain=fringeDrop(x,y)/(lock.tip.y-lock.root.y)
+                for shape in slots { fringe[shape]=(lock.root.y,gain) }
+            }
             var sites=[(slot:Int,delta:Vec2)]()
             for (slot,point) in PointEditing.points(in:part.art).enumerated() {
                 let shape=point.ref.shape
@@ -3145,8 +3205,9 @@ extension DirectorPortrait {
                 } else if shape>=far.upperBound {
                     // Carry the fringe over the forehead. Long tips
                     // keep the inertial animation from the hair pass.
-                    let edge=max(0,1-pow(x/167,2))
-                    lift=24*edge*max(0,1-abs(y-149)/152)
+                    if let strand=fringe[shape] {
+                        lift=(point.position.y-strand.anchor)*strand.gain
+                    } else { lift=fringeDrop(x,y) }
                 } else if (outline..<cheeks.upperBound).contains(shape) || (pen.rows.count..<near.lowerBound).contains(shape) {
                     let recede=max(0,min(1,(y-216)/142))
                     lift=30*max(0,min(1,(y-64)/105))*(1-0.91*recede)

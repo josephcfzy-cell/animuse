@@ -1549,6 +1549,95 @@ enum DirectorStage {
                        lids:.init(closure:refined ? shut : 0))
     }
 
+    // A single, sustained drop of the head is distinct from a nod or
+    // a bow from the hips. Only the native jacket registers both arm
+    // sockets, a neck seat and a waist on the same character drawing.
+    private static func lowerHeads(_ rig:Rig,portrait:DirectorPortrait?,board:DirectorBoard,cuts:[Range<Int>],
+                                   places:[String],in p:inout Project) throws {
+        guard board.cast.count==1,board.originalLook?.style != nil,
+              board.shots.contains(where:{ $0.faceBeat?.lowersHead==true }),
+              p.layers[rig.base].tags.contains(DirectorFigure.Wave.tag),
+              let chest=rig.joints["躯干"],let skull=rig.joints["头"],
+              let near=rig.joints["近臂"],let far=rig.joints["远臂"],
+              let a=rig.drawnLimbs["近臂"],let b=rig.drawnLimbs["远臂"],
+              a.count==3,b.count==3 else { return }
+        let projection=portrait?.inclinationProjection.x ?? 1
+        let waist=p.layers[chest].pivot,neck=p.layers[skull].pivot
+        guard waist.y>neck.y else { return }
+        let sockets=[(p.layers[near].pivot,a[0]),(p.layers[far].pivot,b[0])]
+        let clock=p.frameClock,root=p.layers[rig.base]
+        func free(_ i:Int) -> Bool {
+            let shot=board.shots[i]
+            return !cuts[i].isEmpty && root.tags.contains("director:rest-arms:\(i+1)") &&
+                shot.originalPerformance?.isEmpty != false && ["静候","表情"].contains(shot.moves.first ?? "")
+        }
+        for (i,cut) in cuts.enumerated() {
+            guard let beat=board.shots[i].faceBeat,beat.lowersHead,free(i),
+                  let marks=DirectorBoard.Shot.FaceBeat.landmarks(cut,peak:beat.peak) else { continue }
+            let start=cut.lowerBound,next=i+1
+            // When we cut to the object of attention, keep the pose on
+            // both sides of the cut. Recover during the insert instead of
+            // bobbing back up just before the viewer sees the object.
+            var last=cut.upperBound-1
+            if cuts.indices.contains(next),free(next),places[next]==places[i],
+               DirectorBoard.DetailLens(rawValue:board.shots[next].lens)?.isInsert==true,
+               board.shots[next].end==board.shots[i].end {
+                let t=clock.seconds(last),u=clock.seconds(cuts[next].lowerBound)
+                if root.anim.scaleX.value(at:t)*root.anim.scaleX.value(at:u)>0 &&
+                    abs(root.anim.x.value(at:t)-root.anim.x.value(at:u))<0.01 {
+                    last=cuts[next].upperBound-1
+                    p.layers[rig.base].tags.append("director:head-recovery:\(next+1)")
+                }
+            }
+            p.layers[rig.base].tags.append("director:lower-head:\(i+1)")
+            let held=last>=cut.upperBound,terminal=next==cuts.count
+            let release=held ? cut.upperBound : marks.settle
+            let returned=held ? min(last,release+15) : last
+            let hit=marks.peak,delay=min(4,max(1,(hit-start)/4))
+            let shoulderHit=min(marks.hold,hit+delay)
+            let arms=sockets.map { ($0.0,$0.1,p.bones[$0.1].anim.rotation) }
+            func ease(_ f:Int,_ from:Int,_ to:Int) -> Double {
+                let x=min(1,max(0,Double(f-from)/Double(max(1,to-from))))
+                return x*x*(3-2*x)
+            }
+            for f in start...last {
+                try Task.checkCancellation()
+                let time=clock.seconds(f)
+                let end=f==cut.upperBound-1 || f==last
+                let easing:Easing=end ? .segmentStep : .linear
+                let relax=terminal ? 0 : ease(f,release,returned)
+                let follow=terminal ? 0 : ease(f,min(release+2,returned-1),returned)
+                let settle=ease(f,hit,marks.settle)
+                let dip=ease(f,start+min(2,hit-start-1),hit)*(1-0.12*settle)*(1-relax)
+                let drop=ease(f,start+delay,shoulderHit)*(1-follow)
+                // Compute this in the drawing's unreflected space. The
+                // group owns the sole screen-facing reflection. Translate
+                // each socket by exactly the jacket's transform about
+                // the waist, leaving pelvis and foot channels untouched.
+                let angle=3.7*drop*projection,scale=1-0.046*drop
+                func offset(_ site:Vec2) -> Vec2 {
+                    let v=site-waist
+                    return Vec2(v.x,v.y*scale).rotated(by:angle*Angle.deg2rad)-v
+                }
+                let seat=offset(neck)
+                p.layers[chest].anim.rotation.setKey(time:time,value:angle,easing:easing)
+                p.layers[chest].anim.scaleY.setKey(time:time,value:scale,easing:easing)
+                p.layers[skull].anim.x.setKey(time:time,value:seat.x,easing:easing)
+                p.layers[skull].anim.y.setKey(time:time,value:seat.y,easing:easing)
+                p.layers[skull].anim.rotation.setKey(time:time,value:13.5*dip*projection+angle,easing:easing)
+                for (pivot,upper,rest) in arms {
+                    let move=offset(pivot)
+                    p.bones[upper].anim.x.setKey(time:time,value:move.x,easing:easing)
+                    p.bones[upper].anim.y.setKey(time:time,value:move.y,easing:easing)
+                    // Let the elbow and wrist keep their own quiet motion.
+                    // Gravity takes part of the shoulder turn out of the arm.
+                    let turn=rest.value(at:time)+0.55*angle
+                    p.bones[upper].anim.rotation.setKey(time:time,value:turn,easing:easing)
+                }
+            }
+        }
+    }
+
     /// Read the staged turn so retakes and reflected profiles share the
     /// same eye timing. The glance anticipates the bend. The upper lids
     /// settle with the body and stay partly open at the lowest point.
@@ -1954,10 +2043,15 @@ enum DirectorStage {
             let mouthFrames=smile?.landmarks(cut) ?? phrase?.mouthFrames ?? []
             let span=waveSpan(board.shots[i],index:i,actor:actor,cut:cut,matches:matches,walks:walks)
             let recovery=release.flatMap { $0.covers(i) ? $0 : nil }
+            let lowered=body.tags.contains("director:lower-head:\(i+1)")
+            let held=lowered && (i==cuts.count-1 || body.tags.contains("director:head-recovery:\(i+2)"))
             var poses = cut.map { frame -> EyePose in
                 if let phrase {
                     let reflected=body.anim.scaleX.value(at:clock.seconds(frame))<0
-                    let pose=phrase.sample(smile?.sample(frame) ?? frame,facing:actor==0 ? 1 : -1,mirrored:reflected)
+                    // Don't look up again in the final three frames if
+                    // the head is staying down through the edit.
+                    let acting=held ? min(frame,max(phrase.settle,cut.upperBound-5)) : frame
+                    let pose=phrase.sample(smile?.sample(acting) ?? acting,facing:actor==0 ? 1 : -1,mirrored:reflected)
                     // A smile raises the cheek under the eye. Its iris is
                     // still visible, unlike a blink on the same frame.
                     var height=pose.height
@@ -2010,6 +2104,14 @@ enum DirectorStage {
                 }
                 if acquire { fixed.insert(min(cut.upperBound-1,cut.lowerBound+3)) }
             }
+            if focus != nil,let axes=part.portrait?.inclinationProjection,
+               lowered || body.tags.contains("director:head-recovery:\(i+1)") {
+                for j in poses.indices {
+                    let angle=head.anim.rotation.value(at:clock.seconds(cut.lowerBound+j))
+                    let depth=angle*axes.y/max(0.01,axes.x)
+                    poses[j].pitch=min(0.86,max(0,depth/20))
+                }
+            }
             for j in poses.indices {
                 let time = clock.seconds(cut.lowerBound+j)
                 let end = j == poses.count-1
@@ -2047,7 +2149,7 @@ enum DirectorStage {
                 // Compare changes at eyelid, pupil, brow and lip scale.
                 // A brief closure must outweigh the slower head motion.
                 var values=[Vec2(7*p.height,10*l.closure),Vec2(p.gaze,p.gazeY)*3,
-                            Vec2(4*p.lift,0.1*p.tilt),Vec2(l.bias,l.opening)*3,Vec2(l.rise,l.angle)]
+                            Vec2(4*p.lift,0.1*p.tilt),Vec2(l.bias,l.opening)*3,Vec2(l.rise,l.angle),Vec2(0,5*p.pitch)]
                 let smile=holds[sample.cut],phrase=smile?.source ?? phrases[sample.cut]
                 let blend=phrase?.weights(smile?.sample(sample.frame) ?? sample.frame) ?? (0,0)
                 values.append(Vec2(blend.0,blend.1)*3)
@@ -8610,7 +8712,11 @@ enum DirectorStage {
             p.layers[rigs[walk.actor].base].tags.append("director:continuous-drawn-walk:\(walk.shots.lowerBound+1):\(walk.shots.upperBound+1)")
         }
         for (actor,rig) in rigs.enumerated() {
-            if case .drawing = sources[actor] { try syncDetails(rig,in:&p) }
+            if case .drawing(let parts) = sources[actor] {
+                try lowerHeads(rig,portrait:parts.first(where:{ $0.joint=="头" })?.portrait,
+                               board:board,cuts:cuts,places:locations,in:&p)
+                try syncDetails(rig,in:&p)
+            }
         }
         checkpoint?("合并手部与服饰轨迹")
         var handSeams = [Int:Set<Int>]()
