@@ -126,6 +126,7 @@ enum DirectorSetDrawing {
             return b
         }
         let ridgeCount=planes.filter { $0.paint?.kind == .ridge }.count
+        let frontRange=planes.lastIndex { $0.paint?.kind == .ridge && $0.piece.depth == .far }
         var ridgelineDetails=[(index:Int,paths:[String])]()
         var clockTrim:(index:Int,brush:Brush)?
         var reflectionSource:(index:Int,weather:Clouds)?
@@ -193,6 +194,24 @@ enum DirectorSetDrawing {
                 // A stack of ridges with no elevation at one horizon must not
                 // retrace the same peaks. Explicit relief still wins.
                 if b.kind == .ridge {
+                    if result.count==frontRange,pen.brushOnly,piece.foreground != true,
+                       (piece.opacity ?? 100)==100,piece.lights?.isEmpty != false {
+                        // Estimate how much valley is exposed in front of
+                        // the last distant range, in canvas coordinates.
+                        if let paving { pen.pavingEdge=paving.y ?? layout.horizon+114 }
+                        let base=b.y ?? layout.horizon
+                        let cover=planes.dropFirst(result.count+1).compactMap { row -> Int? in
+                            guard let next=row.paint,(row.piece.opacity ?? 100)>=90 else { return nil }
+                            switch next.kind {
+                            case .town: return (next.y ?? layout.horizon+90)-(next.size ?? 100)/2
+                            case .paving: return next.y ?? layout.horizon+114
+                            case .lake: return next.y ?? layout.horizon+40
+                            default: return nil
+                            }
+                        }.min() ?? base+212
+                        let gap=max(0,min(212,cover-base))
+                        if gap>=36 || ridgeCount==1 { pen.valleyGap=gap }
+                    }
                     pen.distance=ridgeCount<=1 ? 25 : max(0,ridgeCount-1-ridges.count)*100/(ridgeCount-1)
                 }
                 if b.kind == .ridge,b.y==nil,!ridges.isEmpty {
@@ -341,6 +360,7 @@ enum DirectorSetDrawing {
         var foothills:MountainRange?
         var lowRise=false
         var brushOnly=false
+        var valleyGap:Int?
         var canopy:Brush?
         var railing:Brush?
         let b:Brush
@@ -633,6 +653,10 @@ enum DirectorSetDrawing {
             func haze(_ z:Int) -> String {
                 mix(pigment,vapour,max(0,min(100,(z-high)*100/(floor-high))))
             }
+            // A low platform can start below the normal valley wash.
+            // Extend only the four backing panels under its 16-unit lip.
+            // Keep the first move at the original foot for haze grading.
+            let backing=max(floor,(pavingEdge ?? 0)+16)
             for i in 0..<MountainRange.panels {
                 let indices=MountainRange.indices(i)
                 let a=indices.lowerBound,end=indices.upperBound
@@ -640,11 +664,15 @@ enum DirectorSetDrawing {
                 line+=" L "+point(x(a),ridge[a])
                 for j in indices.dropFirst() { line+=crestEdge(hill,j-1,j) }
                 let top=ridge[a...end].min() ?? y
-                path(haze(top),line+" L "+point(x(end),floor))
+                line+=" L "+point(x(end),backing)
+                if backing>floor { line+=" L "+point(x(a),backing) }
+                path(haze(top),line)
                 if lights.count<lightBudget { fade(vapour) }
             }
             func score(_ i:Int) -> Int { ridge[i]+max(0,-x(i),x(i)-1920) }
-            let visible=peaks.sorted { score($0.top)<score($1.top) }.prefix(4)
+            let ranked=peaks.sorted { score($0.top)<score($1.top) }
+            let terrainSeed=seed
+            let visible=ranked.prefix(4)
             var glints=[String](),folds=[String]()
             for peak in visible {
                 let i=peak.top
@@ -771,6 +799,60 @@ enum DirectorSetDrawing {
                 folds.append("\(light) M \(rim) Z")
             }
             accents=glints+folds
+            guard let gap=valleyGap,accents.count==12,height>=44 else { return }
+            // Lighting changes the number of chips along the facets.
+            // Continue from the terrain seed so turning the key light
+            // cannot move a foothill or the silhouette in the lake.
+            seed=terrainSeed
+            lowerSlopes(hill,peaks:ranked,gap:gap)
+        }
+
+        private func lowerSlopes(_ hill:MountainRange,peaks:[(left:Int,top:Int,right:Int)],gap:Int) {
+            let ridge=hill.crest,y=hill.base,x=MountainRange.x
+            let count=ridge.count-1
+            for peak in peaks.prefix(10) {
+                let depth=y-ridge[peak.top]
+                guard depth>=32 else { continue }
+                let longSide=peak.right-peak.top>peak.top-peak.left ? 1 : -1
+                let centre=peak.top+longSide*pick(3...7)
+                let a=max(0,centre-pick(12...20)),z=min(count,centre+pick(12...20))
+                guard centre-a>=4,z-centre>=4 else { continue }
+                let rise=min(130,depth*pick(34...56)/100)
+                let level=y+gap*pick(4...38)/100
+                let toe=y+min(198,60+depth/3+gap*2/3)
+                var levels=[Int](),drift=0
+                for j in a...z {
+                    // Work below the chord between original samples. The
+                    // cubic skyline only bows upwards from that chord.
+                    let t=abs(j-centre)*100/(j<centre ? centre-a : z-centre)
+                    drift=drift*2/3+pick(-8...8)
+                    let lift=rise*(100-t+drift)/100
+                    let foot=(toe-level)*t*t/10000
+                    levels.append(min(toe-1,max(ridge[j]+6,level+foot-lift)))
+                }
+                levels[0]=toe
+                levels[z-a]=toe
+                let crown=levels.indices.min(by:{ levels[$0]<levels[$1] }) ?? 0
+                let side=x(a+crown)<keyX ? 1 : -1
+                let run=min(14,crown,z-a-crown)
+                guard levels[crown]<level,run>=3 else { continue }
+                let wood=mix(hill.pigment,dark,pick(28...43))
+                let line=levels.indices.map { point(x(a+$0),levels[$0]) }
+                accents.append("\(wood) M "+line.joined(separator:" L ")+" Z")
+                // Broken skylight on just the sunward bank. Both edges
+                // follow the same samples and meet at the two tips.
+                var upper=[String](),lower=[String]()
+                for j in 0...run {
+                    let k=crown+side*j
+                    upper.append(line[k])
+                    if j>0,j<run {
+                        let width=rise*pick(16...50)*(run-j)/(100*run)
+                        lower.append(point(x(a+k),min(toe,levels[k]+max(1,width))))
+                    }
+                }
+                let gleam=mix(wood,mix(fire,lit,68),46)
+                accents.append("\(gleam) M "+(upper+lower.reversed()).joined(separator:" L ")+" Z")
+            }
         }
 
         func lake(_ y:Int) {
@@ -2105,15 +2187,20 @@ extension DirectorSetDrawing {
     /// A single mist level for the whole valley. The four overlapping
     /// panels have different top elevations. Clip the same vertical
     /// colour function into each local box so the haze stays horizontal.
-    private static func valleyHaze(_ art:inout VectorArt,distance:Double,ink:Bool) {
+    private static func valleyHaze(_ art:inout VectorArt,distance:Double,look:DirectorBoard.OriginalLook) {
         let box=art.shapes.prefix(MountainRange.panels).map { VectorArt.computeBounds([$0]) }
         guard let start=box.indices.min(by:{ box[$0].minY<box[$1].minY }),
-              let paint=art.shapes[start].gradient else { return }
+              let paint=art.shapes[start].gradient,
+              case .move(let foot)=art.shapes[0].commands.first else { return }
         let top=box[start].minY,floor=box[start].maxY
-        let depth=floor-212-top
+        let depth=foot.y-212-top
         guard depth>=24,box.allSatisfy({ $0.maxY==floor && $0.height>0 }) else { return }
-        let ground=paint.toHex
-        func mix(_ t:Double) -> String { HexColor.mix(paint.fromHex,ground,t) }
+        // Even when the layout uses the air colour for the whole
+        // mountain, keep a cool crest and scatter skylight in the valley.
+        let ink=look.style == .ink
+        let crest=HexColor.mix(paint.fromHex,look.shadow,(ink ? 0.09 : 0.17)*(1-distance))
+        let ground=HexColor.mix(paint.toHex,look.light,ink ? 0.12 : 0.22)
+        func mix(_ t:Double) -> String { HexColor.mix(crest,ground,t) }
         let low=(ink ? 0.46 : 0.28)+distance*0.45
         let bands:[(Double,String)]=[
             (top,mix(distance*0.07)),
@@ -2144,10 +2231,11 @@ extension DirectorSetDrawing {
         let range=tags.contains("film-design-mountain")
         let town=tags.contains("film-design-terrace")
         let n=art.shapes.count
-        guard (range && (8...20).contains(n)) || (town && n==35) else { return }
+        guard (range && (8...40).contains(n)) || (town && n==35) else { return }
         let wash=HexColor.mix(look.air,look.light,0.62)
         let ink=HexColor.darker(look.shadow,0.32)
         for i in art.shapes.indices {
+            let bank=range && i>=20
             let edge=range && i>=12 && i%2==1
             let window=town && (19..<34).contains(i) && (i-19)%3==2
             let roof=town && ((7..<19).contains(i) && i%2==0 || (19..<34).contains(i) && (i-19)%3==1)
@@ -2165,15 +2253,21 @@ extension DirectorSetDrawing {
                 // Let the tiles catch the warm sky at their upper edges.
                 if roof { fade(HexColor.mix(pigment,look.light,0.19),pigment) }
                 if window { shape.fillHex=HexColor.mix(pigment,look.light,0.33) }
-                if range && !base {
+                if bank {
+                    let toe=HexColor.mix(pigment,wash,0.54)
+                    shape.gradient = .ramp([(0,pigment),(0.24,pigment+"B0"),(0.63,toe+"46"),(1,toe+"00")])
+                    shape.opacity *= edge ? 0.54 : 0.69
+                } else if range && !base {
                     // Let the valley's continuous haze show through the
                     // lower slopes. Sharp breaks in the light belong to
                     // the crest. Reflect the cool sky on the shaded side.
                     let peak=HexColor.mix(pigment,lit ? look.light : look.shadow,edge ? 0.53 : lit ? 0.25 : 0.10)
                     let toe=HexColor.mix(pigment,look.air,0.30)
-                    let middle=lit ? "B4" : "C8"
+                    let fold=i>=12 && !edge
+                    let middle=fold ? "60" : lit ? "B4" : "C8"
                     shape.gradient = .ramp([(0,peak),(edge ? 0.27 : 0.18,pigment+"EA"),
-                                            (0.49,pigment+middle),(0.81,toe+"48"),(1,toe+"00")])
+                                            (0.49,pigment+middle),(0.81,toe+(fold ? "1C" : "48")),(1,toe+"00")])
+                    if fold { shape.opacity *= 0.72 }
                 }
             case .comic:
                 if base,let gradient=shape.gradient {
@@ -2201,7 +2295,7 @@ extension DirectorSetDrawing {
             }
             art.shapes[i]=shape
         }
-        if range,style != .comic { valleyHaze(&art,distance:distance,ink:style == .ink) }
+        if range,style != .comic { valleyHaze(&art,distance:distance,look:look) }
     }
 
     /// Style only the four known banks. Older skies, freehand art, the

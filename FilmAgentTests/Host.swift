@@ -29,9 +29,53 @@ actor GLM54LiveTest {
         guard Self.confirmed(data) else { throw FilmRequestError.badResponse }
         replies+=1
         stages.insert(stage)
-        print("Online reply \(replies) · \(CloudWire.GLM54Messages.model) · \(stage)")
+        let limit=CloudWire.stoppedAtLimit(provider:.anthropic,data:data)
+        print("Online reply \(replies) · \(CloudWire.GLM54Messages.model) · \(stage)" + (limit ? " · output-limit" : ""))
     }
-    func complete() -> Bool { stages.isSuperset(of:["director","scenery","figure"]) }
+    func complete() -> Bool { stages.isSuperset(of:["adaptation","director","review","scenery","figure"]) }
+
+    /// Report only fixed categories, never the trace itself. A correction
+    /// can contain the director's own field names and production notes.
+    static func rejection(_ detail:String) {
+        let known=["timeout","auth","HTTP 429","configuration","connection","tls","response-limit",
+                   "response-format","output-limit","transport","输出上限","合法的 JSON","完整 JSON",
+                   "必需的字段","字段","角色比例","全身绘制","全身原画","人像参数","地标","近臂","手指",
+                   "绑定","轮廓","校验失败"]
+        guard let code=known.first(where:detail.contains) else { return }
+        print("Online diagnostic · \(code)")
+    }
+
+    /// Inspect the actual set selected by the director. A different
+    /// composition is valid, but report precisely which brushes ran.
+    static func inspect(_ project:Project) throws {
+        let ranges=project.layers.filter { $0.tags.contains("film-design-mountain") }
+        var banks=0,checked=0,extensionHeight=0
+        for layer in ranges {
+            guard let art=layer.art else { throw FilmRequestError.failed }
+            let panels=art.shapes.prefix(4)
+            if let first=panels.first,case .move(let foot)=first.commands.first {
+                // computeBounds includes the rendering margin. Read the
+                // actual contour so a flush join reports zero extension.
+                let ends=panels.compactMap { LiveCloth.polygon($0).map(\.y).max() }
+                guard ends.count==4,let floor=ends.first,ends.allSatisfy({ $0==floor }),floor>=foot.y
+                else { throw FilmRequestError.failed }
+                extensionHeight=max(extensionHeight,Int(floor-foot.y))
+            }
+            let extra=art.shapes.dropFirst(20)
+            guard !extra.isEmpty else { continue }
+            let base=VectorArt(shapes:Array(art.shapes.prefix(4)))
+            let inside=DirectorDrawing.Retouch.paintCoverage(base,tolerance:0.1)
+            guard extra.count%2==0,extra.count<=20 else { throw FilmRequestError.failed }
+            for shape in extra {
+                let points=LiveCloth.polygon(shape)
+                guard points.count>=3,points.allSatisfy(inside) else { throw FilmRequestError.failed }
+                checked+=points.count
+            }
+            banks+=extra.count/2
+        }
+        let animated=project.layers.filter { $0.pointAnimation != nil }.count
+        print("Online preview · \(project.layers.count) layers · \(animated) point tracks · \(ranges.count) ranges · \(banks) foothills · \(checked) bank vertices checked · \(extensionHeight) backing extension")
+    }
 
     @MainActor static func run() async throws {
         // Read only the public story. Never install the replay transport.
@@ -50,8 +94,18 @@ actor GLM54LiveTest {
         vm.cloudAPIKey=key
         defer { vm.cloudAPIKey="" }
         await vm.runConversationFilm(.init(brief:brief),assets:.init(previewOnly:true))
-        guard vm.filmAgent.failure==nil,await shared.complete(),vm.previews.count>6,
-              vm.commits==0,vm.exportTask==nil else { throw FilmRequestError.failed }
+        if let failure=vm.filmAgent.failure {
+            let stages=["读取故事","改编小说事件","分镜","搭建场景","绘制原创场景","绘制原创道具",
+                        "绘制角色","角色预览","编排动作","校对角色三视图","检查镜头"]
+            let stage=stages.first(where:vm.filmAgent.status.hasPrefix) ?? "production"
+            print("Online stopped · \(stage) · \(vm.previews.count) previews")
+            rejection(failure)
+            throw FilmRequestError.failed
+        }
+        guard await shared.complete(),vm.previews.count>6,vm.commits==0,vm.exportTask==nil else {
+            print("Online incomplete · \(vm.previews.count) previews · \(vm.commits) commits")
+            throw FilmRequestError.failed
+        }
         print("PASS online GLM-5.4 · \(vm.previews.count) previews · no export")
     }
 }
@@ -65,7 +119,9 @@ enum HostVoiceInventory {
 }
 enum DiagLog {
     static func note(_ category:String,_ message:String) {}
-    static func error(_ category:String,_ message:String) {}
+    static func error(_ category:String,_ message:String) {
+        if GLM54LiveTest.enabled,category=="制作" { GLM54LiveTest.rejection(message) }
+    }
     static func step(_ category:String,_ message:String) {}
     static func redacted(_ text:String) -> String { "" }
 }
@@ -99,6 +155,7 @@ final class FilmAgentMedia {
     var project: Project?
     func prepare(_ project:Project) throws {
         try StandaloneSVG.check(project)
+        if GLM54LiveTest.enabled { try GLM54LiveTest.inspect(project) }
         self.project = project
     }
     func sample(_ frame:Int) throws -> Data {
