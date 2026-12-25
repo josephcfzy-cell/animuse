@@ -4295,7 +4295,10 @@ struct DirectorScenery: Codable, Sendable {
             let path: Int
             let to: String
             let angle: Int
-            enum Field: String, Codable, Sendable { case glow, vertical, pool, glass, reflection, mountain, terrace }
+            enum Field: String, Codable, Sendable {
+                case glow, vertical, pool, glass, reflection, mountain, terrace
+                case burnished, dial, skyMirror
+            }
             var field: Field? = nil
         }
         let name: String
@@ -4558,7 +4561,36 @@ struct DirectorScenery: Codable, Sendable {
                     throw invalid("\(which)的 lights 需要 0 起算的有效 path、0–360 的 angle 和 6 位十六进制颜色的 to")
                 }
                 let source=shapes[light.path].fillHex
-                if light.field == .glass {
+                if light.field == .burnished {
+                    // Alternate a broad reflected environment and a narrow
+                    // hot edge across a turned metal surface. The key can
+                    // change sides without mirroring the clock hands.
+                    let shade="#"+light.to
+                    let gold=HexColor.mix(source,shade,0.32)
+                    let high=HexColor.mix(source,"#FFF8E5",0.61)
+                    let right=light.angle<90
+                    let start=Vec2(right ? 0 : 1,0),end=Vec2(right ? 1 : 0,1)
+                    shapes[light.path].gradient = .ramp([
+                        (0,shade),(0.19,gold),(0.25,shade),(0.49,HexColor.mix(shade,source,0.44)),
+                        (0.57,source),(0.59,high),(0.65,gold),(1,shade)
+                    ],from:start,to:end)
+                } else if light.field == .dial {
+                    // Keep the glass shaded under the bezel. The warm
+                    // horizon separates this material from the harder rim.
+                    let dusk="#"+light.to
+                    let cool=HexColor.mix(dusk,"#201C34",0.25)
+                    let cream=HexColor.mix(source,"#FFF7E6",0.47)
+                    shapes[light.path].gradient = .ramp([
+                        (0,cool),(0.06,dusk),(0.12,HexColor.mix(dusk,source,0.44)),
+                        (0.42,cream),(0.52,source),(0.90,HexColor.mix(source,dusk,0.37)),
+                        (0.98,source),(1,dusk)
+                    ])
+                } else if light.field == .skyMirror {
+                    // Attenuate the reflected cloud towards the axle.
+                    shapes[light.path].gradient = .ramp([
+                        (0,source+"B0"),(0.54,source+"80"),(1,"#"+light.to+"32")
+                    ])
+                } else if light.field == .glass {
                     // An arched pane has a dark crown under the arch, a
                     // warm band at eye level and a cooler kick at the sill.
                     let heel="#"+light.to

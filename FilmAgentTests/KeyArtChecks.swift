@@ -4368,6 +4368,97 @@ extension FilmAgentTests {
         }
     }
 
+    static func clockBrushChecks() throws {
+        // Synthetic dial measurements. No new artwork is substituted
+        // into the archived story or its application preview.
+        func dial(_ time:Int,_ light:Int,_ weather:String="cumulus",_ radius:Int=106) throws -> (DirectorScenery,VectorArt) {
+            let text=#"""
+            {"background":"26301E","landmark":"钟",
+            "layout":{"vanish":740,"horizon":560,"shadow":"35344C","air":"969BCA","light":"FFE3A2","accent":"B78631","lightX":\#(light)},
+            "pieces":[{"name":"天","depth":"far","paint":{"kind":"sky","clouds":"\#(weather)","rise":-20}},
+                      {"name":"钟","depth":"mid","paint":{"kind":"clock","x":990,"y":520,"size":\#(radius),"minute":\#(time)}},
+                      {"name":"檐","depth":"near","paint":{"kind":"eave","y":174}}]}
+            """#
+            let input=try JSONDecoder().decode(DirectorScenery.self,from:Data(text.utf8))
+            let (scene,report)=input.settled()
+            guard let art=try scene.layers().first(where:{ $0.name=="钟" })?.art else { throw DirectionFailure("缺少钟面原画") }
+            check(report.isEmpty && art.shapes.count<=40,"clock contours and finishes stay in the set grammar")
+            return (scene,art)
+        }
+        let axle=Vec2(990,520)
+        for minute in [0,15,180,380,613,719] {
+            let (_,left)=try dial(minute,150)
+            let (_,right)=try dial(minute,1750)
+            guard left.shapes.count==40,right.shapes.count==40,
+                  let a=left.shapes[1].gradient,let b=right.shapes[1].gradient else { throw DirectionFailure("铜钟的轮廓或材质缺失") }
+            check(a.start==Vec2(1,0) && b.start==Vec2(0,0) && a.stops==b.stops &&
+                  left.shapes[8] != right.shapes[8] && left.shapes[9...24]==right.shapes[9...24],
+                  "turning the light reverses the brass sheen and glass catch without turning the hands")
+            let marks=right.shapes[9...20]
+            check(marks.allSatisfy { $0.commands.count==26 },"twelve hours each carry four minute divisions")
+            for (index,period) in [(21,720.0),(22,60.0)] {
+                let angle=Double(minute)*2*Double.pi/period
+                let direction=Vec2(sin(angle),-cos(angle))
+                guard let tip=right.shapes[index].commands[4].endPoint else { throw DirectionFailure("缺少指针尖端") }
+                let delta=tip-axle
+                check(abs(delta.dot(direction.perpendicular))<0.8 && delta.dot(direction)>44 &&
+                      delta.length<65,"the indicated time is preserved with clearance to the hour marks")
+            }
+        }
+        let (clear,clock)=try dial(180,1750,"clear")
+        check(clock.shapes.count==37 && clear.pieces[1].lights?.contains(where:{ $0.field == .skyMirror })==false,
+              "a clear sky cannot add a phantom cloud to the dial")
+        let (_,small)=try dial(719,230,"veil",62)
+        check(small.shapes.count==36 && small.shapes[6].commands.count==5,
+              "small clocks retain the simple hour marks")
+        let (overcast,_)=try dial(33,150,"storm")
+        let reopened=try JSONDecoder().decode(DirectorScenery.self,from:JSONEncoder().encode(overcast))
+        var project=Project()
+        project.fps=24
+        project.duration=60
+        let rate=project.frameClock
+        var layers=try reopened.layers()
+        try DirectorSetDrawing.animate(reopened,in:&layers,exposures:[0..<48,96..<1440],clock:rate)
+        guard let glass=layers.first(where:{ $0.name=="钟" }),let ink=glass.art,let track=glass.pointAnimation,
+              let start=track.keys.first,let end=track.keys.last else { throw DirectionFailure("雨天钟面缺少反射动画") }
+        let points=PointEditing.points(in:ink)
+        let ids=points.indices.filter { (6...7).contains(points[$0].ref.shape) }
+        check(track.keys.filter(\.hold).map(\.time)==[47,1439].map(rate.seconds) &&
+              ids.contains { end.positions[$0].x<start.positions[$0].x-1 } &&
+              ids.allSatisfy { end.positions[$0].distance(to:axle)<85 },
+              "the reflected storm follows leftward weather and stays within the glass for a minute")
+    }
+
+    private static func clockReflectionChecks(_ project:Project) throws {
+        guard let dial=project.layers.first(where:{ $0.tags.contains("film-weather:clockGlass") }),
+              let art=dial.art,let echo=dial.pointAnimation,
+              let sky=project.layers.first(where:{ $0.tags.contains("film-weather:cloudsRight") }),
+              let clouds=sky.pointAnimation else { throw DirectionFailure("山站原画缺少天空或钟面反射轨道") }
+        let points=PointEditing.points(in:art)
+        let rest=points.map(\.position)
+        check(art.shapes.count==40 && echo.keys.map(\.time)==clouds.keys.map(\.time) &&
+              echo.keys.map(\.hold)==clouds.keys.map(\.hold) && echo.keys.first?.positions==rest,
+              "the two reflected cloud strokes inherit the real sky timing across cuts")
+        var peak=0.0
+        for key in echo.keys {
+            var aligned=true,stationary=true
+            var contacts=[Vec2:Vec2]()
+            for j in points.indices {
+                let p=rest[j],q=key.positions[j]
+                if (6...7).contains(points[j].ref.shape) {
+                    if let shared=contacts.updateValue(q,forKey:p) {
+                        // Several subpixel details can round to one stage coordinate.
+                        aligned = aligned && shared.distance(to:q)<1
+                    }
+                    aligned = aligned && q.distance(to:Vec2(1280,560))<87
+                    peak=max(peak,q.x-p.x)
+                } else { stationary = stationary && p==q }
+            }
+            check(aligned && stationary,"wind changes the cloud image alone inside the stationary watch glass")
+        }
+        check(peak>2 && peak<12,"the miniature cloud follows the rightward sunset drift")
+    }
+
     static func stationLandmarkChecks() throws {
         struct Summit:Decodable {
             let brief:String
@@ -4418,6 +4509,8 @@ extension FilmAgentTests {
                     original:Project(),originalSets:sets,originalProps:[prop:fixed])
         let saved=try ProjectFile.decode(JSONEncoder().encode(film))
         try cloudLiftChecks(scene,in:saved)
+        try clockReflectionChecks(saved)
+        try clockBrushChecks()
         try pineMotionChecks(scene,in:saved)
         try pineWeatherChecks()
         try edgeExposureChecks(board.cast[0].name,in:saved)

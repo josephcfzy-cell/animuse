@@ -128,6 +128,7 @@ enum DirectorSetDrawing {
         let ridgeCount=planes.filter { $0.paint?.kind == .ridge }.count
         var ridgelineDetails=[(index:Int,paths:[String])]()
         var clockTrim:(index:Int,brush:Brush)?
+        var reflectionSource:(index:Int,weather:Clouds)?
         for row in planes {
             var piece=row.piece
             if var b=row.paint {
@@ -224,6 +225,10 @@ enum DirectorSetDrawing {
                     if piece.paths.isEmpty { ridgelineDetails.append((result.count,pen.accents)) }
                     if piece.foreground != true { distantShore=profile }
                 }
+                if b.kind == .sky,piece.depth == .far,pen.brushOnly,pen.paths.count==21,
+                   let weather=b.clouds,reflectionSource==nil {
+                    reflectionSource=(result.count,weather)
+                }
                 if b.kind == .clock,pen.landmark,piece.paths.isEmpty { clockTrim=(result.count,b) }
                 let count=pen.paths.count
                 guard b.kind != .glow || piece.paths.isEmpty,
@@ -257,8 +262,28 @@ enum DirectorSetDrawing {
             pen.clockTrim(brush.x ?? 300,brush.y ?? 300,brush.size ?? 96)
             let old=result[index]
             if !pen.paths.isEmpty,total+pen.paths.count<=320,old.paths.count+pen.paths.count<=40 {
-                result[index]=Piece(name:old.name,paths:old.paths+pen.paths,foreground:old.foreground,
-                                    lights:old.lights,cutouts:old.cutouts,opacity:old.opacity,depth:old.depth)
+                var glass=[String]()
+                var lights=old.lights ?? []
+                let x=brush.x ?? 300,y=brush.y ?? 300,r=brush.size ?? 96
+                let spare=min(320-total,40-old.paths.count)-pen.paths.count
+                if spare>=3,lights.last?.field == .dial,lights.count<=5,let source=reflectionSource {
+                    let sky=pen.reflectedSky(result[source.index],source.weather,x,y,r)
+                    if sky.count==2 {
+                        // Put reflected colour behind the markings. All
+                        // lights in the base brush end at the enamel face.
+                        glass=sky+[pen.glassCatch(x,y,r)]
+                        for i in 6...7 {
+                            lights.append(.init(path:i,to:layout.light,angle:90,field:.skyMirror))
+                        }
+                        lights.append(.init(path:8,to:layout.light,angle:90,field:.vertical))
+                    }
+                }
+                if spare>glass.count,lights.contains(where:{ $0.field == .dial }) {
+                    pen.rivetGlints(x,y,r)
+                }
+                let face=Array(old.paths.prefix(6))+glass+Array(old.paths.dropFirst(6))
+                result[index]=Piece(name:old.name,paths:face+pen.paths,foreground:old.foreground,
+                                    lights:lights,cutouts:old.cutouts,opacity:old.opacity,depth:old.depth)
             }
         }
         // First cover all four sunward faces on every range, then
@@ -290,6 +315,15 @@ enum DirectorSetDrawing {
             let start=panel*span
             return start...min(start+span+1,panels*span)
         }
+    }
+
+    /// Project a sky sample in units of dial radius. Bend the reflected
+    /// horizon up towards the edges of the glass.
+    private static func glassPoint(_ p:Vec2,in box:Rect) -> Vec2 {
+        let u=(p.x-box.center.x)/box.width
+        let v=(p.y-box.maxY)/box.height
+        let depth=min(0.29,1.22*box.height/box.width)
+        return Vec2(1.18*u,depth*v-0.34*u*u)
     }
 
     private final class Pen {
@@ -1397,6 +1431,13 @@ enum DirectorSetDrawing {
 
         func clock(_ x:Int,_ y:Int,_ r:Int) {
             let metal=b.tint ?? fire,edge=mix(dark,metal,48)
+            let detailed=brushOnly && lightBudget==8 && (72...166).contains(r)
+            let bearing=keyX<x ? 135 : 45
+            func bevel(_ to:String,_ fallback:Int) {
+                if detailed {
+                    lights.append(.init(path:paths.count-1,to:to,angle:bearing,field:.burnished))
+                } else { fade(to,fallback) }
+            }
             if landmark {
                 // A station clock that carries the composition needs its
                 // cast housing. Keep the dial, hands and path count intact.
@@ -1439,7 +1480,7 @@ enum DirectorSetDrawing {
                 path(dark,casing(0))
                 if lights.count<lightBudget-3 { fade(mix(dark,metal,32)) }
                 path(mix(metal,lit,38),casing(10))
-                if lights.count<lightBudget-3 { fade(mix(dark,metal,29),keyX<x ? 34 : 146) }
+                if lights.count<lightBudget-3 { bevel(mix(dark,metal,29),keyX<x ? 34 : 146) }
             } else {
                 bar(dark,x-r/8,-200,max(3,r/4),y+200)
                 bar(edge,x-r/8,-200,max(1,r/22),y+200)
@@ -1448,18 +1489,40 @@ enum DirectorSetDrawing {
             oval(shell,x,y,r,r)
             if lights.count<lightBudget-2 { fade(dark) }
             oval(mix(metal,lit,60),x,y-r/40,r*93/100,r*93/100)
-            fade(edge,120)
+            bevel(edge,120)
             oval(dark,x,y,r*89/100,r*89/100)
-            oval(lit,x,y+r/40,r*81/100,r*81/100)
-            fade(mix(metal,lit,26),105)
+            oval(lit,x,detailed ? y : y+r/40,r*81/100,r*81/100)
+            if detailed {
+                lights.append(.init(path:paths.count-1,to:mix(metal,air,68),angle:90,field:.dial))
+            } else { fade(mix(metal,lit,26),105) }
             func tick(_ a:Double,_ start:Int,_ end:Int,_ width:Int,hand:Bool=false) {
-                func polar(_ distance:Int,_ offset:Int) -> String {
-                    let dx=Double(distance)*sin(a)+Double(offset)*cos(a)
-                    let dy=Double(offset)*sin(a)-Double(distance)*cos(a)
+                func polar(_ distance:Int,_ offset:Int,_ minute:Int=0) -> String {
+                    let theta=a+Double(minute)*Double.pi/30
+                    let dx=Double(distance)*sin(theta)+Double(offset)*cos(theta)
+                    let dy=Double(offset)*sin(theta)-Double(distance)*cos(theta)
+                    if detailed { return point(x+Int(dx.rounded()),y+Int(dy.rounded())) }
                     return point(x+Int(dx),y+Int(dy))
                 }
                 let w=max(1,width)
-                if hand {
+                if detailed && hand {
+                    let neck=max(1,w/2),heel=start+w
+                    let blade=end*7/10
+                    let left=polar(start,0)+" L "+polar(heel,-w)+" L "+polar(0,-neck)
+                        + " Q "+polar(blade/2,-neck)+" "+polar(blade,-w)
+                    let right=polar(end,0)+" L "+polar(blade,w)+" Q "+polar(blade/2,neck)
+                        + " "+polar(0,neck)+" L "+polar(heel,w)
+                    path(dark,left+" L "+right)
+                } else if detailed {
+                    // Each hour and its four minute divisions are one
+                    // editable ink. Retrace connectors in reverse order.
+                    var marks=[[polar(start,-w),polar(end,-w),polar(end,w),polar(start,w)]]
+                    if r>=88 {
+                        for i in 1...4 {
+                            marks.append([polar(end-r/22,0,i),polar(end,-1,i),polar(end,1,i)])
+                        }
+                    }
+                    shapes(dark,marks)
+                } else if hand {
                     let t=end*3/4
                     path(dark,"\(polar(start,-2*w)) L \(polar(0,-w)) L \(polar(t,-w)) L \(polar(end,0)) L \(polar(t,w)) L \(polar(0,w)) L \(polar(start,2*w)) L \(polar(start-w,0))")
                 } else {
@@ -1467,16 +1530,79 @@ enum DirectorSetDrawing {
                     path(dark,"\(polar(start,-bevel)) L \(polar(end,-w)) L \(polar(end,w)) L \(polar(start,bevel))")
                 }
             }
-            for i in 0..<12 { tick(Double(i)*Double.pi/6,r*(i%3==0 ? 56 : 65)/100,r*74/100,r/46) }
+            for i in 0..<12 {
+                let cardinal=i%3==0
+                let length=detailed ? (cardinal ? 63 : 67) : (cardinal ? 56 : 65)
+                tick(Double(i)*Double.pi/6,r*length/100,r*74/100,r/(detailed && cardinal ? 32 : 46))
+            }
             let minute=Double(b.minute ?? 605)
             tick(minute*Double.pi/360,-r/10,r*44/100,r/19,hand:true)
-            tick(minute*Double.pi/30,-r/6,r*70/100,r/34,hand:true)
+            // Leave air between the minute tip and even the longest index.
+            tick(minute*Double.pi/30,-r/6,r*(detailed ? 59 : 70)/100,r/34,hand:true)
             oval(dark,x,y,max(2,r/12),max(2,r/12))
             oval(metal,x,y,max(1,r/27),max(1,r/27))
         }
 
+        /// Sample a painted cloud bank, after the sky brush
+        /// has applied its seed, shear and clearance under the roof.
+        /// Compress the complete control hull inside the convex crystal.
+        func reflectedSky(_ sky:Piece,_ weather:Clouds,_ x:Int,_ y:Int,_ r:Int) -> [String] {
+            guard sky.paths.count==21,let range=weather.mirrorPair else { return [] }
+            let pair=sky.paths[range]
+            let art=DirectorPart("",0,0,pair.joined(separator:"\n")).art
+            guard art.shapes.count==2,art.shapes.allSatisfy({ $0.commands.count<=38 }) else { return [] }
+            let box=Rect.bounding(points:PointEditing.points(in:art).map(\.position))
+            guard box.width>0,box.height>0 else { return [] }
+            let radius=Double(r)
+            let lift=min(0.07,max(-0.07,Double(h-y)/1500))
+            let offset=Vec2(keyX<x ? -0.07 : 0.07,lift-0.13)
+            var layers=[String]()
+            for (i,path) in pair.enumerated() {
+                var words=path.split(separator:" ").map(String.init)
+                words[0]=mix(words[0],i==0 ? air : lit,22)
+                var col:Int?
+                for j in words.indices.dropFirst() {
+                    guard let a=Double(words[j]) else { continue }
+                    if let k=col,let b=Double(words[k]) {
+                        let q=DirectorSetDrawing.glassPoint(Vec2(b,a),in:box)+offset
+                        let scale=radius*min(1,0.72/max(0.01,q.length))
+                        let px=x+Int((scale*q.x).rounded())
+                        let py=y+Int((scale*q.y).rounded())
+                        words[k]=String(px)
+                        words[j]=String(py)
+                        col=nil
+                    } else { col=j }
+                }
+                layers.append(words.joined(separator:" "))
+            }
+            return layers
+        }
+
+        // A curved highlight on the light-facing edge, inside the rim.
+        func glassCatch(_ x:Int,_ y:Int,_ r:Int) -> String {
+            let sign=keyX<x ? -1 : 1
+            func p(_ a:Int,_ z:Int) -> String { point(x+sign*a*r/100,y+z*r/100) }
+            let white=mix(lit,"FFFFFF",76)
+            return white+" M "+p(10,-71)+" Q "+p(40,-70)+" "+p(58,-41)
+                + " L "+p(48,-43)+" Q "+p(36,-61)+" "+p(10,-71)+" Z"
+        }
+
         // The brass face, lacquered recess and turned edges take
         // different widths of reflection from the same distant light.
+        func rivetGlints(_ x:Int,_ y:Int,_ r:Int) {
+            let side=keyX<x ? -1 : 1
+            var arcs=[[String]]()
+            for a in [-1,1] {
+                for b in [-1,1] {
+                    let cx=x+a*94*r/100,cy=y+b*84*r/100
+                    let w=max(3,r/16)
+                    arcs.append([point(cx-side*w/2,cy-w/2),point(cx,cy-w+1),
+                                 point(cx+side*w*2/3,cy-w/2),point(cx+side*w*2/3,cy)])
+                }
+            }
+            shapes(mix(b.tint ?? fire,lit,51),arcs)
+        }
+
         func clockTrim(_ x:Int,_ y:Int,_ r:Int) {
             guard (60...166).contains(r),(0...1920).contains(x),y>r*17/10 else { return }
             let side=keyX<x ? -1 : 1
@@ -1500,7 +1626,7 @@ enum DirectorSetDrawing {
             facet(deep,-110,-70,-103,-55,-103,52,-110,76)
             for a in [-1,1] {
                 for b in [-1,1] {
-                    oval(deep,x+a*94*r/100,y+b*84*r/100,max(3,r/16),max(3,r/16))
+                    oval(mix(deep,dark,60),x+a*94*r/100,y+b*84*r/100,max(3,r/16),max(3,r/16))
                 }
             }
             path(glint,p(-67,-65)+" Q "+p(8,-137)+" "+p(81,-46)+" Q "+p(8,-128)+" "+p(-67,-65))
@@ -1696,6 +1822,61 @@ extension DirectorSetDrawing {
             let cost=try swayPine(art,motion:motion,spans:spans,clock:clock,budget:share,layer:&layers[slot])
             budget-=cost
         }
+        try moveGlass(scene,layers:&layers,budget:budget)
+    }
+
+    // The model supplies a single reading, so animate only the two
+    // reflected contours. Use the actual cloud keys after visibility
+    // and weather budgeting, including the holds between visits.
+    private static func moveGlass(_ scene:DirectorScenery,layers:inout [Layer],budget:Int) throws {
+        guard let clock=scene.pieces.first(where:{ $0.name==scene.landmark }),
+              clock.lights?.filter({ $0.field == .skyMirror }).map(\.path)==[6,7],
+              let slot=layers.firstIndex(where:{ $0.name==clock.name && $0.tags.contains("film-design-landmark") }),
+              layers[slot].pointAnimation==nil,let art=layers[slot].art,art.shapes.count>=39 else { return }
+        let skies=layers.filter { layer in
+            guard layer.tags.contains("film-design-depth:far"),let ink=layer.art,ink.shapes.count==21 else { return false }
+            return Clouds.match(ink.pointTopology) != nil
+        }
+        guard skies.count==1,let sky=skies.first,let bank=sky.art,let wind=sky.pointAnimation,
+              !wind.keys.isEmpty,let range=Clouds.match(bank.pointTopology)?.mirrorPair,
+              art.pointTopology[6...7].elementsEqual(bank.pointTopology[range]) else { return }
+        let points=PointEditing.points(in:art),src=PointEditing.points(in:bank)
+        let from=src.indices.filter { range.contains(src[$0].ref.shape) }
+        let to=points.indices.filter { (6...7).contains(points[$0].ref.shape) }
+        guard !from.isEmpty,from.count==to.count,wind.keys.count<=min(budget,30_000)/points.count else { return }
+        let box=Rect.bounding(points:from.map { src[$0].position })
+        let face=Rect.bounding(points:points.filter { $0.ref.shape==5 }.map(\.position))
+        guard box.width>0,box.height>0,face.width>0,abs(face.height-face.width)<0.01 else { return }
+        let radius=face.width/2
+        let rest=points.map(\.position)
+        let outer=to.map { rest[$0].distance(to:face.center) }.max() ?? radius
+        let room=radius*0.97-outer
+        guard room>0 else { return }
+
+        var moves=[[Vec2]](),peak=0.0
+        let scale=radius/0.81
+        for key in wind.keys {
+            try Task.checkCancellation()
+            guard key.positions.count==src.count else { return }
+            let shifts=from.map { n in
+                (glassPoint(key.positions[n],in:box)-glassPoint(src[n].position,in:box))*scale
+            }
+            for shift in shifts { peak=max(peak,shift.length) }
+            moves.append(shifts)
+        }
+        // One scale for the complete exposure keeps the lit edge
+        // registered. Do not clip individual points against the bezel.
+        guard peak>0 else { return }
+        let gain=min(1,room/peak)
+        var track=VectorPointAnimation(art:art)
+        for (key,shifts) in zip(wind.keys,moves) {
+            var pose=rest
+            for (i,shift) in zip(to,shifts) { pose[i]=rest[i]+shift*gain }
+            track.keys.append(.init(time:key.time,positions:pose,easing:.linear,hold:key.hold))
+        }
+        try track.validate(for:art)
+        layers[slot].pointAnimation=track
+        layers[slot].tags.append("film-weather:clockGlass")
     }
 
     /// Bend the tree as a continuous field. The needle silhouette and
@@ -2475,6 +2656,20 @@ private extension DirectorSetDrawing {
         case cumulus,storm,veil,clear
         static let profiles:[(Clouds,[String])]=[Clouds.cumulus,.storm,.veil].map {
             ($0,Array(repeating:"MLLLZ",count:5)+CloudBank.banks($0).flatMap(\.topology))
+        }
+        // Body and sunward edge must both fit the reusable prop grammar
+        // (36 edges). When the nearest bank is too complex, sample the
+        // next pair together, in both the still and the animation.
+        var mirrorPair:ClosedRange<Int>? {
+            let banks=CloudBank.banks(self)
+            for i in banks.indices.reversed() {
+                let bank=banks[i]
+                if bank.body.edges.count<=36,bank.front.edges.count<=36 {
+                    let body=5+i*4+1
+                    return body...(body+1)
+                }
+            }
+            return nil
         }
         static func match(_ topology:[String]) -> Clouds? {
             profiles.first { topology.starts(with:$0.1) }?.0
