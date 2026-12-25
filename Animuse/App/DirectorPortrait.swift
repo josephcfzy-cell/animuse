@@ -1029,6 +1029,16 @@ private final class PortraitPen {
         }
     }
 
+    // Both the lash stroke and the loose hair above it use the same
+    // expression, eye style and line weight in construction space.
+    private var eyeTop:Int {
+        let extra=construction == nil ? 0 : (comic ? 2 : ink ? -1 : 4)
+        return 212-22-opening-extra
+    }
+    private func lashTop(_ top:Int) -> Int {
+        top-(comic ? 5 : ink ? 4 : 3)-lashWeight*3/10
+    }
+
     /// Place the high point of the upper lid towards the bridge and
     /// the low point of the lower lid towards the temple. The white is
     /// also the convex aperture used to certify a moving iris.
@@ -1036,7 +1046,7 @@ private final class PortraitPen {
         func X(_ dx:Int) -> Int { x+sign*dx }
         let peak = -3+tilt/4
         let trough=6+tilt/5
-        let weight=top-(comic ? 5 : ink ? 4 : 3)-lashWeight*3/10
+        let weight=lashTop(top)
         let tail=outer+3
         // An unbroken pressure edge flows from the tear duct, gaining
         // weight on the outer third. Leave a gap in the lower contour.
@@ -1144,9 +1154,8 @@ private final class PortraitPen {
         let normalWidth=side ? 36 : (ink ? 40 : 39)
         let span=washStyle ? (side ? 38 : 42) : normalWidth-(projected ? 2 : 0)
         let w=span-maturity*3/5,y=212
-        let up=22+opening+(projected ? (comic ? 2 : ink ? -1 : 4) : 0)
         let down=12+opening/2+(projected ? 1 : 0)
-        let inner=y+(washStyle ? 6 : 8),outer=y-tilt/2-(ink ? 7 : 5),top=y-up,base=y+down
+        let inner=y+(washStyle ? 6 : 8),outer=y-tilt/2-(ink ? 7 : 5),top=eyeTop,base=y+down
         let weight=top-(comic ? 6 : 4)-(projected ? 0 : lashWeight*3/10)
         // The stage couples these two skin strokes to the upper and
         // lower lids. Only the lash below them closes with the sclera.
@@ -1281,16 +1290,27 @@ private final class PortraitPen {
         let span=abs(section.part-section.temple)
         let fall=side ? min(0.11,max(0,span-125)*0.003) : 0
         let h=0.40+slope+light+fall
-        func shard(_ anchor:Double,_ depth:Double,_ width:Double,_ height:Double,_ color:String) {
-            func q(_ u:Double,_ v:Double) -> String {
-                p(anchor+width*(u+v*0.25),depth+height*v)
-            }
-            put(color,"\(q(-1,0)) Q \(q(-0.45,-1.1)) \(q(-0.02,-0.85)) L \(q(-0.21,-0.38)) L \(q(0.6,-1)) L \(q(0.31,-0.27)) Q \(q(0.81,-0.15)) \(q(1,0.48)) L \(q(0.42,0.14)) L \(q(0.56,0.73)) Q \(q(0.15,0.15)) \(q(-0.34,0.41)) L \(q(-0.23,-0.06))")
+        // Reflect a curved band across neighbouring locks. The far
+        // part is foreshortened, so a narrower span in the drawing
+        // needs a slightly longer sweep along the crown.
+        let width=min(1.11,max(0.88,149/span))
+        func q(_ u:Double,_ v:Double) -> String {
+            p(t+u*width,h+v+u*0.15)
         }
-        shard(t,h,0.165,0.19,reflected)
-        shard(t-0.029,h-0.062,0.116,0.113,glint)
-        lock(t-0.24,t-0.13,h-0.15,h+0.04,0.053,glint)
-        lock(t+0.14,t+0.29,h+0.05,h+0.22,0.091,mix(reflected,glint,0.48))
+        let pale=mix(sheen,reflected,main ? 0.82 : 0.64)
+        let leading=q(-0.26,0.03)
+        let rim="\(leading) C \(q(-0.14,-0.18)) \(q(-0.06,-0.22)) \(q(0.07,-0.15))"
+        let split=" L \(q(0.02,-0.14)) Q \(q(0.17,-0.13)) \(q(0.27,0.11))"
+        let trailing=" Q \(q(0.21,0.04)) \(q(0.11,0.01)) L \(q(0.17,0.08))"
+        put(pale,rim+split+trailing+" Q \(q(0.01,0.01)) \(q(-0.08,0.13)) L \(q(-0.04,0.05)) Q \(q(-0.14,0.03)) \(leading)")
+        let streak=q(-0.18,-0.03)
+        let arc="\(streak) Q \(q(-0.09,-0.17)) \(q(0.02,-0.10)) L \(q(-0.04,-0.10))"
+        let notch=" Q \(q(0.09,-0.10)) \(q(0.165,-0.005)) L \(q(0.09,-0.037)) L \(q(0.119,0.005))"
+        put(glint,arc+notch+" Q \(q(0.04,-0.05)) \(q(-0.085,0.01)) L \(q(-0.055,-0.04)) Q \(q(-0.11,-0.06)) \(streak)")
+        // Follow the changing tangent into the temple. Thin isolated
+        // glints echo the larger band without repeating its contour.
+        lock(t-0.31*width,t-0.20*width,h+0.10,h-0.016,0.027,mix(pale,glint,0.58))
+        lock(t+0.11*width,t+0.33*width,h+0.038,h+0.27,0.047,mix(pale,glint,0.70))
     }
 
     private func facesLight(_ left:Bool) -> Bool {
@@ -1753,6 +1773,56 @@ private final class PortraitPen {
         }
     }
 
+    static func sweepFlex(comic:Bool) -> Int { comic ? 15 : 22 }
+
+    /// A short, loose sweep over the brow. Each side of the outline
+    /// shares the same height curve. The inset and sheen are sections
+    /// of that same cubic, so their tips turn with the rest of the lock.
+    private func browSweep(_ split:Int,_ bridge:Int) {
+        let tipY=min(168,lashTop(eyeTop)-17)
+        let tipX=bridge-8+hairWave/3
+        let x=Double(split-5),y=34.0
+        let rootPoint=Vec2(x,y)
+        let turn=Vec2(x+14,82)
+        let roll=Vec2(Double(bridge+30+hairWave),Double(tipY-28))
+        let end=Vec2(Double(tipX),Double(tipY))
+        let first=rows.count
+        func at(_ t:Double) -> Vec2 {
+            let a=rootPoint.lerp(turn,t),b=turn.lerp(roll,t),c=roll.lerp(end,t)
+            return a.lerp(b,t).lerp(b.lerp(c,t),t)
+        }
+        func tangent(_ t:Double) -> Vec2 {
+            let a=(turn-rootPoint).lerp(roll-turn,t)
+            return a.lerp((roll-turn).lerp(end-roll,t),t)
+        }
+        func point(_ p:Vec2,_ dx:Double=0) -> String {
+            let u=((p.x+dx)*100).rounded()/100,v=(p.y*100).rounded()/100
+            return "\(u) \(v)"
+        }
+        func ribbon(_ pigment:String,_ a:Double,_ b:Double,
+                    _ lo:Vec2,_ hi:Vec2,_ shift:Double=0) {
+            let start=point(at(a),shift),tip=point(at(b),shift)
+            let c=at(a)+tangent(a)*(b-a),d=at(b)-tangent(b)*(b-a)
+            let down="\(start) C \(point(c,lo.x)) \(point(d,lo.y)) \(tip)"
+            put(pigment,down+" C \(point(d,hi.y)) \(point(c,hi.x)) \(start)")
+        }
+        let lit=facesLight(false)
+        let nib:Double=comic ? 6 : ink ? 2 : 3
+        ribbon(comic ? edge : root,0,1,Vec2(-22,-11),Vec2(13,9))
+        ribbon(hair,0.035,0.925,Vec2(-22+nib,-10+nib),Vec2(12,8))
+        let gleam=lit ? sky : sheen
+        ribbon(sheen,0.34,0.81,Vec2(2,3),Vec2(10,5),3)
+        let base="#"+sheen,shine="#"+gleam
+        lights[rows.count-1] = .ramp([(0,base),(0.29,base),(0.30,shine),(0.53,shine),(0.54,base),(1,base)])
+        // A finer stroke peels away from the underside, ending above
+        // the longer lock. Retain a clear gap to the lash on a blink.
+        let a=point(at(0.30),-8),b=point(at(0.85),-29)
+        let c=at(0.53),d=at(0.73)
+        put(root,"\(a) C \(point(c,-15)) \(point(d,-14)) \(b) C \(point(d,-10)) \(point(c,-10)) \(a)")
+        // Front views already use all three slots on longer locks.
+        if side { lock(first,split-5,34,tipX,tipY,Self.sweepFlex(comic:comic)) }
+    }
+
     func sweptFringe(_ split:Int,_ t:Int) {
         // The fringe follows two different sweeps from the same part.
         // Shorter strands float above a larger, darker underdrawing.
@@ -1762,10 +1832,14 @@ private final class PortraitPen {
         stroke(edge,t+2,107,t-15,139,t-26,190,2)
         stroke(edge,t+42,115,t+9,162,t+3,206,2)
         let m=construction != nil ? 174+Int(across*78) : side ? 207 : 174
-        put(root,"\(split-1) 56 C \(split+15) 111 \(m+40) 141 \(m-10) 187 Q \(m+24) 146 \(m+26) 119 L \(m-21) 161 Q \(split+2) 91 \(split-1) 56")
-        put(hair,"\(split-4) 43 C \(split+24) 86 \(m+41) 136 \(m) 175 Q \(m+28) 129 \(m+28) 101 L \(m-9) 144 Q \(split-17) 85 \(split-4) 43")
-        stroke(sheen,split-3,57,split-4,108,m-4,135,7)
-        stroke(line,split+4,80,m+49,128,m-1,185,2)
+        if construction != nil {
+            browSweep(split,m)
+        } else {
+            put(root,"\(split-1) 56 C \(split+15) 111 \(m+40) 141 \(m-10) 187 Q \(m+24) 146 \(m+26) 119 L \(m-21) 161 Q \(split+2) 91 \(split-1) 56")
+            put(hair,"\(split-4) 43 C \(split+24) 86 \(m+41) 136 \(m) 175 Q \(m+28) 129 \(m+28) 101 L \(m-9) 144 Q \(split-17) 85 \(split-4) 43")
+            stroke(sheen,split-3,57,split-4,108,m-4,135,7)
+            stroke(line,split+4,80,m+49,128,m-1,185,2)
+        }
         let f=side ? 351 : 316
         put(edge,"\(split-3) 51 Q \(split-4) 138 \(f) 184 Q \(f-22) 159 \(f-30) 132 Q \(f-11) 160 \(f+24) 176 C \(f-7) 135 359 49 \(split-3) 51")
         put(hair,"\(split) 41 Q \(split+4) 132 \(f-6) 176 Q \(f-34) 143 \(f-44) 103 Q \(f-23) 154 \(f+16) 170 C \(f-12) 116 362 62 \(split) 41")
@@ -2247,6 +2321,29 @@ extension DirectorPortrait {
             throw DirectionFailure("人像超出绘画范围。请核对颈部坐标与头部高度，发顶不得高于 -520。")
         }
         return art
+    }
+
+    /// Only the exposed ends cast onto the forehead. The hidden root
+    /// sits under the cap, and the inset and glint share the outer stroke.
+    /// Leave the subtractive matte and the separate ground cast solid.
+    func shadeSweep(_ locks:[DirectorPart.HairLock],in plate:inout Layer,tint:String) {
+        guard let q=threeQuarter,(q.fringe ?? .sweep) == .sweep,
+              view == .left || view == .right,var art=plate.art else { return }
+        var slot=0
+        for strand in locks.sorted(by:{ $0.first<$1.first }) {
+            defer { slot+=strand.count }
+            guard strand.count==4,strand.flex==PortraitPen.sweepFlex(comic:style == .comic),
+                  slot+4<=art.shapes.count,
+                  art.pointTopology[slot..<(slot+4)].allSatisfy({ $0=="MCCZ" }) else { continue }
+            let clear=tint+"00"
+            art.shapes[slot].gradient = .ramp([(0,clear),(0.48,clear),(0.68,tint+"BA"),
+                                               (0.88,tint+"A0"),(1,tint+"18")])
+            art.shapes[slot+1].opacity=0
+            art.shapes[slot+2].opacity=0
+            art.shapes[slot+3].gradient = .ramp([(0,clear),(0.46,clear),(0.79,tint+"81"),(1,clear)])
+            plate.art=art
+            return
+        }
     }
 
     /// Repaint only a fresh, verifiable measured head. Hand-drawn,

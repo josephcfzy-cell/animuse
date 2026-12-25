@@ -674,6 +674,112 @@ extension FilmAgentTests {
         }
     }
 
+    /// Exercise the shortest registration length with both extreme partings.
+    static func sweepChecks() throws {
+        let pivot=Vec2(0,-350)
+        for style in DirectorBoard.OriginalLook.Style.allCases {
+            let json=Data(TurnaroundFixture.quarterReply(style).utf8)
+            let drawing=try JSONDecoder().decode(DirectorDrawing.self,from:json)
+            guard var model=drawing.pieces.first?.portrait else { throw DirectorPortrait.invalid }
+            model.style=style
+            model.size=76
+            model.features=Array(model.features.prefix(7))+[0,0,0,3,10]
+            model.features[1]=10
+            model.features[4]=2
+            var look=TurnaroundFixture.look
+            look.style=style
+            for view in [DirectorPortrait.View.left,.right] {
+                model.view=view
+                for wave in [-10,10] {
+                    model.features[5]=wave
+                    for part in [-10,10] {
+                        model.features[3]=part
+                        for angle in [18,30,42] {
+                            model.threeQuarter = .init(degrees:angle,fringe:.sweep,volume:wave,hairWave:wave)
+                            let raw=try model.head(at:pivot,speaking:false)
+                            guard let face=try model.relit(raw,look:look),
+                                  let ink=face.hair?.first(where:{ $0.count==4 && $0.flex==(style == .comic ? 15 : 22) }),
+                                  let slots=ink.slots(in:face.art),let eye=face.eyeGroups?.first else {
+                                throw DirectionFailure("侧分发束未注册 \(style) \(view) \(wave) \(angle) \(part)")
+                            }
+                            let shapes=Array(face.art.shapes[slots])
+                            let lock=VectorArt(shapes:shapes)
+                            let lash=VectorArt(shapes:[face.art.shapes[eye.first]])
+                            check(lock.pointTopology==Array(repeating:"MCCZ",count:4) &&
+                                  ink.tip.y+1<lash.bounds.minY && shapes[2].gradient?.stops?.count==6,
+                                  "light, curl and split respect the upper lid and the four registered strokes")
+                            let outline=DirectorDrawing.Retouch.paintCoverage(VectorArt(shapes:[shapes[0]]),tolerance:0.02)
+                            check(shapes[1...2].allSatisfy { LiveCloth.polygon($0).allSatisfy(outline) },
+                                  "colour and reflection are inset on the same strand \(style) \(view) \(wave) \(angle) \(part)")
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    /// Check the generated head and the two different uses of its moving
+    /// silhouette after decoding. Do not reuse the drawing to pose the test.
+    private static func sweepMotionChecks(_ head:DirectorPart,actor:String,in film:Project) throws {
+        guard let locks=head.hair,let strand=locks.first(where:{ $0.count==4 && $0.flex==22 }),
+              let lash=head.eyeGroups?.first?.first,
+              let layer=film.layers.first(where:{ $0.name==actor+" · 头" }),
+              let art=layer.art,let track=layer.pointAnimation,
+              let shade=film.layers.first(where:{ $0.name==layer.name+" · 发束投影" }),
+              let plate=shade.art,let copy=shade.pointAnimation,
+              let mask=shade.maskStencils.last,let matte=film.layer(mask.source),
+              let solid=matte.art else { throw DirectionFailure("重开后缺少刘海、发束投影或遮片") }
+        let start=locks.filter { $0.first<strand.first }.reduce(0) { $0+$1.count }
+        guard plate.shapes.count>=start+4 else { throw DirectorPortrait.invalid }
+        let group=plate.shapes[start..<(start+4)]
+        check(group[start].gradient?.stops?.prefix(2).allSatisfy { $0.hex.hasSuffix("00") }==true &&
+              group[start+1].opacity==0 && group[start+2].opacity==0 && group[start+3].gradient != nil &&
+              solid.shapes.allSatisfy { $0.gradient==nil && $0.opacity==1 } &&
+              mask.operation == .subtract && !matte.visible && matte.pointAnimation==copy,
+              "the cap hides the cast root, only the two outside strokes cast, the matte stays opaque")
+        let sites=PointEditing.points(in:art)
+        let near=sites.indices.filter { sites[$0].ref.shape==lash }
+        let outer=sites.indices.filter { sites[$0].ref.shape==strand.first }
+        guard let root=outer.first,let tip=outer.first(where:{ sites[$0].position.distance(to:strand.tip)<1e-6 }),
+              !near.isEmpty else { throw DirectorPortrait.invalid }
+        var reach=0.0
+        var dense=track
+        dense.keys=[]
+        for (i,key) in track.keys.enumerated() {
+            dense.keys.append(key)
+            if !key.hold,i+1<track.keys.count {
+                let t=(key.time+track.keys[i+1].time)*0.5
+                guard let points=track.positions(at:t) else { throw DirectorPortrait.invalid }
+                dense.keys.append(VectorPointKey(time:t,positions:points,easing:.linear))
+            }
+        }
+        let moving=Set(locks.flatMap { Array($0.first..<($0.first+$0.count)) })
+        let indices=sites.indices.filter { moving.contains(sites[$0].ref.shape) }
+        var longer=layer
+        longer.pointAnimation=dense
+        guard let reduced=DirectorStage.lockPlate(locks,head:longer,tint:"#304060")?.pointAnimation else {
+            throw DirectionFailure("密集表演轨道丢失发束投影")
+        }
+        check(dense.keys.count*indices.count>30_000 && reduced.keys.count*indices.count<=30_000 &&
+              copy.keys.count==track.keys.count,"only the over-budget shadow copy is thinned")
+        for (i,key) in dense.keys.enumerated() {
+            let row=key.positions
+            reach=max(reach,row[tip].distance(to:strand.tip))
+            guard let shadow=copy.positions(at:key.time),let compact=reduced.positions(at:key.time),
+                  shadow.count==indices.count,compact.count==indices.count else { throw DirectorPortrait.invalid }
+            check(row[root].distance(to:strand.root)<1e-6 && near.allSatisfy { row[$0].y>row[tip].y+1 } &&
+                  indices.indices.allSatisfy { j in
+                      let p=row[indices[j]]
+                      return shadow[j].distance(to:p)<1e-6 && compact[j].distance(to:p)<=0.080001
+                  },"lock pinned, lash clear and both shadows registered through key \(i)")
+            if key.hold || (i>0 && dense.keys[i-1].hold) {
+                check(reduced.keys.contains { $0.time==key.time && $0.hold==key.hold },
+                      "both sides of a held pose survive reduction")
+            }
+        }
+        check(reach>0.01,"the new sweep responds to the actor's movement in still air")
+    }
+
     /// Sample the frontmost paint above the hairline. A bright path
     /// hidden under a coil must not count as a change in illumination.
     static func crownLightChecks() throws {
@@ -1066,6 +1172,7 @@ extension FilmAgentTests {
 
     static func longHairChecks() throws {
         try crownLightChecks()
+        try sweepChecks()
         try templeWindChecks()
         try curlChecks()
         let matrix=ProcessInfo.processInfo.environment["ANIMUSE_PORTRAIT_MATRIX"]=="1"
@@ -4611,6 +4718,7 @@ extension FilmAgentTests {
               let track=saved.layers.first(where:{ $0.name==board.cast[0].name+" · 头" })?.pointAnimation else {
             throw DirectorFigure.invalid
         }
+        try sweepMotionChecks(head,actor:board.cast[0].name,in:saved)
         try smileLidChecks(head,in:saved)
         let sites=PointEditing.points(in:head.art)
         func lips(_ frame:Int) throws -> [Vec2] {

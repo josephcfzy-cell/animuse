@@ -8341,7 +8341,7 @@ enum DirectorStage {
         if let track=head.pointAnimation {
             let points=PointEditing.points(in:art)
             let indices=points.indices.filter { slots.contains(points[$0].ref.shape) }
-            guard let copy=plate.art,!indices.isEmpty,track.keys.count<=30_000/indices.count,
+            guard let copy=plate.art,!indices.isEmpty,track.keys.count<=360_000/indices.count,
                   track.keys.allSatisfy({ $0.positions.count==points.count }) else { return nil }
             var motion=VectorPointAnimation(art:copy)
             motion.keys=track.keys.map { key in
@@ -8350,8 +8350,11 @@ enum DirectorStage {
                 sample.curveWindow=key.curveWindow
                 return sample
             }
-            guard (try? motion.validate(for:copy)) != nil else { return nil }
-            plate.pointAnimation=motion
+            // A longer acting track can outgrow the shadow budget.
+            // Reduce just this copy, keeping holds and both sides of cuts.
+            guard let bounded=try? edgeMotion(motion,compact:true),
+                  (try? bounded.validate(for:copy)) != nil else { return nil }
+            plate.pointAnimation=bounded
         }
         return plate
     }
@@ -8698,9 +8701,11 @@ enum DirectorStage {
                 casts+=1
             }
             if let head,let part=drawing?.first(where:{ $0.joint=="头" }),part.art==head.art,
-               let locks=part.hair,var shade=lockPlate(locks,head:head,tint:tint),
-               var matte=lockPlate(locks,head:head,tint:tint),
-               try projectLight(ray*5,from:head,on:root,cuts:cuts,clock:clock,layer:&shade) {
+               let locks=part.hair,var shade=lockPlate(locks,head:head,tint:tint) {
+                var matte=shade
+                guard try projectLight(ray*5,from:head,on:root,cuts:cuts,clock:clock,layer:&shade) else { continue }
+                matte.id=UUID()
+                part.portrait?.shadeSweep(locks,in:&shade,tint:tint)
                 matte.visible=false
                 matte.name=head.name+" · 发束遮片"
                 matte.order=1
