@@ -1468,6 +1468,25 @@ private final class PortraitPen {
         }
     }
 
+    // Retain a broad opaque plane over the roots. Cut the lower
+    // edge back along the direction of growth instead of covering
+    // the emerging locks with one continuous strip of colour.
+    private func fringeWash(_ seam:Int,_ y:Int) {
+        func point(_ u:Double,_ dy:Int) -> String {
+            let span=u<0 ? seam-65 : 337-seam
+            let x=seam+Int((u*Double(span)).rounded())
+            return "\(x) \(y+dy)"
+        }
+        let p=point,k=hairWave/2
+        let crest="\(p(-1,82)) C \(p(-0.88,3)) \(p(-0.20,-23)) \(p(0,-8)) "
+        let far="Q \(p(0.46,-27)) \(p(1,65)) Q \(p(0.64,32)) \(p(0.49,11+k)) "
+        let cut="Q \(p(0.56,28)) \(p(0.63,32+k)) Q \(p(0.33,21)) \(p(0.16,4)) "
+        let join="Q \(p(0.22,18)) \(p(0.19,28-k)) Q \(p(0.13,8)) \(p(0,1)) "
+        let near="C \(p(-0.14,8)) \(p(-0.12,18)) \(p(-0.32,38+k)) Q \(p(-0.25,20)) \(p(-0.26,11)) "
+        let tail="Q \(p(-0.53,41)) \(p(-0.69,47-k)) L \(p(-0.55,26)) Q \(p(-0.83,41)) \(p(-1,82))"
+        put(hair,crest+far+cut+join+near+tail)
+    }
+
     func crownFlow() {
         guard let construction,!back else { return }
         let swept=construction.fringe == .sweep || length<270
@@ -1487,8 +1506,12 @@ private final class PortraitPen {
             // hair below the reflection on that side of a turned head.
             let y=ink ? (side ? 81 : 95) : coil ? 88 : 74
             put(sheen,"51 155 Q 51 42 165 17 Q 307 7 342 135 L 320 120 Q 265 \(y+10) \(seam) \(y) Q 137 \(y+16) 82 164 L 82 146 L 54 194")
-            let fringe=ink ? 111 : 98
-            put(hair,"56 188 C 82 \(y+19) \(seam-69) \(y-8) \(seam) \(y) L \(seam-11) \(y+6) Q 296 \(y-15) 337 150 Q 293 127 \(seam) \(fringe) Q 159 \(fringe+1) 95 156 L 105 135 Q 79 144 66 191")
+            if !coil && construction.fringe == .wisps {
+                fringeWash(seam,y)
+            } else {
+                let fringe=ink ? 111 : 98
+                put(hair,"56 188 C 82 \(y+19) \(seam-69) \(y-8) \(seam) \(y) L \(seam-11) \(y+6) Q 296 \(y-15) 337 150 Q 293 127 \(seam) \(fringe) Q 159 \(fringe+1) 95 156 L 105 135 Q 79 144 66 191")
+            }
         }
         for left in [true,false] {
             let end=left ? 110+across*49 : 291+across*24
@@ -1767,16 +1790,9 @@ private final class PortraitPen {
         put(hair,"\(split-3) 56 Q \(split+26) 144 328 166 Q 297 137 280 106 Q 306 129 339 135 Q 320 49 \(split-3) 56")
         switch construction?.fringe {
         case .wisps:
-            for j in 0..<5 {
-                let d=(j-2)*21,u=split+d/2,v=split+d+d/2
-                let y=[173,155,179,140,152][j]
-                put(j%2==0 ? edge : hair,"\(u-9) 79 C \(u+12) 117 \(v-9) 140 \(v+10) \(y) C \(v+2) 139 \(u+23) 104 \(u+8) 77")
-                stroke(sheen,u,83,u+9,113,v,y-8,3)
-            }
+            brokenFringe(split,t,open:false,compact:true)
         case .curtain:
-            stroke(edge,split+6,86,split-24,147,t-7,170,4)
-            stroke(hair,split,74,split-7,151,t+1,181,2)
-            stroke(edge,split-2,84,split+1,137,split+51,154,3)
+            brokenFringe(split,t,open:true)
         default:
             put(hair,"\(split+13) 67 Q \(split+11) 160 \(t-3) 173 Q \(split-19) 144 \(split-23) 74")
             stroke(root,split+8,81,split+3,170,t-14,184,3)
@@ -1905,41 +1921,127 @@ private final class PortraitPen {
         }
     }
 
+    // Two sides of a lock share the same depth along its fall. The
+    // open portion between any two parameters is itself a cubic. Taking
+    // both rails from that interval keeps the paint off the outline even
+    // when a curl reverses direction. Width vanishes at the two ends.
+    private struct FringeCurve {
+        let a,b,c,d:Vec2
+        let shoulder,tail:Double
+
+        func section(_ start:Double,_ end:Double,centre:Double,spread:Double) -> String {
+            func xy(_ p:Vec2) -> String {
+                let x=(p.x*100).rounded()/100,y=(p.y*100).rounded()/100
+                return "\(x) \(y)"
+            }
+            func handles(_ f:Double) -> (Vec2,Vec2) {
+                let q=b+Vec2(shoulder*f,0),r=c+Vec2(tail*f,0)
+                func blossom(_ u:Double,_ v:Double,_ t:Double) -> Vec2 {
+                    let ab=a.lerp(q,u),bc=q.lerp(r,u),cd=r.lerp(d,u)
+                    return ab.lerp(bc,v).lerp(bc.lerp(cd,v),t)
+                }
+                return (blossom(start,start,end),blossom(start,end,end))
+            }
+            func axis(_ t:Double) -> Vec2 {
+                let q=b+Vec2(shoulder*centre,0),r=c+Vec2(tail*centre,0)
+                let ab=a.lerp(q,t),bc=q.lerp(r,t),cd=r.lerp(d,t)
+                return ab.lerp(bc,t).lerp(bc.lerp(cd,t),t)
+            }
+            let (l,m)=handles(centre-spread),(r,s)=handles(centre+spread)
+            let p=xy(axis(start))
+            return "\(p) C \(xy(l)) \(xy(m)) \(xy(axis(end))) C \(xy(s)) \(xy(r)) \(p)"
+        }
+    }
+
+    // Widen the mass under the crown, then turn the strand around the
+    // forehead. The near side projects farther from the part. Long wisps
+    // can cross a brow, but the lash has to read through every gust.
+    private func brokenFringe(_ split:Int,_ temple:Int,open:Bool,compact:Bool=false) {
+        let middle=200+Int(across*84)
+        let seam=(split*3+middle*2)/5
+        let near=max(58,seam-temple+8),far=max(52,334-seam)
+        let wave=hairWave,drift=(curl-(ink ? 13 : 0))/4
+        let low=min(171,lashTop(eyeTop)-13)
+        let sweep=(part-200)/5
+        func curve(_ x:Int,_ y:Int,_ w:Int,_ taper:Int,_ bow:Int,_ kick:Int) -> FringeCurve {
+            let start=seam+(x-seam)*2/5
+            // Start within the scalp even at the widest off-centre part.
+            let a=Vec2(Double(min(266,max(137,start))),30)
+            let end=Vec2(Double(x),Double(y))
+            let b=a.lerp(end,0.31)+Vec2(Double(bow),-7)
+            let c=a.lerp(end,0.76)+Vec2(Double(kick),2)
+            return FringeCurve(a:a,b:b,c:c,d:end,shoulder:Double(w),tail:Double(taper))
+        }
+        func mass(_ path:FringeCurve,_ lit:Bool,glint:Bool) {
+            let dark=comic ? edge : root
+            put(dark,path.section(0,1,centre:0,spread:1))
+            let rim=comic ? 0.73 : ink ? 0.92 : 0.85
+            put(hair,path.section(0.07,comic ? 0.92 : ink ? 0.968 : 0.956,centre:lit ? -0.047 : 0.047,spread:rim))
+            if !comic {
+                // Use a native cel edge for the turning plane. Keep
+                // translucent paint confined to the narrow gleam.
+                let shade=HexColor.mix(hair,root,lit ? 0.22 : ink ? 0.34 : 0.40)
+                cel(String(shade.dropFirst()),lit ? 0.83 : 0.72)
+            }
+            if glint {
+                let pigment=lit ? sky : sheen
+                put(pigment,path.section(0.36,0.83,centre:lit ? -0.45 : 0.45,spread:0.19))
+                let glint="#"+pigment,high="#"+(lit ? lustre : sky)
+                lights[rows.count-1] = .ramp([(0,glint+"00"),(0.49,glint+"A0"),(0.61,high+"CC"),
+                                             (0.73,glint+"BD"),(1,glint+"00")])
+            }
+        }
+        let left=facesLight(true),right=facesLight(false)
+        if !open {
+            // The under-lock bridges the part. An uneven interval of
+            // exposed skin separates each of the two larger wings.
+            if !compact {
+                let wing=curve(temple-12+drift,low+6,47,35,-17-wave,-11+wave)
+                mass(wing,left,glint:true)
+                let farWing=curve(seam+far+drift/2,low-15,40,23,10+wave,7-wave)
+                mass(farWing,right,glint:true)
+                let parting=curve(seam+far/6,low-34+sweep/2,35,25,-9,4+wave)
+                mass(parting,right,glint:false)
+            }
+            let nearTip=seam-near*3/5+drift
+            mass(curve(nearTip,low-11+wave/2,39,27,-14+wave,16+wave/2),left,glint:!compact)
+            let farTip=seam+far*3/5+drift/2
+            mass(curve(farTip,low-20-wave/2,31,19,14+wave,-10),right,glint:!compact)
+            // Two single brush lines, each emerging from a larger section.
+            let fine=curve(nearTip-12,low+1,2,1,-18+wave,4+wave)
+            put(edge,fine.section(0.32,1,centre:0,spread:1))
+            let faint=curve(farTip+9,low-6,3,1,4+wave,-8-wave)
+            put(root,faint.section(0.41,1,centre:0,spread:1))
+        }
+        let bent=seam-(open ? near*2/5 : near/6)+drift+wave/3
+        let lock=curve(bent,low,open ? 15 : 28,open ? 7 : 16,
+                       10+wave/2,open ? 23+wave : 13+wave)
+        let first=rows.count
+        mass(lock,left,glint:true)
+        // Peel one tapered stroke away from the lower edge. Bind it
+        // with the parent mass so the split cannot trail by a frame.
+        let spur=curve(bent+(open ? 18 : -15),low-(open ? 7 : 9),3,1,14,17+wave)
+        put(edge,spur.section(0.28,1,centre:0,spread:1))
+        if side {
+            self.lock(first,Int(lock.a.x),Int(lock.a.y),bent,low,open ? 31 : 26)
+        }
+    }
+
     func partedFringe(_ style:DirectorPortrait.ThreeQuarter.Fringe,_ split:Int,_ templeX:Int) {
         if style == .wisps {
-            // Alternate broad masses and fine negative spaces. Reserve the
-            // bottom edge of the fringe for the animated eyebrow arc.
-            let start=templeX-8,span=329-start
-            let tips=[180,149,166,137,176,155,168]
-            for i in 0..<7 {
-                let u=start+(span*i)/7
-                let d=(u-split)/4
-                let y=tips[i]+curl/8
-                let x=split+(u-split)*2/3
-                let w=i%2==0 ? 38 : 27
-                put(root,"\(x-14) 57 Q \(u-7) 102 \(u+d/2) \(y) L \(u+10) \(y-21) L \(u+12) \(y-5) Q \(u+w) 127 \(x+w) 43")
-                put(hair,"\(x-13) 52 Q \(u-2) 100 \(u+d/2+2) \(y-10) L \(u+13) \(y-30) L \(u+14) \(y-13) Q \(u+w-4) 125 \(x+w) 44")
-                if i%2==0 { stroke(sheen,x+6,71,u+5,100,u+3,y-34,5) }
-            }
-            stroke(edge,start+4,72,start-28,131,start-8,190,2)
-            stroke(edge,split+12,82,split+6,132,split-6,169,2)
-            stroke(hair,split+15,67,split-59,-23,split-112,37,3)
+            brokenFringe(split,templeX,open:false)
         } else {
             let u=templeX-4,fall=split-17
             put(edge,"\(split) 59 C \(split-4) 156 \(u-17) 144 \(u-31) 225 L \(u-44) 205 Q \(u-57) 81 \(split-12) 39")
             put(hair,"\(split) 52 C \(split-19) 134 \(u-9) 151 \(u-34) 211 Q \(u-43) 170 \(u-23) 122 L \(u-43) 157 Q \(u-2) 53 \(split-9) 46")
             put(root,"\(split) 60 Q \(split+3) 119 \(fall-35) 165 L \(fall-10) 113 Q \(fall-38) 151 \(u-11) 186 Q \(fall-49) 132 \(split-4) 53")
             put(hair,"\(split-2) 56 Q \(split) 103 \(fall-26) 147 L \(fall-7) 97 Q \(fall-22) 132 \(u+8) 161 Q \(fall-32) 118 \(split-9) 48")
-            stroke(sheen,split-47,56,u+26,85,u+7,142,12)
-            stroke(shine,split-58,73,u+19,102,u+16,114,5)
-            stroke(edge,split-6,104,split-15,143,split-67,177,2)
-            stroke(hair,split-1,85,split-3,141,split-42,190,2)
+            brokenFringe(split,templeX,open:true)
             put(edge,"\(split-4) 55 Q \(split+20) 126 310 145 L 283 117 Q 311 160 371 179 Q 344 152 328 105 Q 321 45 \(split-4) 55")
             put(hair,"\(split-4) 48 Q \(split+23) 123 294 136 L 256 84 Q 325 157 356 172 Q 343 131 318 93 Q 289 36 \(split-4) 48")
             stroke(sheen,split+2,56,293,58,325,121,11)
             stroke(shine,289,81,308,91,314,106,4)
             stroke(edge,split+18,92,291,133,343,155,3)
-            stroke(edge,split-8,79,split+19,131,split+9,166,2)
             stroke(hair,286,69,322,163,375,175,2)
             stroke(shine,u-21,140,u-6,113,u+1,111,3)
         }
@@ -2840,12 +2942,17 @@ extension DirectorPortrait {
     /// sits under the cap, and the inset and glint share the outer stroke.
     /// Leave the subtractive matte and the separate ground cast solid.
     func shadeSweep(_ locks:[DirectorPart.HairLock],in plate:inout Layer,tint:String) {
-        guard let q=threeQuarter,(q.fringe ?? .sweep) == .sweep,
-              view == .left || view == .right,var art=plate.art else { return }
+        guard let q=threeQuarter,view == .left || view == .right,var art=plate.art else { return }
+        let flex:Int
+        switch q.fringe ?? .sweep {
+        case .wisps: flex=26
+        case .curtain: flex=31
+        case .sweep: flex=PortraitPen.sweepFlex(comic:style == .comic)
+        }
         var slot=0
         for strand in locks.sorted(by:{ $0.first<$1.first }) {
             defer { slot+=strand.count }
-            guard strand.count==4,strand.flex==PortraitPen.sweepFlex(comic:style == .comic),
+            guard strand.count==4,strand.flex==flex,
                   slot+4<=art.shapes.count,
                   art.pointTopology[slot..<(slot+4)].allSatisfy({ $0=="MCCZ" }) else { continue }
             let clear=tint+"00"

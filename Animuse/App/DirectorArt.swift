@@ -4297,7 +4297,7 @@ struct DirectorScenery: Codable, Sendable {
             let angle: Int
             enum Field: String, Codable, Sendable {
                 case glow, vertical, pool, glass, reflection, mountain, terrace
-                case burnished, dial, skyMirror, lantern
+                case burnished, dial, skyMirror, lantern, beacon
             }
             var field: Field? = nil
         }
@@ -4435,7 +4435,7 @@ struct DirectorScenery: Codable, Sendable {
             本场有一处叙事痕迹特写，另有挂钟或灯时仍可独立作为地标。请在唯一一件不透明的中景 \(host) 的 paint 内加 mark 对象。kind 必须是 \(mark.rawValue)，x 是痕迹所在的画布横坐标，整数 100 到 1820，避开给出的演员站位左右各 240 像素，避开墙面、遮挡和画框边缘。trace 用 4 至 9 个 -8 到 8 的整数描述从左到右的笔迹起伏，正值向下，用故事决定形状。只在这个物件写 mark，勿另画局部图层。用 layout 和笔刷。栏杆靠着铺装边缘时放在拱窗之后绘制，石面可选 mark.y（在地面上）。本机将痕迹贴合实际轮廓。\(fork)
             """
         } else { detail="" }
-        let attention=solo ? "\n独角戏。若主景是吊灯或钟，请在它的 paint 内用 watch 数组列出人物注视它的本场镜号（从 1 开始）。人物垂眼、看别处或仅仅同框的镜头不要列入。单人自然面向画面右方，尽量在视线前方留出空间。没有注视则省略 watch。" : ""
+        let attention=solo ? "\n独角戏。人物注视的目标可选主景吊灯、钟或远处的光点 beacon。只在这一件景物的 paint 内用 watch 数组列出人物注视它的本场镜号（从 1 开始）。人物垂眼、看别处或仅仅同框的镜头不要列入。单人自然面向画面右方，尽量在视线前方留出空间。没有注视则省略 watch。" : ""
         return "Location: \(name)\nShared art direction: \(board.sharedAssetDirection)\(layout)\nStory data: \(context)\nShots staging here: " +
             beats.joined(separator:" / ")+floor+attention+subject+detail+focus.directions +
             (board.originalLook?.style == nil ? "" : DirectorSetDrawing.instructions)
@@ -4664,7 +4664,7 @@ struct DirectorScenery: Codable, Sendable {
                         .init(offset:0.66,hex:HexColor.mix(source,end,0.62)+"84"),
                         .init(offset:1,hex:end+"00")]
                     shapes[light.path].gradient=Gradient(stops:tones,start:Vec2(0.5,0),end:Vec2(0.5,1))
-                } else if light.field == .lantern {
+                } else if light.field == .lantern || light.field == .beacon {
                     // Scattered light behind the metalwork. Keep a warm
                     // shoulder at the glass and a long, fading outer skirt.
                     let rim="#"+light.to
@@ -4731,6 +4731,7 @@ struct DirectorScenery: Codable, Sendable {
             // layout has been expanded. Freehand plates need no inference
             // from a location name, colour or number of contours.
             if lights.first?.field == .lantern { layer.tags.append("film-design-lantern") }
+            if lights.first?.field == .beacon { layer.tags.append("film-design-beacon") }
             if lights.first?.field == .mountain { layer.tags.append("film-design-mountain") }
             if lights.first?.field == .terrace { layer.tags.append("film-design-terrace") }
             if let opacity = piece.opacity {
@@ -4921,24 +4922,37 @@ extension DirectorScenery {
         }
     }
 
+    // A distant light may subtend only a few pixels. Keep the set's
+    // midground landmark and all its readability checks independent.
+    var lightSource:Piece? {
+        pieces.first { $0.lampOn != nil && ($0.name==landmark || $0.lights?.first?.field == .beacon) }
+    }
+    var watchedPiece:Piece? {
+        pieces.first { $0.watch?.isEmpty == false }
+    }
+
     func checkSetCues(shots:Int) throws {
+        guard pieces.filter({ $0.watch?.isEmpty == false }).count<=1 else {
+            throw DirectionFailure("每个地点只在一件注视对象上写 paint.watch")
+        }
         for item in pieces {
             guard let watching=item.watch,!watching.isEmpty else { continue }
-            guard item.name==landmark,item.depth == .mid,
-                  item.lights?.contains(where:{ $0.field == .lantern || $0.field == .dial })==true,
+            let main=item.name==landmark && item.depth == .mid &&
+                item.lights?.contains(where:{ $0.field == .lantern || $0.field == .dial })==true
+            guard main || item.lights?.first?.field == .beacon,
                   watching.count<=shots,Set(watching).count==watching.count,
                   watching.allSatisfy({ $0>=1 && $0<=shots }) else {
-                throw DirectionFailure("仅主灯或主钟可写 paint.watch，值为人物注视它的本场镜号数组，镜号从 1 开始且不能重复")
+                throw DirectionFailure("仅主灯、主钟或远灯 beacon 可写 paint.watch，值为人物注视它的本场镜号数组，镜号从 1 开始且不能重复")
             }
         }
         let cues=pieces.filter { $0.lampOn != nil }
         guard !cues.isEmpty else { return }
-        guard let source=cues.first(where:{ $0.name==landmark }),
+        guard let source=lightSource,
               let number=source.lampOn,number>=1,number<=shots,
-              source.lights?.first?.field == .lantern,
+              source.lights?.first?.field == .lantern || source.lights?.first?.field == .beacon,
               cues.allSatisfy({ $0.lampOn==number &&
-                  ($0.name==landmark || $0.motion == .shimmer || $0.lights?.first?.field == .glow) }) else {
-            throw DirectionFailure("点灯时间 paint.ignite 须为本场第几镜（1 至 "+String(shots)+"），仅写在中景主灯的 paint 内")
+                  ($0.name==source.name || $0.motion == .shimmer || $0.lights?.first?.field == .glow) }) else {
+            throw DirectionFailure("点灯时间 paint.ignite 须为本场第几镜（1 至 "+String(shots)+"），仅写在一件主灯或远灯 beacon 的 paint 内")
         }
     }
 
@@ -5032,6 +5046,66 @@ extension DirectorScenery {
         }
     }
 
+    private func productionPlates(_ native:[Layer]) throws -> [ProductionPiece] {
+        func fail(_ why:String) -> DirectionFailure {
+            DirectionFailure("精制原画未通过本机景层核验（"+why+"），不以默认布景替代。")
+        }
+        let cutouts=Dictionary(uniqueKeysWithValues:native.filter { $0.tags.contains("film-set-cutout") }.map { ($0.id,$0) })
+        var plates=[ProductionPiece]()
+        var budget=24_000
+        for layer in native.sorted(by:{ $0.order<$1.order }) where layer.tags.contains("film-original-set") {
+            try Task.checkCancellation()
+            guard let raw=pieces.first(where:{ $0.name==layer.name }),let depth=raw.depth, let art=layer.art else {
+                throw fail("景层名称、可编辑图层或景深标记缺失")
+            }
+            let shapes=art.shapes.map(ProductionContour.init)
+            let holes=layer.maskStencils.compactMap({ cutouts[$0.source]?.art }).flatMap { $0.shapes.map(ProductionContour.init) }
+            budget -= (shapes+holes).reduce(0) { $0+$1.points }
+            guard budget>=0 else { throw fail("绘制曲线过密，超过手机校核预算；尽量合并同色细碎路径") }
+            plates.append(.init(name:layer.name,depth:depth,foreground:raw.foreground==true,
+                opacity:layer.anim.opacity.value(at:0),ink:shapes,holes:holes))
+        }
+        guard plates.count==pieces.count else { throw fail("缺少原生图层") }
+
+        return plates
+    }
+
+    // A brush may put a very small source behind a painted ridge or
+    // crossbar. Find the nearest clear disk directly above it. Never
+    // move an authored layer or attempt this on an expanded project.
+    func beaconLifts() throws -> [String:Int] {
+        let plates=try productionPlates(layers())
+        var shifts=[String:Int]()
+        for i in plates.indices {
+            let plate=plates[i]
+            guard pieces.contains(where:{ $0.name==plate.name && $0.lights?.first?.field == .beacon }),
+                  plate.ink.count==5,let disk=plate.ink.last else { continue }
+            let centre=disk.bounds.center,r=disk.bounds.width*0.5
+            let front=plates.dropFirst(i+1)
+            let probes=[Vec2.zero,Vec2(r,0),Vec2(-r,0),Vec2(0,r),Vec2(0,-r)]
+            for lift in 0...48 {
+                try Task.checkCancellation()
+                let c=centre-Vec2(0,Double(lift))
+                if c.y<r { break }
+                let open=probes.allSatisfy { offset in
+                    var alpha=1.0
+                    for other in front {
+                        if let (_,pigment)=other.hit(c+offset) {
+                            alpha *= 1-other.opacity*pigment.a
+                            if alpha<0.65 { return false }
+                        }
+                    }
+                    return true
+                }
+                if open {
+                    if lift>0 { shifts[plate.name]=lift }
+                    break
+                }
+            }
+        }
+        return shifts
+    }
+
     /// Takes the actual vectors returned by layers(), including its hidden
     /// subtractive masks and layer opacity. Measure their visible contribution
     /// after painting, so labels, control-point bounds and hidden copies
@@ -5054,23 +5128,7 @@ extension DirectorScenery {
         let sorted=pieces.compactMap { row in row.depth.flatMap { levels.firstIndex(of:$0) } }
         guard sorted==sorted.sorted(),Set(sorted).count==3 else { throw fail("原画按远景、中景、近景顺序排列，并保留三种景层") }
 
-        let cutouts=Dictionary(uniqueKeysWithValues:native.filter { $0.tags.contains("film-set-cutout") }.map { ($0.id,$0) })
-        var plates=[ProductionPiece]()
-        var budget=24_000
-        for layer in native.sorted(by:{ $0.order<$1.order }) where layer.tags.contains("film-original-set") {
-            try Task.checkCancellation()
-            guard let raw=pieces.first(where:{ $0.name==layer.name }),let depth=raw.depth, let art=layer.art else {
-                throw fail("景层名称、可编辑图层或景深标记缺失")
-            }
-            let shapes=art.shapes.map(ProductionContour.init)
-            let holes=layer.maskStencils.compactMap({ cutouts[$0.source]?.art }).flatMap { $0.shapes.map(ProductionContour.init) }
-            budget -= (shapes+holes).reduce(0) { $0+$1.points }
-            guard budget>=0 else { throw fail("绘制曲线过密，超过手机校核预算；尽量合并同色细碎路径") }
-            plates.append(.init(name:layer.name,depth:depth,foreground:raw.foreground==true,
-                opacity:layer.anim.opacity.value(at:0),ink:shapes,holes:holes))
-        }
-        guard plates.count==pieces.count else { throw fail("缺少原生图层") }
-
+        let plates=try productionPlates(native)
         let base=HexColor.parse(background)
         func delta(_ a:HexColor.RGBA,_ b:HexColor.RGBA) -> Double {
             max(abs(a.r-b.r),max(abs(a.g-b.g),abs(a.b-b.b)))
@@ -5122,6 +5180,23 @@ extension DirectorScenery {
         }
         guard (12...180).contains(iconSamples),iconContours.count>=3,iconSwatches.count>=2,shadedSamples>=12 else {
             throw fail("中景标志在画面中须占 12–180 个格并露出至少三块、两种明暗原色的画面形体，同时保留可见渐变")
+        }
+        // Sample the core itself after compositing. A visible halo at
+        // the edges of a roof is insufficient evidence of a clear light.
+        for piece in pieces where piece.lights?.first?.field == .beacon {
+            guard let i=plates.firstIndex(where:{ $0.name==piece.name }),let core=plates[i].ink.last,
+                  piece.name != landmark,piece.depth != .near,plates[i].ink.count==5,
+                  (7.9...24.1).contains(core.bounds.width),(7.9...24.1).contains(core.bounds.height),
+                  (piece.opacity ?? 100)==100,piece.lights?.first?.path==0 else {
+                throw fail("远灯 beacon 要用独立的远景或中景层，另选中景地标")
+            }
+            let c=core.bounds.center,r=core.bounds.width*0.25
+            for point in [c,c+Vec2(r,0),c-Vec2(r,0),c+Vec2(0,r),c-Vec2(0,r)] {
+                guard (0...1920).contains(point.x),(0...1080).contains(point.y),
+                      evaluate(point).contains(where:{ $0.plate==i && $0.contour==4 && $0.weight>=0.65 }) else {
+                    throw fail("远灯 beacon 被遮住，移到天际线附近的空处并排在远山之后")
+                }
+            }
         }
         // A trace can fall entirely between the coarse scenery probes.
         // Inspect its own stroke after all other set pieces are painted.

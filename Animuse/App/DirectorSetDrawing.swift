@@ -14,7 +14,7 @@ enum DirectorSetDrawing {
     far: sky (21, clear costs 5), ridge (8, y crest baseline, size relief), town (35, y base, size building height, roofs "gables" for receding tiled streets or "towers" for a tall skyline).
     Choose paint.clouds on sky for the story, e.g. "paint":{"kind":"sky","clouds":"veil","rise":24}. Use "cumulus" for sunlit billows, "storm" for a dark ceiling, "veil" for high thin streaks or "clear" for open sky. Omit clouds to infer storm with rain or cumulus otherwise. Use layout.accent for the horizon hue. Optional size controls cloud height, rise for wind shear (negative drifts left, positive right, 0 holds still, omit to follow rain).
     Landscape brushes for any depth: pine (33, x,y root, size height, rise signed sideways lean), pagoda (up to 39, x,y base, size height, tiers 2..7), lake (35, y waterline, reflects the last ridge by default or name a previous ridge in source). Mid and near pines of size 160+ sway with rain drift or, in dry weather, cloud drift. Set rise on the pine for its resting lean. A wash, sun or other custom shape can be its own paths piece. Set field:"vertical" on a light to span the exact contour height.
-    mid: paving (37, horizon<y<840), arcade (36, x,y near outside foot, y>horizon, x at least 320 from vanish on either side, size height), rail (24, y base, size height), eave (26, y lower edge at left, rise signed change at right), clock (22, x,y centre, size radius, minute 0..719 since twelve), lamp (14, x,y lit centre, size half-width), glow (1, x,y centre, size radius, own layer opacity 20–65).
+    mid: paving (37, horizon<y<840), arcade (36, x,y near outside foot, y>horizon, x at least 320 from vanish on either side, size height), rail (24, y base, size height), eave (26, y lower edge at left, rise signed change at right), clock (22, x,y centre, size radius, minute 0..719 since twelve), lamp (14, x,y lit centre, size half-width), beacon (5, distant light point near horizon, x,y centre, size 8..24 diameter, independent of landmark, optional watch and ignite), glow (1, x,y centre, size radius, own layer opacity 20–65).
     near: shimmer (20, moving glints, x aligned to light, y start on paving or water, size width), rain (32, one animated curtain, opacity 25–50, rise horizontal drift per 100 down, optional y first wet ground for splashes), or custom framing paths. For wet surfaces add {"name":"wet stone","depth":"mid","opacity":45,"paint":{"kind":"reflection","source":"exact earlier arcade name"}} (13 paths) after the arcade. Rain breaks the window reflections into moving ripples. glow and shimmer can take source naming an earlier lamp to align automatically. Integers x -100..2020, y 0..1080, size 8..1100, rise -500..500. Optional paint.tint overrides local colour. Omit layout for fully freehand sets.
     """
 
@@ -25,11 +25,12 @@ enum DirectorSetDrawing {
     PERSPECTIVE PAINT. 为当前地点设计原创动画背景。只返回一个短 JSON，用画笔参数交给本机作画。无需计算轮廓、节点数、采样格或阴影，勿输出 paths、人物、文字或解释。只设计地点，角色、表演和镜头由别的步骤负责。优先组合下列笔刷。仅当必需的主要物件外形无法用笔刷表达时，才回 {"custom":true} 申请自由绘制。
     从此地点的剧情和镜头决定构图。角色注视、认出、等待的固定景物优先当主景，放在角色视线前方的留白里。其余形体退后，降低反差，给表情近景留干净背景。不要照搬笔刷清单，不添加与事件无关的醒目物件。本机按 paint 参数绘制山体与雾、风、玻璃反光、灯光和投影。
     顶层只填 background（底色）、layout、pieces。颜色均为六位十六进制，沿用分镜色板时可保留开头的 #。layout 含 vanish（消失点 x 0–1920）、horizon（地平线 y 380–680）、shadow、air、light、accent（天际色）、lightX（远光 x，-100–2020）、可选 wetness（地面湿度 0–100，雨后可用 65–90）、seed（整数）。已经入夜时在 layout 写 "night":true，air 取夜空环境色，light 只给灯火与窗光。日落、晚霞或黄昏省略 night。
-    pieces 按远中近顺序，三种深度都要清楚可见，共约 6–10 件。每件格式 {"name":"独立名称","depth":"far","paint":{"kind":"笔刷名"}}。从中景中选一件有辨识度的地标，只在该件上加 "landmark":true，与 name、depth 和 paint 并列，depth 必须是 "mid"。每件都有 depth，名称不可重复。画面 1920×1080，向下为正，用整数。地标在合成后应露出多块明暗面，避开演员头脸和近景遮挡。地面要覆盖所给站位的 y=880。按剧情选笔刷，省略无关参数。paint 中 x 为 -100 至 2020，y 为 0 至 1080，size 为 8 至 1100，rise 为 -500 至 500。可用 paint.tint 指定局部色。
+    pieces 按远中近顺序，三种深度都要清楚可见，共约 6–10 件。画面合成后远、中景各至少占画幅约 6%，近景约 2% 以上。透明碎光、雨丝或小光点单独作为一层景深常常太弱。若人物脚下的铺地在中景水面前，paving 可以选 near，放在 lake 之后，地面上缘和水线之间留出能看清的水域。每件格式 {"name":"独立名称","depth":"far","paint":{"kind":"笔刷名"}}。从中景中选一件有辨识度的地标，只在该件上加 "landmark":true，与 name、depth 和 paint 并列，depth 必须是 "mid"。每件都有 depth，名称不可重复。画面 1920×1080，向下为正，用整数。地标在合成后应露出多块明暗面，避开演员头脸和近景遮挡。地面要覆盖所给站位的 y=880。按剧情选笔刷，省略无关参数。paint 中 x 为 -100 至 2020，y 为 0 至 1080，size 为 8 至 1100，rise 为 -500 至 500。可用 paint.tint 指定局部色。
     far 远景 sky（paint.clouds 选 cumulus 积云、storm 雨云、veil 薄云、clear 无云，rise 正数右漂负数左漂，size 云高 16–150），ridge 山脉（y 山脚，size 山高）、town 城镇（y 底线，size 高度，只有 town 的 roofs 可选 gables 坡屋顶或 towers 楼群）。
     mid 中景 paving 地面（y 在地平线和 840 之间）、arcade 拱廊（x 靠边，距消失点至少 320，y 为近端地面，size 高）、rail 栏杆（y 底杆，size 高，设在站台远端时 y 取 paving.y 减 14，留出面前的地面）、clock 钟（仅剧情涉及时使用，x,y 中心，主景半径 size 96–140，minute 为从上一个十二点起算的分钟数 0–719）、lamp 吊灯（x,y 发光中心，size 半宽，做主景时用 62–84，灯身避开屋檐，paint.tint 指灯光颜色，默认用 layout.light，自带散光，无需另加 glow）、lake 水面（y 水线）。
-    仅当剧情中主灯从暗到亮，在那件 lamp 的 paint 内写 ignite，值为亮起时的“本场第几镜”整数，从 1 起。一直亮着的灯省略 ignite。湿地上若画灯的倒影，用 shimmer 指向这盏灯，亮度会同步。
-    near 近景 eave 屋檐（y 左下沿，rise 右侧高差）、rain 雨幕（rise 风向）、shimmer 水面或湿地碎光（x,y 起点，size 宽；映照灯具时写 paint.source 为前面那件 lamp 的完整名称，本机跟随灯位）。pine 松树（x,y 根部，size 高，rise 为树梢相对树根的水平偏移，中近景高度 160 以上随雨幕风向摆动，无雨时随云）、pagoda 塔（x,y 根部，size 高，tiers 层数 2–7）、glow 光晕（x,y 中心，size 半径）可选任意深度。雨幕、碎光和光晕可在该件用 opacity 25–60。
+    看不清灯具的遥远光点用 beacon，能看清悬吊灯具才用 lamp。beacon 用单独一层 far 或 mid，在绘制列表中排在远山之后，x,y 是光心，靠近地平线且避开遮挡，水面远灯要在水线上方留出光心的半径，size 为亮芯直径 8–24，tint 为灯色。光点很小，不能当 landmark，请另选有大块明暗面的中景地标，例如 lake 水面。人物注视远灯时可在 beacon 内写 watch。
+    仅当剧情中有灯从暗到亮，在一件 lamp 或 beacon 的 paint 内写 ignite，值为亮起时的“本场第几镜”整数，从 1 起。一直亮着的灯省略 ignite。湿地上若画灯的倒影，用 shimmer 指向这盏灯，亮度会同步。
+    near 近景 eave 屋檐（y 左下沿，rise 右侧高差）、rain 雨幕（rise 风向）、shimmer 水面或湿地碎光（x,y 起点，size 宽；映照灯具时写 paint.source 为前面那件 lamp 或 beacon 的完整名称，本机跟随灯位）。pine 松树（x,y 根部，size 高，rise 为树梢相对树根的水平偏移，中近景高度 160 以上随雨幕风向摆动，无雨时随云）、pagoda 塔（x,y 根部，size 高，tiers 层数 2–7）、glow 光晕（x,y 中心，size 半径）可选任意深度。雨幕、碎光和光晕可在该件用 opacity 25–60。
     """
 
     static func brushBrief(system:String,input:String) -> String? {
@@ -62,7 +63,7 @@ enum DirectorSetDrawing {
         let branches:[[Int]]?
     }
     private struct Brush:Decodable {
-        enum Kind:String,Decodable { case sky,ridge,pine,pagoda,lake,town,paving,arcade,reflection,rail,eave,clock,lamp,glow,shimmer,rain }
+        enum Kind:String,Decodable { case sky,ridge,pine,pagoda,lake,town,paving,arcade,reflection,rail,eave,clock,lamp,beacon,glow,shimmer,rain }
         let kind:Kind
         var x,y,size,rise,minute,tiers,opacity,ignite:Int?
         var watch:[Int]?
@@ -227,7 +228,17 @@ enum DirectorSetDrawing {
             landmark=name
         }
         for row in planes {
-            guard let brush=row.paint,let shot=brush.ignite else { continue }
+            guard let brush=row.paint else { continue }
+            if brush.kind == .beacon {
+                guard row.piece.depth == .far || row.piece.depth == .mid,row.piece.name != landmark,
+                      (8...24).contains(brush.size ?? 14),row.piece.paths.isEmpty,
+                      row.piece.lights?.isEmpty != false,row.piece.cutouts?.isEmpty != false,
+                      (row.piece.opacity ?? 100)==100,(brush.ignite ?? 1)>0 else {
+                    throw DirectionFailure("远灯 beacon 参数不符，单独画在 far 或 mid，size 8–24，省略 opacity，另选 mid 地标。亮起镜号 ignite 从 1 开始")
+                }
+                continue
+            }
+            guard let shot=brush.ignite else { continue }
             guard shot>0,brush.kind == .lamp,row.piece.name==landmark,row.piece.depth == .mid,
                   (44...128).contains(brush.size ?? 68),row.piece.paths.isEmpty,row.piece.lights?.isEmpty != false,
                   row.piece.cutouts?.isEmpty != false,(row.piece.opacity ?? 100)==100 else {
@@ -343,6 +354,10 @@ enum DirectorSetDrawing {
                     if b.rise==nil { b.rise=wind }
                     if b.clouds==nil { b.clouds=rain==nil ? .cumulus : .storm }
                 }
+                if b.kind == .beacon {
+                    b.x=b.x ?? 1400
+                    b.y=b.y ?? layout.horizon-18
+                }
                 let isClock=b.kind == .clock
                 let radius=b.size ?? (isClock ? 96 : 68)
                 if piece.name==landmark,piece.depth == .mid,piece.paths.isEmpty,piece.lights?.isEmpty != false,
@@ -375,7 +390,7 @@ enum DirectorSetDrawing {
                         b.x=original.x
                         b.y=original.y
                         b.size=original.size
-                    case (.glow,.lamp),(.shimmer,.lamp):
+                    case (.glow,.lamp),(.shimmer,.lamp),(.shimmer,.beacon):
                         b.x=original.x
                         if b.kind == .glow { b.y=original.y }
                     default: throw DirectionFailure("倒影需引用拱廊，光晕或碎光需引用灯具")
@@ -476,12 +491,13 @@ enum DirectorSetDrawing {
                 pen.lightBudget=8-(piece.lights?.count ?? 0)
                 if b.kind == .lake {
                     pen.shore=b.source.flatMap { ridges[$0] } ?? distantShore
+                    if let paving { pen.pavingEdge=paving.y ?? layout.horizon+114 }
                 }
                 if pine {
                     let height=b.size ?? 820
                     pen.layeredPine(b.x ?? 1800,b.y ?? 980,height,b.rise ?? -min(190,height/3))
                 } else { try pen.draw() }
-                if b.kind == .lamp,pen.lights.first?.field == .lantern {
+                if pen.lights.first?.field == .lantern || b.kind == .beacon {
                     // A linked wash or streak inherits the radiance that
                     // was painted, even if the lamp omitted its own tint.
                     sources[piece.name]?.tint=pen.emission
@@ -511,10 +527,10 @@ enum DirectorSetDrawing {
                     detail=try pen.surface(mark,source:piece)
                 }
                 if b.kind == .paving { piece.pavingWetness=pen.wetness }
-                if b.kind == .lamp { piece.lampOn=b.ignite }
+                if b.kind == .lamp || b.kind == .beacon { piece.lampOn=b.ignite }
                 if let watch=b.watch,!watch.isEmpty {
-                    guard pen.landmark,b.kind == .lamp || b.kind == .clock else {
-                        throw DirectionFailure("paint.watch 只写在选作主景的中景吊灯或钟内")
+                    guard b.kind == .beacon || (pen.landmark && (b.kind == .lamp || b.kind == .clock)) else {
+                        throw DirectionFailure("paint.watch 只写在主景吊灯、钟或远灯 beacon 内")
                     }
                     piece.watch=watch
                 }
@@ -581,14 +597,35 @@ enum DirectorSetDrawing {
         // distribute paired folds and rims. Leave partial groups unused.
         let extra=320-total,count=ridgelineDetails.count
         let nightAir=layout.night==true ? "#"+limited(layout.air,76) : nil
-        guard count>0,extra>=4*count else { return (result,landmark,nightAir) }
-        let pairs=(extra-4*count)/2
-        for (index,item) in ridgelineDetails.enumerated() {
-            let old=result[item.index]
-            let quota=pairs/count+(index>=count-pairs%count ? 1 : 0)
-            let detail=item.paths.prefix(4+2*quota)
-            result[item.index]=Piece(name:old.name,paths:old.paths+detail,foreground:old.foreground,
-                lights:old.lights,cutouts:old.cutouts,opacity:old.opacity,depth:old.depth)
+        if count>0,extra>=4*count {
+            let pairs=(extra-4*count)/2
+            for (index,item) in ridgelineDetails.enumerated() {
+                let old=result[item.index]
+                let quota=pairs/count+(index>=count-pairs%count ? 1 : 0)
+                let detail=item.paths.prefix(4+2*quota)
+                result[item.index]=Piece(name:old.name,paths:old.paths+detail,foreground:old.foreground,
+                    lights:old.lights,cutouts:old.cutouts,opacity:old.opacity,depth:old.depth)
+            }
+        }
+        // Fit only a newly commissioned brush, after every silhouette
+        // is painted. Gaze reads the final halo. A reflection retains
+        // the authored x and its own waterline throughout the edit.
+        if sources.values.contains(where:{ $0.kind == .beacon }) {
+            let set=DirectorScenery(background:layout.air,pieces:result,landmark:landmark,nightAir:nightAir)
+            let lifts: [String:Int]
+            do { lifts=try set.beaconLifts() }
+            catch is CancellationError { throw CancellationError() }
+            catch { return (result,landmark,nightAir) } // Normal cleanup and validation still run.
+            for i in result.indices {
+                let old=result[i]
+                guard let dy=lifts[old.name],let brush=sources[old.name],brush.kind == .beacon,
+                      let x=brush.x,let y=brush.y else { continue }
+                let pen=Pen(layout,brush)
+                pen.beacon(x,y-dy,(brush.size ?? 14)/2)
+                result[i]=Piece(name:old.name,paths:pen.paths,foreground:old.foreground,
+                                lights:pen.lights,opacity:old.opacity,depth:old.depth,
+                                lampOn:old.lampOn,watch:old.watch)
+            }
         }
         return (result,landmark,nightAir)
     }
@@ -872,7 +909,7 @@ enum DirectorSetDrawing {
             // before ignition. Use the chosen night air as the source of
             // diffuse light. Preserve the hue of each darker local wash.
             let night=layout.night==true
-            let environment=night && ![Brush.Kind.lamp,.glow,.shimmer,.clock].contains(brush.kind)
+            let environment=night && ![Brush.Kind.lamp,.beacon,.glow,.shimmer,.clock].contains(brush.kind)
             var local=brush
             if environment,let pigment=local.tint {
                 local.tint=limited(pigment,brush.kind == .sky ? 62 : 80)
@@ -938,6 +975,8 @@ enum DirectorSetDrawing {
             case .arcade,.reflection: try arcade(b.x ?? (v>960 ? 0 : 1920),b.y ?? 805,b.size ?? 620)
             case .eave: eave(b.y ?? 240,b.rise ?? -130)
             case .clock: clock(b.x ?? 300,b.y ?? 300,b.size ?? 96)
+            case .beacon:
+                beacon(b.x ?? 1400,b.y ?? h-18,(b.size ?? 14)/2)
             case .lamp:
                 let x=b.x ?? 1400,y=b.y ?? 320,r=b.size ?? (landmark ? 68 : 42)
                 if landmark,brushOnly,lightBudget==8,(44...128).contains(r) {
@@ -1457,6 +1496,38 @@ enum DirectorSetDrawing {
                         path(mix(reflection,water,65),line)
                     }
                 }
+            }
+            if landmark,brushOnly,y<990 {
+                // Stage the large water planes before the fine broken
+                // highlights. They get broader and deeper toward the
+                // observer. The shore reflection remains visible between
+                // them, even in a narrow gap behind a paved embankment.
+                let depth=max(98,min(440,(pavingEdge ?? 1080)-y))
+                let trough=mix(surface,dark,56)
+                let ridge=mix(surface,windowLight != nil ? air : lit,63)
+                func swell(_ x:Int,_ distance:Int,_ span:Int,_ height:Int,_ paint:String,_ rim:Bool) {
+                    let mid=y+depth*distance/100
+                    let thick=max(5,height*depth/100)
+                    let skew=pick(-4...4)
+                    func p(_ along:Int,_ drop:Int) -> String {
+                        point(x+span*along/100,max(y+1,mid+thick*drop/100+skew*along/100))
+                    }
+                    let a=pick(21...39),b=pick(54...76)
+                    let lead="\(p(0,0)) Q \(p(a-9,-8)) \(p(a,-34)) L \(p(a-6,-29)) "
+                    let crest="Q \(p(b-12,-65)) \(p(b,-28)) Q \(p(87,-3)) \(p(100,0)) "
+                    let heel="Q \(p(b,19)) \(p(b-8,59)) L \(p(b-1,22)) Q \(p(a,72)) \(p(0,0))"
+                    path(paint,lead+crest+heel)
+                    if lights.count<lightBudget { fade(mix(paint,surface,64)) }
+                    if rim {
+                        path(ridge,"\(p(a-5,-29)) Q \(p(b-15,-61)) \(p(b+6,-19)) L \(p(b-3,-24)) L \(p(b+1,-16)) Q \(p(b-17,-44)) \(p(a-5,-29))")
+                    }
+                }
+                swell(-176,14,1024,9,mix(surface,trough,62),false)
+                swell(930,19,1162,11,mix(surface,trough,76),true)
+                swell(360,39,1126,17,trough,true)
+                swell(-130,55,862,19,mix(surface,trough,68),false)
+                swell(1116,67,990,21,trough,true)
+                swell(25,88,1294,25,mix(trough,c,29),true)
             }
             // Blades of light get wider and less frequent towards the
             // camera. Keep their upper tips below the shore at any zoom.
@@ -2501,6 +2572,21 @@ enum DirectorSetDrawing {
             return String(DirectorCelPaint.colour(bright).dropFirst())
         }
 
+        // The lens resolves the hot core and a thin horizontal flare.
+        // The light is too distant for a housing, cable or local spill.
+        func beacon(_ x:Int,_ y:Int,_ r:Int) {
+            let hue=emission,hot=mix(hue,"FFFFFF",86),mist=mix(hue,air,22)
+            oval(hue,x,y,10*r,10*r)
+            lights.append(.init(path:0,to:mist,angle:0,field:.beacon))
+            oval(hot,x,y,3*r,3*r)
+            lights.append(.init(path:1,to:hue,angle:0,field:.pool))
+            let seam=max(1,r/4),left=x-6*r,right=x+5*r
+            path(hue,"\(point(left,y)) Q \(point(x,y-seam*2)) \(point(right,y)) Q \(point(x,y+seam*2)) \(point(left,y))")
+            lights.append(.init(path:2,to:mist,angle:0,field:.pool))
+            oval(hue,x,y,r+2,r+2)
+            oval(hot,x,y,r,r)
+        }
+
         // A glazed fixture seen from below or above. The model sets
         // the light centre, colour and apparent half-width. Project the
         // front three facets of two hexagonal rims from this set's eye
@@ -2784,27 +2870,17 @@ extension DirectorSetDrawing {
     // location's original cuts, before adjacent exposures were merged.
     private static func lightLamp(_ scene:DirectorScenery,layers:inout [Layer],shots:[Range<Int>],clock:FrameClock) throws {
         try scene.checkSetCues(shots:shots.count)
-        guard let lamp=scene.pieces.first(where:{ $0.name==scene.landmark }),let cue=lamp.lampOn else { return }
+        guard let lamp=scene.lightSource,let cue=lamp.lampOn else { return }
+        let distant=lamp.lights?.first?.field == .beacon
+        let tag=distant ? "film-design-beacon" : "film-design-lantern"
         let shot=shots[cue-1]
         guard shot.count>=2,
-              let slot=layers.firstIndex(where:{ $0.name==lamp.name && $0.tags.contains("film-design-lantern") }),
+              let slot=layers.firstIndex(where:{ $0.name==lamp.name && $0.tags.contains(tag) }),
               let art=layers[slot].art,let shadow=art.shapes.dropFirst().first?.fillHex,
               lamp.cutouts?.isEmpty != false,(lamp.opacity ?? 100)==100 else {
-            throw DirectionFailure("主灯需要可见灯壳、独立玻璃和至少两帧的点灯镜头")
+            throw DirectionFailure(distant ? "远灯需要独立的光心和至少两帧的点灯镜头" : "主灯需要可见灯壳、独立玻璃和至少两帧的点灯镜头")
         }
 
-        // The dark plate shares every metal edge with the lit drawing.
-        // Remove the outer scatter and inner diffuser instead of leaving
-        // a faint copy of the luminous glass at the start of the shot.
-        let dark=art.shapes.compactMap { shape -> VectorShape? in
-            if shape.gradient?.isRadial==true { return nil }
-            var plate=shape
-            plate.fillHex=HexColor.mix(shape.fillHex,shadow,0.84)
-            plate.gradient=nil
-            return plate
-        }
-        var base=DirectorStage.vector("熄灯时的灯壳",dark,layers[slot].order)
-        base.tags += ["film-lamp-housing","film-design-depth:mid"]
         let duration=min(shot.count-1,max(2,Int((clock.rate*0.42).rounded())))
         let first=shot.lowerBound+min(shot.count-1-duration,shot.count/8)
         let last=first+duration
@@ -2820,6 +2896,20 @@ extension DirectorSetDrawing {
             layers[index].anim.opacity=ramp
             layers[index].tags.append("film-lamp-rise")
         }
+        // No shape should remain where a distant point was dark.
+        guard !distant else { return }
+        // The dark plate shares every metal edge with the lit drawing.
+        // Remove the outer scatter and inner diffuser instead of leaving
+        // a faint copy of the luminous glass at the start of the shot.
+        let dark=art.shapes.compactMap { shape -> VectorShape? in
+            if shape.gradient?.isRadial==true { return nil }
+            var plate=shape
+            plate.fillHex=HexColor.mix(shape.fillHex,shadow,0.84)
+            plate.gradient=nil
+            return plate
+        }
+        var base=DirectorStage.vector("熄灯时的灯壳",dark,layers[slot].order)
+        base.tags += ["film-lamp-housing","film-design-depth:mid"]
         // Stable painter order keeps the backing immediately underneath
         // the emissive sheet. Both receive the set's existing cut gates.
         layers.insert(base,at:slot)

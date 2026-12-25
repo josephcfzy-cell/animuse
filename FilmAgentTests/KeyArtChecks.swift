@@ -940,7 +940,8 @@ extension FilmAgentTests {
             for view:DirectorPortrait.View in [.left,.right] {
                 turn.view=view
                 let head=try turn.head(at:pivot,speaking:false)
-                check(head.hair?.count==2,"the short lock stays attached on a turn in strong wind")
+                check(head.hair?.count==3 && head.hair?.contains(where:{ $0.count==4 && $0.flex==26 })==true,
+                      "the two short locks and broken fringe stay attached in strong wind")
             }
             // Test the composed frame. The moving contours are above
             // both eyes, so comparing the two eye rigs alone misses occlusion.

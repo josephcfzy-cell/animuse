@@ -1285,6 +1285,14 @@ enum DirectorStage {
     /// angle bridge starts and ends at rest, including the outgoing shutter.
     static func bakeHair(_ part:DirectorPart,body:Layer,head:inout Layer,
                          cuts:[Range<Int>],clock:FrameClock) throws {
+        try bakeHair(part,body:body,head:&head,cuts:cuts,clock:clock,continuingAt:[])
+    }
+
+    /// Frame indices where the same visible actor continues a performance.
+    /// Keep the two exposure keys on each side of an edit even when the
+    /// spring passes through it. Eye keys share this track and must still cut.
+    private static func bakeHair(_ part:DirectorPart,body:Layer,head:inout Layer,
+                                 cuts:[Range<Int>],clock:FrameClock,continuingAt joins:Set<Int>) throws {
         guard part.joint == "头",let locks = part.hair,!locks.isEmpty,
               part.withHair(locks).hair == locks,let art = head.art,art == part.art,
               head.pointAnimation == nil,head.smartShapes == nil,clock.rate > 0 else { return }
@@ -1303,19 +1311,24 @@ enum DirectorStage {
         }
         var times=[Int](),motion=[[Vec2]](),fixed=Set<Int>(),ends=Set<Int>()
         let dt = clock.seconds(1)
+        let rest=Array(repeating:0.0,count:locks.count)
+        var swing=rest,speed=rest,tip=rest
         for cut in cuts where !cut.isEmpty {
+            let entering=joins.contains(cut.lowerBound),leaving=joins.contains(cut.upperBound)
+            if !entering { swing=rest;speed=rest;tip=rest }
             fixed.insert(cut.lowerBound)
             fixed.insert(cut.upperBound-1)
             ends.insert(cut.upperBound-1)
+            // A change of shot can snap the layer transform. Do not
+            // inject that jump as an impulse into the carried spring.
             var last = [Vec2?](repeating:nil,count:locks.count)
-            var swing = Array(repeating:0.0,count:locks.count),speed = swing,tip = swing
             for frame in cut {
                 try Task.checkCancellation()
                 let time = clock.seconds(frame)
                 let local = frame-cut.lowerBound,end = cut.upperBound-1-frame
                 let emit = adaptive || local%step == 0 || end == 0
                 let gust = Drape.hairWind(part.portrait,time:time)
-                let fade = min(1,Double(min(local,end))/3)
+                let fade = Double(min(3,entering ? 3 : local,leaving ? 3 : end))/3
                 var angles=[Vec2]()
                 for (k,lock) in locks.enumerated() {
                     let axis = lock.tip-lock.root,unit = axis.normalized
@@ -1390,11 +1403,40 @@ enum DirectorStage {
         head.tags += [hairTag,"director:locks:\(locks.count)"]
     }
 
-    private static func applyHair(_ parts:[DirectorPart],rig:Rig,cuts:[Range<Int>],in p:inout Project) throws {
+    // Continue a matched walk, or a stationary performance with an
+    // unchanged mark. Keep re-entries, view changes and action cuts
+    // separate even if the director has reused the same set name.
+    private static func hairJoins(_ board:DirectorBoard,actor:Int,visible:[Range<Int>],
+                                  places:[String],blocking:[FilmSceneContinuity.Staging],
+                                  walks:[Int]) -> Set<Int> {
+        let quiet=["静候","表情","点头","摇头","挥手"]
+        func stays(_ i:Int) -> Bool {
+            let shot=board.shots[i]
+            return quiet.contains(shot.moves[actor]) && shot.originalPerformance==nil &&
+                blocking[i].start[actor]==blocking[i].end[actor] &&
+                !DirectorBoard.hasPerformanceContact(shot)
+        }
+        var result=Set<Int>()
+        for i in visible.indices.dropFirst() {
+            let a=i-1
+            guard !visible[a].isEmpty,!visible[i].isEmpty,
+                  visible[a].upperBound==visible[i].lowerBound,
+                  board.shots[a].actorView==nil,board.shots[i].actorView==nil,
+                  places[a]==places[i],blocking[i].recalled==nil,
+                  blocking[a].end[actor]==blocking[i].start[actor],
+                  walks.contains(i) || (stays(a) && stays(i)) else { continue }
+            result.insert(visible[i].lowerBound)
+        }
+        return result
+    }
+
+    private static func applyHair(_ parts:[DirectorPart],rig:Rig,cuts:[Range<Int>],
+                                  continuingAt joins:Set<Int> = [],in p:inout Project) throws {
         guard let index = rig.joints["头"],let part = parts.first(where:{ $0.joint == "头" }),
               part.hair != nil else { return }
         let body = p.layers[rig.base],clock = p.frameClock
-        try bakeHair(part,body:body,head:&p.layers[index],cuts:cuts,clock:clock)
+        try bakeHair(part,body:body,head:&p.layers[index],cuts:cuts,clock:clock,
+                     continuingAt:part.portrait==nil ? [] : joins)
     }
 
     static let eyeTag = "director:eye-motion"
@@ -2019,9 +2061,8 @@ enum DirectorStage {
         guard board.cast.count==1,board.originalLook?.style != nil,let sets else { return [:] }
         var targets=[Int:Vec2]()
         for (name,set) in sets {
-            guard let item=set.pieces.first(where:{ $0.name==set.landmark }),
-                  let watch=item.watch,!watch.isEmpty,
-                  let path=item.lights?.first(where:{ $0.field == .lantern || $0.field == .dial })?.path,
+            guard let item=set.watchedPiece,let watch=item.watch,
+                  let path=item.lights?.first(where:{ $0.field == .lantern || $0.field == .dial || $0.field == .beacon })?.path,
                   let layer=p.layers.first(where:{ $0.tags.contains("film-set:"+name) && $0.name==name+" · "+item.name }),
                   let shapes=layer.art?.shapes,shapes.indices.contains(path) else { continue }
             let point=Rect.bounding(points:LiveCloth.polygon(shapes[path])).center
@@ -8552,7 +8593,8 @@ enum DirectorStage {
                 }
                 try bakeBowHem(rig,cuts:bows,in:&p)
             }
-            try applyHair(parts,rig:rig,cuts:visible.filter { !$0.isEmpty },in:&p)
+            let continuous=hairJoins(board,actor:actor,visible:visible,places:locations,blocking:blocking,walks:joins)
+            try applyHair(parts,rig:rig,cuts:visible.filter { !$0.isEmpty },continuingAt:continuous,in:&p)
             try applyEyes(parts,rig:rig,actor:actor,board:board,cuts:visible,repair:shotRepair,
                           matches:matched,walks:walks,release:release,fixtures:fixtures,in:&p)
         }
