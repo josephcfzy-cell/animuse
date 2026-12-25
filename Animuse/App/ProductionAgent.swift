@@ -1803,7 +1803,8 @@ struct DirectorBoard: Codable, Equatable {
                 }
             }
         }
-        // Set locally after board review. Older saved looks have no style.
+        // Chosen by the director from the story or locked by an explicit style
+        // action. Older saved looks can have no style.
         var style:Style? = nil
         var shadow,mid,light,accent,air:String
         var motif:String

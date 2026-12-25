@@ -1486,6 +1486,7 @@ enum DirectorStage {
     /// short axis of a narrowed eye shouldn't limit a sideways glance.
     struct PairedGaze {
         private var left:Double,right:Double
+        private let restingX:Double
         private var vertical=0.08
         private var sizes=[Int:Vec2]()
 
@@ -1513,6 +1514,7 @@ enum DirectorStage {
             let aim=windows.reduce(0.0) { sum,eye in
                 sum+(eye.center.x-eye.bounds.center.x)/eye.bounds.width
             }/Double(windows.count)
+            restingX=aim
             left=0.21+aim
             right=0.21-aim
             // Reserve vertical travel first. The remaining clearance on
@@ -1527,6 +1529,14 @@ enum DirectorStage {
                 }
             }
             guard min(left,right,vertical)>0 else { return nil }
+        }
+
+        // Target a position in the socket rather than adding a second
+        // glance on top of the artist's resting pupil displacement.
+        func fixation(_ ray:Vec2) -> Vec2 {
+            let shift=0.16*ray.x-restingX
+            let span=shift<0 ? left : right
+            return Vec2(min(0.92,max(-0.92,shift/span)),0.90*ray.y)
         }
 
         func travel(_ group:DirectorPart.EyeGroup) -> (left:Double,right:Double,dy:Double)? {
@@ -1587,7 +1597,8 @@ enum DirectorStage {
     }
     private static func bakeEyes(_ part:DirectorPart,body:Layer,head:inout Layer,actor:Int,
                                 board:DirectorBoard,cuts:[Range<Int>],clock:FrameClock,repair:DirectorShotRepair?,
-                                matches:[Int:FilmActionMatch.Pair],walks:[FilmWalkMatch.Run],release:FilmWaveRelease?=nil) throws {
+                                matches:[Int:FilmActionMatch.Pair],walks:[FilmWalkMatch.Run],release:FilmWaveRelease?=nil,
+                                glances:[Int:Vec2]=[:]) throws {
         guard let groups = part.eyeGroups,part.withEyes(groups).eyeGroups == groups,
               let art = head.art,art == part.art,head.smartShapes == nil,
               board.shots.count == cuts.count,clock.rate > 0 else { return }
@@ -1787,7 +1798,7 @@ enum DirectorStage {
             let mouthFrames=smile?.landmarks(cut) ?? phrase?.mouthFrames ?? []
             let span=waveSpan(board.shots[i],index:i,actor:actor,cut:cut,matches:matches,walks:walks)
             let recovery=release.flatMap { $0.covers(i) ? $0 : nil }
-            let poses = cut.map { frame -> EyePose in
+            var poses = cut.map { frame -> EyePose in
                 if let phrase {
                     let reflected=body.anim.scaleX.value(at:clock.seconds(frame))<0
                     let pose=phrase.sample(smile?.sample(frame) ?? frame,facing:actor==0 ? 1 : -1,mirrored:reflected)
@@ -1828,6 +1839,19 @@ enum DirectorStage {
                 }
                 return eyePose(board.shots[i],actor:actor,index:i,cut:cut,frame:frame,
                         mirrored:body.anim.scaleX.value(at:clock.seconds(frame)) < 0,gain:gain,refined:board.originalLook != nil)
+            }
+            // The stage target owns only the direction of sight. Keep
+            // the authored brow, emotional timing and complete blink.
+            if let focus,glances[cut.lowerBound] != nil {
+                let acquire=i>0 && glances[cut.lowerBound-1]==nil
+                for j in poses.indices {
+                    guard let ray=glances[cut.lowerBound+j] else { continue }
+                    let t=acquire ? min(1,Double(j)/3) : 1
+                    let aim=Vec2(poses[j].gaze,poses[j].gazeY).lerp(focus.fixation(ray),t*t*(3-2*t))
+                    poses[j].gaze=aim.x
+                    poses[j].gazeY=aim.y
+                }
+                if acquire { fixed.insert(min(cut.upperBound-1,cut.lowerBound+3)) }
             }
             for j in poses.indices {
                 let time = clock.seconds(cut.lowerBound+j)
@@ -1924,15 +1948,66 @@ enum DirectorStage {
         }
     }
 
+    // Resolve local shot numbers against the actual staged fixture.
+    // Its centre can move vertically when fitted underneath a roof.
+    private static func watchedFixtures(_ board:DirectorBoard,locations:[String],
+                                        sets:[String:DirectorScenery]?,in p:Project) -> [Int:Vec2] {
+        guard board.cast.count==1,board.originalLook?.style != nil,let sets else { return [:] }
+        var targets=[Int:Vec2]()
+        for (name,set) in sets {
+            guard let item=set.pieces.first(where:{ $0.name==set.landmark }),
+                  let watch=item.watch,!watch.isEmpty,
+                  let path=item.lights?.first(where:{ $0.field == .lantern || $0.field == .dial })?.path,
+                  let layer=p.layers.first(where:{ $0.tags.contains("film-set:"+name) && $0.name==name+" · "+item.name }),
+                  let shapes=layer.art?.shapes,shapes.indices.contains(path) else { continue }
+            let point=Rect.bounding(points:LiveCloth.polygon(shapes[path])).center
+            let local=locations.indices.filter { locations[$0]==name }
+            for n in watch where n>0 && n<=local.count {
+                let i=local[n-1],shot=board.shots[i]
+                guard shot.actorView==nil,shot.listenerReaction==nil,shot.duel==nil,
+                      shot.faceBeat?.toward==nil,shot.carry==nil,shot.handoff==nil,
+                      shot.originalPerformance==nil,let move=shot.moves.first,
+                      ["静候","表情","点头","摇头"].contains(move) else { continue }
+                targets[i]=point
+            }
+        }
+        return targets
+    }
+
+    // Transform the line of sight back through the posed, possibly
+    // reflected head. A nod moves the skull beneath a fixed target.
+    private static func sightLines(_ part:DirectorPart,head:Layer,cuts:[Range<Int>],
+                                   targets:[Int:Vec2],in p:Project) throws -> [Int:Vec2] {
+        guard !targets.isEmpty,let eyes=part.eyeGroups,eyes.count==2,
+              let a=eyes[0].boxes(in:part.art),let b=eyes[1].boxes(in:part.art),
+              head.bindingMode == .rigid,head.boundBoneIDs.count==1,
+              let bone=head.boundBoneIDs.first else { return [:] }
+        let centre=(a.eye.center+b.eye.center)*0.5
+        var rays=[Int:Vec2]()
+        for (i,target) in targets where cuts.indices.contains(i) {
+            for frame in cuts[i] {
+                try Task.checkCancellation()
+                let pose=Pose(project:p,time:p.frameClock.seconds(frame))
+                guard let place=pose.layerTransform[head.id],!pose.inactiveBoneIDs.contains(bone) else { continue }
+                let world=place * pose.skinMatrix(forBone:bone) * (head.rigidBindOffset ?? .identity)
+                let delta=world.inverted.apply(target)-centre
+                // A light in the actor's silhouette gives no useful bearing.
+                if delta.length>40 { rays[frame]=delta/delta.length }
+            }
+        }
+        return rays
+    }
+
     private static func applyEyes(_ parts:[DirectorPart],rig:Rig,actor:Int,board:DirectorBoard,
                                   cuts:[Range<Int>],repair:DirectorShotRepair? = nil,
                                   matches:[Int:FilmActionMatch.Pair] = [:],walks:[FilmWalkMatch.Run] = [],
-                                  release:FilmWaveRelease?=nil,in p:inout Project) throws {
+                                  release:FilmWaveRelease?=nil,fixtures:[Int:Vec2]=[:],in p:inout Project) throws {
         guard let index = rig.joints["头"],let part = parts.first(where:{ $0.joint == "头" }),
               part.eyeGroups != nil else { return }
         let body = p.layers[rig.base],clock = p.frameClock
+        let glances=try sightLines(part,head:p.layers[index],cuts:cuts,targets:fixtures,in:p)
         try bakeEyes(part,body:body,head:&p.layers[index],actor:actor,board:board,cuts:cuts,clock:clock,
-                     repair:repair,matches:matches,walks:walks,release:release)
+                     repair:repair,matches:matches,walks:walks,release:release,glances:glances)
     }
 
     /// The original drawing's face overlays can share its exact head bind.
@@ -7461,7 +7536,17 @@ enum DirectorStage {
                 throw DirectionFailure("这张图未通过单人全身侧面和双脚检查，未生成假侧面走路。请选一张面向侧面且双脚清楚的全身图，或改作背景。")
             }
         }
+        let fixtures=watchedFixtures(board,locations:locations,sets:originalSets,in:p)
         var directions = rigs.map(\.authoredFacing)
+        // Establish a single silhouette before the first exposure. Never
+        // flip the actor between two cuts to chase a passing glance.
+        if let target=fixtures.values.first,rigs[0].reference==nil,
+           Set(locations).count==1,let mark=blocking.first?.start.first,
+           blocking.allSatisfy({ $0.start==[mark] && $0.end==[mark] }),
+           board.shots.allSatisfy({ $0.actorView==nil && $0.originalPerformance==nil &&
+                $0.moves.allSatisfy { ["静候","表情","点头","摇头"].contains($0) } }) {
+            directions[0]=target.x<19.2*Double(mark) ? -1 : 1
+        }
         var exitDirections: [[Double?]] = []
         var exitCamera: [(x:Double,y:Double,z:Double)] = []
         var possessions: [String: PropContinuity] = [:]
@@ -8224,7 +8309,7 @@ enum DirectorStage {
             }
             try applyHair(parts,rig:rig,cuts:visible.filter { !$0.isEmpty },in:&p)
             try applyEyes(parts,rig:rig,actor:actor,board:board,cuts:visible,repair:shotRepair,
-                          matches:matched,walks:walks,release:release,in:&p)
+                          matches:matched,walks:walks,release:release,fixtures:fixtures,in:&p)
         }
         let lockedCamera = FilmSceneContinuity.cameraLocks(blocking)
         if rigs.count==1,board.originalLook != nil,case .drawing(let parts)=sources[0],

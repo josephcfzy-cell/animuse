@@ -121,13 +121,14 @@ struct DirectorPortrait: Codable, Equatable {
             """
         }
 
-        // Limit the short first pass to standing characters in supported
-        // clothing. A custom design still has the full drawing route.
+        // A standing bind pose also serves ordinary walk cycles. Each
+        // measured boot has its own ankle and toe. The performance and
+        // contact solvers still request their special support geometry.
         static func supportsFigure(_ board:DirectorBoard,actor:Int) -> Bool {
             guard board.cast.indices.contains(actor),!board.shots.isEmpty,
                   board.shots.allSatisfy({ shot in
                       shot.moves.indices.contains(actor) &&
-                      ["静候","表情","点头","摇头","挥手","鞠躬"].contains(shot.moves[actor]) &&
+                      ["静候","表情","点头","摇头","挥手","鞠躬","前行","前行挥手","退场"].contains(shot.moves[actor]) &&
                       // Scenery reveals need no hand contact. A carried
                       // or exchanged object still needs full limb design.
                       (shot.prop==nil || (shot.carry==nil && shot.receivingActor==nil &&
@@ -136,8 +137,14 @@ struct DirectorPortrait: Codable, Equatable {
                   }) else { return false }
             let design=board.cast[actor].design.lowercased()
             func has(_ words:[String]) -> Bool { words.contains(where:design.contains) }
+            // A novel often states the actual age instead of adding
+            // “adult” as a second label. Never use a garment size as age.
+            let age=#"(?<![0-9一二三四五六七八九十百])(?:1[89]|[2-9][0-9]|十[八九]|[二三四五六七八九]十[一二三四五六七八九]?)\s*(?:周?岁|years? old|[- ]year[- ]old)"#
+            let adult=has(["成年","成人","中年","年长","老年","adult","elderly","middle-aged"]) ||
+                design.range(of:age,options:.regularExpression) != nil
             return has(["制服","外套","夹克","交领","uniform","coat","jacket","tunic"]) &&
-                (has(["成年","成人","中年","年长","老年","adult","elderly","middle-aged"]) || (has(["裤","trousers","pants"]) && has(["靴","boots"]))) &&
+                !has(["未成年","少年","少女","男孩","女孩","teenager"]) &&
+                (adult || (has(["裤","trousers","pants"]) && has(["靴","boots"]))) &&
                 !has(["面具","裙","盔","帽","胡须","胡子","斗篷","儿童","赤脚","凉鞋","运动鞋","高跟","披风","翅膀","兽人",
                       "mask","skirt","dress","helmet","cloak","child","barefoot","sandal","sneaker","heels","wings"])
         }
@@ -185,6 +192,9 @@ struct DirectorPortrait: Codable, Equatable {
                 let role=board.cast[actor]
                 measuredInput=role.name+" · "+role.design+" facing "+(actor==0 ? "right" : "left")
                     + "\n"+board.sharedAssetDirection+board.figureBrief(actor,measurementsOnly:true)
+                if board.shots.contains(where:{ DirectorBoard.isWalk($0.moves[actor]) }) {
+                    measuredInput?.append("\nThe engine animates the walk from the standing bind pose, including knee flexion, ankle lift and arm swing. Design a walking profile with one visible eye, omitting threeQuarter. Keep the hips balanced for travel. Return the same single measurement record without any action frames, paths or joints.")
+                }
             } else { measuredInput=nil }
             view=angle.map { $0 == .front ? .front : .back } ?? (actor==0 ? .right : .left)
             source=previous?.first(where:{ $0.joint=="头" })?.portrait

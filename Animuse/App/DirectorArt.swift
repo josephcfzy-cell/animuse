@@ -4329,7 +4329,10 @@ struct DirectorScenery: Codable, Sendable {
         // One-based shot within this location. The model supplies the
         // event, never a frame number on a particular export clock.
         var lampOn:Int? = nil
-        private enum CodingKeys: String, CodingKey { case name, paths, foreground, lights, cutouts, opacity, depth, motion, pavingWetness, lampOn }
+        // Local cuts where the solo actor actually watches this fixture.
+        // Omitted on older drawings and when the landmark is only scenery.
+        var watch:[Int]? = nil
+        private enum CodingKeys: String, CodingKey { case name, paths, foreground, lights, cutouts, opacity, depth, motion, pavingWetness, lampOn, watch }
         /// A contour the model wrapped in an object is the same contour.
         private enum Contour: Decodable {
             case text(String), wrapped(String?)
@@ -4392,8 +4395,10 @@ struct DirectorScenery: Codable, Sendable {
         let layout=board.originalLook?.style.map {
             "\n"+$0.setting+" Dedicate the sharpest edges to the landmark outside the actor corridor. Keep high-contrast trim, posts and horizon tangencies away from the actors' heads above the listed marks."
         } ?? ""
+        let solo=board.cast.count==1 && board.originalLook?.style != nil
+        let attention=solo ? "\n独角戏。若主景是吊灯或钟，请在它的 paint 内用 watch 数组列出人物注视它的本场镜号（从 1 开始）。人物垂眼、看别处或仅仅同框的镜头不要列入。单人自然面向画面右方，尽量在视线前方留出空间。没有注视则省略 watch。" : ""
         return "Location: \(name)\nShared art direction: \(board.sharedAssetDirection)\(layout)\nStory data: \(context)\nShots staging here: " +
-            beats.joined(separator:" / ")+floor+focus.directions +
+            beats.joined(separator:" / ")+floor+attention+focus.directions +
             (board.originalLook?.style == nil ? "" : DirectorSetDrawing.instructions)
     }
 
@@ -4474,7 +4479,10 @@ struct DirectorScenery: Codable, Sendable {
             names.insert(name)
             var settled = Piece(name: name, paths: paths, foreground: piece.foreground, lights: lightsKept.isEmpty ? nil : lightsKept)
             settled.depth = piece.depth
-            if paths==piece.paths { settled.lampOn=piece.lampOn }
+            if paths==piece.paths {
+                settled.lampOn=piece.lampOn
+                settled.watch=piece.watch
+            }
             if let wet=piece.pavingWetness,(0...100).contains(wet),piece.paths.count>=37,
                paths.prefix(37).elementsEqual(piece.paths.prefix(37)) {
                 settled.pavingWetness=wet
@@ -4843,7 +4851,16 @@ extension DirectorScenery {
         return result
     }
 
-    func checkLampTiming(shots:Int) throws {
+    func checkSetCues(shots:Int) throws {
+        for item in pieces {
+            guard let watching=item.watch,!watching.isEmpty else { continue }
+            guard item.name==landmark,item.depth == .mid,
+                  item.lights?.contains(where:{ $0.field == .lantern || $0.field == .dial })==true,
+                  watching.count<=shots,Set(watching).count==watching.count,
+                  watching.allSatisfy({ $0>=1 && $0<=shots }) else {
+                throw DirectionFailure("仅主灯或主钟可写 paint.watch，值为人物注视它的本场镜号数组，镜号从 1 开始且不能重复")
+            }
+        }
         let cues=pieces.filter { $0.lampOn != nil }
         guard !cues.isEmpty else { return }
         guard let source=cues.first(where:{ $0.name==landmark }),
@@ -5112,6 +5129,7 @@ extension DirectorScenery.Piece {
         motion = try? box.decode(Motion.self,forKey:.motion)
         pavingWetness = try? box.decode(Int.self,forKey:.pavingWetness)
         lampOn = try box.decodeIfPresent(Int.self,forKey:.lampOn)
+        watch = try box.decodeIfPresent([Int].self,forKey:.watch)
     }
 }
 

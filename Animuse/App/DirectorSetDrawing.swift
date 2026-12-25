@@ -24,7 +24,7 @@ enum DirectorSetDrawing {
     static let brushCommission = """
     PERSPECTIVE PAINT. 为当前地点设计原创动画背景。只返回一个短 JSON，用画笔参数交给本机作画。无需计算轮廓、节点数、采样格或阴影，勿输出 paths、人物、文字或解释。只设计地点，角色、表演和镜头由别的步骤负责。优先组合下列笔刷。仅当必需的主要物件外形无法用笔刷表达时，才回 {"custom":true} 申请自由绘制。
     从此地点的剧情和镜头决定构图。角色注视、认出、等待的固定景物优先当主景，放在角色视线前方的留白里。其余形体退后，降低反差，给表情近景留干净背景。不要照搬笔刷清单，不添加与事件无关的醒目物件。本机按 paint 参数绘制山体与雾、风、玻璃反光、灯光和投影。
-    顶层只填 background（底色）、layout、pieces。颜色均为六位十六进制，沿用分镜色板时可保留开头的 #。layout 含 vanish（消失点 x 0–1920）、horizon（地平线 y 380–680）、shadow、air、light、accent（天际色）、lightX（远光 x，-100–2020）、可选 wetness（地面湿度 0–100，雨后可用 65–90）、seed（整数）。
+    顶层只填 background（底色）、layout、pieces。颜色均为六位十六进制，沿用分镜色板时可保留开头的 #。layout 含 vanish（消失点 x 0–1920）、horizon（地平线 y 380–680）、shadow、air、light、accent（天际色）、lightX（远光 x，-100–2020）、可选 wetness（地面湿度 0–100，雨后可用 65–90）、seed（整数）。已经入夜时在 layout 写 "night":true，air 取夜空环境色，light 只给灯火与窗光。日落、晚霞或黄昏省略 night。
     pieces 按远中近顺序，三种深度都要清楚可见，共约 6–10 件。每件格式 {"name":"独立名称","depth":"far","paint":{"kind":"笔刷名"}}。从中景中选一件有辨识度的地标，只在该件上加 "landmark":true，与 name、depth 和 paint 并列，depth 必须是 "mid"。每件都有 depth，名称不可重复。画面 1920×1080，向下为正，用整数。地标在合成后应露出多块明暗面，避开演员头脸和近景遮挡。地面要覆盖所给站位的 y=880。按剧情选笔刷，省略无关参数。paint 中 x 为 -100 至 2020，y 为 0 至 1080，size 为 8 至 1100，rise 为 -500 至 500。可用 paint.tint 指定局部色。
     far 远景 sky（paint.clouds 选 cumulus 积云、storm 雨云、veil 薄云、clear 无云，rise 正数右漂负数左漂，size 云高 16–150），ridge 山脉（y 山脚，size 山高）、town 城镇（y 底线，size 高度，只有 town 的 roofs 可选 gables 坡屋顶或 towers 楼群）。
     mid 中景 paving 地面（y 在地平线和 840 之间）、arcade 拱廊（x 靠边，距消失点至少 320，y 为近端地面，size 高）、rail 栏杆（y 底杆，size 高，设在站台远端时 y 取 paving.y 减 14，留出面前的地面）、clock 钟（仅剧情涉及时使用，x,y 中心，主景半径 size 96–140，minute 为从上一个十二点起算的分钟数 0–719）、lamp 吊灯（x,y 发光中心，size 半宽，做主景时用 62–84，灯身避开屋檐，paint.tint 指灯光颜色，默认用 layout.light，自带散光，无需另加 glow）、lake 水面（y 水线）。
@@ -52,11 +52,13 @@ enum DirectorSetDrawing {
         let vanish,horizon:Int
         var shadow,air,light,accent:String
         var seed,lightX,wetness:Int?
+        var night:Bool?
     }
     private struct Brush:Decodable {
         enum Kind:String,Decodable { case sky,ridge,pine,pagoda,lake,town,paving,arcade,reflection,rail,eave,clock,lamp,glow,shimmer,rain }
         let kind:Kind
         var x,y,size,rise,minute,tiers,opacity,ignite:Int?
+        var watch:[Int]?
         var tint,source:String?
         var clouds:Clouds?
         enum Roofs:String,Decodable { case gables,towers }
@@ -395,6 +397,12 @@ enum DirectorSetDrawing {
                             lights:pen.lights.isEmpty ? nil : pen.lights,cutouts:piece.cutouts,opacity:piece.opacity,depth:piece.depth)
                 if b.kind == .paving { piece.pavingWetness=pen.wetness }
                 if b.kind == .lamp { piece.lampOn=b.ignite }
+                if let watch=b.watch,!watch.isEmpty {
+                    guard pen.landmark,b.kind == .lamp || b.kind == .clock else {
+                        throw DirectionFailure("paint.watch 只写在选作主景的中景吊灯或钟内")
+                    }
+                    piece.watch=watch
+                }
                 if b.kind == .glow || b.kind == .shimmer,let source=b.source {
                     piece.lampOn=sources[source]?.ignite
                 }
@@ -440,7 +448,7 @@ enum DirectorSetDrawing {
                 }
                 let face=Array(old.paths.prefix(6))+glass+Array(old.paths.dropFirst(6))
                 result[index]=Piece(name:old.name,paths:face+pen.paths,foreground:old.foreground,
-                                    lights:lights,cutouts:old.cutouts,opacity:old.opacity,depth:old.depth)
+                                    lights:lights,cutouts:old.cutouts,opacity:old.opacity,depth:old.depth,watch:old.watch)
             }
         }
         // First cover all four sunward faces on every range, then
@@ -505,19 +513,42 @@ enum DirectorSetDrawing {
         let v,h,keyX,wetness:Int
         let hasSolarKey:Bool
         let dark,air,lit,fire:String
+        let windowLight:String?
         var paths=[String](),lights=[Piece.Light]()
         var seed:UInt64
         init(_ layout:Layout,_ brush:Brush) {
-            b=brush
+            // The lantern's emission must not warm the whole horizon
+            // before ignition. Use the chosen night air as the source of
+            // diffuse light. Preserve the hue of each darker local wash.
+            let night=layout.night==true
+            let environment=night && ![Brush.Kind.lamp,.glow,.shimmer,.clock].contains(brush.kind)
+            func limited(_ hue:String,_ ceiling:Int) -> String {
+                guard let rgb=DirectorCelPaint.rgb(hue) else { return hue }
+                let value=(54*rgb[0]+183*rgb[1]+19*rgb[2]+128)/256
+                guard value>ceiling else { return hue }
+                let scaled=rgb.map { ($0*ceiling+value/2)/value }
+                return String(DirectorCelPaint.colour(scaled).dropFirst())
+            }
+            var local=brush
+            if environment,let pigment=local.tint {
+                local.tint=limited(pigment,brush.kind == .sky ? 62 : 80)
+            }
+            b=local
             v=layout.vanish
             h=layout.horizon
-            hasSolarKey=layout.lightX != nil
+            hasSolarKey=layout.lightX != nil && !night
             keyX=layout.lightX ?? 960
             wetness=layout.wetness ?? 0
-            dark=layout.shadow
-            air=layout.air
-            lit=layout.light
-            fire=layout.accent
+            dark=environment ? limited(layout.shadow,34) : layout.shadow
+            air=environment ? limited(layout.air,76) : layout.air
+            windowLight=night ? layout.light : nil
+            if environment {
+                lit=limited(String(HexColor.mix(air,"FFFFFF",0.20).dropFirst()),108)
+                fire=limited(String(HexColor.mix(air,layout.accent,0.17).dropFirst()),92)
+            } else {
+                lit=layout.light
+                fire=layout.accent
+            }
             seed=UInt64(truncatingIfNeeded:layout.seed ?? 17) &+ UInt64(b.y ?? 0)
         }
         func pick(_ range:ClosedRange<Int>) -> Int {
@@ -1432,7 +1463,7 @@ enum DirectorSetDrawing {
                     let heat=max(0,100-abs((start+end)/2-keyX)/13)
                     let light=mix(base,warm,(rank==2 ? 21 : 14)+heat/5)
                     shapes(light,roofs)
-                    shapes(mix(base,warm,pick(41...72)+heat/6),windows)
+                    shapes(mix(base,windowLight ?? warm,pick(41...72)+heat/6),windows)
                 }
             }
             // Let the near bank hide the feet of the houses, with gaps
@@ -1545,7 +1576,7 @@ enum DirectorSetDrawing {
                         }
                         windows+=" L "+point(left,z)
                     }
-                    let lamp=pick(0...3)==0 ? mix(air,lit,51) : mix(fire,lit,pick(6...80))
+                    let lamp=pick(0...3)==0 ? mix(air,lit,51) : mix(fire,windowLight ?? lit,pick(6...80))
                     path(mix(wall,lamp,pick(44...87)),windows)
                 }
             }
@@ -2329,7 +2360,7 @@ extension DirectorSetDrawing {
     // colours and linked streaks rise. The shot number refers to this
     // location's original cuts, before adjacent exposures were merged.
     private static func lightLamp(_ scene:DirectorScenery,layers:inout [Layer],shots:[Range<Int>],clock:FrameClock) throws {
-        try scene.checkLampTiming(shots:shots.count)
+        try scene.checkSetCues(shots:shots.count)
         guard let lamp=scene.pieces.first(where:{ $0.name==scene.landmark }),let cue=lamp.lampOn else { return }
         let shot=shots[cue-1]
         guard shot.count>=2,

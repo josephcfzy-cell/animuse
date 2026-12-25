@@ -1588,6 +1588,16 @@ extension AppModel {
         let isEpisode = assets.stageEpisode != nil
         let reuseCast = isEpisode ? assets.episodeCast != nil : controls.reuseCast
         let lockAdaptation = controls.lockAdaptation
+        // The ordinary novel button supplies just the prose. Let the
+        // director choose a look on its existing board call. The choice
+        // belongs to the reviewed board, also when resuming a drawing.
+        // Old unstyled boards and productions with existing assets keep
+        // their original contract.
+        let inheritedBoard=saved?.board ?? resume?.board ?? dubbing?.script.board
+        let automaticLook = !controls.originalArt && !reuseCast && !isEpisode &&
+            !lockAdaptation && assets.canSaveProgress && FilmAgentStory.isNovelEntry(originalBrief) &&
+            (inheritedBoard == nil || inheritedBoard?.originalLook?.style != nil)
+        let refinedArt=controls.originalArt || automaticLook
         var adaptation = saved?.adaptation ?? resume?.adaptation
         var raw = adaptation?.text ?? originalBrief
         // Explicit standalone carry remains compatible. Its unbound legacy
@@ -1946,7 +1956,7 @@ extension AppModel {
                 phase = "分镜"
                 update(resume == nil ? "云端编排分镜" : "恢复已通过的分镜",0.05,"已读取创意 · \(seconds) 秒")
                 var instruction = DirectorBoard.instructions + DirectorBoard.lightInstructions(brief) + DirectorBoard.continuousWalkInstruction(brief)
-                if controls.originalArt { instruction += "\n" + DirectorBoard.OriginalLook.instructions }
+                if refinedArt { instruction += "\n" + DirectorBoard.OriginalLook.instructions }
                 if controls.turnaround {
                     instruction += """
 
@@ -1956,10 +1966,18 @@ extension AppModel {
                     Do not add turnaround shots, labels, diagrams or extra actors.
                     """
                 }
-                if let style = controls.style {
-                    instruction += "\n" + style.direction + " Express this in artDirection, shape design and the palette while preserving the story's era, setting and specified colors. Do not add style fields."
+                if automaticLook {
                     instruction += """
 
+                    Choose the animation style from the novel's setting, emotional rhythm, action and any explicit aesthetic preference. In originalLook include a required "style" string. Select exactly one of 日漫赛璐璐 (tapered contours and grouped cel shadows), 美漫重墨 (graphic silhouettes and strong ink shadows), 国漫水墨 (brush pressure, controlled washes and negative space). Carry it through artDirection, cast design and palette. Do not mix styles between shots or invent content to suit a genre. Choose the time of day, staging and lighting from the narrative. Preserve that choice in the shot beats for the location artist.
+                    """
+                } else if let style = controls.style {
+                    instruction += "\n" + style.direction + " Express this in artDirection, shape design and the palette while preserving the story's era, setting and specified colors. Do not add style fields."
+                }
+                if automaticLook || controls.style != nil {
+                    instruction += """
+
+                    For a standing actor, keep end fixed at the chosen stage mark across changes of lens, expression or gesture. Use an actual travelling move for a change of position. A camera push or pan does not move feet.
                     Use each existing cast.design (max 180 characters) as a drawing brief. Derive a distinctive proportion, profile or face landmark, hair or head shape, garment construction and two named local colors from the story. Differentiate the cast by shape even in grayscale. Tie one asymmetrical detail to that character's circumstances. In artDirection establish where the key comes from and which value separates the cast from the set. Respect explicit anatomy, age, costume and setting; avoid generic genre costumes.
                     """
                 }
@@ -2016,7 +2034,10 @@ extension AppModel {
                             }
                         }
                     }
-                    try board.requireOriginalLook(active:controls.originalArt)
+                    try board.requireOriginalLook(active:refinedArt)
+                    if automaticLook,board.originalLook?.style==nil {
+                        throw DirectionFailure("请根据小说在 originalLook.style 填一项画风，取值为日漫赛璐璐、美漫重墨或国漫水墨。")
+                    }
                     _ = try board.checked(brief:brief)
                     if isEpisode {
                         try FilmSavedComposition.Cast.requireEpisodeRoles(board.cast,prior:series)
@@ -2147,10 +2168,10 @@ extension AppModel {
                     // against the board; it must not also be reported as a pass.
                     if !reservations { filmAgent.steps.append("分镜语义审查通过（不等同于画质审片）") }
                     var reviewed = try shotTiming?.apply(candidate) ?? candidate
-                    reviewed.originalLook?.style = controls.style
+                    if !automaticLook { reviewed.originalLook?.style = controls.style }
                     board = reviewed
                 }
-                guard board.originalLook?.style == controls.style else {
+                guard automaticLook || board.originalLook?.style == controls.style else {
                     throw DirectionFailure("续画分镜与所选画风不一致，请使用原来的画风继续。")
                 }
                 try check()
@@ -2279,7 +2300,7 @@ extension AppModel {
                         if let existing = originalSets[name] {
                             if let marks {
                                 do {
-                                    try existing.checkLampTiming(shots:localShots)
+                                    try existing.checkSetCues(shots:localShots)
                                     _ = try existing.productionEvidence(marks:marks,requiresFocusForeground:needsForeground,focus:required)
                                     continue
                                 } catch is CancellationError { throw CancellationError() }
@@ -2308,7 +2329,7 @@ extension AppModel {
                             let design = marks == nil ? "" : "\n"+DirectorScenery.productionInstructions
                             set = try await client.ask(DirectorScenery.self,system:DirectorScenery.instructions+depth+design,
                                 input:DirectorScenery.input(name:name,brief:brief,board:board,focus:required,places:places,marks:marks ?? [])) {
-                                    try $0.checkLampTiming(shots:localShots)
+                                    try $0.checkSetCues(shots:localShots)
                                     if let marks {
                                         _ = try $0.productionEvidence(marks:marks,requiresFocusForeground:needsForeground,focus:required)
                                     } else {
@@ -2616,7 +2637,7 @@ extension AppModel {
                       !colors.isEmpty else { return nil }
                 return (i,colors)
             })
-            try board.requireOriginalLook(active:controls.originalArt)
+            try board.requireOriginalLook(active:refinedArt)
             func requireOriginalCastInk(_ sources:[DirectorStage.Source],
                                         angles:[DirectorBoard.ActorView:[DirectorPart]],only actor:Int? = nil) throws {
                 guard board.originalLook != nil else { return }
@@ -3440,6 +3461,11 @@ extension AppModel {
             let walkExchanges = try FilmWalkMatch.exchanges(board,brief:brief,seconds:seconds)
             var actingSamples = [[Int]]()
             var previewCount = 0
+            #if ANIMUSE_FILM_HOST
+            if GLM54LiveTest.enabled {
+                try GLM54LiveTest.inspectActing(film,board:board,cuts:proofCuts,places:locations,sets:script.originalSets)
+            }
+            #endif
             try await worker.prepare(film)
             for i in 0..<count {
                 let startFrame = starts[i], last = starts[i+1]-1

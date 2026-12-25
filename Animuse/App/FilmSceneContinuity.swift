@@ -74,7 +74,7 @@ enum FilmSceneContinuity {
             // Synthetic establishing coverage is not a prior visit.
             throw DirectionFailure("首句要求切回未建立的场景。请先拍摄该场景，再切到别处。")
         }
-        return try board.shots.enumerated().map { i,shot in
+        let staged = try board.shots.enumerated().map { i,shot in
             try Task.checkCancellation()
             let place = places[i]
             // A one-/two-sentence script can add synthetic opening/closing
@@ -143,6 +143,50 @@ enum FilmSceneContinuity {
             exits[place] = Exit(index:i,position:current,heading:heading,lens:shot.lens)
             old = shot.end
             return Staging(start:start,end:current,recalled:last?.index,matchCamera:match,limited:limit)
+        }
+        // An explicit return owns its saved positions, including the
+        // approach to the shot that established them.
+        guard board.originalLook?.style != nil,!changed else { return staged }
+        return planted(staged,board:board,places:places)
+    }
+
+    /// The first mark of a hold describes the composition. Only a gait
+    /// supplies a path from the default entrance to that mark. Preserve
+    /// both ends of any neighbouring travel, contact or authored curve.
+    private static func planted(_ source:[Staging],board:DirectorBoard,places:[String]) -> [Staging] {
+        let holds:Set<String>=["静候","表情","点头","摇头","挥手","鞠躬","回望"]
+        func free(_ i:Int,_ actor:Int) -> Bool {
+            let shot=board.shots[i]
+            return holds.contains(shot.moves[actor]) && shot.actorView==nil && shot.duel==nil &&
+                shot.carry==nil && shot.handoff==nil && shot.listenerReaction==nil &&
+                !shot.moves.contains(where:DirectorBoard.contactMoves.contains) &&
+                shot.originalPerformance?.contains(where:{ $0.actor==actor }) != true
+        }
+        var starts=source.map(\.start),ends=source.map(\.end)
+        for actor in board.cast.indices {
+            var i=0
+            while i<source.count {
+                guard free(i,actor) else { i+=1;continue }
+                let first=i
+                repeat { i+=1 } while i<source.count && places[i]==places[first] && free(i,actor)
+                let entry=first>0 && places[first-1]==places[first] ? source[first].start[actor] : nil
+                let exit=i<source.count && places[i]==places[first] ? source[i-1].end[actor] : nil
+                if let entry,let exit,entry != exit { continue }
+                let x=entry ?? exit ?? source[first].end[actor]
+                for j in first..<i {
+                    starts[j][actor]=x
+                    ends[j][actor]=x
+                }
+            }
+        }
+        // Accept a formation as a unit. A stationary partner must never
+        // narrow a passing lane or invalidate a deliberate contact spacing.
+        for i in source.indices where starts[i] != source[i].start || ends[i] != source[i].end {
+            guard allowed(starts[i]),allowed(ends[i]) else { return source }
+        }
+        return source.indices.map { i in
+            Staging(start:starts[i],end:ends[i],recalled:source[i].recalled,
+                    matchCamera:source[i].matchCamera,limited:source[i].limited)
         }
     }
 

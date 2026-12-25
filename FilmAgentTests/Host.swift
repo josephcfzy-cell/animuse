@@ -13,6 +13,8 @@ actor GLM54LiveTest {
     static let shared=GLM54LiveTest()
     private var replies=0
     private var stages=Set<String>()
+    private var directedStyle:FilmAgentStory.FilmStyle?
+    func selectedStyle() -> FilmAgentStory.FilmStyle? { directedStyle }
 
     static func stage(_ prompt:String) -> String {
         if prompt.contains("Adapt these ordered events") { return "adaptation" }
@@ -35,6 +37,17 @@ actor GLM54LiveTest {
         guard Self.confirmed(data) else { throw FilmRequestError.badResponse }
         replies+=1
         stages.insert(stage)
+        if stage=="director" {
+            directedStyle=nil
+            if let reply=try? CloudWire.extractText(provider:.anthropic,data:data),
+               let start=reply.firstIndex(of:"{"),let end=reply.lastIndex(of:"}"),start<end,
+               let object=try? JSONSerialization.jsonObject(with:Data(reply[start...end].utf8)) as? [String:Any],
+               let art=object["originalLook"] as? [String:Any],let name=art["style"] as? String,
+               let style=FilmAgentStory.FilmStyle(rawValue:name) {
+                directedStyle=style
+                print("Online director · \(style.rawValue)")
+            }
+        }
         if stage=="scenery",let reply=try? CloudWire.extractText(provider:.anthropic,data:data),
            let start=reply.firstIndex(of:"{"),let end=reply.lastIndex(of:"}"),start<end,
            let object=try? JSONSerialization.jsonObject(with:Data(reply[start...end].utf8)) as? [String:Any],
@@ -48,6 +61,10 @@ actor GLM54LiveTest {
             for row in pieces {
                 guard let paint=row["paint"] as? [String:Any],let kind=paint["kind"] as? String else { continue }
                 let selected=row["landmark"] as? Bool==true || (landmark != nil && row["name"] as? String==landmark)
+                if selected,let shots=paint["watch"] as? [Int],shots.count<=24,
+                   shots.allSatisfy({ (1...24).contains($0) }) {
+                    print("Online watch · requested local shots \(shots)")
+                }
                 if kind=="lamp" {
                     lamps+=1
                     if selected {
@@ -68,6 +85,7 @@ actor GLM54LiveTest {
             }
             print("Online focus · \(focus) · \(lamps) lamps · \(dials) clocks · \(linked) linked reflections · ignite \(cue)")
             if let layout=object["layout"] as? [String:Any] {
+                if layout["night"] as? Bool==true { print("Online scenery · night air") }
                 let palette=["shadow","air","light","accent"].compactMap { layout[$0] as? String }
                 let tints=pieces.compactMap { ($0["paint"] as? [String:Any])?["tint"] as? String }
                 let count=(palette+tints).filter { $0.hasPrefix("#") && DirectorCelPaint.rgb($0) != nil }.count
@@ -299,6 +317,102 @@ actor GLM54LiveTest {
         }
     }
 
+    /// Measure the actual animated skeleton in set coordinates. A camera
+    /// move changes screen x even when both boots are firmly planted.
+    static func inspectActing(_ project:Project,board:DirectorBoard,cuts:[Range<Int>],places:[String],
+                              sets:[String:DirectorScenery]?) throws {
+        guard board.cast.count==1,cuts.count==board.shots.count,places.count==cuts.count else { return }
+        let feet=["近腿","远腿"].compactMap { label -> (Layer,Bone)? in
+            guard let leg=project.layers.first(where:{ $0.tags.contains("director:body:"+label) }),
+                  let foot=project.bone(leg.boundBoneIDs.last),foot.tags.contains("director:foot") else { return nil }
+            return (leg,foot)
+        }
+        let still=["静候","表情","点头","摇头","挥手"]
+        let marks=board.shots.compactMap { $0.end.first }
+        if let root=feet.first.flatMap({ project.layer($0.0.parentID) }),let first=marks.first {
+            let x=root.anim.x.value(at:0)+root.pivot.x
+            print("Online marks · board \(marks) · opening x \(x)")
+            if let move=board.shots.first?.moves.first,still.contains(move),
+               marks.allSatisfy({ $0==first }),board.shots.first?.originalPerformance==nil {
+                guard abs(x-Double(first)*19.2)<0.1 else { throw FilmRequestError.failed }
+            }
+        }
+        var samples=0,holds=0,walking=0
+        var worst=0.0,travel=0.0
+        for (i,cut) in cuts.enumerated() where !cut.isEmpty {
+            let shot=board.shots[i]
+            guard let action=shot.moves.first,shot.actorView==nil,shot.originalPerformance==nil,
+                  shot.handoff==nil,shot.duel==nil,shot.carry==nil else { continue }
+            let moving=DirectorBoard.isWalk(action)
+            guard moving || still.contains(action) else { continue }
+            guard feet.count==2 else {
+                print("Online support · no articulated pair")
+                break
+            }
+            var first=[Vec2]()
+            for tick in (cut.lowerBound*2)...((cut.upperBound-1)*2) {
+                try Task.checkCancellation()
+                let pose=Pose(project:project,time:Double(tick)/(2*project.frameClock.rate))
+                var points=[Vec2]()
+                for (leg,foot) in feet {
+                    guard let place=pose.layerTransform[leg.id],!pose.inactiveBoneIDs.contains(foot.id) else {
+                        throw FilmRequestError.failed
+                    }
+                    points += [place.apply(pose.boneHead(foot)),place.apply(pose.boneTail(foot))]
+                }
+                if first.isEmpty { first=points }
+                let distance=zip(points,first).map { $0.distance(to:$1) }.max() ?? 0
+                guard distance.isFinite else { throw FilmRequestError.failed }
+                if moving { travel=max(travel,distance) }
+                else {
+                    samples+=1
+                    worst=max(worst,distance)
+                }
+            }
+            if moving { walking+=1 } else { holds+=1 }
+        }
+        print("Online support · \(holds) holds · \(samples) samples · max drift \(worst) · \(walking) travelling shots · peak excursion \(travel)")
+        guard worst<0.1 else { throw FilmRequestError.failed }
+        guard let sets,let head=project.layers.first(where:{ $0.tags.contains("director:body:头") }),
+              let art=head.art else { return }
+        let sockets=art.shapes.indices.filter { i in
+            i>=3 && i+3<art.shapes.count && art.shapes[i].gradient?.stops?.map(\.offset)==DirectorPortrait.archedLid
+        }
+        guard sockets.count==2 else { return }
+        for (name,set) in sets {
+            guard let item=set.pieces.first(where:{ $0.name==set.landmark }),let watch=item.watch,
+                  let path=item.lights?.first(where:{ $0.field == .lantern || $0.field == .dial })?.path,
+                  let fixture=project.layers.first(where:{ $0.tags.contains("film-set:"+name) && $0.name==name+" · "+item.name }),
+                  let shapes=fixture.art?.shapes,shapes.indices.contains(path) else { continue }
+            let target=Rect.bounding(points:LiveCloth.polygon(shapes[path])).center
+            let local=places.indices.filter { places[$0]==name }
+            for number in watch where number>0 && number<=local.count {
+                let i=local[number-1],shot=board.shots[i],cut=cuts[i]
+                guard let action=shot.moves.first,["静候","表情","点头","摇头"].contains(action),
+                      shot.actorView==nil,shot.faceBeat?.toward==nil,shot.originalPerformance==nil,
+                      shot.carry==nil,shot.handoff==nil,shot.listenerReaction==nil,shot.duel==nil else { continue }
+                // Read the animated white and iris independently. Exclude
+                // the acquisition, narrowing and complete blink frames.
+                var measured=0,toward=0
+                for frame in cut.dropFirst(3) {
+                    let pose=Pose(project:project,time:project.frameClock.seconds(frame))
+                    guard let ink=VectorPointPose(layer:head,pose:pose) else { throw FilmRequestError.failed }
+                    let picture=ink.canvas.shapes
+                    for j in sockets {
+                        let white=Rect.bounding(points:LiveCloth.polygon(picture[j]))
+                        let iris=Rect.bounding(points:LiveCloth.polygon(picture[j+1]))
+                        let dx=target.x-white.center.x
+                        guard white.height>0.19*white.width,abs(dx)>120 else { continue }
+                        measured+=1
+                        if (iris.center.x-white.center.x)*dx>0 { toward+=1 }
+                    }
+                }
+                print("Online eyeline · shot \(i+1) · target x \(Int(target.x)) y \(Int(target.y)) · \(toward)/\(measured) toward fixture")
+                if measured>0,toward*2<measured { throw FilmRequestError.failed }
+            }
+        }
+    }
+
     /// Inspect the actual set selected by the director. A different
     /// composition is valid, but report precisely which brushes ran.
     static func inspect(_ project:Project) throws {
@@ -337,17 +451,28 @@ actor GLM54LiveTest {
         // Read only the public story. Never install the replay transport.
         struct Story:Decodable { let brief:String }
         let env=ProcessInfo.processInfo.environment
-        let example=env["ANIMUSE_GLM54_STORY"] ?? "summit"
-        guard ["summit","recognition","nightwatch"].contains(example) else { throw FilmRequestError.notConfigured }
+        let example=env["ANIMUSE_GLM54_STORY"] ?? "returnhome"
+        guard ["summit","recognition","nightwatch","lasttrain","returnhome"].contains(example) else { throw FilmRequestError.notConfigured }
         let url=URL(fileURLWithPath:"FilmAgentTests/sets/glm54-\(example).json")
         let story=try JSONDecoder().decode(Story.self,from:Data(contentsOf:url))
-        let name=env["ANIMUSE_GLM54_STYLE"] ?? FilmAgentStory.FilmStyle.anime.rawValue
-        guard let style=FilmAgentStory.FilmStyle(rawValue:name),
-              let brief=ChatStoryAction.styledMovie(story.brief,style:style),
-              isatty(STDIN_FILENO)==0,let key=readLine(),!key.trimmingCharacters(in:.whitespaces).isEmpty else {
-            throw FilmRequestError.notConfigured
+        let brief:String
+        let requested:FilmAgentStory.FilmStyle?
+        if let name=env["ANIMUSE_GLM54_STYLE"] {
+            guard let style=FilmAgentStory.FilmStyle(rawValue:name),
+                  let movie=ChatStoryAction.styledMovie(story.brief,style:style) else { throw FilmRequestError.notConfigured }
+            brief=movie
+            requested=style
+        } else {
+            // Same entry as 生成动画. No hidden production marker, clock,
+            // palette, or art brief supplied by the test harness.
+            brief=ChatStoryAction.movie(story.brief)
+            guard FilmAgentStory.storyBody(brief)==story.brief,!FilmAgentStory.productionControls(brief).originalArt
+                else { throw FilmRequestError.failed }
+            requested=nil
         }
-        print("Online style · \(style.rawValue) · \(example)")
+        guard isatty(STDIN_FILENO)==0,let key=readLine(),
+              !key.trimmingCharacters(in:.whitespacesAndNewlines).isEmpty else { throw FilmRequestError.notConfigured }
+        print("Online style · \(requested?.rawValue ?? "automatic") · \(example)")
         let vm=AppModel()
         vm.plannerKind = .cloud
         vm.cloudProvider = .anthropic
@@ -364,6 +489,12 @@ actor GLM54LiveTest {
             rejection(failure)
             throw FilmRequestError.failed
         }
+        let chosen=await shared.selectedStyle()
+        guard let expected=requested ?? chosen,vm.filmAgent.steps.contains("原画风格 · "+expected.rawValue) else {
+            print("Online style · no verified choice")
+            throw FilmRequestError.failed
+        }
+        print("Online style · staged \(expected.rawValue)")
         guard await shared.complete(),vm.previews.count>6,vm.commits==0,vm.exportTask==nil else {
             print("Online incomplete · \(vm.previews.count) previews · \(vm.commits) commits")
             throw FilmRequestError.failed
