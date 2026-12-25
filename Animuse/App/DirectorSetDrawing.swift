@@ -241,24 +241,24 @@ enum DirectorSetDrawing {
                     if b.rise==nil { b.rise=wind }
                     if b.clouds==nil { b.clouds=rain==nil ? .cumulus : .storm }
                 }
-                if b.kind == .lamp,piece.name==landmark,piece.depth == .mid,
-                   piece.paths.isEmpty,piece.lights?.isEmpty != false,
-                   (44...128).contains(b.size ?? 68) {
-                    // The support can lengthen under an eave. Leave
-                    // the lamp on its authored plumb line and measure
-                    // the deepest roof edge across the whole flared cap.
-                    let x=b.x ?? 1400,r=b.size ?? 68
-                    var centre=b.y ?? 320
+                let isClock=b.kind == .clock
+                let radius=b.size ?? (isClock ? 96 : 68)
+                if piece.name==landmark,piece.depth == .mid,piece.paths.isEmpty,piece.lights?.isEmpty != false,
+                   (isClock && (72...166).contains(radius)) || (b.kind == .lamp && (44...128).contains(radius)) {
+                    // Preserve the authored plumb line. Fit the entire crown
+                    // under the deepest edge of every later opaque eave.
+                    let x=b.x ?? (isClock ? 300 : 1400)
+                    var centre=b.y ?? (isClock ? 300 : 320)
                     for roof in planes.dropFirst(result.count+1) {
                         guard let e=roof.paint,e.kind == .eave,roof.piece.depth != .far,
                               roof.piece.paths.isEmpty,(roof.piece.opacity ?? 100)>=90 else { continue }
                         let rise=e.rise ?? -130
-                        let edge=x+(rise<0 ? -1 : 1)*r*13/10
+                        let edge=x+(rise<0 ? -1 : 1)*radius*13/10
                         let lower=(e.y ?? 240)+edge*rise/1920
-                        centre=max(centre,lower+2*r)
+                        centre=max(centre,lower+(isClock ? 17*radius/10 : 2*radius))
                     }
-                    guard centre+14*r/10<1080 else {
-                        throw DirectionFailure("主灯玻璃缺少悬挂空间，抬高屋檐或把灯放到屋檐较高的一端")
+                    guard centre+(isClock ? 16 : 14)*radius/10<1080 else {
+                        throw DirectionFailure("主景缺少悬挂空间，抬高屋檐或把钟、灯放到屋檐较高的一端")
                     }
                     b.y=centre
                 }

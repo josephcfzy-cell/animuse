@@ -1662,6 +1662,10 @@ struct DirectorBoard: Codable, Equatable {
             var blink:Bool? = nil
             var detail:String? = nil
 
+            // A deliberate drop of the eyes releases a fixation. The set
+            // painter cannot reinstate it on top of the actor's direction.
+            var lowersGaze:Bool { detail=="垂眼" }
+
             // The target must have a distinct, stationary screen position.
             // A reflected drawing needs the inverse local displacement.
             func gazeSide(in shot:Shot) -> Double? {
@@ -1675,7 +1679,8 @@ struct DirectorBoard: Codable, Equatable {
             var valid:Bool {
                 let moods=["惊讶","担心","开心","生气"]
                 if let detail {
-                    guard (mood=="担心" && ["含泪","落泪","强忍"].contains(detail)) ||
+                    guard (lowersGaze && toward==nil) ||
+                          (mood=="担心" && ["含泪","落泪","强忍"].contains(detail)) ||
                           (mood=="生气" && detail=="爆发") else { return false }
                 }
                 return moods.contains(mood) && (20...50).contains(peak) &&
@@ -2087,12 +2092,17 @@ struct DirectorBoard: Codable, Equatable {
 
     static let lenses = ["全景","推进","双人","主角","对手","中间角色","拉远"]
 
+    enum DetailLens:String,CaseIterable {
+        case eyes="眼神特写",face="面部特写",fixture="主景特写"
+    }
+
     /// Old boards keep their endpoint semantics. A middle close-up is only
     /// meaningful for three actors; it is never a fallback to another role.
     static func focusIndex(_ lens:String,count:Int) -> Int? {
         guard count > 0 else { return nil }
         switch lens {
         case "主角": return 0
+        case DetailLens.eyes.rawValue,DetailLens.face.rawValue: return count==1 ? 0 : nil
         case "对手": return count-1
         case "中间角色": return count == 3 ? 1 : nil
         default: return nil
@@ -2501,7 +2511,14 @@ struct DirectorBoard: Codable, Equatable {
             guard valid(s.beat,90) else {
                 throw DirectionFailure("\(shot) 的描述 beat 需要 1–90 字，不可换行。")
             }
-            guard Self.lenses.contains(s.lens), s.lens != "中间角色" || cast.count == 3 else {
+            if let detail=DetailLens(rawValue:s.lens) {
+                guard originalLook?.style != nil,cast.count==1,s.moves.count==1,
+                      ["静候","表情","点头","摇头"].contains(s.moves.first ?? ""),
+                      s.actorView==nil,s.turnIntoView != true,s.duel==nil,s.prop==nil,s.carry==nil,
+                      s.handoff==nil,s.cameraTiming==nil,s.focusTiming==nil,s.originalPerformance?.isEmpty != false,
+                      detail != .fixture || (s.faceBeat==nil && shots.contains { $0.lens != DetailLens.fixture.rawValue })
+                else { throw DirectionFailure("\(shot) 的局部特写只用于单人原画静止表演，无视角切换、道具互动或运镜参数。主景特写不演表情，其他镜头须有人物。可改用全景或主角。") }
+            } else if !Self.lenses.contains(s.lens) || (s.lens=="中间角色" && cast.count != 3) {
                 throw DirectionFailure("\(shot) 的机位 lens 不支持，请选用\(Self.lenses.joined(separator:"、"))。")
             }
             if let prop = s.prop, !valid(prop,48) {
@@ -2517,10 +2534,11 @@ struct DirectorBoard: Codable, Equatable {
                 guard originalLook != nil,face.valid,cast.indices.contains(face.actor),
                       s.moves.indices.contains(face.actor),["表情","静候","点头","摇头"].contains(s.moves[face.actor]),
                       Self.focusIndex(s.lens,count:cast.count).map({ $0==face.actor }) ?? true,
+                      !face.lowersGaze || (cast.count==1 && s.actorView==nil),
                       s.listenerReaction==nil,s.duel==nil,s.handoff==nil,s.permitsFaceView,
                       s.prop==nil,s.turnIntoView != true,s.handshakeBeat==nil,
                       !s.moves.contains(where:Self.contactMoves.contains) else {
-                    throw DirectionFailure("\(shot) 的 faceBeat 仅用于原画精制的可见静止演员。请用正确的 actor、情绪和 20–50 的 peak，避开互动、转身和听者反应。指定视角时仅支持同一演员静止的正面镜头。含泪、落泪、强忍须搭配担心，爆发须搭配生气。")
+                    throw DirectionFailure("\(shot) 的 faceBeat 仅用于原画精制的可见静止演员。请用正确的 actor、情绪和 20–50 的 peak，避开互动、转身和听者反应。指定视角时仅支持同一演员静止的正面镜头。垂眼只用于独角戏且不填 toward 或 actorView。含泪、落泪、强忍须搭配担心，爆发须搭配生气。")
                 }
             }
             try s.checkedCue(number:i+1)
@@ -3292,7 +3310,13 @@ struct DirectorService {
             (!groundFeet || allButLastAttempt != nil)
         var instructions=system
         if glm,type==DirectorBoard.self,system.contains(DirectorBoard.OriginalLook.instructions) {
+            let options=DirectorBoard.lenses+DirectorBoard.DetailLens.allCases.map(\.rawValue)
+            instructions=instructions.replacingOccurrences(of:"lens from \(DirectorBoard.lenses)",with:"lens from \(options)")
             instructions += """
+
+            For one original actor with originalLook.style, direct cuts by what the audience learns. Establish the place, isolate a meaningful detail on the revelation, show its consequence in the actor, return to context when useful. Choose lens 眼神特写 for a decisive silent change of gaze, 面部特写 for a facial reaction where the mouth matters (including speech). Give these a story-specific faceBeat. If reading a clock or the change of a hanging lamp itself carries a beat, use 主景特写 to isolate that fixture instead of showing the actor (静候, no faceBeat, no speech). Keep the actor visible in other shots. Do not invent objects or extra beats for these lenses. All three require stationary acting (静候/表情/点头/摇头), unchanged x, no actorView, prop, originalPerformance or camera/focus timing. Use ordinary lenses for travel, physical action and ensembles. Respect explicit framing.
+            Match the acting controls to the visible change. A silent look, a smile or a pause can be played with faceBeat alone. Reserve originalPerformance.body and steps for a weight shift or footwork the audience needs to see. Keep the feet planted when only the expression changes.
+            For a solo actor explicitly lowering or averting their eyes downwards, mark that beat with faceBeat.detail "垂眼", no toward or actorView. It releases a previous fixation and lowers the irises before the expression peaks. Use only when the story describes this action, never for ordinary worry or a continued stare.
 
             Keep the stated age group, exact garment type, trousers and footwear in cast.design using the story's words. Describe only visible features there. Do not list absent items or infer facial hair, headwear or equipment from an occupation. Leave fixed architecture and fixtures in the location design and shot beat. Only use prop for a separately staged object. Preserve explicit object actions and close-ups.
             """
@@ -4428,7 +4452,9 @@ extension DirectorService {
             if let face=shot.faceBeat,face.valid,
                let marks=DirectorBoard.Shot.FaceBeat.landmarks(cuts[i],peak:face.peak) {
                 shotData += " / Actor \(face.actor) has a facial beat at F\(marks.peak), settling at F\(marks.settle). Check visible eye and brow continuity only when readable. Do not infer dialogue or lip sync."
-                if let detail=face.detail {
+                if face.lowersGaze {
+                    shotData += " / The actor deliberately lowers their gaze before the expression peaks."
+                } else if let detail=face.detail {
                     shotData += " / The first expression has a brief controlled emphasis (\(detail)). Check for floating facial marks, doubled features or ink crossing the mouth. Check that a falling tear stays on the cheek and a moving jaw remains joined to the neck. Supplemental line art is optional."
                 }
                 if shot.actorView?.angle == .front,shot.permitsFaceView {

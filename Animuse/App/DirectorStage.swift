@@ -2012,7 +2012,8 @@ enum DirectorStage {
             for n in watch where n>0 && n<=local.count {
                 let i=local[n-1],shot=board.shots[i]
                 guard shot.actorView==nil,shot.listenerReaction==nil,shot.duel==nil,
-                      shot.faceBeat?.toward==nil,shot.carry==nil,shot.handoff==nil,
+                      shot.faceBeat?.toward==nil,shot.faceBeat?.lowersGaze != true,
+                      shot.carry==nil,shot.handoff==nil,
                       shot.originalPerformance==nil,let move=shot.moves.first,
                       ["静候","表情","点头","摇头","前行"].contains(move) else { continue }
                 targets[i]=point
@@ -5591,6 +5592,130 @@ enum DirectorStage {
         return true
     }
 
+    // A detail is an optical cut into existing editable artwork. Measure
+    // the rest sockets through every posed skull, so a blink cannot pump
+    // the lens. A glass pane or dial must belong to this location's plate.
+    private static func detailLens(_ lens:DirectorBoard.DetailLens,rig:Rig,head:DirectorPart,cut:Range<Int>,
+                                   location:String,set:DirectorScenery?,in p:inout Project) throws -> Int? {
+        guard let index=rig.joints["头"],(3...240).contains(cut.count),p.camera.useTrackCenter,
+              p.camera.multiplane==nil,p.camera.subjectCues==nil,p.camera.smartChannels==nil else { return nil }
+        let skull=p.layers[index]
+        let target:Int,local:Rect,glass:Bool,profile:Bool
+        if lens == .fixture {
+            guard let set,let item=set.pieces.first(where:{ $0.name==set.landmark }),
+                  let i=p.layers.firstIndex(where:{ $0.tags.contains("film-set:"+location) &&
+                      $0.tags.contains("film-design-landmark") && $0.name==location+" · "+item.name }),
+                  let shapes=p.layers[i].art?.shapes else { return nil }
+            glass=item.lights?.first?.field == .lantern
+            guard let path=item.lights?.first(where:{ $0.field == (glass ? .glass : .dial) })?.path,
+                  shapes.indices.contains(path) else { return nil }
+            if glass,p.layers[i].tags.contains("film-lamp-rise") {
+                // The emissive sheet is fully transparent until ignition.
+                // The permanent housing has the same panes but no halo.
+                guard let housing=p.layers.firstIndex(where:{ layer in
+                    layer.tags.contains("film-lamp-housing") && layer.tags.contains("film-set:"+location) &&
+                    layer.order+1==p.layers[i].order &&
+                    layer.art?.shapes.contains(where:{ $0.commands==shapes[path].commands })==true
+                }) else { return nil }
+                target=housing
+            } else { target=i }
+            local=Rect.bounding(points:LiveCloth.polygon(shapes[path]))
+            profile=false
+        } else {
+            target=index
+            glass=false
+            if lens == .eyes {
+                guard let groups=head.eyeGroups ?? head.profileEye.map({ [$0] }),
+                      (1...2).contains(groups.count) else { return nil }
+                let boxes=groups.compactMap { $0.boxes(in:head.art)?.eye }
+                guard let first=boxes.first,boxes.count==groups.count else { return nil }
+                local=boxes.dropFirst().reduce(first) { $0.union($1) }
+                profile=groups.count==1
+            } else {
+                local=head.art.bounds
+                profile=false
+            }
+        }
+        guard !local.isEmpty else { return nil }
+        let corners=[Vec2(local.minX,local.minY),Vec2(local.maxX,local.minY),
+                     Vec2(local.maxX,local.maxY),Vec2(local.minX,local.maxY)]
+        let times=try drawnWalkSampleTimes(cut,in:p,shutter:true)
+        guard !times.isEmpty,p.layers.count+p.bones.count<=180_000/times.count else { return nil }
+        let subject=p.layers[target]
+        let body=lens == .fixture ? Array(rig.joints.values) : []
+        var envelope:Rect?,silhouette:Rect?
+        for time in times {
+            try Task.checkCancellation()
+            let pose=Pose(project:p,time:time)
+            guard pose.isVisible(subject),var world=pose.layerTransform[subject.id] else { return nil }
+            if lens != .fixture {
+                guard skull.bindingMode == .rigid,skull.boundBoneIDs.count==1,
+                      let bone=skull.boundBoneIDs.first,!pose.inactiveBoneIDs.contains(bone) else { return nil }
+                world=world * pose.skinMatrix(forBone:bone) * (skull.rigidBindOffset ?? .identity)
+            }
+            let box=Rect.bounding(points:corners.map(world.apply))
+            // Never cut a strip of the actor into a standalone insert.
+            // Measure the sleeves and hands as well as the head.
+            for part in body where pose.isVisible(p.layers[part]) {
+                guard let ink=EvaluatedFraming.bounds(p.layers[part].id,pose:pose) else { return nil }
+                silhouette=silhouette?.union(ink) ?? ink
+            }
+            envelope=envelope?.union(box) ?? box
+        }
+        guard let box=envelope,!box.isEmpty else { return nil }
+        let end:Double,lead:Double,drop:Double
+        switch lens {
+        case .eyes:
+            end=min(64,(profile ? 1030 : 1470)/box.width,530/box.height)
+            lead=profile ? 134 : 0
+            drop = -42
+        case .face:
+            end=min(16,1230/box.width,825/box.height)
+            lead=178
+            drop=56
+        case .fixture:
+            end=min(14,1240/box.width,(glass ? 485 : 645)/box.height)
+            lead=0
+            drop=glass ? -38 : 0
+        }
+        guard end.isFinite,end>=2 else { return nil }
+        let sign=p.layers[rig.base].anim.scaleX.value(at:p.frameClock.seconds(cut.lowerBound))<0 ? -1.0 : 1.0
+        // Choose the nearest legal axis. The widest exposure must clear
+        // the whole actor, while the tightest must retain the subject.
+        func centre(at zoom:Double) -> Vec2? {
+            let w=960/(zoom*0.96),h=540/(zoom*0.96)
+            let x=min(1920-w,max(w,box.center.x+sign*lead/zoom))
+            let y=min(1080-h,max(h,box.center.y+drop/zoom))
+            let desired=Vec2(x,y)
+            var candidates=[desired]
+            if let actor=silhouette {
+                let gap=24/zoom
+                candidates += [Vec2(actor.maxX+w+gap,y),Vec2(actor.minX-w-gap,y),
+                               Vec2(x,actor.maxY+h+gap),Vec2(x,actor.minY-h-gap)]
+                candidates.removeAll { c in
+                    (abs(c.x-box.center.x)*zoom>340 || abs(c.y-box.center.y)*zoom>185) ||
+                    (c.x+w>actor.minX && c.x-w<actor.maxX && c.y+h>actor.minY && c.y-h<actor.maxY)
+                }
+            }
+            return candidates.filter { c in
+                [zoom*0.96,zoom].allSatisfy {
+                    ensembleFits(box,centre:c,zoom:$0,width:p.canvasWidth,height:p.canvasHeight,safeFraction:0.92)
+                }
+            }.min { $0.distance(to:desired)<$1.distance(to:desired) }
+        }
+        let choices=lens == .fixture ? [end,end*1.12,end*1.24,end*1.36] : [end]
+        guard let finish=choices.first(where:{ centre(at:$0) != nil }),let axis=centre(at:finish) else { return nil }
+        let start=finish*0.96
+        for frame in cut {
+            let t=p.frameClock.seconds(frame),u=Double(frame-cut.lowerBound)/Double(cut.count-1)
+            let easing:Easing = frame==cut.upperBound-1 ? .segmentStep : .linear
+            p.camera.x.setKey(time:t,value:axis.x,easing:easing)
+            p.camera.y.setKey(time:t,value:axis.y,easing:easing)
+            p.camera.zoom.setKey(time:t,value:start+(finish-start)*u*u*(3-2*u),easing:easing)
+        }
+        return target
+    }
+
     /// Try a shallow push following the direction of the strike. Reject
     /// the whole camera edit if either actor loses safe framing at any ray.
     private static func duelCamera(_ rigs:[Rig],shot:Int,cut:Range<Int>,beats:[DirectorBoard.Shot.Duel.Beat],
@@ -7856,7 +7981,7 @@ enum DirectorStage {
                 let middle = (positions[0]+positions[positions.count-1])*9.6
                 var z = 1.0, cx = 960.0, cy = 540.0
                 switch shot.lens {
-                case "主角","对手","中间角色":
+                case "主角","对手","中间角色",DirectorBoard.DetailLens.eyes.rawValue,DirectorBoard.DetailLens.face.rawValue:
                     guard let who = DirectorBoard.focusIndex(shot.lens,count:rigs.count) else {
                         throw DirectionFailure("特写角色与演员数量不一致。")
                     }
@@ -8361,18 +8486,33 @@ enum DirectorStage {
                           matches:matched,walks:walks,release:release,fixtures:fixtures,in:&p)
         }
         let lockedCamera = FilmSceneContinuity.cameraLocks(blocking)
+        var inserts=[Int:UUID]()
         if rigs.count==1,board.originalLook != nil,case .drawing(let parts)=sources[0],
-           parts.contains(where:{ $0.joint=="头" && $0.portrait?.figure != nil }),
+           let skull=parts.first(where:{ $0.joint=="头" }),
            !requestsStageFocus(brief) {
             let fixed=["固定","锁定","横移","定镜","静止机位","全身入镜","全程全景","不推近","俯拍","仰拍",
                        "locked","static camera","full body","wide shot"]
             var ramps=[String]()
+            let authored=FilmAgentStory.shotBeatAlignment(FilmAgentStory.storyBeats(FilmAgentStory.storyBody(cameraIntent) ?? ""))
             for (i,cut) in cuts.enumerated() where !lockedCamera.contains(i) && !matchedShots.contains(i) {
                 let shot=board.shots[i]
                 guard blocking[i].start==blocking[i].end,blocking[i].recalled==nil,
                       shotRepair?.camera.contains(i) != true,
                       !fixed.contains(where:(cameraIntent+" "+shot.beat).lowercased().contains) else { continue }
-                if try portraitPush(rigs[0],shot:shot,cut:cut,in:&p),shot.cameraTiming != nil {
+                if let requested=DirectorBoard.DetailLens(rawValue:shot.lens) {
+                    let line=authored.count==cuts.count ? authored[i] ?? "" : ""
+                    let speaking=shot.beat.contains("开口") || line.contains("开口")
+                    let lens:DirectorBoard.DetailLens=speaking ? .face : requested
+                    // A fixture depends on the painted set, even for a
+                    // custom body. Eye inserts need a verified portrait.
+                    guard lens != .eyes || skull.portrait != nil else { continue }
+                    if let target=try detailLens(lens,rig:rigs[0],head:skull,cut:cut,location:locations[i],
+                                                 set:originalSets?[locations[i]],in:&p) {
+                        p.layers[target].tags.append("director:detail:\(i+1):"+lens.rawValue)
+                        if lens == .fixture { inserts[i]=p.layers[target].id }
+                    }
+                } else if skull.portrait?.figure != nil,
+                          try portraitPush(rigs[0],shot:shot,cut:cut,in:&p),shot.cameraTiming != nil {
                     ramps.append(String(i))
                 }
             }
@@ -8409,7 +8549,7 @@ enum DirectorStage {
         try bakeHandoffCarry(board,brief:brief,seconds:seconds,in:&p)
         _ = try drapeNotes(in:p)
         checkpoint?("复核镜头与角色取景")
-        try checkFraming(board,cuts:cuts,rigs:rigs,alternates:alternates,project:p)
+        try checkFraming(board,cuts:cuts,rigs:rigs,alternates:alternates,inserts:inserts,project:p)
         try checkWalkFraming(walks,rigs:rigs,profilePlates:profilePlates,project:p)
         _ = try pairedWalkNotes(board,brief:brief,seconds:seconds,in:p)
         // Sample after all rig repairs and visible angle switches. A
@@ -11353,11 +11493,22 @@ enum DirectorStage {
     }
 
     private static func checkFraming(_ board:DirectorBoard,cuts:[Range<Int>],rigs:[Rig],
-                                     alternates:[Int:[Layer]],project p:Project) throws {
+                                     alternates:[Int:[Layer]],inserts:[Int:UUID],project p:Project) throws {
         var members = framingMembers(rigs,in:p)
         for (actor,ink) in alternates { members[actor] += ink }
-        let required = board.shots.map { shot in
+        var required = board.shots.map { shot in
             DirectorBoard.focusIndex(shot.lens,count:rigs.count).map { [$0] } ?? Array(rigs.indices)
+        }
+        // A verified object insert has its own mandatory subject. Keep the
+        // all-frames test and require the performer elsewhere in the cut.
+        for i in inserts.keys.sorted() {
+            guard board.shots[i].lens==DirectorBoard.DetailLens.fixture.rawValue,
+                  let layer=p.layer(inserts[i]),
+                  layer.tags.contains("film-design-landmark") || layer.tags.contains("film-lamp-housing") else {
+                throw DirectionFailure("主景特写缺少可见地标。")
+            }
+            required[i]=[members.count]
+            members.append([layer])
         }
         try validateShotPresence(cuts:cuts,members:members,required:required,project:p)
     }

@@ -2320,7 +2320,10 @@ enum FilmAgentStory {
                   ["抬眼","垂眼","眨眼","闭眼","睁眼"].contains(where:cue.contains),
                   let marks=DirectorBoard.Shot.FaceBeat.landmarks(cut,peak:beat?.peak ?? 32) else { return nil }
             self.cut=cut
-            self.cue=cue
+            // Reuse the same eye lead and lid response on native and
+            // detached speaking eyes. Explicit delivery cues take priority.
+            let directedEyes=["抬眼","垂眼","闭眼","睁眼"].contains(where:cue.contains)
+            self.cue=beat?.lowersGaze==true && !directedEyes ? cue+"垂眼" : cue
             gazeSide=beat?.gazeSide(in:shot)
             // A directed blink wins over a planned one. Keep the two
             // review landmarks readable even in a retimed short take.
@@ -2336,7 +2339,7 @@ enum FilmAgentStory {
             let planned=DrawnMood(beat?.mood ?? "")
             let opening=directed == .neutral ? planned : directed
             first=opening
-            emphasis=opening == planned ? beat?.detail : nil
+            emphasis=opening == planned && beat?.lowersGaze != true ? beat?.detail : nil
             // Never let a different generated mood replace an explicit
             // delivery direction half-way through a line.
             last=directed != .neutral && directed != planned ? directed :

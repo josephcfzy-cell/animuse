@@ -4388,7 +4388,8 @@ struct DirectorScenery: Codable, Sendable {
             if local.contains(i) {
                 let light=previous == lighting ? lighting.rawValue : previous.rawValue+" → "+lighting.rawValue
                 let framing=board.originalLook?.style == nil ? "" : " · \(shot.lens) · 本场第\(beats.count+1)镜"
-                beats.append("镜 \(i+1): \(shot.beat)\(framing) · light \(light)")
+                let release=shot.faceBeat?.lowersGaze==true ? " · 垂眼，本镜不看地标，排除在 watch 外" : ""
+                beats.append("镜 \(i+1): \(shot.beat)\(framing)\(release) · light \(light)")
             }
         }
         let floor=marks.isEmpty ? "" : "\nActor foot marks on this set (% stage width; floor y≈880): "+marks.map { String($0) }.joined(separator:", ")
@@ -4399,9 +4400,11 @@ struct DirectorScenery: Codable, Sendable {
             "\n"+$0.setting+" Dedicate the sharpest edges to the landmark outside the actor corridor. Keep high-contrast trim, posts and horizon tangencies away from the actors' heads above the listed marks."
         } ?? ""
         let solo=board.cast.count==1 && board.originalLook?.style != nil
+        let insert=local.contains { board.shots[$0].lens==DirectorBoard.DetailLens.fixture.rawValue }
+        let subject=insert ? "\n主景特写要看清剧情中的挂钟或吊灯。用该物件作为唯一 mid 地标 landmark:true，paint.kind 选对应的 clock 或 lamp，表盘或灯身完整露出，与人物站位错开，留出侧面空间。" : ""
         let attention=solo ? "\n独角戏。若主景是吊灯或钟，请在它的 paint 内用 watch 数组列出人物注视它的本场镜号（从 1 开始）。人物垂眼、看别处或仅仅同框的镜头不要列入。单人自然面向画面右方，尽量在视线前方留出空间。没有注视则省略 watch。" : ""
         return "Location: \(name)\nShared art direction: \(board.sharedAssetDirection)\(layout)\nStory data: \(context)\nShots staging here: " +
-            beats.joined(separator:" / ")+floor+attention+focus.directions +
+            beats.joined(separator:" / ")+floor+attention+subject+focus.directions +
             (board.originalLook?.style == nil ? "" : DirectorSetDrawing.instructions)
     }
 
@@ -5055,6 +5058,24 @@ extension DirectorScenery {
         }
         guard (12...180).contains(iconSamples),iconContours.count>=3,iconSwatches.count>=2,shadedSamples>=12 else {
             throw fail("中景标志在画面中须占 12–180 个格并露出至少三块、两种明暗原色的画面形体，同时保留可见渐变")
+        }
+        // The support and housing can pass coarse coverage even when the
+        // viewer cannot read the hands. Sample inside the minute track.
+        if let item=pieces.first(where:{ $0.name==landmark }),
+           let dial=item.lights?.first(where:{ $0.field == .dial }),
+           let index=plates.firstIndex(where:{ $0.name==landmark }) {
+            let ink=plates[index].ink
+            guard ink.indices.contains(dial.path) else { throw fail("主钟缺少表盘") }
+            let box=ink[dial.path].bounds
+            func exposed(_ point:Vec2) -> Bool {
+                evaluate(point).contains { $0.plate==index && $0.weight>=0.65 }
+            }
+            var readableHours=0
+            for hour in 0..<12 {
+                let a=Double(hour)*Double.pi/6
+                if exposed(box.center+Vec2(cos(a)*box.width*0.43,sin(a)*box.height*0.43)) { readableHours+=1 }
+            }
+            guard exposed(box.center),readableHours>=11 else { throw fail("主钟的表盘被遮住，给指针和刻度留出可见空间") }
         }
         // A light can be legible across the scene while its source
         // disappears behind the eave. Require the actual solid panes,

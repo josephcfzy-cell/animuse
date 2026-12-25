@@ -1125,7 +1125,11 @@ private final class PortraitPen {
         let half=Double(base+1-top)*0.5
         let centre=Double(top)+half
         let profile=side && construction==nil
-        let rx=profile ? half*(comic ? 0.51 : ink ? 0.54 : 0.58) :
+        // Project the pigment through the corneal bulge. At profile the
+        // narrow forward rim also constrains the vertical clearance in
+        // fitGaze. Keep the disk a little behind that rim and allow for
+        // foreshortening only once, before fitting the moving glint.
+        let rx=profile ? half*(comic ? 0.62 : ink ? 0.67 : 0.73) :
             Double(radius+opening/3+(side && sign>0 ? 1 : 0)-maturity/3)
         // Start with the full vertical section. fitGaze inscribes it in
         // the white, including the margin for the actor's eye movement.
@@ -1144,7 +1148,18 @@ private final class PortraitPen {
         // The pupil opens into the upper shadow. At the bottom the two
         // crescents meet in a wider pool of reflected light.
         let irisEdge="\(point(-0.86,-0.03)) Q \(point(-0.84,-0.62)) \(point(-0.30,-0.66)) "
-        let core="C \(point(-0.49,-0.42)) \(point(-0.52,0.28)) \(point(-0.15,0.39)) Q \(point(0,0.45)) \(point(0.15,0.39)) C \(point(0.52,0.28)) \(point(0.49,-0.42)) \(point(0.30,-0.66)) "
+        // Vary the thickness of the pigment at the lower pupil. The two
+        // tapered rays travel and disappear with the existing iris fill.
+        let rim:String
+        if comic {
+            rim="L \(point(-0.15,0.39)) L \(point(0.15,0.39)) L \(point(0.29,0.31)) "
+        } else {
+            rim="Q \(point(-0.23,0.36)) \(point(-0.19,0.37)) L \(point(-0.26,0.62)) " +
+                "Q \(point(-0.16,0.44)) \(point(-0.11,0.40)) Q \(point(0,0.44)) \(point(0.13,0.39)) " +
+                "L \(point(0.19,0.54)) L \(point(0.20,0.37)) Q \(point(0.25,0.35)) \(point(0.29,0.31)) "
+        }
+        let core="C \(point(-0.48,-0.42)) \(point(-0.48,0.15)) \(point(-0.29,0.31)) " + rim +
+            "C \(point(0.48,0.15)) \(point(0.48,-0.42)) \(point(0.30,-0.66)) "
         let lower="Q \(point(0.84,-0.62)) \(point(0.86,-0.03)) C \(point(0.87,0.43)) \(point(0.48,0.88)) \(point(0,0.88)) C \(point(-0.48,0.88)) \(point(-0.87,0.43)) \(point(-0.86,-0.03))"
         put(iris,irisEdge+core+lower)
         lights[rows.count-1]=DirectorPortrait.irisLight("#"+iris,graphic:comic)
@@ -1217,7 +1232,7 @@ private final class PortraitPen {
         let colors=[white,white,penumbra,penumbra,"#"+deep,"#"+deep]
         lights[rows.count-1]=Gradient.ramp(Array(zip(bands,colors)),from:center,to:center,radius:ink && !projected ? 0.76 : 0.82)
         if projected || profile {
-            projectedIris(profile ? x+11 : x,sign,top:top,base:base)
+            projectedIris(profile ? x+8 : x,sign,top:top,base:base)
         } else {
             let radius=comic ? 13 : ink ? 16 : 17
             let r=radius+opening/3+irisSize/4

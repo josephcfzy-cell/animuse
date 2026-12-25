@@ -50,6 +50,10 @@ actor GLM54LiveTest {
                    board.cast.count==1,board.shots.count<=24 {
                     let ordinary=DirectorPortrait.Request.supportsFigure(board,actor:0)
                     let support=board.needsPerformanceSupport(0)
+                    let drops=board.shots.indices.filter { board.shots[$0].faceBeat?.lowersGaze==true }
+                    if !drops.isEmpty { print("Online cast · lowered gaze in shots \(drops.map { $0+1 })") }
+                    let options=DirectorBoard.lenses+DirectorBoard.DetailLens.allCases.map(\.rawValue)
+                    print("Online lenses · "+board.shots.map { options.contains($0.lens) ? $0.lens : "?" }.joined(separator:"/"))
                     let moves=board.shots.compactMap { $0.moves.first }.filter(DirectorBoard.moves.contains)
                     print("Online submitted cast · figure eligible \(ordinary) · leg curves \(support) · \(moves.joined(separator:"/"))")
                 }
@@ -111,12 +115,12 @@ actor GLM54LiveTest {
                    "HTTP 400","HTTP 404","HTTP 408","HTTP 413","HTTP 429","HTTP 500","HTTP 502","HTTP 503","HTTP 504",
                    "HTTP 4","HTTP 5","剧情成片的总片长","模型输出参数缺失",
                    "response-format","output-limit","transport","输出上限","合法的 JSON","完整 JSON",
-                   "必需的字段","字段","可见填色过碎","指根落在掌面","手指的外轮廓","角色轮廓过密","新增服饰和发型层","角色比例","全身绘制","全身原画","人像参数","地标","近臂","手指",
+                   "必需的字段","字段","可见填色过碎","指根落在掌面","手指的外轮廓","无法够到指定脚踝位置","骨盆无法平顺补偿","角色图形不完整","角色轮廓过密","新增服饰和发型层","角色比例","全身绘制","全身原画","人像参数","地标","近臂","手指",
                    "演员站位","景深缺失","layout.vanish","layout.horizon","layout.lightX","layout.wetness",
                    "layout.shadow","layout.air","layout.light","layout.accent","paint.x","paint.y","paint.size","paint.rise",
                    "paint.minute","paint.tiers","paint.tint","paint.roofs","须引用前面",
                    "倒影需引用","分层过密","透视布景超过","铺装的远端","拱廊近端","绑定","轮廓","景层名称","中景标志","三种景层","中景 landmark",
-                   "paint.ignite","主灯玻璃","主灯需要","可见远/中/近景","手机校核预算","可见承托面","遮住表演区域","光晕需要独立图层",
+                   "paint.ignite","主钟的表盘","主景缺少悬挂空间","局部特写只用于","主灯玻璃","主灯需要","可见远/中/近景","手机校核预算","可见承托面","遮住表演区域","光晕需要独立图层",
                    "移焦","景层核验","图层、路径或画幅","校验失败","台词角色未在分镜中找到","镜头数量与对白不一致",
                    "台词角色与表演提示有歧义","分镜讲的是另一个故事","没有可说台词的角色","请在对白前写明说话角色"]
         guard let code=known.first(where:detail.contains) else { return }
@@ -449,11 +453,91 @@ actor GLM54LiveTest {
         print("Online profile · lip corner lift \(Int((low*100).rounded()))...\(Int((high*100).rounded())) final \(Int((end*100).rounded())) per 100 px")
     }
 
+    // Inspect the final editable scene, after any detached speaking eyes
+    // and later camera passes. Re-measure posed contours, not rest boxes.
+    static func inspectDetails(_ p:Project,board:DirectorBoard,cuts:[Range<Int>],places:[String],
+                               sets:[String:DirectorScenery]?) throws {
+        for (i,cut) in cuts.enumerated() {
+            guard let request=DirectorBoard.DetailLens(rawValue:board.shots[i].lens) else { continue }
+            let prefix="director:detail:\(i+1):"
+            guard let layer=p.layers.first(where:{ $0.tags.contains(where:{ $0.hasPrefix(prefix) }) }),
+                  let lens=DirectorBoard.DetailLens.allCases.first(where:{ layer.tags.contains(prefix+$0.rawValue) }) else {
+                print("Online detail · shot \(i+1) · \(request.rawValue) · ordinary framing")
+                continue
+            }
+            let target:Layer,paths:[Int]
+            switch lens {
+            case .fixture:
+                guard let set=sets?[places[i]],let item=set.pieces.first(where:{ $0.name==set.landmark }),
+                      let plate=p.layers.first(where:{ $0.name==places[i]+" · "+item.name && $0.tags.contains("film-design-landmark") }),
+                      let path=item.lights?.first(where:{ $0.field == .glass || $0.field == .dial })?.path,
+                      let shapes=plate.art?.shapes,shapes.indices.contains(path) else { throw FilmRequestError.failed }
+                target=layer
+                if layer.id==plate.id { paths=[path] }
+                else {
+                    guard plate.tags.contains("film-lamp-rise"),layer.tags.contains("film-set:"+places[i]),
+                          layer.tags.contains("film-lamp-housing"),layer.order+1==plate.order,
+                          let pane=layer.art?.shapes.firstIndex(where:{ $0.commands==shapes[path].commands }) else {
+                        throw FilmRequestError.failed
+                    }
+                    paths=[pane]
+                }
+            case .eyes:
+                target=p.layers.first { $0.tags.contains("film-eyes") && $0.parentID==layer.parentID } ?? layer
+                guard let art=target.art else { throw FilmRequestError.failed }
+                paths=art.shapes.indices.filter {
+                    let stops=art.shapes[$0].gradient?.stops?.map(\.offset)
+                    return stops==DirectorPortrait.archedLid || stops==DirectorPortrait.classicLid
+                }
+                guard (1...2).contains(paths.count) else { throw FilmRequestError.failed }
+            case .face:
+                target=layer
+                paths=[]
+            }
+            let actor=lens == .fixture ? p.layers.filter { layer in
+                layer.tags.contains(where:{ $0.hasPrefix("director:body:") })
+            } : []
+            if lens == .fixture && actor.isEmpty { throw FilmRequestError.failed }
+            var width=0.0,height=0.0,start:CameraState?
+            for tick in (2*cut.lowerBound)...(2*(cut.upperBound-1)) {
+                try Task.checkCancellation()
+                let pose=Pose(project:p,time:Double(tick)/(2*p.frameClock.rate))
+                let camera=pose.camera
+                if start==nil { start=camera }
+                guard pose.isVisible(target),let first=start,first.center.distance(to:camera.center)<0.01,
+                      camera.zoom>=first.zoom-0.001,camera.zoom<=first.zoom*1.05,
+                      let art=VectorPointPose(layer:target,pose:pose)?.canvas,
+                      paths.allSatisfy(art.shapes.indices.contains) else { throw FilmRequestError.failed }
+                let box=paths.isEmpty ? art.bounds : Rect.bounding(points:paths.flatMap { LiveCloth.polygon(art.shapes[$0]) })
+                for part in actor where pose.isVisible(part) {
+                    let c=camera.center,w=p.canvasWidth/(2*camera.zoom),h=p.canvasHeight/(2*camera.zoom)
+                    guard let bounds=EvaluatedFraming.bounds(part.id,pose:pose),
+                          bounds.minX>=c.x+w || bounds.maxX<=c.x-w || bounds.minY>=c.y+h || bounds.maxY<=c.y-h else {
+                        print("Online detail · actor intrudes at half frame \(tick)")
+                        throw FilmRequestError.failed
+                    }
+                }
+                // A completely shut lid has no exposed white.
+                if lens == .eyes && box.height<0.001 { continue }
+                guard DirectorStage.ensembleFits(box,centre:camera.center,zoom:camera.zoom,width:p.canvasWidth,
+                                                 height:p.canvasHeight,safeFraction:0.98) else {
+                    print("Online detail · \(lens.rawValue) clipped at half frame \(tick)")
+                    throw FilmRequestError.failed
+                }
+                width=max(width,box.width*camera.zoom)
+                height=max(height,box.height*camera.zoom)
+            }
+            print("Online detail · shot \(i+1) · \(lens.rawValue) · \(cut) · peak \(Int(width)) × \(Int(height)) · zoom \(start?.zoom ?? 0)")
+            guard lens == .eyes ? width>=360 : height>=360 else { throw FilmRequestError.failed }
+        }
+    }
+
     /// Measure the actual animated skeleton in set coordinates. A camera
     /// move changes screen x even when both boots are firmly planted.
     static func inspectActing(_ project:Project,board:DirectorBoard,cuts:[Range<Int>],places:[String],
                               sets:[String:DirectorScenery]?) throws {
         guard board.cast.count==1,cuts.count==board.shots.count,places.count==cuts.count else { return }
+        try inspectDetails(project,board:board,cuts:cuts,places:places,sets:sets)
         let feet=["近腿","远腿"].compactMap { label -> (Layer,Bone)? in
             guard let leg=project.layers.first(where:{ $0.tags.contains("director:body:"+label) }),
                   let foot=project.bone(leg.boundBoneIDs.last),foot.tags.contains("director:foot") else { return nil }
@@ -520,6 +604,28 @@ actor GLM54LiveTest {
                 try profileMouth(project,head:mouth,art:lips)
             }
         }
+        // Compare the iris against its aperture before head rotation.
+        // A nod, camera move or dimmer lamp cannot substitute for this.
+        for (i,cut) in cuts.enumerated() where board.shots[i].faceBeat?.lowersGaze==true {
+            guard let beat=board.shots[i].faceBeat,
+                  let marks=DirectorBoard.Shot.FaceBeat.landmarks(cut,peak:beat.peak) else {
+                throw FilmRequestError.failed
+            }
+            func levels(_ frame:Int) throws -> [Double] {
+                let pose=Pose(project:project,time:project.frameClock.seconds(frame))
+                guard let art=VectorPointPose(layer:head,pose:pose)?.local else { throw FilmRequestError.failed }
+                return try sockets.map { j in
+                    let white=Rect.bounding(points:LiveCloth.polygon(art.shapes[j]))
+                    let iris=Rect.bounding(points:LiveCloth.polygon(art.shapes[j+1]))
+                    guard white.height>0.001,!iris.isEmpty else { throw FilmRequestError.failed }
+                    return (iris.center.y-white.center.y)/white.height
+                }
+            }
+            let before=try levels(cut.lowerBound),after=try levels(marks.peak)
+            let shifts=zip(before,after).map { $1-$0 }
+            print("Online lowered gaze · shot \(i+1) · F\(cut.lowerBound)–\(marks.peak) · per 1000 opening \(shifts.map { Int(($0*1000).rounded()) })")
+            guard shifts.allSatisfy({ $0>0 }) else { throw FilmRequestError.failed }
+        }
         for (name,set) in sets {
             guard let item=set.pieces.first(where:{ $0.name==set.landmark }),let watch=item.watch,
                   let path=item.lights?.first(where:{ $0.field == .lantern || $0.field == .dial })?.path,
@@ -530,7 +636,8 @@ actor GLM54LiveTest {
             for number in watch where number>0 && number<=local.count {
                 let i=local[number-1],shot=board.shots[i],cut=cuts[i]
                 guard let action=shot.moves.first,["静候","表情","点头","摇头","前行"].contains(action),
-                      shot.actorView==nil,shot.faceBeat?.toward==nil,shot.originalPerformance==nil,
+                      shot.actorView==nil,shot.faceBeat?.toward==nil,shot.faceBeat?.lowersGaze != true,
+                      shot.originalPerformance==nil,
                       shot.carry==nil,shot.handoff==nil,shot.listenerReaction==nil,shot.duel==nil else { continue }
                 if sockets.count==1 {
                     try profileGlance(project,head:head,art:art,socket:sockets[0],cut:cut,target:target)
