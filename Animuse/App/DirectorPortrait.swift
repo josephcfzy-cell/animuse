@@ -309,7 +309,12 @@ private final class PortraitPen {
         let f=p.features
         jaw=f[0]+(comic ? 6 : 0)
         let adult=p.threeQuarter?.maturity ?? 0
-        opening=max(-7,f[1]/2-(ink ? 4 : comic ? 5 : 0)-adult*3/5)
+        // The age transform below already shortens the whole aperture.
+        // Applying a second full squeeze to the wash style leaves only
+        // a white slit after the lower lid rises into a smile.
+        if ink,p.threeQuarter != nil {
+            opening=max(-5,f[1]/2-2-adult/3)
+        } else { opening=max(-7,f[1]/2-(ink ? 4 : comic ? 5 : 0)-adult*3/5) }
         tilt=f[2]-adult/2
         part=200+f[3]*5
         if let flow=p.figure?.longHair,flow.shape != .loose || f[4]<8 {
@@ -807,9 +812,15 @@ private final class PortraitPen {
                 }
             }
             if half>64 {
-                let x=centre+side*min(half-10,75)
+                let x=centre+side*min(half-20,75)
                 let y=248+lengthening/3
                 stroke(maturity>=7 ? castInk : shade,x+side*14,y-8,x-side*9,y+7,x-side*29,y-2,weight)
+                if !comic,maturity<7 {
+                    let color="#"+shade
+                    lights[rows.count-1] = .ramp([(0,color+"00"),(0.37,color+"92"),
+                                                 (0.65,color+"76"),(1,color+"00")],
+                                                 from:Vec2(0,0.5),to:Vec2(1,0.5))
+                }
                 if maturity>=6 && !hollow {
                     stroke(bounceInk,x+side*8,y-4,x-side*10,y+10,x-side*23,y+5,weight+1)
                 }
@@ -1055,7 +1066,7 @@ private final class PortraitPen {
     // Both the lash stroke and the loose hair above it use the same
     // expression, eye style and line weight in construction space.
     private var eyeTop:Int {
-        let extra=construction == nil ? 0 : (comic ? 2 : ink ? -1 : 4)
+        let extra=construction == nil ? 0 : (comic ? 2 : ink ? 1 : 4)
         return 212-22-opening-extra
     }
     private func lashTop(_ top:Int) -> Int {
@@ -1129,12 +1140,31 @@ private final class PortraitPen {
         // narrow forward rim also constrains the vertical clearance in
         // fitGaze. Keep the disk a little behind that rim and allow for
         // foreshortening only once, before fitting the moving glint.
-        let rx=profile ? half*(comic ? 0.62 : ink ? 0.67 : 0.73) :
-            Double(radius+opening/3+(side && sign>0 ? 1 : 0)-maturity/3)
         // Start with the full vertical section. fitGaze inscribes it in
         // the white, including the margin for the actor's eye movement.
         // A profile already has its own narrow corneal projection.
         let ry=half*(profile ? (comic ? 0.80 : ink ? 0.88 : 0.92) : (comic ? 0.84 : ink ? 0.94 : 1.03))
+        let rx:Double
+        if profile {
+            rx=half*(comic ? 0.62 : ink ? 0.67 : 0.73)
+        } else {
+            // The far eyelids wrap around a receding skull. Two eyes
+            // looking at the same point expose much more similar discs.
+            // Undo the horizontal socket projection for the pigment only,
+            // then apply the shallower turn of the corneal surface.
+            let far=side && sign>0
+            let orbit=far ? 1-0.61*across : 1
+            let cornea=far ? 1-0.25*across : 1
+            let apparent=Double(radius+opening/3-maturity/3)
+            let age=1-Double(maturity)*(comic ? 0.013 : ink ? 0.016 : 0.023)
+            let height=ry*age
+            let ideal=height*(comic ? 1.02 : ink ? 0.97 : 0.93)
+            let disk=max(0.87*height,min(1.12*height,0.34*apparent+0.66*ideal))
+            // Leave modest influence for the artist's eye width. A very
+            // wide socket should reveal sclera rather than a wide pupil.
+            let stretch=1+Double(anatomy?.eyeWidth ?? 0)*0.009
+            rx=disk*cornea/(orbit*stretch)
+        }
         func point(_ u:Double,_ v:Double) -> String {
             let a=((Double(x)+rx*u)*100).rounded()/100
             let b=((centre+ry*v)*100).rounded()/100
@@ -1145,6 +1175,19 @@ private final class PortraitPen {
         let left="\(point(-1,0)) Q \(point(-1,-0.49)) \(point(-0.72,-0.78)) Q \(point(-0.51,-1)) \(point(-0.21,-1)) L \(point(0.21,-1)) Q \(point(0.51,-1)) \(point(0.72,-0.78)) Q \(point(1,-0.49)) \(point(1,0)) "
         let right="Q \(point(1,0.42)) \(point(0.71,0.71)) Q \(point(0.42,1)) \(point(0,1)) Q \(point(-0.42,1)) \(point(-0.71,0.71)) Q \(point(-1,0.42)) \(point(-1,0))"
         put(deep,left+right)
+        if !comic {
+            // The upper lid shades both the limbal ring and the pupil.
+            // Carry a narrow strip of ambient light across the dome
+            // above the pupil. It travels with the fitted pigment.
+            let dark="#"+deep
+            let sky=HexColor.mix(dark,"#"+self.sky,ink ? 0.42 : 0.53)
+            let core=HexColor.mix(dark,"#100C20",0.67)
+            let base=HexColor.mix(dark,"#"+iris,0.22)
+            lights[rows.count-1] = .ramp([
+                (0,dark),(0.14,dark),(0.22,sky),(0.27,sky),
+                (0.31,core),(0.60,core),(0.79,base),(1,dark)
+            ],from:Vec2(0.48,0),to:Vec2(0.52,1))
+        }
         // The pupil opens into the upper shadow. At the bottom the two
         // crescents meet in a wider pool of reflected light.
         let irisEdge="\(point(-0.86,-0.03)) Q \(point(-0.84,-0.62)) \(point(-0.30,-0.66)) "
@@ -1207,6 +1250,9 @@ private final class PortraitPen {
             let bead=" L \(tip) C \(light(u-r,v-r*1.4)) \(light(u+r,v-r*1.4)) \(light(u+r,v)) " +
                 "C \(light(u+r,v+r*1.2)) \(light(u-r,v+r*1.2)) \(tip)"
             put(catchInk,primary+bead)
+            let spark="#"+catchInk
+            let tint=HexColor.mix(spark,"#"+self.sky,0.38)
+            lights[rows.count-1] = .ramp([(0,tint),(0.31,spark),(0.74,"#FFFEFA"),(1,spark)])
         }
     }
 
@@ -1238,6 +1284,17 @@ private final class PortraitPen {
         } else {
             stroke(lip,X(-w+7),inner-13,X(-4),weight-16,X(w-5),outer-13,comic ? 3 : 2)
             stroke(shade,X(-22),base+1,X(7),base+11,X(w+1),outer+10,3)
+        }
+        if projected && !comic {
+            // Feather the fold into the surrounding skin at both ends.
+            // Keep the same two strokes, including their closure rig.
+            for slot in (socket..<rows.count) {
+                let colour="#"+rows[slot].prefix(6)
+                let alpha=slot==socket ? "A6" : (maturity>=6 ? "C8" : "82")
+                lights[slot] = .ramp([(0,colour+"00"),(0.38,colour+alpha),
+                                     (0.68,colour+alpha),(1,colour+"00")],
+                                     from:Vec2(0,0.5),to:Vec2(1,0.5))
+            }
         }
         let start=rows.count
         if profile {
@@ -1287,8 +1344,20 @@ private final class PortraitPen {
         // The lower edge still follows the expression. Vary the weight
         // at the medial end, letting the outer tail return to a fine point.
         let pressure=(anatomy?.browWeight ?? 0)*(comic ? 7 : 5)/10+maturity*2/5
-        if washStyle {
-            put(line,"\(X(-34)) \(bridge+4) Q \(X(-31)) \(bridge-4-pressure) \(X(-18)) \(bridge-4-pressure) C \(X(4)) \(bridge-5-pressure) \(X(22)) \(tail-22) \(X(55)) \(tail+2) Q \(X(35)) \(tail-7) \(X(20)) \(tail-2) Q \(X(-10)) \(bridge+6) \(X(-34)) \(bridge+4)")
+        if projected && !comic {
+            // Keep the medial head soft. A deeply notched resting brow
+            // reads as a scowl even after the mouth starts to smile.
+            let a=by+brow*2/5,b=by-brow/3+2
+            let weight=max(2,5+pressure)
+            let arch=by-(ink ? 9 : 11)
+            let end=ink ? 51 : 46
+            let lead="\(X(-35)) \(a+1) Q \(X(-33)) \(a-weight+1) \(X(-23)) \(a-weight)"
+            let ridge=" C \(X(-6)) \(a-weight-1) \(X(21)) \(arch-weight) \(X(end)) \(b)"
+            let underside=" C \(X(24)) \(arch+1) \(X(11)) \(a) \(X(-22)) \(a+2)"
+            put(line,lead+ridge+underside+" Q \(X(-31)) \(a+3) \(X(-35)) \(a+1)")
+            let shade="#"+line
+            lights[rows.count-1] = .ramp([(0,shade+"AF"),(0.25,shade),(0.68,shade),(1,shade+"85")],
+                                         from:Vec2(0,0.5),to:Vec2(1,0.5))
         } else if comic {
             put(edge,"\(X(-38)) \(bridge+4) L \(X(-43)) \(bridge-8-pressure) L \(X(10)) \(tail-12-pressure) L \(X(45)) \(tail) L \(X(14)) \(tail-3) L \(X(-29)) \(bridge+4)")
         } else {
@@ -1481,6 +1550,31 @@ private final class PortraitPen {
             if comic {
                 put(bright,"\(p(t-0.20,0.54)) L \(p(t+0.03,0.11)) L \(p(t-0.01,0.30)) L \(p(t+0.18,0.12)) L \(p(t+0.07,0.49)) L \(p(t+0.06,0.36))")
                 put(soft,"\(p(t+0.10,0.57)) L \(p(t+0.27,0.25)) L \(p(t+0.20,0.48)) L \(p(t+0.28,0.43)) L \(p(t+0.13,0.69))")
+            } else if ink && !coil {
+                // A broad wash follows the crown, broken by a dark return
+                // into the part. Keep the same three paint slots on each
+                // side so hair keys can follow the underlying drawing.
+                let bend=Double(hairWave)/140
+                let split=left ? 0.51+bend : 0.39-bend
+                let strand=p(0.055,split)
+                let valley="\(strand) C \(p(0.31,split-0.20)) \(p(0.57,0.45)) \(p(0.90,1.02))"
+                let fork=" Q \(p(0.72,0.76)) \(p(0.56,0.68)) L \(p(0.63,0.79))"
+                put(hair,valley+fork+" Q \(p(0.34,split-0.03)) \(strand)")
+                let shade="#"+hair,ambient="#"+sky,key="#"+bright
+                lights[rows.count-1] = .ramp([(0,shade+"16"),(0.54,shade+"8A"),(1,shade+"C4")])
+                let lo=max(0.075,t-0.30),hi=min(0.94,t+0.26)
+                let y=left ? 0.43 : 0.53
+                let arc="\(p(lo,y)) C \(p(t-0.06,y-0.30)) \(p(t+0.16,y-0.32)) \(p(hi,y+0.04))"
+                let gaps=" Q \(p(t+0.13,y-0.09)) \(p(t+0.07,y-0.05)) L \(p(t+0.11,y+0.035))"
+                let feather=" Q \(p(t-0.01,y-0.12)) \(p(t-0.13,y+0.04)) L \(p(t-0.08,y-0.11))"
+                put(sky,arc+gaps+feather+" Q \(p(t-0.17,y-0.14)) \(p(lo,y))")
+                lights[rows.count-1] = .ramp([(0,ambient+"39"),(0.42,key+"CA"),(0.91,ambient+"81"),(1,ambient+"15")])
+                let start=p(t-0.17,y-0.035)
+                let glint="\(start) Q \(p(t-0.09,y-0.24)) \(p(t+0.085,y-0.13))"
+                let tail=" L \(p(t+0.045,y-0.12)) Q \(p(t+0.17,y-0.09)) \(p(t+0.18,y+0.045))"
+                put(bright,glint+tail+" Q \(p(t+0.055,y-0.16)) \(start)")
+                lights[rows.count-1] = .ramp([(0,key+"43"),(0.45,key),(1,key+"22")],
+                                             from:Vec2(0,0.5),to:Vec2(1,0.5))
             } else if ink {
                 put(soft,"\(p(t-0.28,0.39)) Q \(p(t,0.04)) \(p(t+0.26,0.35)) Q \(p(t+0.10,0.28)) \(p(t+0.04,0.33)) L \(p(t+0.10,0.38)) Q \(p(t,0.26)) \(p(t-0.28,0.39))")
                 put(bright,"\(p(t-0.21,0.43)) Q \(p(t-0.03,0.25)) \(p(t+0.14,0.48)) Q \(p(t-0.01,0.38)) \(p(t-0.21,0.43))")
@@ -2454,6 +2548,201 @@ extension DirectorPortrait {
                                         [0,0.28,0.56,0.66,0.78,0.825,0.99,1]
         let colors=[dark,dark,base,base,light,light,base,base]
         return .ramp(Array(zip(offsets,colors)),from:irisCenter,to:irisCenter,radius:irisRadius)
+    }
+
+    // The two lower cubics of an arched sclera run from temple to
+    // nose. Sample their actual posed handles, including a raised cheek,
+    // rather than tracking a rectangle under the eye.
+    struct LowerLid {
+        let outer,inner:[Vec2]
+        let height:Double
+        init?(_ white:VectorShape) {
+            let c=white.commands
+            guard c.count==6,case .cubic(_,_,let top)=c[1],
+                  case .cubic(_,_,let corner)=c[2],case .cubic(let a,let b,let low)=c[3],
+                  case .cubic(let d,let e,let end)=c[4] else { return nil }
+            outer=[corner,a,b,low]
+            inner=[low,d,e,end]
+            height=max(0,low.y-top.y)
+        }
+        func at(_ u:Double) -> Vec2 {
+            let p=u<0.5 ? outer : inner
+            let t=u<0.5 ? 2*u : 2*u-1
+            let a=p[0].lerp(p[1],t),b=p[1].lerp(p[2],t),c=p[2].lerp(p[3],t)
+            return a.lerp(b,t).lerp(b.lerp(c,t),t)
+        }
+        // A pointed ribbon. Keep both sides on the same parameter
+        // grid so a closing lid retracts into a single retraced path.
+        func edge(_ lo:Double,_ hi:Double,height:Double,offset:Double) -> [PathCommand] {
+            var line=[PathCommand.move(at(lo))],tail=[PathCommand]()
+            for i in 1...5 {
+                let u=Double(i)/6
+                let q=at(lo+(hi-lo)*u)
+                let pressure=sin(.pi*u)*(1.08-0.19*u)
+                line.append(.line(q+Vec2(0,(offset-height)*pressure)))
+                tail.append(.line(q+Vec2(0,(offset+height)*pressure)))
+            }
+            return line+[.line(at(hi))]+tail.reversed()+[.close]
+        }
+    }
+
+    // Paint the water line on the bound skull after acting has been
+    // solved. This is a point track, so the editor, SVG and playback
+    // all see the same contours. Separate speech profiles own their
+    // own accents and are deliberately excluded.
+    static func lidDetails(part:DirectorPart,head:Layer,actor:Int,board:DirectorBoard,
+                           cuts:[Range<Int>],clock:FrameClock) throws -> [Layer] {
+        guard let model=part.portrait,model.threeQuarter != nil,
+              let groups=part.eyeGroups,groups.count==2,
+              let look=board.originalLook,look.style != nil,
+              let rest=head.art,head.tags.contains(DirectorStage.eyeTag),
+              cuts.count==board.shots.count else { return [] }
+        let slots=groups.map { $0.first+1 }
+        var heights=[Double]()
+        for i in slots {
+            guard rest.shapes.indices.contains(i),rest.shapes[i].gradient?.stops?.map(\.offset)==archedLid,
+                  let lid=LowerLid(rest.shapes[i]),lid.height>1 else { return [] }
+            heights.append(lid.height)
+        }
+        typealias Phrase=FilmAgentStory.FacePhrase
+        var wet=[Int:Phrase](),detailed=Set<Int>()
+        for (i,shot) in board.shots.enumerated() where !cuts[i].isEmpty && shot.actorView==nil {
+            if board.cast.count==1,let lens=DirectorBoard.DetailLens(rawValue:shot.lens),
+               (lens == .eyes || lens == .face),look.style != .comic { detailed.insert(i) }
+            if let phrase=Phrase(actor:actor,shot:shot,cut:cuts[i],cue:""),
+               phrase.emphasis=="含泪" || phrase.emphasis=="落泪" {
+                wet[i]=phrase
+                detailed.insert(i)
+            }
+        }
+        guard !detailed.isEmpty else { return [] }
+        let key=HexColor.mix(look.light,"#FFFEF5",0.74)
+        let glass=HexColor.mix(look.air,"#DDEFFA",0.67)
+        let depth=HexColor.mix(look.shadow,"#774656",0.41)
+        let water=Gradient.ramp([(0,glass+"B8"),(0.42,look.air+"76"),
+                                 (0.75,key+"CA"),(1,depth+"B0")])
+        let span=heights[0]
+        let direction=model.view == .left ? 1.0 : -1.0
+        var rimKeys=[VectorPointKey](),dropKeys=[VectorPointKey]()
+        var rimArt:VectorArt?,dropArt:VectorArt?
+        var rimAlpha=[Keyframe](),dropAlpha=[Keyframe]()
+        func sample(_ f:Int) -> VectorArt? {
+            head.vectorArt(at:clock.seconds(f),samplingPaint:false)
+        }
+        // Keep invisible cuts stepped. They need neither a copy of the
+        // head nor a sample of every point on every frame.
+        for (i,cut) in cuts.enumerated() where !cut.isEmpty {
+            let t=clock.seconds(cut.lowerBound)
+            guard detailed.contains(i) else {
+                rimAlpha.append(Keyframe(time:t,value:0,easing:.segmentStep))
+                dropAlpha.append(Keyframe(time:t,value:0,easing:.segmentStep))
+                continue
+            }
+            let phrase=wet[i]
+            var release:Int?,departure:Int?,origin:Vec2?
+            if let phrase,phrase.emphasis=="落泪",cut.count>=24 {
+                // The drop separates on reopening. Use a fixed position on
+                // the cheek from this point on, independent of later blinks.
+                let start=max(phrase.hold,(phrase.blinkFrame ?? phrase.peak)+2)
+                release=min(start,cut.upperBound-6)
+            }
+            if release==nil { dropAlpha.append(Keyframe(time:t,value:0,easing:.segmentStep)) }
+            for f in cut {
+                try Task.checkCancellation()
+                guard let ink=sample(f),ink.shapes.count==rest.shapes.count else { return [] }
+                let stamp=clock.seconds(f),last=f==cut.upperBound-1
+                let ease:Easing=last ? .segmentStep : .linear
+                var shapes=[VectorShape](),exposure=1.0
+                let fill:Double
+                if let phrase {
+                    let u=Double(f-cut.lowerBound)/Double(max(1,phrase.peak-cut.lowerBound))
+                    let continuing=i>0 && wet[i-1]?.emphasis=="含泪"
+                    let loading=continuing ? 1.0 : min(1,u)
+                    let drain=departure.map { min(1,max(0,Double(f-$0)/7)) } ?? 0
+                    fill=loading*loading*(3-2*loading)*(1-0.65*drain)
+                } else { fill=0 }
+                for (j,slot) in slots.enumerated() {
+                    guard let lid=LowerLid(ink.shapes[slot]) else { return [] }
+                    let open=min(1,lid.height/(heights[j]*0.50))
+                    exposure=min(exposure,open)
+                    let h=heights[j]*open
+                    let level=fill*(j==0 ? 1.0 : 0.71)
+                    let margin=h*(0.024+0.086*level)
+                    // Keep the upper edge against the white. Exposure
+                    // grows down into the cheek as the meniscus fills.
+                    let band=lid.edge(0.11,0.84,height:margin,offset:margin*0.61)
+                    shapes.append(.init(fillHex:glass,commands:band,gradient:water))
+                    let start=0.24+0.05*level
+                    let glint=lid.edge(start,0.53+0.08*level,height:h*(0.018+0.014*level),offset:margin*0.22)
+                    shapes.append(.init(fillHex:key,commands:glint))
+                    let fleck=lid.edge(0.64,0.72,height:h*0.018,offset:margin*0.20)
+                    shapes.append(.init(fillHex:key,commands:fleck,opacity:0.83))
+                    if j==0,let release,f>=release,f<cut.upperBound-3,origin==nil,open>0.52 {
+                        departure=f
+                        origin=lid.at(0.38)+Vec2(0,margin*0.75)
+                    }
+                }
+                let rim=VectorArt(shapes:shapes)
+                if rimArt==nil { rimArt=rim }
+                rimKeys.append(.init(time:stamp,positions:PointEditing.points(in:rim).map(\.position),easing:.linear,hold:last))
+                rimAlpha.append(.init(time:stamp,value:exposure*(0.42+0.58*fill),easing:ease))
+                guard release != nil else { continue }
+                guard let origin,let departure else {
+                    dropAlpha.append(Keyframe(time:stamp,value:0,easing:ease))
+                    continue
+                }
+                let u=Double(f-departure)/Double(cut.upperBound-1-departure)
+                let slide=u*u*(1.45-0.45*u)
+                let end=origin+Vec2(direction*span*0.19*sin(.pi*0.74*u),span*1.39*slide)
+                let r=span*(0.092+0.045*min(1,u*5))
+                let path=tear(origin:origin,end:end,r:r,slide:slide,key:key,glass:glass,depth:depth)
+                if dropArt==nil { dropArt=path }
+                dropKeys.append(.init(time:stamp,positions:PointEditing.points(in:path).map(\.position),easing:.linear,hold:last))
+                dropAlpha.append(.init(time:stamp,value:min(1,0.56+u*4),easing:ease))
+            }
+            // A water line has 72 points per frame. Keep it within the
+            // same per-layer edit budget as the animated head.
+            if rimKeys.count>1_000_000/72 { return [] }
+        }
+        func overlay(_ label:String,_ tag:String,_ art:VectorArt,_ keys:[VectorPointKey],
+                     _ alpha:[Keyframe],_ order:Int) throws -> Layer {
+            var layer=DirectorStage.vector(label,art.shapes,order)
+            layer.parentID=head.id
+            layer.boundBoneIDs=head.boundBoneIDs
+            layer.rigidBindOffset=head.rigidBindOffset
+            layer.tags=[tag]
+            layer.anim.opacity.keys=alpha
+            var track=VectorPointAnimation(art:art)
+            track.keys=keys
+            try track.validate(for:art)
+            layer.pointAnimation=track
+            return layer
+        }
+        guard let rimArt else { return [] }
+        var layers=[try overlay("下睑水光","director:wet-rim",rimArt,rimKeys,rimAlpha,30)]
+        if let dropArt { layers.append(try overlay("颊上泪滴","director:wet-drop",dropArt,dropKeys,dropAlpha,31)) }
+        return layers
+    }
+
+    private static func tear(origin:Vec2,end:Vec2,r:Double,slide:Double,
+                             key:String,glass:String,depth:String) -> VectorArt {
+        func q(_ x:Double,_ y:Double) -> Vec2 { end+Vec2(r*x,r*y) }
+        let width=r*min(0.39,slide*4)
+        let a=origin.lerp(end,0.36),b=origin.lerp(end,0.8)
+        let trail:[PathCommand]=[.move(origin),.cubic(c1:a,c2:b-Vec2(width,0),to:end),
+                                .cubic(c1:b+Vec2(width,0),c2:a+Vec2(width*0.39,0),to:origin),.close]
+        let tip=q(0,-1.32-slide*0.5)
+        let drop:[PathCommand]=[.move(tip),.cubic(c1:q(0.10,-0.94),c2:q(1.09,0.18),to:q(0.87,0.69)),
+                               .cubic(c1:q(0.55,1.38),c2:q(-0.69,1.40),to:q(-0.91,0.64)),
+                               .cubic(c1:q(-1.06,0.14),c2:q(-0.19,-0.81),to:tip),.close]
+        let gleam:[PathCommand]=[.move(q(-0.54,0.56)),.quad(control:q(-0.63,0.08),to:q(-0.16,-0.45)),
+                                .quad(control:q(-0.27,0.02),to:q(-0.30,0.38)),.close]
+        let pool=Gradient.ramp([(0,glass+"83"),(0.40,glass+"BC"),(0.63,depth+"64"),
+                                (0.84,key+"CF"),(1,depth+"AC")])
+        return VectorArt(shapes:[.init(fillHex:glass,commands:trail,opacity:0.46),
+                                 .init(fillHex:glass,commands:drop,gradient:pool),
+                                 .init(fillHex:key,commands:gleam),
+                                 .init(fillHex:key,commands:Shapes.ellipse(center:q(0.34,0.71),rx:0.22*r,ry:0.13*r))])
     }
 
     /// Size the visible irises for a range of looks before choosing a gaze.

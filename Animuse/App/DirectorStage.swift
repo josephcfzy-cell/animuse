@@ -1774,7 +1774,10 @@ enum DirectorStage {
                             // small glints inside the limbal ring, even
                             // at a half frame next to a full closure.
                             let cap=0.32*scale/(iris.height*0.5)
-                            contour=v*max(-cap,min(cap,1-scale))
+                            // Opening a surprised eye exposes more white.
+                            // Never stretch the pigment with it. On a
+                            // squeeze, preserve the certified inset.
+                            contour=v*min(cap,1-scale)
                         } else { contour=min(0.32*scale,max(-0.32*scale,v*(1-scale))) }
                         let closure=inkBlink ? pose.lids.closure : 0
                         var lift=contour
@@ -1802,6 +1805,20 @@ enum DirectorStage {
                         // gaze and leaves at least 30% of the brow gap open.
                         let lift=pose.lift+paired*pose.lids.rise
                         let tilt=pose.tilt+paired*pose.lids.angle
+                        if cornea,inkBlink,part.portrait?.style != .comic {
+                            // Tilt around the brow arch. A uniform clamp on
+                            // every point flattens both ends of a worried
+                            // brow, especially under a low fringe. Keep the
+                            // inner end mobile as the outer end relaxes.
+                            let medial=side*(point.x-brow.center.x)/max(1,brow.width*0.5)
+                            let turn=max(-1,min(1,tilt/18))
+                            let arc=min(eye.height*0.23,brow.width*0.14)
+                            let rise=lift*(1-0.74*abs(turn))*eye.height
+                            let delta=medial*turn*arc-rise
+                            let room=max(0.001,min(up*0.60,clearance ?? up))
+                            let dy=delta<0 ? room*tanh(delta/room) : min(gap*0.40,delta)
+                            return point+Vec2(0,dy)
+                        }
                         var shift = max(-up*0.6,min(gap*0.24,-lift*eye.height))
                         if shift<0,let space=clearance,space>0 { shift = -space*tanh(-shift/space) }
                         let cap = min(up*0.35,gap*0.16)
@@ -8635,6 +8652,25 @@ enum DirectorStage {
         }
         if includeScenery,let look=board.originalLook,look.style != nil {
             try receiveLanterns(rigs,look:look,cuts:cuts,in:&p)
+        }
+        // A wet rim follows the posed head, after all point, view and
+        // lighting passes. Keep it out of ground silhouettes and mattes.
+        for (actor,rig) in rigs.enumerated() {
+            guard case .drawing(let parts)=sources[actor],let index=rig.joints["头"],
+                  let part=parts.first(where:{ $0.joint=="头" }),part.portrait != nil,
+                  !board.omitsLinework(actor,brief:brief) else { continue }
+            let head=p.layers[index]
+            guard head.bindingMode == .rigid,head.boundBoneIDs.count==1 else { continue }
+            let layers=try DirectorPortrait.lidDetails(part:part,head:head,actor:actor,board:board,
+                                                       cuts:cuts,clock:p.frameClock)
+            guard !layers.isEmpty else { continue }
+            var candidate=p
+            candidate.layers[index].childIDs+=layers.map(\.id)
+            candidate.layers+=layers
+            do { try ProjectFile.validate(candidate) }
+            catch is CancellationError { throw CancellationError() }
+            catch { continue }
+            p=candidate
         }
         for actor in profilePlates.keys {
             p.layers[rigs[actor].base].tags.append(FilmFootstepFoley.referenceTag)

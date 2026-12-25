@@ -54,6 +54,11 @@ actor GLM54LiveTest {
                     if !drops.isEmpty { print("Online cast · lowered gaze in shots \(drops.map { $0+1 })") }
                     let options=DirectorBoard.lenses+DirectorBoard.DetailLens.allCases.map(\.rawValue)
                     print("Online lenses · "+board.shots.map { options.contains($0.lens) ? $0.lens : "?" }.joined(separator:"/"))
+                    let pool=board.shots.indices.filter { board.shots[$0].faceBeat?.detail=="含泪" }
+                    let release=board.shots.indices.filter { board.shots[$0].faceBeat?.detail=="落泪" }
+                    if !pool.isEmpty || !release.isEmpty {
+                        print("Online tears · pooling shots \(pool.map { $0+1 }) · release shots \(release.map { $0+1 })")
+                    }
                     let moves=board.shots.compactMap { $0.moves.first }.filter(DirectorBoard.moves.contains)
                     print("Online submitted cast · figure eligible \(ordinary) · leg curves \(support) · \(moves.joined(separator:"/"))")
                 }
@@ -719,6 +724,118 @@ actor GLM54LiveTest {
 
     /// Measure the actual animated skeleton in set coordinates. A camera
     /// move changes screen x even when both boots are firmly planted.
+    // Check the delivered point tracks in canvas space, after skinning
+    // and subframe interpolation. A rotating head must not lose the glint.
+    static func inspectWetRim(_ p:Project,board:DirectorBoard,cuts:[Range<Int>]) throws {
+        let drops=p.layers.filter { $0.tags.contains("director:wet-drop") }
+        let rims=p.layers.filter { $0.tags.contains("director:wet-rim") }
+        guard let rim=rims.first else {
+            guard drops.isEmpty else { throw FilmRequestError.failed }
+            let planned=board.shots.contains { shot in
+                guard shot.actorView==nil else { return false }
+                let lens=DirectorBoard.DetailLens(rawValue:shot.lens)
+                return shot.faceBeat?.detail=="含泪" || shot.faceBeat?.detail=="落泪" ||
+                    (board.originalLook?.style != .comic && (lens == .face || lens == .eyes))
+            }
+            if planned,p.layers.contains(where:{ layer in
+                layer.tags.contains(DirectorStage.eyeTag) && layer.tags.contains("director:eyes:2") &&
+                layer.art?.shapes.filter { $0.gradient?.stops?.map(\.offset)==DirectorPortrait.archedLid }.count==2
+            }) {
+                print("Online tear film · lost paired layer")
+                throw FilmRequestError.failed
+            }
+            print("Online tear film · no paired layer")
+            return
+        }
+        guard rims.count==1,drops.count<=1,let head=p.layer(rim.parentID),let art=head.art,
+              rim.boundBoneIDs==head.boundBoneIDs,rim.pointAnimation != nil,rim.art?.shapes.count==6,
+              drops.allSatisfy({ $0.parentID==head.id && $0.boundBoneIDs==head.boundBoneIDs &&
+                                 $0.art?.shapes.count==4 && $0.pointAnimation != nil }) else { throw FilmRequestError.failed }
+        let sockets=art.shapes.indices.filter { art.shapes[$0].gradient?.stops?.map(\.offset)==DirectorPortrait.archedLid }
+        guard sockets.count==2 else { throw FilmRequestError.failed }
+        var ratios=[Int]()
+        for i in sockets {
+            guard i>=3,i+3<art.shapes.count else { throw FilmRequestError.failed }
+            let disk=Rect.bounding(points:LiveCloth.polygon(art.shapes[i+1]))
+            guard disk.width>0,disk.height>0 else { throw FilmRequestError.failed }
+            ratios.append(Int((disk.width/disk.height*1000).rounded()))
+            if board.originalLook?.style != .comic {
+                guard art.shapes[i+1].gradient?.stops?.count==8,art.shapes[i+3].gradient?.stops?.count==4 else {
+                    print("Online tear film · missing iris paint")
+                    throw FilmRequestError.failed
+                }
+            }
+        }
+        print("Online iris · rest width / height × 1000 \(ratios)")
+        let clock=p.frameClock
+        let coverage=DirectorDrawing.Retouch.paintCoverage(art,tolerance:0)
+        var contacts=0,released=0,travel=0.0,worst=0.0
+        for (index,cut) in cuts.enumerated() where !cut.isEmpty {
+            let shot=board.shots[index],detail=shot.faceBeat?.detail
+            let wet=detail=="落泪" || detail=="含泪"
+            let lens=DirectorBoard.DetailLens(rawValue:shot.lens)
+            let close=lens == .eyes || lens == .face
+            var first:Int?,last:Int?,previous=0.0
+            var filled=false
+            for tick in (2*cut.lowerBound)...(2*(cut.upperBound-1)) {
+                try Task.checkCancellation()
+                let time=Double(tick)/(2*clock.rate)
+                let shine=rim.anim.opacity.value(at:time)
+                let tear=drops.first?.anim.opacity.value(at:time) ?? 0
+                guard wet || shine<=(close ? 0.420001 : 0.0),
+                      detail=="落泪" || tear==0 else { throw FilmRequestError.failed }
+                guard shine>0 || tear>0 else { continue }
+                let pose=Pose(project:p,time:time)
+                if shine>0 {
+                    if shine>0.42 { filled=true }
+                    guard let ink=VectorPointPose(layer:head,pose:pose),
+                          let glass=VectorPointPose(layer:rim,pose:pose)?.canvas else { throw FilmRequestError.failed }
+                    let canvas=ink.canvas
+                    for (j,i) in sockets.enumerated() {
+                        let path=glass.shapes[3*j].commands
+                        guard let lid=DirectorPortrait.LowerLid(canvas.shapes[i]),
+                              let local=DirectorPortrait.LowerLid(ink.local.shapes[i]),local.height>1e-8,
+                              path.count>6,case .move(let a)=path[0],case .line(let b)=path[6] else {
+                            print("Online tear film · visible during closure at tick \(tick)")
+                            throw FilmRequestError.failed
+                        }
+                        worst=max(worst,a.distance(to:lid.at(0.11)),b.distance(to:lid.at(0.84)))
+                        contacts+=2
+                    }
+                }
+                if tear>0,let drop=drops.first {
+                    guard let trail=VectorPointPose(layer:drop,pose:pose)?.local.shapes.first?.commands,
+                          trail.count==4,case .move(let a)=trail[0],case .cubic(_,_,let b)=trail[1],
+                          coverage(a),coverage(b),b.y-a.y>=previous-1e-6 else {
+                        print("Online tear film · broken trail at tick \(tick)")
+                        throw FilmRequestError.failed
+                    }
+                    previous=b.y-a.y
+                    travel=max(travel,previous)
+                    released+=1
+                    if tick.isMultiple(of:2) { first=first ?? tick/2; last=tick/2 }
+                }
+            }
+            if wet && shot.actorView==nil {
+                guard filled,detail != "落泪" || cut.count<24 || (first != nil && previous>0) else {
+                    print("Online tear film · missed beat in shot \(index+1)")
+                    throw FilmRequestError.failed
+                }
+                if let first,let last { print("Online tear film · shot \(index+1) · F\(first)–\(last)") }
+            }
+            if let a=first,let b=last,let path=ProcessInfo.processInfo.environment["ANIMUSE_GLM54_PREVIEWS"],!path.isEmpty {
+                let folder=URL(fileURLWithPath:path,isDirectory:true).appendingPathComponent("tears")
+                try FileManager.default.createDirectory(at:folder,withIntermediateDirectories:true)
+                for f in Set([a,(a+b)/2,b]).sorted() {
+                    let data=try StandaloneSVG.encode(p,time:clock.seconds(f))
+                    try data.write(to:folder.appendingPathComponent("frame-\(f)-\(UUID().uuidString).svg"),options:.withoutOverwriting)
+                }
+            }
+        }
+        print("Online tear film · \(contacts) anchors · max drift \(worst) · \(released) falling samples · descent \(travel)")
+        guard contacts>0,worst<1e-5,drops.isEmpty || travel>0 else { throw FilmRequestError.failed }
+    }
+
     static func inspectActing(_ project:Project,board:DirectorBoard,cuts:[Range<Int>],places:[String],
                               sets:[String:DirectorScenery]?) throws {
         guard board.cast.count==1,cuts.count==board.shots.count,places.count==cuts.count else { return }
@@ -728,6 +845,7 @@ actor GLM54LiveTest {
                 try inspectSurfaces(project,set:set,place:place,places:places,cuts:cuts)
             }
         }
+        try inspectWetRim(project,board:board,cuts:cuts)
         try inspectRestArms(project,cuts:cuts)
         try inspectDetails(project,board:board,cuts:cuts,places:places,sets:sets)
         let feet=["近腿","远腿"].compactMap { label -> (Layer,Bone)? in
@@ -896,7 +1014,7 @@ actor GLM54LiveTest {
         struct Story:Decodable { let brief:String }
         let env=ProcessInfo.processInfo.environment
         let example=env["ANIMUSE_GLM54_STORY"] ?? "returnhome"
-        guard ["summit","recognition","nightwatch","lasttrain","returnhome","seaside","gallery","courtyard"].contains(example) else { throw FilmRequestError.notConfigured }
+        guard ["summit","recognition","nightwatch","lasttrain","returnhome","seaside","gallery","courtyard","farewell"].contains(example) else { throw FilmRequestError.notConfigured }
         let url=URL(fileURLWithPath:"FilmAgentTests/sets/glm54-\(example).json")
         let story=try JSONDecoder().decode(Story.self,from:Data(contentsOf:url))
         let brief:String
