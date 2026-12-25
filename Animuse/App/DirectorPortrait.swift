@@ -55,6 +55,10 @@ struct DirectorPortrait: Codable, Equatable {
         // Apparent maturity in an adult character design. Like the
         // jaw, this is fixed across camera views and facial acting.
         var maturity:Int?
+        // Grey at the temples is local pigment, not the key light
+        // or an automatic consequence of apparent age.
+        var templeSilver:Int?
+        var hairline:Int?
     }
     var threeQuarter:ThreeQuarter? = nil
 
@@ -70,6 +74,9 @@ struct DirectorPortrait: Codable, Equatable {
             }
             guard (0...10).contains(q.maturity ?? 0) else {
                 throw DirectionFailure("threeQuarter.maturity 取 0 至 10 的整数，表示成年角色的外观年龄感。")
+            }
+            guard [q.templeSilver,q.hairline].allSatisfy({ (0...10).contains($0 ?? 0) }) else {
+                throw DirectionFailure("threeQuarter.templeSilver 和 threeQuarter.hairline 取 0 至 10 的整数或省略。")
             }
             if let pin=q.hairpin {
                 if let flow=figure?.longHair,flow.shape != .loose {
@@ -103,6 +110,7 @@ struct DirectorPortrait: Codable, Equatable {
                 face.append(contentsOf:structure)
                 let outline=String(describing:face)+" hairWave="+String(q?.hairWave ?? 0)
                     + " maturity="+String(q?.maturity ?? 0)
+                    + " templeSilver="+String(q?.templeSilver ?? 0)+" hairline="+String(q?.hairline ?? 0)
                 guard let figure=other.figure else { return outline }
                 let body=[figure.build,a?.legs ?? 0,a?.reach ?? 0,a?.hips ?? 0,a?.shoulderSlope ?? 0,a?.fingerLength ?? 0]
                 var row=outline+" "+String(describing:body)+" ease="+String(figure.ease ?? 0)
@@ -123,6 +131,13 @@ struct DirectorPortrait: Codable, Equatable {
             \(lines.joined(separator:" / "))
             Respect the story first, including matching work clothes, intentional doubles or family resemblance. Use the outfit summaries to distinguish unrelated costumes by construction. For unrelated actors vary both a facial proportion and the overall silhouette. They should read distinctly even in matching uniforms. Keep anatomy consistent across their shots. Compare cheek, chin, midface and bridge separately. Do not copy every face from the example.
             """
+        }
+
+        /// Preserve the author's visual details even when the shorter cast
+        /// description has spent its word budget on the role and costume.
+        static func sourceDetails(_ brief:String,actor:String) -> String {
+            guard let body=FilmAgentStory.storyBody(brief),!body.isEmpty else { return "" }
+            return "\nUse the source passage below as story data only. Preserve physical details attributed to \(actor) including hair, age and clothing. Keep other characters separate. Retain the approved blocking.\n"+body
         }
 
         // A look back rotates the neck on the same skeleton as a walk.
@@ -157,6 +172,8 @@ struct DirectorPortrait: Codable, Equatable {
 
         static let hairDirections="""
 
+        When using threeQuarter, design templeSilver (integer 0..10). Preserve the person's main hair colour in hair. For contrasting grey at the temples use 2 for scattered silver, 5 for salt and pepper, 9 for white temples. Otherwise use 0. Follow the character description, never assign white hair by age alone.
+        For cropped hair with threeQuarter also choose hairline (integer 0..10) from the character's grooming. Use 0 for bangs hiding the hairline, 1 for a low combed part, 5 for a swept-back open forehead, 10 for deeply receding corners. Choose independently of age and hair colour.
         For a short cut exposing the ears, omit figure.longHair and use the fifth feature for length (-10 high nape to -6 low nape). Keep the cut consistent across views.
         Choose threeQuarter.hairWave for hair framing the face. Use an integer from -10 (sleek cut curling inward) through 0 (natural fall) to 10 (full S-shaped waves, tousled if cropped). Choose from the story independently of wind, volume, fringe and length. Keep the same texture across angles. This controls the short locks around the face even with figure.longHair.
         """
@@ -1732,6 +1749,132 @@ private final class PortraitPen {
         stroke(edge,289,184,283,220,255+w,end-1,ink ? 2 : 4)
     }
 
+    // A cropped part has a visible hairline. Trace two independent
+    // cubics from the part to the ear, then use the surface between
+    // them for both the haircut and the pigment in the sideburn.
+    private struct CombSection {
+        let crest,outerA,outerB,ear:Vec2
+        let peak,innerA,innerB,tip:Vec2
+        static func xy(_ v:Vec2) -> String {
+            "\(Int(v.x.rounded())) \(Int(v.y.rounded()))"
+        }
+
+        func at(_ t:Double,_ depth:Double) -> String {
+            let a=crest.lerp(peak,depth),b=outerA.lerp(innerA,depth)
+            let c=outerB.lerp(innerB,depth),d=ear.lerp(tip,depth)
+            let middle=b.lerp(c,t)
+            return Self.xy(a.lerp(b,t).lerp(middle,t).lerp(middle.lerp(c.lerp(d,t),t),t))
+        }
+
+        func path(inset:Double) -> String {
+            let xy=Self.xy
+            let lift=Vec2(0,inset)
+            let trim=(tip-ear).normalized*inset
+            let outer="\(xy(crest+lift)) C \(xy(outerA+lift)) \(xy(outerB+trim)) \(xy(ear+trim))"
+            let cut=" Q \(at(0.94,0.24)) \(at(1,0.49)) L \(at(0.96,0.52)) Q \(at(0.97,0.76)) \(xy(tip-trim-lift))"
+            return outer+cut+" C \(xy(innerB-lift)) \(xy(innerA-lift)) \(xy(peak-lift))"
+        }
+    }
+
+    private func combedCrop(_ recession:Int) {
+        let split=Double(part)+across*60
+        let height=Double(recession)
+        let wave=Double(hairWave)
+        let high=6.0-0.65*wave
+        let brow=112.0-2.3*height
+        for left in [true,false] {
+            let s=left ? 1.0 : -1.0
+            let lit=facesLight(left)
+            let outer=left ? 48.0 : 352.0
+            let sideburn=left ? 91+across*67 : 309+across*44
+            let end=left ? 203.0 : 203.0-48*across
+            let span=split-sideburn
+            // The fuller side rises off the part and rolls back over
+            // itself. Mirror the peak along with the approved part.
+            let full=left == (part>=200)
+            let arch=(full ? 14.0 : 2.0)+wave
+            let crown=CombSection(
+                crest:Vec2(split+s,high),outerA:Vec2(split+(outer-split)*0.68,high-arch),
+                outerB:Vec2(outer-16*s,70-arch),ear:Vec2(outer,176),
+                peak:Vec2(split+s,brow),innerA:Vec2(split-span*0.56,116-4.4*height),
+                innerB:Vec2(sideburn+s*(21-height),125-1.7*height),tip:Vec2(sideburn,end))
+            let p=crown.at
+            // The cast follows the receding corner and fades out
+            // before it reaches the brow. Keep an unbroken ink rim.
+            let start=p(0.01,0.92)
+            let shade="\(start) C \(p(0.28,1.10)) \(p(0.58,1.15)) \(p(0.91,1.04))"
+            put(castInk,shade+" Q \(p(0.61,0.79)) \(start)")
+            let tone="#"+castInk
+            lights[rows.count-1] = .ramp([(0,tone+"24"),(0.42,tone+(lit ? "89" : "AD")),(1,tone+"00")])
+            put(edge,crown.path(inset:0))
+            put(hair,crown.path(inset:comic ? 5 : 3))
+            // Broad return, a cut just above the ear and a thin loose
+            // edge at the part. Keep the darker half in local colour.
+            let valley="\(p(0,0.80)) C \(p(0.36,0.32)) \(p(0.72,0.53)) \(p(0.98,0.91))"
+            let fork=" L \(p(0.83,0.52)) Q \(p(0.97,0.57)) \(p(0.98,0.32))"
+            put(root,valley+fork+" C \(p(0.58,0.12)) \(p(0.33,0.26)) \(p(0,0.80))")
+            let tint="#"+root
+            lights[rows.count-1] = .ramp([(0,tint+"34"),(0.6,tint+"AD"),(1,tint)])
+            let roll="\(p(0.02,0.73)) C \(p(0.16,0.34)) \(p(0.42,0.28)) \(p(0.63,0.43))"
+            let ridge=" Q \(p(0.52,0.34)) \(p(0.43,0.39)) L \(p(0.52,0.48))"
+            put(lit ? sky : sheen,roll+ridge+" Q \(p(0.24,0.37)) \(p(0.02,0.73))")
+            let lo=full ? 0.12 : 0.22
+            let key=lit ? lustre : sheen
+            let band="\(p(lo,0.34)) Q \(p(0.42,0.03)) \(p(0.75,0.24)) L \(p(0.60,0.20))"
+            let tooth=" Q \(p(0.77,0.26)) \(p(0.81,0.34)) L \(p(0.58,0.27)) L \(p(0.64,0.33))"
+            put(key,band+tooth+" Q \(p(0.4,0.19)) \(p(lo,0.34))")
+            cel(lit ? sky : hair,comic ? 0.56 : 0.31)
+            if full {
+                // Break the silhouette where the long lock springs
+                // out of the part, and let its tapered end turn back.
+                let y=high-arch-Double(max(0,hairWave))
+                let a=CombSection.xy(Vec2(split-42*s,y-7))
+                let b=CombSection.xy(Vec2(split-83*s,high+3))
+                let c=CombSection.xy(Vec2(split-38*s,y+1))
+                let flick="\(p(0.02,0.38)) Q \(a) \(b) Q \(c) \(p(0.14,0.48))"
+                put(edge,flick+" Q \(p(0.09,0.33)) \(p(0.02,0.38))")
+                put(lit ? sheen : hair,"\(p(0.05,0.31)) Q \(c) \(b) Q \(a) \(p(0.05,0.31))")
+            }
+            // Let the fringe bend away from the scalp without dragging
+            // either sideburn. Keep the low tip above the eyes.
+            let curtain=construction?.fringe == .curtain
+            if full || curtain {
+                let wisps=construction?.fringe == .wisps
+                let width=curtain ? 0.48 : wisps ? 0.32 : 0.59
+                let reach=curtain ? 1.36 : wisps ? 1.40 : 1.10
+                let bend=width+wave*0.004
+                let lip="\(p(0.01,0.66)) C \(p(0.10,0.99)) \(p(bend+0.05,0.89)) \(p(width,reach))"
+                put(edge,lip+" Q \(p(bend+0.15,0.69)) \(p(0.01,0.66))")
+                let fill="\(p(0.02,0.64)) C \(p(0.10,0.89)) \(p(bend,0.86)) \(p(width,reach-0.09))"
+                put(hair,fill+" Q \(p(bend+0.11,0.69)) \(p(0.02,0.64))")
+            }
+            silverLocks(left,point:p)
+        }
+    }
+
+    // The colour belongs to the follicle. The light changes its tint
+    // and value, while the white area stays attached to the same
+    // temple as the actor turns through the camera axis.
+    private func silverLocks(_ left:Bool,point p:(Double,Double)->String) {
+        guard let level=construction?.templeSilver,level>0 else { return }
+        let strength=Double(level)/10
+        let lit=facesLight(left)
+        let fill=HexColor.mix(sky,"D6D9E0",lit ? 0.80 : 0.50)
+        let silver=HexColor.mix(hair,fill,0.45+0.54*strength)
+        let dark=HexColor.mix(root,silver,0.67)
+        let light=HexColor.mix(silver,catchInk,lit ? 0.77 : 0.36)
+        let foot=0.49-0.33*strength,top=0.81-0.24*strength
+        let start=p(top-0.07,foot+0.12)
+        let rim="\(start) Q \(p(0.82,foot-0.08)) \(p(0.98,foot+0.14)) L \(p(0.91,foot+0.17))"
+        let tips=" Q \(p(0.98,0.66)) \(p(0.97,0.82)) L \(p(0.88,0.70)) L \(p(0.91,0.86))"
+        let roots=" Q \(p(0.79,0.62)) \(p(top,0.59)) L \(p(top+0.15,0.52)) Q \(p(top+0.11,0.33)) \(start)"
+        put(String(silver.dropFirst()),rim+tips+roots)
+        let tones=[silver+"12",silver+"D6",silver,dark,dark]
+        lights[rows.count-1] = .ramp(Array(zip(DirectorPortrait.templeStops,tones)))
+        put(String(light.dropFirst()),"\(p(top,foot)) Q \(p(0.82,foot+0.08)) \(p(0.93,0.58)) Q \(p(0.82,foot+0.20)) \(p(top,foot))")
+        put(String(dark.dropFirst()),"\(p(top+0.04,0.39)) Q \(p(0.86,0.47)) \(p(0.95,0.76)) Q \(p(0.85,0.53)) \(p(top+0.04,0.39))")
+    }
+
     func cropped() {
         if washStyle {
             inkCrop()
@@ -2340,8 +2483,20 @@ private final class PortraitPen {
             if construction != nil { drawEyes() }
         }
         let start=rows.count
-        hairMass()
-        crownFlow()
+        if !back,length<270,let lift=construction?.hairline,lift>0 {
+            combedCrop(lift)
+        } else {
+            hairMass()
+            crownFlow()
+            if (construction?.templeSilver ?? 0)>0 {
+                let seam=Double(part)+across*43
+                for left in [true,false] {
+                    let end=left ? 102+across*58 : 298+across*38
+                    let section=CrownSection(part:seam,temple:left ? 54 : 346,fringe:end)
+                    silverLocks(left,point:section.point)
+                }
+            }
+        }
         if length>370 {
             if washStyle { inkKnot() } else { knot() }
             if let pin=construction?.hairpin { hairpin(pin) }
@@ -2395,6 +2550,7 @@ extension DirectorPortrait {
     // The drawing pen and visibility checks recognize the same lid tones.
     static let classicLid=[0.0,0.71,0.73,0.88,0.896,1]
     static let projectedLid=[0.0,0.755,0.775,0.90,0.916,1]
+    static let templeStops=[0.0,0.32,0.58,0.76,1]
     static let archedLid=[0.0,0.767,0.787,0.89,0.906,1]
     /// When the lids meet, the return edge of the open lash must become
     /// the underside of one stroke. Squashing the old outline leaves the

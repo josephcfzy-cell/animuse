@@ -179,6 +179,7 @@ actor GLM54LiveTest {
             if let q=model.threeQuarter {
                 let style=q.fringe ?? .sweep
                 print("Online age design · maturity \(q.maturity ?? 0) · yaw \(q.degrees)")
+                print("Online hair design · hairline \(q.hairline ?? -1) · temple silver \(q.templeSilver ?? -1)")
                 print("Online structure · jaw \(model.features[0]) · cheek \(q.cheek ?? 0) · chin \(q.chin ?? 0) · midface \(q.midface ?? 0) · bridge \(q.bridge ?? 0)")
                 print("Online proportions · face \(model.anatomy?.faceWidth ?? 0) · eye \(model.anatomy?.eyeWidth ?? 0) · brow \(model.anatomy?.browWeight ?? 0) · mouth \(model.anatomy?.mouthWidth ?? 0)")
                 print("Online haircut · \(style.rawValue) · length \(model.features[4]) · wind \(model.features[5]) · wave \(q.hairWave ?? 0)")
@@ -204,7 +205,7 @@ actor GLM54LiveTest {
                    "HTTP 400","HTTP 404","HTTP 408","HTTP 413","HTTP 429","HTTP 500","HTTP 502","HTTP 503","HTTP 504",
                    "HTTP 4","HTTP 5","剧情成片的总片长","模型输出参数缺失",
                    "response-format","output-limit","transport","输出上限","合法的 JSON","完整 JSON",
-                   "必需的字段","字段","可见填色过碎","指根落在掌面","手指的外轮廓","无法够到指定脚踝位置","骨盆无法平顺补偿","角色图形不完整","角色轮廓过密","新增服饰和发型层","角色比例","全身绘制","全身原画","人像参数","眼眉范围","虹膜超出","人像超出","斜侧人像","threeQuarter.maturity","上衣的宽松量","地标","近臂","手指",
+                   "必需的字段","字段","可见填色过碎","指根落在掌面","手指的外轮廓","无法够到指定脚踝位置","骨盆无法平顺补偿","角色图形不完整","角色轮廓过密","新增服饰和发型层","角色比例","全身绘制","全身原画","人像参数","眼眉范围","虹膜超出","人像超出","斜侧人像","threeQuarter.maturity","threeQuarter.templeSilver","上衣的宽松量","地标","近臂","手指",
                    "演员站位","景深缺失","layout.vanish","layout.horizon","layout.lightX","layout.wetness",
                    "layout.shadow","layout.air","layout.light","layout.accent","paint.x","paint.y","paint.size","paint.rise",
                    "paint.ticks","paint.minute","paint.tiers","paint.tint","paint.roofs","须引用前面",
@@ -457,7 +458,7 @@ actor GLM54LiveTest {
 
     // Check the built geometry even when the wall or the jamb is off
     // camera. Measure post feet and horizontal bars independently.
-    static func inspectGallery(_ set:DirectorScenery) throws {
+    static func inspectGallery(_ set:DirectorScenery,marks:[Int]) throws {
         let walls=set.pieces.filter { piece in
             piece.depth == .mid && piece.paths.count>=36 &&
                 piece.lights?.filter({ $0.field == .glass }).count==4
@@ -469,6 +470,24 @@ actor GLM54LiveTest {
         if facade.commands.count>=4,case .move(let foot)=facade.commands.first,case .line(let roof)=facade.commands[3] {
             print("Online facade staged · foot \(Int(foot.x)),\(Int(foot.y)) · height \(Int(foot.y-roof.y))")
         }
+        let panes=wall.lights?.filter { $0.field == .glass }.map(\.path) ?? []
+        let painted=DirectorPart("窗",0,0,wall.paths.joined(separator:"\n")).art
+        let topology=painted.pointTopology
+        var open=[Int](),gaps=[Int]()
+        for (i,j) in panes.enumerated() where j>=0 && j+3<topology.count {
+            guard Array(topology[(j+1)...(j+3)])==["MLQQLZ","MLQQLLLZ","MLQQLZ"] else { continue }
+            open.append(i+1)
+            // Sample the actual returns and reflected streak along the
+            // aperture. A tangent outside the aperture still counts.
+            let trim=painted.shapes[(j+1)...(j+3)].flatMap { LiveCloth.polygon($0) }
+            for mark in Set(marks) {
+                let x=19.2*Double(mark)
+                if let gap=trim.map({ max(abs($0.x-x)-92,abs($0.y-413)-98) }).min() {
+                    gaps.append(Int(gap.rounded()))
+                }
+            }
+        }
+        print("Online glazing · clear panes \(open) · nearest trim \(gaps.min().map(String.init) ?? "-")")
         let base=DirectorPart("墙裙",0,0,wall.paths[0]).art
         guard let plinth=base.shapes.first else { throw FilmRequestError.failed }
         for piece in set.pieces where piece.depth == .mid && (6...26).contains(piece.paths.count) {
@@ -1612,6 +1631,45 @@ actor GLM54LiveTest {
     // Read the actual painted near/far contours, independently of
     // the model's numbers. A wide chin must still meet both slopes
     // smoothly on the inside and the outside of the line.
+    // Measure actual pigment on the staged head and every drawing in
+    // a turn. Count only the shaped fill, excluding its thin highlights.
+    static func inspectTemples(_ p:Project) throws {
+        func pigments(_ art:VectorArt) -> [VectorShape] {
+            art.shapes.filter { $0.gradient?.stops?.map(\.offset)==DirectorPortrait.templeStops }
+        }
+        let turns=p.layers.filter { $0.tags.contains("director:glance") }
+        let heads=p.layers.filter { $0.tags.contains("director:body:头") }
+        for head in heads {
+            guard let source=head.art,!pigments(source).isEmpty else { continue }
+            let others=heads.count==1 ? turns.flatMap(\.childIDs).compactMap { p.layer($0) } : []
+            var pairs=[String](),clearance=Double.infinity
+            for view in [head]+others {
+                guard let art=view.art else { throw FilmRequestError.failed }
+                let locks=pigments(art).map { Rect.bounding(points:LiveCloth.polygon($0)) }
+                    .sorted { $0.center.x<$1.center.x }
+                let eyes=art.shapes.filter { $0.gradient?.stops?.map(\.offset)==DirectorPortrait.archedLid }
+                    .map { Rect.bounding(points:LiveCloth.polygon($0)) }
+                    .sorted { $0.center.x<$1.center.x }
+                guard locks.count==2,locks.allSatisfy({ $0.width>0.1 && $0.height>0.1 }) else {
+                    throw FilmRequestError.failed
+                }
+                if eyes.count==2 {
+                    guard locks[0].center.x<eyes[0].center.x,locks[1].center.x>eyes[1].center.x else {
+                        throw FilmRequestError.failed
+                    }
+                    for i in 0...1 {
+                        let x=i==0 ? eyes[i].minX-locks[i].maxX : locks[i].minX-eyes[i].maxX
+                        let y=eyes[i].minY-locks[i].maxY
+                        clearance=min(clearance,max(x,y))
+                    }
+                }
+                pairs.append(locks.map { String(Int(($0.width*100).rounded())) }.joined(separator:"/"))
+            }
+            let gap=clearance.isFinite ? String(Int((clearance*100).rounded())) : "n/a"
+            print("Online temples · \(pairs.count) drawings · widths \(pairs.joined(separator:" ")) · min eye box gap \(gap) hundredths")
+        }
+    }
+
     static func inspectBoneStructure(_ p:Project,board:DirectorBoard,cuts:[Range<Int>],
                                      places:[String],sets:[String:DirectorScenery]?) throws {
         for layer in p.layers where layer.tags.contains("director:body:头") {
@@ -1954,7 +2012,8 @@ actor GLM54LiveTest {
         guard board.cast.count==1,cuts.count==board.shots.count,places.count==cuts.count else { return }
         if let sets {
             for (place,set) in sets {
-                try inspectGallery(set)
+                let positions=places.indices.filter { places[$0]==place }.compactMap { board.shots[$0].end.first }
+                try inspectGallery(set,marks:positions)
                 if let name=set.landmark,let plate=project.layers.first(where:{ $0.name==place+" · "+name }),
                    let art=plate.art,art.bounds.width>=960,art.bounds.width>=5*art.bounds.height {
                     let marks=places.indices.filter { places[$0]==place }.compactMap { board.shots[$0].end.first }
@@ -1976,6 +2035,7 @@ actor GLM54LiveTest {
         try inspectCornea(project,board:board,cuts:cuts,places:places,sets:sets)
         try inspectRestArms(project,cuts:cuts)
         try inspectGarments(project,cuts:cuts)
+        try inspectTemples(project)
         try inspectBoneStructure(project,board:board,cuts:cuts,places:places,sets:sets)
         try inspectHeadTurns(project,board:board,cuts:cuts)
         try inspectDetails(project,board:board,cuts:cuts,places:places,sets:sets)

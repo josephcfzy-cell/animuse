@@ -2456,8 +2456,9 @@ extension AppModel {
                         var quality:DirectorDrawing.OriginalArtQuality?
                         var portrait=DirectorPortrait.Request(board,actor:i)
                         let guide=portrait==nil ? "" : DirectorPortrait.Request.castGuide(silhouettes)
-                        portrait?.measuredInput?.append(guide)
-                        let description = role.name + " · " + role.design + " facing " + direction + "\nShared art direction: " + board.sharedAssetDirection + board.figureBrief(i) + guide
+                        let details=portrait==nil ? "" : DirectorPortrait.Request.sourceDetails(brief,actor:role.name)
+                        portrait?.measuredInput?.append(guide+details)
+                        let description = role.name + " · " + role.design + " facing " + direction + "\nShared art direction: " + board.sharedAssetDirection + board.figureBrief(i) + guide + details
                         // A silent listener can use a closed switch and optional eye guides.
                         // Never request an extra redraw of a pinned actor for this.
                         let reacts = paragraph && board.shots.contains {
@@ -2897,7 +2898,7 @@ extension AppModel {
             }
             // Refresh composite approvals after changing silhouette, ink
             // or acting. Saved scene artwork itself remains editable.
-            let reviewVersion = 25
+            let reviewVersion = 26
             let cachedVisualApproved = !rebuiltProductionSet && !finish.changed && reusableSceneDraft &&
                 (reusablePropDraft || (script.originalProps ?? [:]).isEmpty) && saved?.visualPassed == true &&
                 (board.originalLook == nil || saved?.faceReviewVersion == reviewVersion)

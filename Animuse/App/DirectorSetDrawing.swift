@@ -145,18 +145,21 @@ enum DirectorSetDrawing {
         // Score segments across the whole head width. Include the
         // temples and the space in front of a turned nose. Farther
         // away than the outer margin the cost is exactly zero.
-        func interference(at centre:Int) -> Int {
+        func interference(at centre:Int,clear:inout Set<Int>) -> Int {
             var darkest=0,detail=0
-            func line(_ u:Int,_ a:Int,_ w:Int,_ b:Int,_ weight:Int) {
+            func overlap(_ u:Int,_ a:Int,_ w:Int,_ b:Int) -> Int {
                 let p=project(u,a),q=project(w,b)
                 let left=max(centre-92,min(p.x,q.x)),right=min(centre+92,max(p.x,q.x))
-                guard left<=right else { return }
+                guard left<=right else { return 0 }
                 func ordinate(_ x:Int) -> Int { p.y+(q.y-p.y)*(x-p.x)/(q.x-p.x) }
                 let y0=p.x==q.x ? p.y : ordinate(left)
                 let y1=p.x==q.x ? q.y : ordinate(right)
                 let dx=max(0,left-centre,centre-right)
                 let dy=max(0,min(y0,y1)-413,413-max(y0,y1))
-                let hit=min(36,92-dx,98-dy)*weight
+                return max(0,min(36,92-dx,98-dy))
+            }
+            func line(_ u:Int,_ a:Int,_ w:Int,_ b:Int,_ weight:Int) {
+                let hit=overlap(u,a,w,b)*weight
                 guard hit>0 else { return }
                 darkest=max(darkest,hit)
                 detail+=hit
@@ -172,48 +175,57 @@ enum DirectorSetDrawing {
                 line(u+130,722,u+204,663,9)
                 line(u+204,663,u+236,490,9)
                 line(u+236,490,u+236,88,9)
-                line(u+128,88,u+128,702,7)
-                for z in [88,231,460] { line(u+32,z,u+228,z,7) }
+                line(u+32,88,u+228,88,7)
+                // If the post, fan or transom runs into a head, a single
+                // pane with a bevel on each jamb can carry the same arch.
+                // Reserve it across all shots, including reverse turns.
+                let fork=max(overlap(u+33,574,u+78,558),overlap(u+78,558,u+128,494),
+                             overlap(u+128,494,u+176,558),overlap(u+176,558,u+227,574))
+                if max(fork,overlap(u+128,88,u+128,702),
+                       overlap(u+32,231,u+228,231),overlap(u+32,460,u+228,460))>0 {
+                    clear.insert(i)
+                }
             }
             return darkest+detail/6
         }
     }
 
-    private static func stageFacade(_ planes:inout [Plane],layout:Layout,space:FixtureSpace) {
+    private static func stageFacade(_ planes:inout [Plane],layout:Layout,space:FixtureSpace) -> (name:String,bays:Set<Int>)? {
         let galleries=planes.indices.filter { planes[$0].paint?.kind == .arcade }
-        guard galleries.count==1,let i=galleries.first,var b=planes[i].paint else { return }
+        guard galleries.count==1,let i=galleries.first,var b=planes[i].paint else { return nil }
         let piece=planes[i].piece
         guard piece.depth == .mid,piece.foreground != true,piece.paths.isEmpty,
-              piece.lights?.isEmpty != false,piece.cutouts?.isEmpty != false else { return }
+              piece.lights?.isEmpty != false,piece.cutouts?.isEmpty != false else { return nil }
         let v=layout.vanish,h=layout.horizon
         let x=b.x ?? (v>960 ? 0 : 1920),y=b.y ?? 805,height=b.size ?? 620
-        guard abs(x-v)>=320,y>h,height>=240 else { return }
-        func cost(_ near:Int,_ size:Int) -> Int {
+        guard abs(x-v)>=320,y>h,height>=240 else { return nil }
+        func cost(_ near:Int,_ size:Int) -> (penalty:Int,clear:Set<Int>) {
             let wall=Facade(v:v,h:h,x:near,y:y,height:size)
-            var peak=0,sum=0
+            var peak=0,sum=0,clear=Set<Int>()
             for mark in space.marks {
-                let value=wall.interference(at:mark)
+                let value=wall.interference(at:mark,clear:&clear)
                 peak=max(peak,value)
                 sum+=value
             }
             // Preserve the drawing when there is no tangent. Prefer
             // small changes and a readable opening over a squat wall.
             let change=abs(near-x)/3+abs(size-height)*(size<height ? 360 : 235)/height
-            return peak+sum/space.marks.count+change
+            return (peak+sum/space.marks.count+change+clear.count*62,clear)
         }
         var best=cost(x,height)
-        guard best>0 else { return }
+        guard best.penalty>0 else { return nil }
         for dx in stride(from:-168,through:168,by:24) {
             let near=x+dx
             guard (-100...2020).contains(near),abs(near-v)>=320 else { continue }
             for percent in stride(from:56,through:152,by:4) {
                 let size=height*percent/100
                 guard size>=min(360,height),size<=1100,y-size >= min(-300,y-height) else { continue }
-                let penalty=cost(near,size)
-                if penalty<best { best=penalty; b.x=near; b.size=size }
+                let option=cost(near,size)
+                if option.penalty<best.penalty { best=option; b.x=near; b.size=size }
             }
         }
         planes[i].paint=b
+        return (piece.name,best.clear)
     }
 
     // Resolve the ceiling and the suspended object together, before
@@ -464,9 +476,10 @@ enum DirectorSetDrawing {
                 throw DirectionFailure("paint.ignite 只用于选作地标的中景 lamp，值为本场镜号，从 1 开始。主灯 size 62–84，省略 opacity")
             }
         }
+        var glazing:(name:String,bays:Set<Int>)?
         if let space=decoder.userInfo[FixtureSpace.key] as? FixtureSpace {
             hangAboveEyes(&planes,landmark:landmark,space:space)
-            stageFacade(&planes,layout:layout,space:space)
+            glazing=stageFacade(&planes,layout:layout,space:space)
         }
         if layout.lightX==nil {
             let suns=planes.compactMap { row -> Brush? in
@@ -664,6 +677,10 @@ enum DirectorSetDrawing {
                 }
                 sources[piece.name]=b
                 let pen=Pen(layout,b)
+                if let glazing,(b.kind == .arcade && piece.name==glazing.name) ||
+                    (b.kind == .reflection && b.source==glazing.name) {
+                    pen.clearBays=glazing.bays
+                }
                 pen.landmark=piece.depth == .mid && (row.landmark || piece.name==landmark)
                 pen.brushOnly=piece.paths.isEmpty
                 if b.kind == .sky,b.clouds == .cumulus { pen.canopy=canopy }
@@ -1144,6 +1161,7 @@ enum DirectorSetDrawing {
         var canopy:Brush?
         var railing:Rail?
         var closedBase=false
+        var clearBays=Set<Int>()
         let b:Brush
         let v,h,keyX,wetness:Int
         let hasSolarKey:Bool
@@ -2620,9 +2638,16 @@ enum DirectorSetDrawing {
                     line += " L "+image(u+228,88)
                     path(glow,line)
                     wash(mix(light.head,c,38))
-                    // The cross bar and the mullion meet in one contour.
-                    path(mix(c,air,18),"\(image(u+122,88)) L \(image(u+122,225)) L \(image(u+32,225)) L \(image(u+32,248)) L \(image(u+122,248)) L \(image(u+119,438)) L \(image(u+127,492)) L \(image(u+124,608)) L \(image(u+134,608)) L \(image(u+140,432)) L \(image(u+134,248)) L \(image(u+228,248)) L \(image(u+228,225)) L \(image(u+134,225)) L \(image(u+134,88))")
-                    if i<lightBudget-5 { wash(mix(air,c,48)) }
+                    if clearBays.contains(i) {
+                        // The sill replaces the central post in the wet
+                        // ground as well. Retain one moving reflection.
+                        path(mix(glow,c,47),"\(image(u+32,88)) L \(image(u+228,88)) L \(image(u+228,108)) L \(image(u+32,108))")
+                        if i<lightBudget-5 { wash(mix(air,c,40)) }
+                    } else {
+                        // The cross bar and the mullion meet in one contour.
+                        path(mix(c,air,18),"\(image(u+122,88)) L \(image(u+122,225)) L \(image(u+32,225)) L \(image(u+32,248)) L \(image(u+122,248)) L \(image(u+119,438)) L \(image(u+127,492)) L \(image(u+124,608)) L \(image(u+134,608)) L \(image(u+140,432)) L \(image(u+134,248)) L \(image(u+228,248)) L \(image(u+228,225)) L \(image(u+134,225)) L \(image(u+134,88))")
+                        if i<lightBudget-5 { wash(mix(air,c,48)) }
+                    }
                     let z=pick(132...210)
                     path(mix(glow,lit,63),"\(broken(70,z,28)) L \(broken(70,z-6,4)) L \(broken(70,z-9,13)) L \(broken(70,z-7,-48)) L \(broken(70,z,-59)) L \(broken(70,z+1,-8)) L \(broken(70,z+8,4)) L \(broken(70,z+5,10))")
                 }
@@ -2723,14 +2748,24 @@ enum DirectorSetDrawing {
                 arch(light.head,32,282)
                 lights.append(.init(path:paths.count-1,to:light.sill,angle:90,field:.glass))
                 func p(_ x:Int,_ y:Int) -> String { project(u+x,y) }
-                // Branch the tracery from the centre post to the spring
-                // points. Keep the light well visible through the fan.
-                // A soft, angled image of the sky catches one side of
-                // the glass. Stop at the inner edge of the arched reveal.
-                path(mix(light.head,light.sill,62),"\(p(34,246)) L \(p(86,588)) L \(p(100,618)) L \(p(64,291)) L \(p(128,651)) L \(p(151,652)) L \(p(70,210)) L \(p(42,170))")
-                if i<lightBudget-5 { fade(light.sill) }
-                path(ink,"\(p(122,88)) L \(p(122,225)) L \(p(32,225)) L \(p(32,237)) L \(p(122,237)) L \(p(122,477)) Q \(p(98,546)) \(p(33,566)) L \(p(34,582)) Q \(p(91,573)) \(p(125,510)) L \(p(125,702)) L \(p(133,702)) L \(p(133,512)) Q \(p(165,573)) \(p(226,582)) L \(p(227,566)) Q \(p(161,546)) \(p(134,477)) L \(p(134,237)) L \(p(228,237)) L \(p(228,225)) L \(p(134,225)) L \(p(134,88))")
-                beam(ink,u+32,454,196,13)
+                if clearBays.contains(i) {
+                    // Move the glass reflection to the reveal. Preserve
+                    // all three paint slots and the pane's moving light.
+                    path(mix(light.head,light.sill,40),"\(p(43,132)) L \(p(48,476)) Q \(p(48,614)) \(p(106,657)) Q \(p(64,606)) \(p(61,474)) L \(p(51,196))")
+                    if i<lightBudget-5 { fade(light.sill) }
+                    let recess=mix(ink,light.head,38)
+                    path(recess,"\(p(32,88)) L \(p(32,490)) Q \(p(32,620)) \(p(87,680)) Q \(p(39,611)) \(p(39,490)) L \(p(39,99)) L \(p(228,99)) L \(p(228,88))")
+                    path(mix(rim,light.sill,64),"\(p(220,100)) L \(p(220,481)) Q \(p(220,613)) \(p(187,654)) Q \(p(228,608)) \(p(228,490)) L \(p(228,100))")
+                } else {
+                    // Branch the tracery from the centre post to the spring
+                    // points. Keep the light well visible through the fan.
+                    // A soft, angled image of the sky catches one side of
+                    // the glass. Stop at the inner edge of the arched reveal.
+                    path(mix(light.head,light.sill,62),"\(p(34,246)) L \(p(86,588)) L \(p(100,618)) L \(p(64,291)) L \(p(128,651)) L \(p(151,652)) L \(p(70,210)) L \(p(42,170))")
+                    if i<lightBudget-5 { fade(light.sill) }
+                    path(ink,"\(p(122,88)) L \(p(122,225)) L \(p(32,225)) L \(p(32,237)) L \(p(122,237)) L \(p(122,477)) Q \(p(98,546)) \(p(33,566)) L \(p(34,582)) Q \(p(91,573)) \(p(125,510)) L \(p(125,702)) L \(p(133,702)) L \(p(133,512)) Q \(p(165,573)) \(p(226,582)) L \(p(227,566)) Q \(p(161,546)) \(p(134,477)) L \(p(134,237)) L \(p(228,237)) L \(p(228,225)) L \(p(134,225)) L \(p(134,88))")
+                    beam(ink,u+32,454,196,13)
+                }
                 // A cast-iron pier has a broad foot and a flared capital.
                 path(ink,"\(p(0,6)) L \(p(25,6)) L \(p(25,68)) L \(p(19,83)) L \(p(15,112)) L \(p(15,556)) Q \(p(16,646)) \(p(54,712)) L \(p(54,732)) L \(p(29,732)) L \(p(29,763)) L \(p(0,763))")
                 path(rim,"\(p(3,17)) L \(p(21,17)) L \(p(21,26)) L \(p(9,29)) L \(p(9,75)) L \(p(7,85)) L \(p(6,561)) Q \(p(7,686)) \(p(44,719)) L \(p(4,713))")
