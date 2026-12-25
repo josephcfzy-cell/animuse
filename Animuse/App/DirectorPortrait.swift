@@ -3934,3 +3934,330 @@ private extension PortraitPen {
         }
     }
 }
+
+// The close-up uses the measured head as its model sheet. These paints
+// occupy iris coordinates (radius one) until the final lids are posed.
+// They never change the index of an editable eyelid, mouth or hair lock.
+extension DirectorPortrait {
+    private struct IrisDome {
+        // Endpoints of PortraitPen's limbal ring, in winding order.
+        static let rim=[Vec2(-1,0),Vec2(-0.72,-0.78),Vec2(-0.21,-1),Vec2(0.21,-1),
+                        Vec2(0.72,-0.78),Vec2(1,0),Vec2(0.71,0.71),Vec2(0,1),Vec2(-0.71,0.71)]
+        let nodes:[Vec2]
+        let centre,axis:Vec2
+        let height:Double
+        init?(_ disk:VectorShape) {
+            let p=disk.commands.prefix(9).compactMap(\.endPoint)
+            guard p.count==9,disk.commands.count==11 else { return nil }
+            nodes=p
+            centre=(p[0]+p[5])*0.5
+            axis=(p[5]-p[0])*0.5
+            height=max(0,p[7].y-(p[2].y+p[3].y)*0.5)
+        }
+
+        // Use the *moving* nine-sided aperture. Convex combinations
+        // of matching endpoints follow the same in-betweens as the
+        // source curves, including the foreshortened far eye.
+        func paint(_ q:Vec2) -> Vec2 {
+            for i in Self.rim.indices {
+                let j=(i+1)%Self.rim.count
+                let a=Self.rim[i],b=Self.rim[j]
+                let x=q.x*b.y-q.y*b.x,y=a.x*q.y-a.y*q.x
+                if x >= -1e-10,y >= -1e-10 {
+                    let scale=max(a.x*b.y-a.y*b.x,(x+y)/0.97)
+                    return centre+((nodes[i]-centre)*x+(nodes[j]-centre)*y)/scale
+                }
+            }
+            return centre
+        }
+    }
+
+    // Unequal tapered fibres, a dark inner collar and a broken pool of
+    // refracted colour. The top of the iris remains in the lash shadow.
+    private static func irisFibres(_ model:DirectorPortrait,_ key:String) -> VectorArt {
+        let graphic=model.style == .comic
+        let base="#"+model.iris
+        let light=HexColor.mix(HexColor.mix(base,key,0.54),"#FFF4C6",0.51)
+        let dark=HexColor.mix(base,"#120E27",0.77)
+        let hue=HexColor.mix(base,key,0.42)
+        var shapes=[VectorShape]()
+        func p(_ a:Double,_ r:Double) -> Vec2 { Vec2(r*sin(a),r*cos(a)) }
+        func arc(_ start:Double,_ end:Double,_ radius:Double,_ width:Double,
+                 _ colour:String,_ alpha:Double) {
+            let a=(start+end)*0.5
+            let outer=radius/cos((end-start)*0.5)
+            let tip=p(start,radius)
+            let line:[PathCommand]=[.move(tip),.quad(control:p(a,outer),to:p(end,radius)),
+                .quad(control:p(a,outer-width),to:tip),.close]
+            shapes.append(.init(fillHex:colour,commands:line,opacity:alpha))
+        }
+        arc(-1.17,-0.03,0.46,0.119,dark,0.87)
+        arc(0.13,1.24,0.47,0.103,dark,0.80)
+        let count=graphic ? 7 : 22
+        for i in 0..<count {
+            let u=Double(i)/Double(count-1)
+            let phase=Double(i)*2.40+Double(model.irisSize)*0.31
+            let a = -1.54+3.08*u+0.035*sin(phase)
+            let width=(graphic ? 0.084 : 0.033)*(1+0.25*cos(phase))
+            let outside=0.81+0.045*sin(phase*1.7)
+            let inside=0.53+0.074*cos(phase)
+            let mid=(outside+inside)*0.5
+            let start=p(a,inside)
+            let ink:[PathCommand]=[.move(start),.quad(control:p(a+width,mid),to:p(a+width*0.47,outside)),
+                                   .line(p(a-width,mid+0.027)),.close]
+            let colour=i%3==1 ? dark : i%2==0 ? light : hue
+            shapes.append(.init(fillHex:colour,commands:ink,opacity:graphic ? 0.76 : 0.42+0.22*sin(phase)))
+        }
+        arc(-1.27,-0.52,0.76,0.094,light,0.74)
+        arc(-0.28,0.31,0.82,0.092,light,0.90)
+        arc(0.61,1.29,0.77,0.071,hue,0.78)
+        if !graphic {
+            for a in [-1.04,-0.88,0.39] {
+                let r=a == -1.04 ? 0.048 : 0.024
+                shapes.append(.init(fillHex:light,commands:Shapes.ellipse(center:p(a,0.62),rx:r,ry:r*0.75)))
+            }
+        }
+        return VectorArt(shapes:shapes)
+    }
+
+    // Derive a reflected image from the staged fixture. The dial's face,
+    // hand tips, pane perspective and light colour belong to this set.
+    // Unknown or redrawn fixtures have no substitute image.
+    private struct CornealSource {
+        let kind:String
+        let plate:Layer
+        let art:VectorArt
+
+        init?(_ item:DirectorScenery.Piece,plate:Layer,look:DirectorBoard.OriginalLook) {
+            guard let source=plate.art,let lights=item.lights,let face=lights.first(where:{
+                $0.field == .dial || $0.field == .lantern || $0.field == .beacon
+            }),source.shapes.indices.contains(face.path) else { return nil }
+            let origin=source.shapes[face.path]
+            let box=Rect.bounding(points:LiveCloth.polygon(origin))
+            guard box.width>1,box.height>1 else { return nil }
+            self.plate=plate
+            let white=HexColor.mix(look.light,"#FAFFFF",0.72)
+            let metal=HexColor.mix(look.air,white,0.50)
+            let shadow=HexColor.mix(look.shadow,"#151226",0.55)
+            var shapes=[VectorShape]()
+            func add(_ c:String,_ points:[Vec2],_ alpha:Double) {
+                guard let first=points.first else { return }
+                let commands=[PathCommand.move(first)]+points.dropFirst().map { PathCommand.line($0) }+[.close]
+                shapes.append(.init(fillHex:c,commands:commands,opacity:alpha))
+            }
+            func disc(_ c:String,_ r:Double,_ alpha:Double,_ gradient:Gradient?=nil) {
+                shapes.append(.init(fillHex:c,commands:Shapes.ellipse(center:.zero,rx:r,ry:r),
+                                    opacity:alpha,gradient:gradient))
+            }
+            switch face.field {
+            case .dial:
+                let topology=source.pointTopology
+                let hands=topology.indices.filter { topology[$0]=="MLLQLLQLZ" }
+                guard hands.count==2,let first=hands.first,first>=face.path+13 else { return nil }
+                let colour=HexColor.mix(origin.fillHex,white,0.36)
+                // Keep the reflected face transparent over the dark pupil.
+                // The crystal picks up a broken edge, not a second limbus.
+                disc(colour,1,0.68,.ramp([(0,metal+"03"),(0.60,colour+"28"),(0.81,white+"47"),
+                                          (0.94,colour+"29"),(1,metal+"00")],
+                                         from:.init(0.5,0.5),to:.init(0.5,0.5),radius:0.5))
+                func local(_ point:Vec2) -> Vec2 {
+                    let q=(point-box.center)/(0.5*box.width)
+                    return Vec2(-q.x,q.y)
+                }
+                for i in (first-12)..<first {
+                    let corners=source.shapes[i].commands.prefix(4).compactMap(\.endPoint)
+                    guard corners.count==4 else { return nil }
+                    let mark=local(corners.reduce(.zero,+)/4)
+                    guard (0.68...0.99).contains(mark.length) else { return nil }
+                    let ray=mark/mark.length,wide=(i-first)%3==0
+                    let side=Vec2(-ray.y,ray.x)*(wide ? 0.045 : 0.027)
+                    let a=ray*(wide ? 0.69 : 0.77),b=ray*0.91
+                    let exposure=0.66-0.24*ray.y-0.09*ray.x
+                    add(wide ? white : metal,[a-side,b-side,b+side,a+side],exposure*(wide ? 0.91 : 0.52))
+                }
+                for (n,i) in hands.enumerated() {
+                    guard let point=source.shapes[i].commands[4].endPoint else { return nil }
+                    let tip=local(point)
+                    guard (0.3...0.89).contains(tip.length) else { return nil }
+                    let ray=tip/tip.length
+                    let side=Vec2(-ray.y,ray.x)*(n==0 ? 0.063 : 0.035)
+                    add(n==0 ? colour : white,[ray * -0.11-side,tip*0.72-side,tip,tip*0.72+side,ray * -0.11+side],0.73)
+                }
+                disc(white,0.075,0.82)
+                // Taper the bevel at both ends. Leave the lower arc open
+                // to the light refracted by the iris underneath.
+                func bevel(_ a:Double,_ b:Double,_ width:Double,_ alpha:Double) {
+                    func q(_ angle:Double,_ r:Double) -> Vec2 { Vec2(sin(angle)*r,-cos(angle)*r) }
+                    let mid=(a+b)*0.5,r=0.965/cos((b-a)*0.5)
+                    let start=q(a,0.965)
+                    let line:[PathCommand]=[.move(start),.quad(control:q(mid,r),to:q(b,0.965)),
+                                            .quad(control:q(mid,r-width),to:start),.close]
+                    shapes.append(.init(fillHex:colour,commands:line,opacity:alpha))
+                }
+                bevel(-1.82,-1.01,0.125,0.64)
+                bevel(-0.76,0.46,0.079,0.54)
+                bevel(0.62,1.29,0.049,0.37)
+                kind="dial"
+            case .lantern:
+                let panes=lights.filter { $0.field == .glass }.map(\.path)
+                guard panes==[8,9,10],let bounds=DirectorSetDrawing.lanternEnvelope(source.shapes),
+                      bounds.height>0 else { return nil }
+                let amber=source.shapes[8].fillHex
+                let halo=Gradient.ramp([(0,white+"82"),(0.55,amber+"65"),(1,amber+"00")],
+                                       from:.init(0.5,0.5),to:.init(0.5,0.5),radius:0.5)
+                disc(amber,1,0.82,halo)
+                for i in [7]+panes+[18,22,24,26,28] {
+                    let shape=source.shapes[i]
+                    let points=LiveCloth.polygon(shape).map { point -> Vec2 in
+                        let v=(point-bounds.center)*(1.77/bounds.height)
+                        return Vec2(-v.x,v.y)
+                    }
+                    guard points.count>=3 else { return nil }
+                    let colour=panes.contains(i) ? shape.fillHex : i==7 ? shadow : HexColor.mix(amber,shape.fillHex,0.58)
+                    add(colour,points,i==8 ? 0.94 : 0.73)
+                }
+                kind="lantern"
+            case .beacon:
+                guard source.shapes.count==5 else { return nil }
+                let hue=source.shapes[3].fillHex
+                disc(hue,1,0.8,.ramp([(0,white),(0.25,hue+"A5"),(1,hue+"00")],
+                                     from:.init(0.5,0.5),to:.init(0.5,0.5),radius:0.5))
+                add(hue,[Vec2(-0.97,0),Vec2(0,-0.08),Vec2(0.88,0),Vec2(0,0.074)],0.85)
+                disc(white,0.16,1)
+                kind="beacon"
+            default: return nil
+            }
+            art=VectorArt(shapes:shapes)
+        }
+    }
+
+    static func cornealPaint(part:DirectorPart,head:Layer,body:Layer,board:DirectorBoard,
+                             cuts:[Range<Int>],locations:[String],sets:[String:DirectorScenery]?,
+                             targets:[Int:Vec2],in p:Project) throws -> [Layer] {
+        guard board.cast.count==1,let model=part.portrait,let groups=part.eyeGroups,
+              (groups.count==2 && model.threeQuarter != nil) || (groups.count==1 && ProfileEye(part) != nil),
+              let look=board.originalLook,look.style != nil,
+              let rest=head.art,head.tags.contains(DirectorStage.eyeTag),
+              cuts.count==board.shots.count,locations.count==cuts.count else { return [] }
+        let clock=p.frameClock,slots=groups.map { $0.first+2 }
+        var base=[IrisDome](),centres=[Vec2](),offsets=[Vec2]()
+        let topology=rest.pointTopology
+        for i in slots {
+            guard i>=2,i+2<rest.shapes.count,topology[i]=="MQQLQQQQQQZ",
+                  rest.shapes[i-1].gradient?.stops?.map(\.offset)==archedLid,
+                  let disk=IrisDome(rest.shapes[i]),disk.height>1,abs(disk.axis.x)>0.5 else { return [] }
+            base.append(disk)
+            let white=Rect.bounding(points:LiveCloth.polygon(rest.shapes[i-1]))
+            centres.append(disk.centre-white.center)
+            // Reserve the original pair of glints on the key side.
+            let glint=VectorArt(shapes:[rest.shapes[i+2]]).bounds.center
+            let dx=(glint.x-disk.centre.x)/abs(disk.axis.x)
+            offsets.append(abs(dx)<0.20 ? Vec2(0,0.245) : Vec2(dx<0 ? 0.273 : -0.273,0.034))
+        }
+        var detail=Set<Int>()
+        for (i,cut) in cuts.enumerated() where !cut.isEmpty && board.shots[i].actorView==nil {
+            let shot=board.shots[i]
+            let close=[DirectorBoard.DetailLens.eyes,.face].contains {
+                head.tags.contains("director:detail:\(i+1):"+$0.rawValue)
+            }
+            if close || (shot.lens=="推进" && p.camera.zoom.value(at:clock.seconds(cut.upperBound-1))>=4) {
+                detail.insert(i)
+            }
+        }
+        guard !detail.isEmpty else { return [] }
+        var result=[Layer]()
+        func bake(_ image:VectorArt,_ source:CornealSource?,shots:Set<Int>) throws {
+            let points=PointEditing.points(in:image).map(\.position)
+            let total=shots.reduce(0) { $0+cuts[$1].count }
+            guard !points.isEmpty,total>0,points.count<=min(4096,1_000_000/total)/slots.count else { return }
+            var keys=[VectorPointKey](),alpha=[Keyframe]()
+            let scale=source?.kind=="beacon" ? 0.39 : 0.563
+            for (i,cut) in cuts.enumerated() where !cut.isEmpty {
+                guard shots.contains(i) else {
+                    alpha.append(.init(time:clock.seconds(cut.lowerBound),value:0,easing:.segmentStep))
+                    continue
+                }
+                for f in cut {
+                    try Task.checkCancellation()
+                    let t=clock.seconds(f),end=f==cut.upperBound-1
+                    guard let posed=head.vectorArt(at:t,samplingPaint:false),posed.shapes.count==rest.shapes.count else { return }
+                    let mirror=body.anim.scaleX.value(at:t)<0 ? -1.0 : 1.0
+                    let angle=head.anim.rotation.value(at:t)+mirror*body.anim.rotation.value(at:t)
+                    let roll = -angle*Angle.deg2rad
+                    let zoom=p.camera.zoom.value(at:t)
+                    let size=2*abs(base[0].axis.x)*zoom
+                    // Resolve fibres only at close range. At a blink the
+                    // specular image goes first, the pigment just after.
+                    var strength=min(1,max(0,(size-13)/38))
+                    var xy=[Vec2]()
+                    xy.reserveCapacity(slots.count*points.count)
+                    for (j,slot) in slots.enumerated() {
+                        guard let disk=IrisDome(posed.shapes[slot]) else { return }
+                        let open=disk.height/base[j].height
+                        let visibility=min(1,max(0,(open-(source==nil ? 0.28 : 0.46))/0.36))
+                        strength=min(strength,visibility*visibility*(3-2*visibility))
+                        guard source != nil else {
+                            xy+=points.map { disk.paint($0) }
+                            continue
+                        }
+                        let white=Rect.bounding(points:LiveCloth.polygon(posed.shapes[slot-1]))
+                        let drift=(disk.centre-white.center-centres[j])/abs(base[j].axis.x)
+                        let offset=offsets[j]-Vec2(tanh(drift.x)*0.103,tanh(drift.y)*0.089)
+                        for uv in points {
+                            // Foreshorten the rim on the convex surface,
+                            // and keep the reflected vertical in set space.
+                            let ray=Vec2(mirror*uv.x,uv.y).rotated(by:roll)
+                            let q=offset+ray*(scale*(1.06-0.075*uv.dot(uv)))
+                            xy.append(disk.paint(Vec2(disk.axis.x<0 ? -q.x : q.x,q.y)))
+                        }
+                    }
+                    if let source {
+                        strength*=min(1,max(0,source.plate.anim.opacity.value(at:t)))
+                    }
+                    keys.append(.init(time:t,positions:xy,easing:.linear,hold:end))
+                    alpha.append(.init(time:t,value:strength,easing:end ? .segmentStep : .linear))
+                }
+            }
+            // Start the editable drawing on the clearest exposure. A
+            // first frame with a closed eye has no usable bounding box.
+            var plates=image.shapes
+            if slots.count==2 {
+                // Reflect less of the distant clock into the receding eye.
+                // Retain its hand angles even as the far socket narrows.
+                let turn=(model.view == .front ? 0 : Double(model.threeQuarter?.degrees ?? 0))*Angle.deg2rad
+                let transmission=source?.kind=="dial" ? 1.0-0.97*sin(turn) : 1.0
+                for var shape in image.shapes {
+                    shape.opacity*=transmission
+                    plates.append(shape)
+                }
+            }
+            guard let exposure=alpha.max(by:{ $0.value<$1.value }),exposure.value>0.01,
+                  let open=keys.first(where:{ $0.time==exposure.time }),
+                  let art=VectorArt(shapes:plates).replacingPositions(open.positions) else { return }
+            var track=VectorPointAnimation(art:art)
+            track.keys=keys
+            try track.validate(for:art)
+            let tag=source.map { "director:cornea:"+$0.kind } ?? "director:iris-fibres"
+            var layer=DirectorStage.vector(source==nil ? "虹膜细纹" : "眼中倒影",art.shapes,source==nil ? 26 : 27)
+            layer.parentID=head.id
+            layer.boundBoneIDs=head.boundBoneIDs
+            layer.rigidBindOffset=head.rigidBindOffset
+            // The first key can be the instant of lid contact. Keep
+            // the swept extent so the editor does not cull the reopening.
+            layer.bounds=keys.reduce(art.bounds) { $0.union(Rect.bounding(points:$1.positions)) }
+            layer.tags=[tag]
+            layer.pointAnimation=track
+            layer.anim.opacity.keys=alpha
+            result.append(layer)
+        }
+        try bake(irisFibres(model,look.light),nil,shots:detail)
+        for place in Set(detail.map { locations[$0] }).sorted() {
+            let watched=detail.filter { locations[$0]==place && targets[$0] != nil }
+            guard !watched.isEmpty,let item=sets?[place]?.watchedPiece,
+                  let plate=p.layers.first(where:{ $0.name==place+" · "+item.name && $0.tags.contains("film-set:"+place) }),
+                  let source=CornealSource(item,plate:plate,look:look) else { continue }
+            try bake(source.art,source,shots:watched)
+        }
+        return result
+    }
+}

@@ -8956,16 +8956,21 @@ enum DirectorStage {
                   !board.omitsLinework(actor,brief:brief) else { continue }
             let head=p.layers[index]
             guard head.bindingMode == .rigid,head.boundBoneIDs.count==1 else { continue }
-            let layers=try DirectorPortrait.lidDetails(part:part,head:head,actor:actor,board:board,
-                                                       cuts:cuts,clock:p.frameClock)
-            guard !layers.isEmpty else { continue }
-            var candidate=p
-            candidate.layers[index].childIDs+=layers.map(\.id)
-            candidate.layers+=layers
-            do { try ProjectFile.validate(candidate) }
-            catch is CancellationError { throw CancellationError() }
-            catch { continue }
-            p=candidate
+            let lids=try DirectorPortrait.lidDetails(part:part,head:head,actor:actor,board:board,
+                                                     cuts:cuts,clock:p.frameClock)
+            let iris=try DirectorPortrait.cornealPaint(part:part,head:head,body:p.layers[rig.base],
+                board:board,cuts:cuts,locations:locations,sets:originalSets,targets:fixtures,in:p)
+            // A close-up exceeding the remaining edit budget must not
+            // remove the earlier water line or a narrative tear.
+            for layers in [lids,iris] where !layers.isEmpty {
+                var candidate=p
+                candidate.layers[index].childIDs+=layers.map(\.id)
+                candidate.layers+=layers
+                do { try ProjectFile.validate(candidate) }
+                catch is CancellationError { throw CancellationError() }
+                catch { continue }
+                p=candidate
+            }
         }
         for actor in profilePlates.keys {
             p.layers[rigs[actor].base].tags.append(FilmFootstepFoley.referenceTag)

@@ -978,6 +978,142 @@ actor GLM54LiveTest {
         }
     }
 
+    // Recover each hand's direction independently of the face projection.
+    // Invert the two axes of the posed ellipse, including far-eye shear.
+    static func reflectedHands(source:VectorArt,dial:Int,paint:VectorArt,eyes:Int) throws -> [Int] {
+        let centre=Rect.bounding(points:LiveCloth.polygon(source.shapes[dial])).center
+        let hands=source.pointTopology.indices.filter { source.pointTopology[$0]=="MLLQLLQLZ" }
+        guard hands.count==2,paint.shapes.count==19*eyes else { throw FilmRequestError.failed }
+        func bearing(_ d:Vec2) -> Int {
+            (Int((atan2(d.x,-d.y)*1800/Double.pi).rounded())+3600)%3600
+        }
+        let scene=hands.compactMap { source.shapes[$0].commands[4].endPoint }.map { bearing($0-centre) }
+        guard scene.count==2 else { throw FilmRequestError.failed }
+        var angles=scene
+        for eye in 0..<eyes {
+            let base=eye*19
+            let path=paint.shapes[base].commands.compactMap(\.endPoint)
+            guard path.count==5 else { throw FilmRequestError.failed }
+            let x=path[1]-path[3],y=path[2]-path[0],axis=(path[0]+path[2])*0.5
+            guard abs(x.x*y.y-x.y*y.x)>1e-6 else { throw FilmRequestError.failed }
+            for n in 0..<2 {
+                guard let end=paint.shapes[base+13+n].commands[2].endPoint else { throw FilmRequestError.failed }
+                let d=end-axis
+                let reflected=bearing(Vec2(d.x*y.y-d.y*y.x,x.x*d.y-x.y*d.x))
+                angles.append(reflected)
+                let error=(reflected+scene[n])%3600
+                guard min(error,3600-error)<45 else {
+                    print("Online cornea · wrong hand direction \(angles)")
+                    throw FilmRequestError.failed
+                }
+            }
+        }
+        return angles
+    }
+
+    // Read the final rig in canvas space. A matching number of control
+    // points on a hidden layer is not evidence of a visible reflection.
+    static func inspectCornea(_ p:Project,board:DirectorBoard,cuts:[Range<Int>],places:[String],
+                              sets:[String:DirectorScenery]?) throws {
+        guard let head=p.layers.first(where:{ $0.tags.contains("director:body:头") &&
+                                              $0.tags.contains(DirectorStage.eyeTag) }),
+              let rest=head.art else { return }
+        let sockets=rest.shapes.indices.filter {
+            rest.shapes[$0].gradient?.stops?.map(\.offset)==DirectorPortrait.archedLid
+        }
+        guard (1...2).contains(sockets.count) else { return }
+        let clock=p.frameClock
+        let fibres=p.layers.filter { $0.tags.contains("director:iris-fibres") }
+        let images=p.layers.filter { $0.tags.contains(where:{ $0.hasPrefix("director:cornea:") }) }
+        let details=fibres+images
+        guard details.allSatisfy({ $0.parentID==head.id && $0.pointAnimation != nil &&
+                                   $0.boundBoneIDs==head.boundBoneIDs && $0.bindingMode == .rigid }) else {
+            throw FilmRequestError.failed
+        }
+        let watched=DirectorStage.watchedFixtures(board,locations:places,sets:sets,in:p)
+        for (i,cut) in cuts.enumerated() where !cut.isEmpty {
+            let close=[DirectorBoard.DetailLens.eyes,.face].contains {
+                head.tags.contains("director:detail:\(i+1):"+$0.rawValue)
+            }
+            let watch=watched[i] != nil ? sets?[places[i]]?.watchedPiece : nil
+            let lamp=watch.flatMap { item in p.layers.first { $0.name==places[i]+" · "+item.name } }
+            let field=watch?.lights?.first { $0.field == .dial || $0.field == .lantern || $0.field == .beacon }?.field
+            var samples=0,views=0,contained=0,shut=0,expected=false,lit=false
+            var peak=0.0,top=0.0
+            var chosen:Int?,first:Int?,angles:[Int]?
+            for tick in (2*cut.lowerBound)...(2*(cut.upperBound-1)) {
+                let t=Double(tick)/(2*clock.rate)
+                let active=details.filter { $0.anim.opacity.value(at:t)>0.001 }
+                guard close || !active.isEmpty else { continue }
+                try Task.checkCancellation()
+                let pose=Pose(project:p,time:t)
+                guard let drawing=VectorPointPose(layer:head,pose:pose) else { throw FilmRequestError.failed }
+                let ink=drawing.canvas
+                let boxes=sockets.map { Rect.bounding(points:LiveCloth.polygon(ink.shapes[$0+1])) }
+                let diameter=boxes[0].width*p.camera.zoom.value(at:t)
+                peak=max(peak,diameter)
+                let closed=sockets.contains { j in
+                    Rect.bounding(points:LiveCloth.polygon(drawing.local.shapes[j])).height<1e-6
+                }
+                if closed {
+                    shut+=1
+                    guard active.isEmpty else { throw FilmRequestError.failed }
+                }
+                let power=lamp?.anim.opacity.value(at:t) ?? 0
+                if close,diameter>30,boxes[0].height>boxes[0].width*0.71 {
+                    expected=true
+                    if power>0.2,field != nil { lit=true }
+                }
+                for layer in active {
+                    guard pose.isVisible(layer),let art=VectorPointPose(layer:layer,pose:pose)?.canvas,
+                          !art.shapes.isEmpty,art.shapes.count%sockets.count==0 else { throw FilmRequestError.failed }
+                    let count=art.shapes.count/sockets.count
+                    if layer.tags.contains("director:iris-fibres") { samples+=1 }
+                    else {
+                        guard let field,layer.tags.contains("director:cornea:"+field.rawValue),power>0,
+                              board.shots[i].faceBeat?.lowersGaze != true else { throw FilmRequestError.failed }
+                        views+=1
+                        let alpha=layer.anim.opacity.value(at:t)
+                        if tick%2==0,alpha>top {
+                            top=alpha
+                            chosen=tick/2
+                            if field == .dial,let source=lamp?.art,
+                               let dial=watch?.lights?.first(where:{ $0.field == .dial })?.path {
+                                angles=try reflectedHands(source:source,dial:dial,paint:art,eyes:sockets.count)
+                            }
+                        }
+                        if first==nil,tick%2==0 { first=tick/2 }
+                    }
+                    for (j,slot) in sockets.enumerated() {
+                        let white=DirectorDrawing.Retouch.paintCoverage(.init(shapes:[ink.shapes[slot]]),tolerance:0)
+                        let iris=DirectorDrawing.Retouch.paintCoverage(.init(shapes:[ink.shapes[slot+1]]),tolerance:0)
+                        let part=VectorArt(shapes:Array(art.shapes[(j*count)..<((j+1)*count)]))
+                        let marks=PointEditing.points(in:part)
+                        guard marks.allSatisfy({ white($0.position) && iris($0.position) }) else {
+                            print("Online cornea · escaped paint at half frame \(tick) · eye \(j)")
+                            throw FilmRequestError.failed
+                        }
+                        contained+=marks.count
+                    }
+                }
+            }
+            guard samples>0 || close else { continue }
+            let label=field?.rawValue ?? "none"
+            print("Online cornea · shot \(i+1) · \(label) · \(sockets.count) eyes · \(samples) detail · \(views) reflection · \(contained) inside · \(shut) shut · \(Int(peak)) px · max \(top)")
+            if let angles { print("Online reflected hands · scene then eyes in tenths of a degree \(angles)") }
+            guard (!expected || samples>0),(!lit || views>0) else { throw FilmRequestError.failed }
+            if let chosen,let path=ProcessInfo.processInfo.environment["ANIMUSE_GLM54_PREVIEWS"],!path.isEmpty {
+                let folder=URL(fileURLWithPath:path,isDirectory:true).appendingPathComponent("cornea")
+                try FileManager.default.createDirectory(at:folder,withIntermediateDirectories:true)
+                for frame in Set([first ?? chosen,chosen,(cut.upperBound+chosen-1)/2]).sorted() {
+                    let data=try StandaloneSVG.encode(p,time:clock.seconds(frame))
+                    let dest=folder.appendingPathComponent("frame-\(frame)-\(UUID().uuidString).svg")
+                    try data.write(to:dest,options:.withoutOverwriting)
+                }
+            }
+        }
+    }
+
     // Check the delivered point tracks in canvas space, after skinning
     // and subframe interpolation. A rotating head must not lose the glint.
     static func inspectWetRim(_ p:Project,board:DirectorBoard,cuts:[Range<Int>]) throws {
@@ -1213,6 +1349,7 @@ actor GLM54LiveTest {
         try inspectWind(project,board:board,cuts:cuts)
         try inspectFringe(project,cuts:cuts)
         try inspectWetRim(project,board:board,cuts:cuts)
+        try inspectCornea(project,board:board,cuts:cuts,places:places,sets:sets)
         try inspectRestArms(project,cuts:cuts)
         try inspectHeadTurns(project,board:board,cuts:cuts)
         try inspectDetails(project,board:board,cuts:cuts,places:places,sets:sets)
@@ -1418,7 +1555,7 @@ actor GLM54LiveTest {
         struct Story:Decodable { let brief:String }
         let env=ProcessInfo.processInfo.environment
         let example=env["ANIMUSE_GLM54_STORY"] ?? "returnhome"
-        guard ["summit","recognition","nightwatch","lasttrain","returnhome","seaside","gallery","courtyard","farewell","headwind","pier","breakwater","minutehand","glasslight","ridgeline"].contains(example) else { throw FilmRequestError.notConfigured }
+        guard ["summit","recognition","nightwatch","lasttrain","returnhome","seaside","gallery","courtyard","farewell","headwind","pier","breakwater","minutehand","glasslight","ridgeline","clockglass"].contains(example) else { throw FilmRequestError.notConfigured }
         let url=URL(fileURLWithPath:"FilmAgentTests/sets/glm54-\(example).json")
         let story=try JSONDecoder().decode(Story.self,from:Data(contentsOf:url))
         let brief:String
