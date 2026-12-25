@@ -76,6 +76,15 @@ actor GLM54LiveTest {
                    shots.allSatisfy({ (1...24).contains($0) }) {
                     print("Online watch · requested local shots \(shots)")
                 }
+                if let mark=paint["mark"] as? [String:Any],let word=mark["kind"] as? String,
+                   let type=DirectorScenery.Piece.Surface.Kind(rawValue:word),let samples=mark["trace"] as? [Int],
+                   let x=mark["x"] as? Int,(0...1920).contains(x) {
+                    print("Online trace · \(type.rawValue) · requested x \(x) · \(samples.count) offsets")
+                    if type == .crack {
+                        let branches=mark["branches"] as? [[Int]] ?? []
+                        print("Online trace · \(branches.count) requested branches")
+                    }
+                }
                 if kind=="lamp" {
                     lamps+=1
                     if selected {
@@ -115,12 +124,12 @@ actor GLM54LiveTest {
                    "HTTP 400","HTTP 404","HTTP 408","HTTP 413","HTTP 429","HTTP 500","HTTP 502","HTTP 503","HTTP 504",
                    "HTTP 4","HTTP 5","剧情成片的总片长","模型输出参数缺失",
                    "response-format","output-limit","transport","输出上限","合法的 JSON","完整 JSON",
-                   "必需的字段","字段","可见填色过碎","指根落在掌面","手指的外轮廓","无法够到指定脚踝位置","骨盆无法平顺补偿","角色图形不完整","角色轮廓过密","新增服饰和发型层","角色比例","全身绘制","全身原画","人像参数","地标","近臂","手指",
+                   "必需的字段","字段","可见填色过碎","指根落在掌面","手指的外轮廓","无法够到指定脚踝位置","骨盆无法平顺补偿","角色图形不完整","角色轮廓过密","新增服饰和发型层","角色比例","全身绘制","全身原画","人像参数","眼眉范围","虹膜超出","人像超出","斜侧人像","threeQuarter.maturity","上衣的宽松量","地标","近臂","手指",
                    "演员站位","景深缺失","layout.vanish","layout.horizon","layout.lightX","layout.wetness",
                    "layout.shadow","layout.air","layout.light","layout.accent","paint.x","paint.y","paint.size","paint.rise",
                    "paint.minute","paint.tiers","paint.tint","paint.roofs","须引用前面",
                    "倒影需引用","分层过密","透视布景超过","铺装的远端","拱廊近端","绑定","轮廓","景层名称","中景标志","三种景层","中景 landmark",
-                   "paint.ignite","主钟的表盘","主景缺少悬挂空间","局部特写只用于","主灯玻璃","主灯需要","可见远/中/近景","手机校核预算","可见承托面","遮住表演区域","光晕需要独立图层",
+                   "paint.mark","材质细节","痕迹","paint.ignite","主钟的表盘","主景缺少悬挂空间","局部特写只用于","主灯玻璃","主灯需要","可见远/中/近景","手机校核预算","可见承托面","遮住表演区域","光晕需要独立图层",
                    "移焦","景层核验","图层、路径或画幅","校验失败","台词角色未在分镜中找到","镜头数量与对白不一致",
                    "台词角色与表演提示有歧义","分镜讲的是另一个故事","没有可说台词的角色","请在对白前写明说话角色"]
         guard let code=known.first(where:detail.contains) else { return }
@@ -345,7 +354,7 @@ actor GLM54LiveTest {
     }
 
     static func postCount(_ metal:VectorArt) -> Int? {
-        guard (6...24).contains(metal.shapes.count) else { return nil }
+        guard (6...26).contains(metal.shapes.count) else { return nil }
         let topology=metal.pointTopology
         let n=topology.prefix { $0=="MLLLLLLLZ" }.count
         let beams=topology.reversed().prefix { $0=="MLLLZ" }.count
@@ -364,7 +373,9 @@ actor GLM54LiveTest {
         let surface=DirectorPart("墙",0,0,wall.paths[1]).art
         guard let facade=surface.shapes.first else { throw FilmRequestError.failed }
         let span=Rect.bounding(points:LiveCloth.polygon(facade))
-        for piece in set.pieces where piece.depth == .mid && (6...24).contains(piece.paths.count) {
+        let base=DirectorPart("墙裙",0,0,wall.paths[0]).art
+        guard let plinth=base.shapes.first else { throw FilmRequestError.failed }
+        for piece in set.pieces where piece.depth == .mid && (6...26).contains(piece.paths.count) {
             let metal=DirectorPart("栏杆",0,0,piece.paths.joined(separator:"\n")).art
             guard let n=postCount(metal) else { continue }
             let bars=metal.pointTopology.reversed().prefix { $0=="MLLLZ" }.count
@@ -374,8 +385,21 @@ actor GLM54LiveTest {
             let traditional=n==16 && metal.shapes.count==24 && bars==4
             print("Online gallery · \(n) posts · \(bars/4) spans · \(Int(overlap)) px shared width · \(wall.paths.count-36) recesses")
             if !traditional {
-                guard overlap==0,frames.prefix(n).allSatisfy({ $0.maxY==frames[0].maxY }) else {
-                    throw FilmRequestError.failed
+                let foot=frames[0].maxY
+                guard frames.prefix(n).allSatisfy({ $0.maxY==foot }) else { throw FilmRequestError.failed }
+                if overlap>0 {
+                    // A near railing can obscure distant bays but must
+                    // end on the actual slope of the painted plinth.
+                    guard case .move(let a)=plinth.commands.first,plinth.commands.count>=2,
+                          case .line(let b)=plinth.commands[1],a.y>foot,foot>b.y else {
+                        throw FilmRequestError.failed
+                    }
+                    let edge=a.x+(b.x-a.x)*(a.y-foot)/(a.y-b.y)
+                    let lo=min(edge,a.x),hi=max(edge,a.x)
+                    let crossed=frames.map { min(hi,$0.maxX)-max(lo,$0.minX) }.max() ?? 0
+                    let gap=frames.suffix(bars).map { min(abs($0.minX-edge),abs($0.maxX-edge)) }.min() ?? .infinity
+                    guard crossed<=1.5,gap<=1.5 else { throw FilmRequestError.failed }
+                    print("Online gallery · meets plinth at \(Int(edge)),\(Int(foot)) · gap \(gap)")
                 }
             }
         }
@@ -517,6 +541,13 @@ actor GLM54LiveTest {
             }
             let target:Layer,paths:[Int]
             switch lens {
+            case .weld,.scratch,.crack:
+                guard request==lens,let kind=lens.mark,let set=sets?[places[i]],
+                      let patch=set.pieces.first(where:{ $0.surface?.kind==kind }),
+                      layer.tags.contains("film-design-surface:"+kind.rawValue),
+                      layer.name==places[i]+" · "+patch.name else { throw FilmRequestError.failed }
+                target=layer
+                paths=[0]
             case .fixture,.dial,.lamp:
                 guard request==lens else { throw FilmRequestError.failed }
                 guard let set=sets?[places[i]],let item=set.pieces.first(where:{ $0.name==set.landmark }),
@@ -547,10 +578,10 @@ actor GLM54LiveTest {
                 target=layer
                 paths=[]
             }
-            let actor=lens.isFixture ? p.layers.filter { layer in
+            let actor=lens.isInsert ? p.layers.filter { layer in
                 layer.tags.contains(where:{ $0.hasPrefix("director:body:") })
             } : []
-            if lens.isFixture && actor.isEmpty { throw FilmRequestError.failed }
+            if lens.isInsert && actor.isEmpty { throw FilmRequestError.failed }
             var width=0.0,height=0.0,start:CameraState?
             for tick in (2*cut.lowerBound)...(2*(cut.upperBound-1)) {
                 try Task.checkCancellation()
@@ -570,6 +601,13 @@ actor GLM54LiveTest {
                         throw FilmRequestError.failed
                     }
                 }
+                if lens == .crack {
+                    guard DirectorStage.ensembleFits(art.bounds,centre:camera.center,zoom:camera.zoom,width:p.canvasWidth,
+                                                     height:p.canvasHeight,safeFraction:0.99) else {
+                        print("Online detail · clipped stone branch at half frame \(tick)")
+                        throw FilmRequestError.failed
+                    }
+                }
                 // A completely shut lid has no exposed white.
                 if lens == .eyes && box.height<0.001 { continue }
                 guard DirectorStage.ensembleFits(box,centre:camera.center,zoom:camera.zoom,width:p.canvasWidth,
@@ -581,7 +619,66 @@ actor GLM54LiveTest {
                 height=max(height,box.height*camera.zoom)
             }
             print("Online detail · shot \(i+1) · \(lens.rawValue) · \(cut) · peak \(Int(width)) × \(Int(height)) · zoom \(start?.zoom ?? 0)")
-            guard lens == .eyes ? width>=360 : height>=360 else { throw FilmRequestError.failed }
+            // Judge a narrow seam by its length across the screen.
+            // Its thickness comes from the material, not the framing.
+            let span = lens == .eyes || lens.mark != nil ? width : height
+            guard span>=360 else { throw FilmRequestError.failed }
+        }
+    }
+
+    /// Re-open the actual expanded drawing. Verify that its local
+    /// detail paths survive storage and track the supporting shape
+    /// before, during and after the close shot, even when off camera.
+    static func inspectSurfaces(_ p:Project,set:DirectorScenery,place:String,
+                                places:[String],cuts:[Range<Int>]) throws {
+        guard set.pieces.contains(where:{ $0.surface != nil }) else { return }
+        let data=try JSONEncoder().encode(set)
+        let restored=try JSONDecoder().decode(DirectorScenery.self,from:data)
+        let native=try restored.layers()
+        for piece in set.pieces {
+            guard let point=piece.surface else { continue }
+            func layer(_ name:String) -> Layer? {
+                p.layers.first { $0.tags.contains("film-set:"+place) && $0.name==place+" · "+name }
+            }
+            guard let skin=layer(point.source),let subject=layer(piece.name),
+                  subject.order>skin.order,let stroke=subject.art,
+                  let actual=native.first(where:{ $0.name==piece.name })?.art,
+                  restored.pieces.first(where:{ $0.name==piece.name })?.surface==point,
+                  actual.shapes.map(\.commands)==stroke.shapes.map(\.commands),
+                  stroke.shapes.count==piece.paths.count,stroke.shapes.count>=4 else { throw FilmRequestError.failed }
+            if point.kind == .crack {
+                // Three continuous ribbons, one set of three contours
+                // per fork, five chipped facets and eight grain marks.
+                let extra=stroke.shapes.count-31
+                guard (0...9).contains(extra),extra%3==0 else { throw FilmRequestError.failed }
+                let contains=DirectorDrawing.Retouch.paintCoverage(.init(shapes:[stroke.shapes[0]]),tolerance:0.07)
+                for i in stride(from:3,to:3+extra,by:3) {
+                    guard case .move(let root)=stroke.shapes[i].commands.first,contains(root) else {
+                        throw FilmRequestError.failed
+                    }
+                }
+                print("Online stone · \(extra/3) branches registered")
+            }
+            var count=0
+            for (i,cut) in cuts.enumerated() where places[i]==place {
+                for f in [cut.lowerBound,(cut.lowerBound+cut.upperBound-1)/2,cut.upperBound-1] {
+                    try Task.checkCancellation()
+                    let pose=Pose(project:p,time:p.frameClock.seconds(f))
+                    guard pose.isVisible(subject),pose.isVisible(skin),
+                          let t=pose.layerTransform[subject.id],
+                          let support=VectorPointPose(layer:skin,pose:pose)?.canvas,support.shapes.indices.contains(point.support),
+                          let ink=VectorPointPose(layer:subject,pose:pose)?.canvas else { throw FilmRequestError.failed }
+                    let centre=t.apply(point.origin)
+                    for shape in [support.shapes[point.support],ink.shapes[0]] {
+                        guard DirectorDrawing.Retouch.paintCoverage(.init(shapes:[shape]),tolerance:0)(centre) else {
+                            throw FilmRequestError.failed
+                        }
+                    }
+                    count+=1
+                }
+            }
+            guard count>0 else { throw FilmRequestError.failed }
+            print("Online surface · \(point.kind.rawValue) · x \(point.x) y \(point.y) · \(stroke.shapes.count) paths · \(count) contacts · reopened")
         }
     }
 
@@ -625,7 +722,12 @@ actor GLM54LiveTest {
     static func inspectActing(_ project:Project,board:DirectorBoard,cuts:[Range<Int>],places:[String],
                               sets:[String:DirectorScenery]?) throws {
         guard board.cast.count==1,cuts.count==board.shots.count,places.count==cuts.count else { return }
-        if let sets { for set in sets.values { try inspectGallery(set) } }
+        if let sets {
+            for (place,set) in sets {
+                try inspectGallery(set)
+                try inspectSurfaces(project,set:set,place:place,places:places,cuts:cuts)
+            }
+        }
         try inspectRestArms(project,cuts:cuts)
         try inspectDetails(project,board:board,cuts:cuts,places:places,sets:sets)
         let feet=["近腿","远腿"].compactMap { label -> (Layer,Bone)? in
@@ -794,7 +896,7 @@ actor GLM54LiveTest {
         struct Story:Decodable { let brief:String }
         let env=ProcessInfo.processInfo.environment
         let example=env["ANIMUSE_GLM54_STORY"] ?? "returnhome"
-        guard ["summit","recognition","nightwatch","lasttrain","returnhome","seaside","gallery"].contains(example) else { throw FilmRequestError.notConfigured }
+        guard ["summit","recognition","nightwatch","lasttrain","returnhome","seaside","gallery","courtyard"].contains(example) else { throw FilmRequestError.notConfigured }
         let url=URL(fileURLWithPath:"FilmAgentTests/sets/glm54-\(example).json")
         let story=try JSONDecoder().decode(Story.self,from:Data(contentsOf:url))
         let brief:String
@@ -856,6 +958,9 @@ enum DiagLog {
     static func note(_ category:String,_ message:String) {
         if GLM54LiveTest.enabled,category=="制作",message.hasSuffix("场景 · 特殊景物改用完整路径说明") {
             print("Online scenery · custom paths requested")
+        }
+        if GLM54LiveTest.enabled,category=="制作",message.hasSuffix("角色绘制 · 先校正量体") {
+            print("Online figure · requested measurement correction")
         }
         if GLM54LiveTest.enabled,category=="制作",message.hasSuffix("角色绘制 · 沿用本次已验收量体并逐镜检查动作") {
             print("Online figure · retained current validated measurements after failed correction")

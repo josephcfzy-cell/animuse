@@ -2097,7 +2097,17 @@ struct DirectorBoard: Codable, Equatable {
         // Older boards address the unique landmark without naming its
         // kind. New commissions choose a concrete, drawable subject.
         case fixture="主景特写"
+        case weld="焊痕特写",scratch="刻痕特写",crack="裂纹特写"
+        var mark:DirectorScenery.Piece.Surface.Kind? {
+            switch self {
+            case .weld: return .weld
+            case .scratch: return .scratch
+            case .crack: return .crack
+            default: return nil
+            }
+        }
         var isFixture:Bool { self == .fixture || self == .dial || self == .lamp }
+        var isInsert:Bool { isFixture || mark != nil }
         static var choices:[String] { allCases.filter { $0 != .fixture }.map(\.rawValue) }
     }
 
@@ -2521,7 +2531,7 @@ struct DirectorBoard: Codable, Equatable {
                       ["静候","表情","点头","摇头"].contains(s.moves.first ?? ""),
                       s.actorView==nil,s.turnIntoView != true,s.duel==nil,s.prop==nil,s.carry==nil,
                       s.handoff==nil,s.cameraTiming==nil,s.focusTiming==nil,s.originalPerformance?.isEmpty != false,
-                      !detail.isFixture || (s.faceBeat==nil && shots.contains { DetailLens(rawValue:$0.lens)?.isFixture != true })
+                      !detail.isInsert || (s.faceBeat==nil && shots.contains { DetailLens(rawValue:$0.lens)?.isInsert != true })
                 else { throw DirectionFailure("\(shot) 的局部特写只用于单人原画静止表演，无视角切换、道具互动或运镜参数。物件特写不演表情，其他镜头须有人物。可改用全景或主角。") }
             } else if !Self.lenses.contains(s.lens) || (s.lens=="中间角色" && cast.count != 3) {
                 throw DirectionFailure("\(shot) 的机位 lens 不支持，请选用\(Self.lenses.joined(separator:"、"))。")
@@ -2825,6 +2835,19 @@ struct DirectorBoard: Codable, Equatable {
             guard (gap==Self.gap || FilmAgentStory.requestsEmbrace(brief)),
                   zip(s.end,s.end.dropFirst()).allSatisfy({ $1 - $0 >= gap }) else {
                 throw DirectionFailure("\(shot) 的站位顺序或间隔不合规。只修正该镜头的 end，按角色顺序从左到右至少间隔 \(gap)%，如 \(sample)。")
+            }
+        }
+        // The same location, including a recalled set, has one painted
+        // mark. Resolve contradictory requests while the board is editable.
+        if shots.contains(where:{ DetailLens(rawValue:$0.lens)?.mark != nil }) {
+            let places=try FilmAgentStory.locations(brief,board:self)
+            var seen=[String:DirectorScenery.Piece.Surface.Kind]()
+            for (location,shot) in zip(places,shots) {
+                guard let kind=DetailLens(rawValue:shot.lens)?.mark else { continue }
+                if let prior=seen[location],prior != kind {
+                    throw DirectionFailure("同一场地只能为一种痕迹安排特写。保留最重要的一种，其余用普通景别。")
+                }
+                seen[location]=kind
             }
         }
         // A return to a previous set may shorten later displacement. Validate
@@ -3324,7 +3347,8 @@ struct DirectorService {
             instructions=instructions.replacingOccurrences(of:"lens from \(DirectorBoard.lenses)",with:"lens from \(options)")
             instructions += """
 
-            For one original actor with originalLook.style, direct cuts by what the audience learns. Establish the place, isolate a meaningful detail on the revelation, show its consequence in the actor, return to context when useful. Choose lens 眼神特写 for a decisive silent change of gaze, 面部特写 for a facial reaction where the mouth matters (including speech). Give these a story-specific faceBeat. Use 表盘特写 only to read the fixed station or wall clock, 吊灯特写 only when a hanging lamp itself changes or matters in this beat. Name that specific subject in beat. These inserts isolate the object (静候, no faceBeat, no speech). One location supports one such fixture. For any other object keep the actor and its surroundings visible with an ordinary lens. Never substitute a different object mentioned elsewhere in the story. Do not invent objects or extra beats for these lenses. All detail lenses require stationary acting (静候/表情/点头/摇头), unchanged x, no actorView, prop, originalPerformance or camera/focus timing. Use ordinary lenses for travel, physical action and ensembles. Respect explicit framing.
+            For one original actor with originalLook.style, direct cuts by what the audience learns. Establish the place, isolate a meaningful detail on the revelation, show its consequence in the actor, return to context when useful. Choose lens 眼神特写 for a decisive silent change of gaze, 面部特写 for a facial reaction where the mouth matters (including speech). Give these a story-specific faceBeat. Use 表盘特写 only to read the fixed station or wall clock, 吊灯特写 only when a hanging lamp itself changes or matters in this beat. Name that specific subject in beat. These inserts isolate the object (静候, no faceBeat, no speech). One location supports one such fixture.
+            For a lasting mark on a surface that carries a memory, a clue or a reveal, isolate the mark itself for a beat when appropriate. Use 焊痕特写 for a weld on a metal railing, 刻痕特写 for a score or gouge in a rail, 裂纹特写 for a fracture in stone paving. Describe the actual surface and mark in beat. Keep the same location and use 静候 without faceBeat or speech. This is independent of the clock or lamp. Only one such mark per location. Never use a surface mark without support in the story. For any other object keep the actor and its surroundings visible with an ordinary lens. Never substitute a different object mentioned elsewhere in the story. Do not invent objects or extra beats for these lenses. All detail lenses require stationary acting (静候/表情/点头/摇头), unchanged x, no actorView, prop, originalPerformance or camera/focus timing. Use ordinary lenses for travel, physical action and ensembles. Respect explicit framing.
             Match the acting controls to the visible change. A silent look, a smile or a pause can be played with faceBeat alone. Reserve originalPerformance.body and steps for a weight shift or footwork the audience needs to see. Keep the feet planted when only the expression changes.
             For a solo actor explicitly lowering or averting their eyes downwards, mark that beat with faceBeat.detail "垂眼", no toward or actorView. It releases a previous fixation and lowers the irises before the expression peaks. Use only when the story describes this action, never for ordinary worry or a continued stare.
 
@@ -3408,6 +3432,9 @@ struct DirectorService {
                 throw DirectionFailure(diagnostic.message)
             }
             try Task.checkCancellation()
+            var passedDrawing=false
+            var previousFigure:String?
+            var shortRecord=compact
             do {
                 guard let a = raw.firstIndex(of:"{"), let b = raw.lastIndex(of:"}"), a < b else {
                     throw DirectionFailure("模型未返回完整 JSON。")
@@ -3421,9 +3448,19 @@ struct DirectorService {
                     continue
                 }
                 if compact {
+                    if let fields=try? JSONSerialization.jsonObject(with:document) as? [String:Any] {
+                        shortRecord=fields["pieces"]==nil
+                    }
                     guard let expanded=try DirectorPortrait.Request.figureDocument(document) else {
                         trace.step("角色绘制 · 特殊造型改用完整路径说明")
+                        hint=""
                         continue
+                    }
+                    // Only a typed, checked character record may accompany a
+                    // correction. Never echo raw output or a complete drawing.
+                    if shortRecord,attempt==1,let record=try? JSONDecoder().decode(DirectorPortrait.self,from:document),
+                       let data=try? JSONEncoder().encode(record),data.count<=4096 {
+                        previousFigure=String(data:data,encoding:.utf8)
                     }
                     document=expanded
                 }
@@ -3486,6 +3523,7 @@ struct DirectorService {
                     if let adjusted = board as? T { value = adjusted }
                 }
                 try await validate(value)
+                passedDrawing=true
                 if attempt < attempts, let allButLastAttempt {
                     if compact,groundFeet { measured=value }
                     try await allButLastAttempt(value)
@@ -3519,11 +3557,16 @@ struct DirectorService {
                     return measured
                 }
                 hint = "\nCorrect this validation error and return the whole JSON again: "+reason
-                // The provider can stop after a nested closing brace.
-                // Keep one syntax correction on the original contract.
-                if compact,attempt==1,error is DecodingError {
+                // A failed drawing check can also be a small measurement
+                // error. Spend the first correction on the same contract.
+                // Preserve the separate custom and motion-support routes.
+                if shortRecord,attempt==1,!passedDrawing,error is DecodingError || error is DirectionFailure {
                     measurements=true
-                    hint += "\nReturn one complete measurement object. No paths or rig."
+                    trace.step("角色绘制 · 先校正量体")
+                    hint += "\nReturn one complete measurement object. Use size 76–88. The figure and threeQuarter fields belong at the top level. No paths or rig."
+                    if let previousFigure {
+                        hint += "\nKeep the identity, wardrobe and palette. Revise the measurements involved in the error. Previous checked measurement data: "+previousFigure
+                    }
                     continue
                 }
                 if drawing {
@@ -4698,6 +4741,7 @@ extension DirectorService {
             let design=marks == nil ? "" : "\n"+DirectorScenery.productionInstructions
             let revised = try await ask(DirectorScenery.self,system:DirectorScenery.instructions+correction+depth+design,
                 input:DirectorScenery.input(name:name,brief:brief,board:board,focus:required,places:locations,marks:marks ?? [])) {
+                try $0.checkSurfaceCues(board,places:locations,location:name)
                 if let marks {
                     _ = try $0.productionEvidence(marks:marks,requiresFocusForeground:needsForeground,focus:required)
                 } else {

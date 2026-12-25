@@ -5601,7 +5601,21 @@ enum DirectorStage {
               p.camera.multiplane==nil,p.camera.subjectCues==nil,p.camera.smartChannels==nil else { return nil }
         let skull=p.layers[index]
         let target:Int,local:Rect,glass:Bool,profile:Bool
-        if lens.isFixture {
+        if let kind=lens.mark {
+            // The mark has its own registration independent of the
+            // landmark. Frame metal by the seam, letting scuffs run
+            // off screen. A stone fork needs both tips in the shot.
+            guard let set,let patch=set.pieces.first(where:{ $0.surface?.kind==kind }),
+                  let i=p.layers.firstIndex(where:{ $0.tags.contains("film-set:"+location) &&
+                      $0.tags.contains("film-design-surface:"+kind.rawValue) &&
+                      $0.name==location+" · "+patch.name }),
+                  let art=p.layers[i].art,let stroke=art.shapes.first,
+                  art.bounds.width>8,art.bounds.height>8 else { return nil }
+            target=i
+            local=kind == .crack ? art.bounds : Rect.bounding(points:LiveCloth.polygon(stroke))
+            glass=false
+            profile=false
+        } else if lens.isFixture {
             guard let set,let item=set.pieces.first(where:{ $0.name==set.landmark }),
                   let i=p.layers.firstIndex(where:{ $0.tags.contains("film-set:"+location) &&
                       $0.tags.contains("film-design-landmark") && $0.name==location+" · "+item.name }),
@@ -5645,13 +5659,13 @@ enum DirectorStage {
         let times=try drawnWalkSampleTimes(cut,in:p,shutter:true)
         guard !times.isEmpty,p.layers.count+p.bones.count<=180_000/times.count else { return nil }
         let subject=p.layers[target]
-        let body=lens.isFixture ? Array(rig.joints.values) : []
+        let body=lens.isInsert ? Array(rig.joints.values) : []
         var envelope:Rect?,silhouette:Rect?
         for time in times {
             try Task.checkCancellation()
             let pose=Pose(project:p,time:time)
             guard pose.isVisible(subject),var world=pose.layerTransform[subject.id] else { return nil }
-            if !lens.isFixture {
+            if !lens.isInsert {
                 guard skull.bindingMode == .rigid,skull.boundBoneIDs.count==1,
                       let bone=skull.boundBoneIDs.first,!pose.inactiveBoneIDs.contains(bone) else { return nil }
                 world=world * pose.skinMatrix(forBone:bone) * (skull.rigidBindOffset ?? .identity)
@@ -5676,6 +5690,14 @@ enum DirectorStage {
             end=min(16,1230/box.width,825/box.height)
             lead=178
             drop=56
+        case .crack:
+            end=min(15,1710/box.width,870/box.height)
+            lead=0
+            drop=0
+        case .weld,.scratch:
+            end=min(34,1080/box.width,535/box.height)
+            lead=0
+            drop=0
         case .fixture,.dial,.lamp:
             end=min(14,1240/box.width,(glass ? 485 : 645)/box.height)
             lead=0
@@ -5706,7 +5728,7 @@ enum DirectorStage {
                 }
             }.min { $0.distance(to:desired)<$1.distance(to:desired) }
         }
-        let choices=lens.isFixture ? [end,end*1.12,end*1.24,end*1.36] : [end]
+        let choices=lens.isInsert ? [end,end*1.12,end*1.24,end*1.36] : [end]
         guard let finish=choices.first(where:{ centre(at:$0) != nil }),let axis=centre(at:finish) else { return nil }
         let start=finish*0.96
         for frame in cut {
@@ -8541,7 +8563,7 @@ enum DirectorStage {
                     if let target=try detailLens(lens,rig:rigs[0],head:skull,cut:cut,location:locations[i],
                                                  set:originalSets?[locations[i]],in:&p) {
                         p.layers[target].tags.append("director:detail:\(i+1):"+lens.rawValue)
-                        if lens.isFixture { inserts[i]=p.layers[target].id }
+                        if lens.isInsert { inserts[i]=p.layers[target].id }
                     }
                 } else if skull.portrait?.figure != nil,
                           try portraitPush(rigs[0],shot:shot,cut:cut,in:&p),shot.cameraTiming != nil {
@@ -11534,9 +11556,13 @@ enum DirectorStage {
         // A verified object insert has its own mandatory subject. Keep the
         // all-frames test and require the performer elsewhere in the cut.
         for i in inserts.keys.sorted() {
-            guard DirectorBoard.DetailLens(rawValue:board.shots[i].lens)?.isFixture==true,
-                  let layer=p.layer(inserts[i]),
-                  layer.tags.contains("film-design-landmark") || layer.tags.contains("film-lamp-housing") else {
+            guard let lens=DirectorBoard.DetailLens(rawValue:board.shots[i].lens),lens.isInsert,
+                  let layer=p.layer(inserts[i]) else { throw DirectionFailure("物件特写缺少主体。") }
+            if let mark=lens.mark {
+                guard layer.tags.contains("film-design-surface:"+mark.rawValue) else {
+                    throw DirectionFailure("痕迹特写缺少对应的材质细节。")
+                }
+            } else if !layer.tags.contains("film-design-landmark") && !layer.tags.contains("film-lamp-housing") {
                 throw DirectionFailure("主景特写缺少可见地标。")
             }
             required[i]=[members.count]

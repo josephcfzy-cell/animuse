@@ -4332,7 +4332,27 @@ struct DirectorScenery: Codable, Sendable {
         // Local cuts where the solo actor actually watches this fixture.
         // Omitted on older drawings and when the landmark is only scenery.
         var watch:[Int]? = nil
-        private enum CodingKeys: String, CodingKey { case name, paths, foreground, lights, cutouts, opacity, depth, motion, pavingWetness, lampOn, watch }
+        // An insert can depict a detail on an existing surface. Its
+        // contours are stored once in local drawing coordinates. Keep the
+        // supporting contour and registration with the expanded artwork.
+        struct Surface:Codable,Sendable,Equatable {
+            enum Kind:String,Codable,Sendable { case weld,scratch,crack }
+            let kind:Kind
+            let source:String
+            let support:Int
+            let x,y:Int
+            var origin:Vec2 { Vec2(Double(x),Double(y)) }
+            static let units=16
+            static let centre=Vec2(960,540)
+            func place(_ local:VectorArt) -> VectorArt {
+                let s=1.0/Double(Self.units)
+                let map=AffineTransform.translation(origin) * AffineTransform.scale(s,s)
+                    * AffineTransform.translation(Self.centre * -1)
+                return local.transformed(by:map)
+            }
+        }
+        var surface:Surface? = nil
+        private enum CodingKeys: String, CodingKey { case name, paths, foreground, lights, cutouts, opacity, depth, motion, pavingWetness, lampOn, watch, surface }
         /// A contour the model wrapped in an object is the same contour.
         private enum Contour: Decodable {
             case text(String), wrapped(String?)
@@ -4406,9 +4426,18 @@ struct DirectorScenery: Codable, Sendable {
             let fixture=insert == .lamp ? "吊灯 lamp" : insert == .dial ? "挂钟 clock" : "挂钟 clock 或吊灯 lamp"
             subject="\n物件特写选中了\(fixture)。用该物件作为唯一 mid 地标 landmark:true，paint.kind 与物件一致，表盘或灯身完整露出，与人物站位错开，留出侧面空间。"
         } else { subject="" }
+        let detail:String
+        if let mark=local.compactMap({ DirectorBoard.DetailLens(rawValue:board.shots[$0].lens)?.mark }).first {
+            let host=mark == .crack ? "paving 石面" : "rail 铁栏杆"
+            let fork=mark == .crack ? "石面有分岔时，在 mark 里另写 branches，描述从主线分出的支线。每条为三个整数 [起点百分比, 横向增量, 纵向增量]，起点 5 至 95，横向 -22 至 22，纵向 -18 至 18 且绝对值至少 3，向右向下为正。主线本身延续到末端，所以一处分叉为两岔只需一条支线。按原文选 0 至 3 条，写成二维数组，没有就省略。" : ""
+            detail="""
+
+            本场有一处叙事痕迹特写，另有挂钟或灯时仍可独立作为地标。请在唯一一件不透明的中景 \(host) 的 paint 内加 mark 对象。kind 必须是 \(mark.rawValue)，x 是痕迹所在的画布横坐标，整数 100 到 1820，避开给出的演员站位左右各 240 像素，避开墙面、遮挡和画框边缘。trace 用 4 至 9 个 -8 到 8 的整数描述从左到右的笔迹起伏，正值向下，用故事决定形状。只在这个物件写 mark，勿另画局部图层。用 layout 和笔刷。栏杆靠着铺装边缘时放在拱窗之后绘制，石面可选 mark.y（在地面上）。本机将痕迹贴合实际轮廓。\(fork)
+            """
+        } else { detail="" }
         let attention=solo ? "\n独角戏。若主景是吊灯或钟，请在它的 paint 内用 watch 数组列出人物注视它的本场镜号（从 1 开始）。人物垂眼、看别处或仅仅同框的镜头不要列入。单人自然面向画面右方，尽量在视线前方留出空间。没有注视则省略 watch。" : ""
         return "Location: \(name)\nShared art direction: \(board.sharedAssetDirection)\(layout)\nStory data: \(context)\nShots staging here: " +
-            beats.joined(separator:" / ")+floor+attention+subject+focus.directions +
+            beats.joined(separator:" / ")+floor+attention+subject+detail+focus.directions +
             (board.originalLook?.style == nil ? "" : DirectorSetDrawing.instructions)
     }
 
@@ -4489,6 +4518,7 @@ struct DirectorScenery: Codable, Sendable {
             names.insert(name)
             var settled = Piece(name: name, paths: paths, foreground: piece.foreground, lights: lightsKept.isEmpty ? nil : lightsKept)
             settled.depth = piece.depth
+            settled.surface = piece.surface
             if paths==piece.paths {
                 settled.lampOn=piece.lampOn
                 settled.watch=piece.watch
@@ -4667,6 +4697,24 @@ struct DirectorScenery: Codable, Sendable {
                     shapes[light.path].gradient=Gradient(fromHex:source,toHex:"#"+light.to,angleDeg:Double(light.angle))
                 }
             }
+            if let patch=piece.surface {
+                // Re-open the expanded plate at its recorded resolution.
+                // A detail must be on the declared support, never free
+                // floating art or an attribute of an unrelated landmark.
+                guard piece.depth == .mid,piece.foreground != true,piece.motion==nil,
+                      (piece.opacity ?? 100)==100,piece.name != landmark,index>0,
+                      pieces[index-1].name==patch.source,pieces[index-1].depth == .mid,
+                      let source=result.last,source.name==patch.source,let base=source.art,
+                      base.shapes.indices.contains(patch.support),
+                      (0...1920).contains(patch.x),(0...1080).contains(patch.y),
+                      DirectorDrawing.Retouch.paintCoverage(.init(shapes:[base.shapes[patch.support]]),tolerance:0)(patch.origin)
+                else { throw invalid("材质细节必须贴在所属中景的可见表面上") }
+                let placed=patch.place(.init(shapes:shapes))
+                guard placed.bounds.width>8,placed.bounds.height>8,let first=placed.shapes.first,
+                      DirectorDrawing.Retouch.paintCoverage(.init(shapes:[first]),tolerance:0)(patch.origin)
+                else { throw invalid("材质细节与所属表面错位") }
+                shapes=placed.shapes
+            }
             let foreground = piece.foreground == true
             if foreground {
                 let bounds = art.bounds
@@ -4678,6 +4726,7 @@ struct DirectorScenery: Codable, Sendable {
             layer.tags.append("film-original-set")
             if let depth=piece.depth { layer.tags.append("film-design-depth:"+depth.rawValue) }
             if piece.name==landmark { layer.tags.append("film-design-landmark") }
+            if let patch=piece.surface { layer.tags.append("film-design-surface:"+patch.kind.rawValue) }
             // The two washes identify brush planes after the compact
             // layout has been expanded. Freehand plates need no inference
             // from a location name, colour or number of contours.
@@ -4859,6 +4908,17 @@ extension DirectorScenery {
             result[i].art=art
         }
         return result
+    }
+
+    func checkSurfaceCues(_ board:DirectorBoard,places:[String],location:String) throws {
+        let sites=pieces.compactMap(\.surface)
+        guard sites.count<=1 else { throw DirectionFailure("每个场地最多一处 paint.mark 细节。") }
+        for i in places.indices where places[i]==location && board.shots.indices.contains(i) {
+            guard let kind=DirectorBoard.DetailLens(rawValue:board.shots[i].lens)?.mark else { continue }
+            guard sites.first?.kind==kind else {
+                throw DirectionFailure("物件特写缺少对应痕迹，请在对应材质的 paint.mark 中写 kind 为 "+kind.rawValue+"，以及 x 和 trace。")
+            }
+        }
     }
 
     func checkSetCues(shots:Int) throws {
@@ -5063,6 +5123,24 @@ extension DirectorScenery {
         guard (12...180).contains(iconSamples),iconContours.count>=3,iconSwatches.count>=2,shadedSamples>=12 else {
             throw fail("中景标志在画面中须占 12–180 个格并露出至少三块、两种明暗原色的画面形体，同时保留可见渐变")
         }
+        // A trace can fall entirely between the coarse scenery probes.
+        // Inspect its own stroke after all other set pieces are painted.
+        for piece in pieces where piece.surface != nil {
+            guard let slot=plates.firstIndex(where:{ $0.name==piece.name }),
+                  let stroke=plates[slot].ink.first else { throw fail("材质细节缺失") }
+            let box=stroke.bounds
+            var samples=0,visible=0
+            for y in 0..<17 {
+                try Task.checkCancellation()
+                for x in 0..<29 {
+                    let q=Vec2(box.minX+box.width*(Double(x)+0.5)/29,box.minY+box.height*(Double(y)+0.5)/17)
+                    guard stroke.contains(q) else { continue }
+                    samples+=1
+                    if evaluate(q).contains(where:{ $0.plate==slot && $0.weight>=0.65 }) { visible+=1 }
+                }
+            }
+            guard samples>=8,visible*10>=samples*9 else { throw fail("材质细节被遮挡，请让 mark.x 避开建筑、近景和钟灯") }
+        }
         // The support and housing can pass coarse coverage even when the
         // viewer cannot read the hands. Sample inside the minute track.
         if let item=pieces.first(where:{ $0.name==landmark }),
@@ -5161,6 +5239,7 @@ extension DirectorScenery.Piece {
         pavingWetness = try? box.decode(Int.self,forKey:.pavingWetness)
         lampOn = try box.decodeIfPresent(Int.self,forKey:.lampOn)
         watch = try box.decodeIfPresent([Int].self,forKey:.watch)
+        surface = try box.decodeIfPresent(Surface.self,forKey:.surface)
     }
 }
 

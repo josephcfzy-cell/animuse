@@ -54,11 +54,19 @@ enum DirectorSetDrawing {
         var seed,lightX,wetness:Int?
         var night:Bool?
     }
+    private struct Mark:Decodable {
+        let kind:Piece.Surface.Kind
+        let x:Int
+        let y:Int?
+        let trace:[Int]
+        let branches:[[Int]]?
+    }
     private struct Brush:Decodable {
         enum Kind:String,Decodable { case sky,ridge,pine,pagoda,lake,town,paving,arcade,reflection,rail,eave,clock,lamp,glow,shimmer,rain }
         let kind:Kind
         var x,y,size,rise,minute,tiers,opacity,ignite:Int?
         var watch:[Int]?
+        var mark:Mark?
         var tint,source:String?
         var clouds:Clouds?
         enum Roofs:String,Decodable { case gables,towers }
@@ -179,6 +187,25 @@ enum DirectorSetDrawing {
                 if let tiers=b.tiers,!(2...7).contains(tiers) { issues.append("paint.tiers 应在 2 至 7") }
                 if let tint=b.tint,!pigment(tint) { issues.append("paint.tint 使用六位十六进制，可带一个前缀 #") }
                 if b.roofs != nil,b.kind != .town { issues.append("paint.roofs 仅适用于 town") }
+                if let m=b.mark {
+                    if plane.piece.depth != .mid || plane.piece.foreground==true || (plane.piece.opacity ?? 100) != 100 ||
+                       !plane.piece.paths.isEmpty || (m.kind == .crack ? b.kind != .paving : b.kind != .rail) {
+                        issues.append("paint.mark 的 crack 只画在 mid paving，weld 和 scratch 只画在 mid rail，保持不透明")
+                    }
+                    if !(100...1820).contains(m.x) || !(4...9).contains(m.trace.count) ||
+                        !m.trace.allSatisfy({ (-8...8).contains($0) }) {
+                        issues.append("paint.mark 需要 x 横坐标 100 至 1820 和 trace 数组，4 至 9 个 -8 至 8 的整数")
+                    }
+                    if let branches=m.branches {
+                        let valid=branches.count<=3 && branches.allSatisfy { b in
+                            b.count==3 && (5...95).contains(b[0]) && (-22...22).contains(b[1]) &&
+                                (-18...18).contains(b[2]) && abs(b[2])>=3
+                        }
+                        if !valid || m.kind != .crack {
+                            issues.append("只有 crack 支持 paint.mark.branches，最多三条 [起点百分比 5 至 95, 横向 -22 至 22, 纵向 ±3 至 ±18]")
+                        }
+                    }
+                }
                 if !issues.isEmpty {
                     throw DirectionFailure("布景第 \(planes.count+1) 件 \(b.kind.rawValue) 的"+issues.joined(separator:"，"))
                 }
@@ -260,7 +287,7 @@ enum DirectorSetDrawing {
             }
         }
         let galleries=planes.filter { $0.paint?.kind == .arcade }
-        var wall:ClosedRange<Int>?
+        var wall:(nearX:Int,nearY:Int,farX:Int,farY:Int)?
         if let deck,galleries.count==1,let row=galleries.first,let b=row.paint,reachesLand(b,deck),
            row.piece.depth == .mid,row.piece.foreground != true,(row.piece.opacity ?? 100)==100,
            row.piece.paths.isEmpty,row.piece.cutouts?.isEmpty != false,row.piece.lights?.isEmpty != false,
@@ -268,7 +295,11 @@ enum DirectorSetDrawing {
             let v=layout.vanish,x=b.x ?? (v>960 ? 0 : 1920)
             let end=v+(x-v)*1000/6250
             let span=min(x,end)...max(x,end)
-            if max(span.lowerBound,1920-span.upperBound)>=192 { wall=span }
+            if max(span.lowerBound,1920-span.upperBound)>=192 {
+                let h=layout.horizon
+                let foot=((b.y ?? 805)-h)*1000+(b.size ?? 620)*48
+                wall=(x,h+foot/1000,end,h+foot/6250)
+            }
         }
         func supportedRail(_ row:Plane) -> Rail? {
             guard row.piece.depth == .mid,row.piece.foreground != true,
@@ -276,9 +307,21 @@ enum DirectorSetDrawing {
                   let b=row.paint,b.kind == .rail,(48...240).contains(b.size ?? 100) else { return nil }
             var rail=Rail(b,horizon:layout.horizon,deck:row.piece.lights?.isEmpty != false ? deck : nil,
                           behindActors:pavedOnly)
-            if let deck,let wall,abs(rail.foot-deck)<=24,row.piece.cutouts?.isEmpty != false,
+            if let deck,let wall,row.piece.cutouts?.isEmpty != false,
                row.piece.lights?.isEmpty != false,row.piece.name != landmark {
-                rail.wall=wall
+                // A rail running across the middle of the floor can pass
+                // in front of the distant windows. Terminate it where its
+                // feet meet the projected plinth, not at the far jamb.
+                let x=wall.nearX
+                var end=wall.farX
+                if abs(rail.foot-deck)>24 {
+                    guard rail.foot>deck,rail.foot<wall.nearY else { return rail }
+                    if rail.foot>wall.farY {
+                        let run=(wall.farX-x)*(wall.nearY-rail.foot)
+                        end=x+Int((Double(run)/Double(wall.nearY-wall.farY)).rounded())
+                    }
+                }
+                if abs(end-x)>=10 { rail.wall=min(x,end)...max(x,end) }
             }
             return rail
         }
@@ -293,6 +336,7 @@ enum DirectorSetDrawing {
         var clockTrim:(index:Int,brush:Brush)?
         var reflectionSource:(index:Int,weather:Clouds)?
         for row in planes {
+            var detail:Piece?
             var piece=row.piece
             if var b=row.paint {
                 if b.kind == .sky {
@@ -375,7 +419,7 @@ enum DirectorSetDrawing {
                 if b.kind == .paving,pen.wetness==0,piece.depth == .mid,piece.foreground != true,
                    abs(pen.keyX-960)>=200 {
                     let ground=b.y ?? layout.horizon+114
-                    pen.railing=rails.last { (0...18).contains($0.foot-ground) }
+                    pen.railing=rails.last { (0...18).contains($0.foot-ground) || ($0.wall != nil && $0.foot>ground) }
                 }
                 if b.kind == .rail {
                     pen.railing=supportedRail(row)
@@ -463,6 +507,9 @@ enum DirectorSetDrawing {
                 }
                 piece=Piece(name:piece.name,paths:pen.paths+piece.paths,foreground:piece.foreground,
                             lights:pen.lights.isEmpty ? nil : pen.lights,cutouts:piece.cutouts,opacity:piece.opacity,depth:piece.depth)
+                if let mark=b.mark {
+                    detail=try pen.surface(mark,source:piece)
+                }
                 if b.kind == .paving { piece.pavingWetness=pen.wetness }
                 if b.kind == .lamp { piece.lampOn=b.ignite }
                 if let watch=b.watch,!watch.isEmpty {
@@ -484,9 +531,10 @@ enum DirectorSetDrawing {
                 if b.kind == .reflection,rain != nil { piece.motion = .rainGlass }
                 if b.kind == .shimmer { piece.motion = .shimmer }
             }
-            total += piece.paths.count
+            total += piece.paths.count+(detail?.paths.count ?? 0)
             guard total<=320 else { throw DirectionFailure("透视布景超过 320 条路径，合并重复景物") }
             result.append(piece)
+            if let detail { result.append(detail) }
         }
         // Reserve authored contours and the entire set before spending
         // spare paths on hardware. Do not cover over hand-painted marks.
@@ -571,6 +619,230 @@ enum DirectorSetDrawing {
         let v=(p.y-box.maxY)/box.height
         let depth=min(0.29,1.22*box.height/box.width)
         return Vec2(1.18*u,depth*v-0.34*u*u)
+    }
+
+    /// Work at sixteen samples per stage unit. The centre of the mark is
+    /// the origin in this space. Store normal editable ink, not a second
+    /// enlarged copy for the close shot.
+    private final class SurfaceInk {
+        let site:Piece.Surface
+        let black,shade,body,edge,light,warm,oxide,steel:String
+        let sign:Double
+        let trace:[Int]
+        let branches:[[Int]]
+        var grain:UInt64
+        var paths=[String](),lights=[Piece.Light]()
+
+        init(site:Piece.Surface,base:String,pen:Pen,mark:Mark) {
+            self.site=site
+            self.trace=mark.trace
+            self.branches=mark.branches ?? []
+            grain=pen.seed &+ UInt64(site.x*1000+site.y)
+            let blued=pen.mix(pen.air,"405072",56)
+            oxide=pen.mix(base,blued,52)
+            steel=pen.mix(blued,pen.lit,38)
+            sign=pen.keyX<site.x ? -1 : 1
+            let rim=pen.mix(pen.air,pen.lit,55)
+            black=pen.mix(pen.dark,"090B19",56)
+            shade=pen.mix(base,black,56)
+            body=pen.mix(base,rim,28)
+            edge=pen.mix(base,rim,68)
+            light=pen.mix(rim,"FFF9E3",pen.windowLight==nil ? 52 : 14)
+            warm=pen.mix(base,pen.fire,38)
+        }
+
+        func p(_ x:Double,_ y:Double) -> String {
+            let c=Piece.Surface.centre,s=Double(Piece.Surface.units)
+            return "\(Int((c.x+x*s).rounded())) \(Int((c.y+y*s).rounded()))"
+        }
+        func fill(_ pigment:String,_ line:String,to:String?=nil) {
+            if let to { lights.append(.init(path:paths.count,to:to,angle:90,field:.vertical)) }
+            paths.append("\(pigment) M \(line) Z")
+        }
+        func fleck(_ pigment:String,_ x:Double,_ y:Double,_ width:Double,_ height:Double) {
+            fill(pigment,"\(p(x-width,y)) L \(p(x-width*0.2,y-height)) L \(p(x+width,y-height*0.35)) L \(p(x+width*0.4,y+height))")
+        }
+
+        // Preserve the rhythm of the offsets specified by the artist.
+        // Pin the central sample so the most readable part of the
+        // stroke stays on the measured joint when the trace is steep.
+        func height(_ u:Double) -> Double {
+            func sample(_ t:Double) -> Double {
+                let k=min(1,max(0,t))*Double(trace.count-1)
+                let i=min(Int(k),trace.count-2)
+                return Double(trace[i])+Double(trace[i+1]-trace[i])*(k-Double(i))
+            }
+            let amplitude:Double
+            switch site.kind {
+            case .weld: amplitude=1.75
+            case .scratch: amplitude=2.45
+            case .crack: amplitude=12
+            }
+            return amplitude*tanh((sample(u)-sample(0.5))/7)
+        }
+
+        func band(_ color:String,_ reach:Double,_ half:Double,_ y:Double,to:String?=nil) {
+            let n=2*(trace.count-1)
+            var top=[String](),bottom=[String]()
+            for i in 0...n {
+                let u=Double(i)/Double(n)
+                let x=reach*(2*u-1),v=height(u)+y
+                let pressure=sin(Double.pi*u)*(0.90+0.10*cos(Double(5*i)))
+                let w=half*(site.kind == .weld ? 0.04+0.96*sqrt(max(0,pressure)) : pressure)
+                top.append(p(x,v-w))
+                if w>0.02 { bottom.append(p(x,v+w)) }
+            }
+            fill(color,(top+bottom.reversed()).joined(separator:" L "),to:to)
+        }
+
+        func metal(_ top:Double) {
+            // Cool rolling light across the enamel, interrupted by chips
+            // at the exposed rim. All taper out within the supporting bar.
+            let y=top+3
+            fill(edge,"\(p(-32,y)) L \(p(-12,y-1.6)) L \(p(17,y-1.1)) L \(p(33,y)) L \(p(5,y+1.3))",to:body)
+            fill(light,"\(p(-26,y-2)) Q \(p(-5,y-2.8)) \(p(12,y-2.3)) L \(p(5,y-1.9)) L \(p(1,y-2.1)) L \(p(-6,y-1.5))")
+            fill(shade,"\(p(-23,y-0.3)) L \(p(-16,y-1)) L \(p(-14,y-0.4)) L \(p(-13,y-1.5)) L \(p(-9,y)) L \(p(-18,y+0.7))")
+            fill(body,"\(p(-29,y+4.5)) L \(p(-19,y+3.9)) L \(p(-13,y+4.2)) L \(p(-9,y+3.7)) L \(p(-10,y+4.6))")
+            fill(edge,"\(p(11,y+1.4)) L \(p(15,y+0.5)) L \(p(26,y+0.7)) L \(p(17,y+1))")
+            fleck(black,15,y-1.4,2.1,0.6)
+            fleck(warm,15.4,y-1.6,1.1,0.38)
+            fleck(light,17.7,y-1.5,0.76,0.32)
+        }
+
+        func weld() {
+            // The air gap under the bead and the discolouration of
+            // the parent metal follow one continuous run of molten iron.
+            band(black,9.5,3.15,0.55)
+            metal(-10)
+            fill(black,"\(p(-5,2)) L \(p(5,2)) L \(p(5,6+sign)) L \(p(3,5.8)) L \(p(-2,5)) L \(p(-5,6-sign))",to:shade)
+            let rim=sign*4.6
+            fill(body,"\(p(rim,5)) L \(p(rim-sign*1.1,8)) L \(p(rim-sign*0.52,19)) L \(p(rim,14))",to:edge)
+            fill(shade,"\(p(-4.6,10)) L \(p(-4.4,7)) L \(p(-3.8,8)) L \(p(-3.3,8.2)) L \(p(-4,9)) L \(p(-3.6,16))")
+            band(warm,10.4,2.4,-1.14,to:shade)
+            band(oxide,9.2,2.96,-0.22,to:black)
+            band(steel,8.7,2.18,-0.66,to:oxide)
+
+            // Leave most of the body uninterrupted. Trace variations
+            // bunch the ripples or open them out. A shallow trailing
+            // crease and a broken lip replace outlines around each drop.
+            let n=trace.count+1
+            for i in 0..<n {
+                let delta=Double(trace[(i+1)%trace.count]-trace[i%trace.count])
+                let flow=tanh(delta/6)
+                let u=(Double(i)+0.5+flow*0.23)/Double(n)
+                let x=(u-0.5)*16.6,y=height(u)-0.5
+                let w=(14.5/Double(n))*(1.0-0.22*flow)
+                let tall=(0.52+1.88*sin(Double.pi*u))*(1+0.15*flow)
+                let lean=0.17+flow*0.32
+                func q(_ a:Double,_ b:Double) -> String {
+                    p(x+sign*w*(a+b*lean),y+b*tall)
+                }
+                let toe=0.62+0.26*abs(flow)
+                fill(flow>0.2 ? black : shade,
+                     "\(q(-0.66,toe)) Q \(q(0.89,0.20)) \(q(-0.36,-0.82)) Q \(q(1.04,-0.02)) \(q(-0.03,toe)) L \(q(-0.13,toe-0.11)) L \(q(-0.56,toe+0.08))")
+                let end=0.36+0.27*flow
+                let glint=flow>0.24 || i==n/2
+                fill(glint ? light : edge,
+                     "\(q(-0.77,-0.72)) L \(q(-0.31,-1.02)) L \(q(end,-0.84)) L \(q(0.53,-0.4+0.17*flow)) L \(q(end-0.16,-0.69)) L \(q(-0.36,-0.82))")
+            }
+            fleck(oxide,-9.8,-1.7,0.66,0.38)
+            fleck(light,-9.9,-1.88,0.37,0.17)
+            fleck(black,10.9,-0.5,0.74,0.44)
+            fleck(warm,10.8,-0.68,0.52,0.31)
+            fleck(light,9.7,-2.6,0.31,0.22)
+        }
+
+        func scratch() {
+            band(black,21,1.1,0)
+            metal(-6)
+            fill(shade,"\(p(-20,4.6)) L \(p(-15,4.2)) L \(p(-12,4.8)) L \(p(-14,5.5)) L \(p(-17,5.3))")
+            fill(edge,"\(p(-17,5.3)) L \(p(-12,4.8)) L \(p(-10,5.1)) L \(p(-14,5.6))")
+            band(shade,21,1.35,-0.3,to:body)
+            band(light,21,0.93,0.46)
+            band(black,21,0.68,-0.28)
+            for i in 1..<(trace.count-1) {
+                let u=Double(i)/Double(trace.count-1),x=21*(2*u-1),y=height(u)
+                fleck(warm,x,y-0.62,1.3,0.52)
+                fleck(light,x+0.6,y+0.91,1.6,0.21)
+            }
+        }
+
+        func noise() -> Double {
+            grain=grain &* 6364136223846793005 &+ 1442695040888963407
+            return Double(grain>>32)/Double(UInt32.max)
+        }
+
+        // One continuous centreline runs through the artist's samples.
+        // Vary the chipped edges between them, keeping the centre pinned.
+        // Forks share the actual interpolated line, including its kinks.
+        func fracture() {
+            let n=2*(trace.count-1)
+            var line=[Vec2](),widths=[Double]()
+            for i in 0...n {
+                let u=Double(i)/Double(n)
+                let d=i%2==1 && 2*i != n ? (noise()-0.5)*3.2 : 0
+                line.append(Vec2(72*u-36,height(u)+d))
+                widths.append((0.29+noise()*0.62)*sqrt(max(0,sin(.pi*u))))
+            }
+            func ribbon(_ color:String,_ a:Double,_ b:Double) {
+                func edge(_ i:Int,_ delta:Double) -> String {
+                    p(line[i].x,line[i].y+widths[i]*delta)
+                }
+                let side=(0...n).map { edge($0,a) }
+                let back=(1..<n).reversed().map { edge($0,b) }
+                fill(color,(side+back).joined(separator:" L "))
+            }
+            ribbon(shade,-2.3,2.1)
+            ribbon(body,0.35,1.91)
+            ribbon(black,-1.22,0.6)
+            for branch in branches {
+                let f=Double(branch[0])*Double(n)/100,j=min(n-1,Int(f))
+                let start=line[j].lerp(line[j+1],f-Double(j))
+                let dx=Double(branch[1]),dy=Double(branch[2])
+                let length=hypot(dx,dy)
+                func tip(_ scale:Double,_ offset:Double) -> String {
+                    p(start.x+dx*scale-dy*offset/length,start.y+dy*scale+dx*offset/length)
+                }
+                let v=(0.09+noise()*0.12)*length*sign
+                let end=tip(1,0),elbow=tip(0.41,v),root=tip(0,0)
+                fill(body,"\(root) L \(tip(0.41,v-0.6)) L \(tip(0.64,-0.5)) L \(end) L \(tip(0.65,0.14)) L \(elbow)")
+                fill(shade,"\(tip(0,-0.1)) L \(elbow) L \(tip(0.64,0)) L \(end) L \(tip(0.65,0.28)) L \(tip(0.41,v+0.58)) L \(tip(0,0.85))")
+                fill(black,"\(tip(0,-0.42)) L \(tip(0.41,v-0.24)) L \(tip(0.64,-0.22)) L \(end) L \(tip(0.64,0.1)) L \(tip(0.4,v+0.28)) L \(tip(0,0.2))")
+            }
+            // Broken planes and a few bright edges, concentrated at
+            // changes in direction. Avoid a stone chip at every sample.
+            let bends=(1..<n).map { i in
+                (i,abs(line[i-1].y+line[i+1].y-2*line[i].y)+noise()*0.7)
+            }.sorted { $0.1>$1.1 }
+            for (i,_) in bends.prefix(5) {
+                let a=line[i],b=line[i+1],c=line[i-1]
+                let v=widths[i]*(1.7+noise()*2)
+                let x=a.x+(noise()-0.5)*1.8
+                fill(shade,"\(p(c.x,c.y)) L \(p(a.x,a.y-widths[i]*0.7)) L \(p(b.x,b.y)) L \(p(x,a.y-v))")
+                fill(edge,"\(p(c.x,c.y)) L \(p(x,a.y+v)) L \(p(b.x,b.y)) L \(p(a.x,a.y+widths[i]*1.5))")
+                let u=x+1.2+noise()*2.6,y=a.y-v-0.6-noise()*3
+                let r=0.36+noise()*1.1
+                fleck(shade,u,y,r,0.62*r)
+                fleck(body,u-0.14*r,y-0.34*r,r*0.84,r*0.37)
+            }
+            for i in 0..<8 {
+                let x=(noise()-0.5)*98
+                let y=(12+noise()*14)*(i%2==0 ? 1.0 : -1.0)
+                let w=1+noise()*9
+                fill(i%3==0 ? shade : body,"\(p(x-w,y)) L \(p(x,y-0.3)) L \(p(x+w,y-0.1)) L \(p(x+w*0.2,y+0.06+noise()*0.35))")
+            }
+        }
+
+        func piece() -> Piece {
+            switch site.kind {
+            case .weld: weld()
+            case .scratch: scratch()
+            case .crack: fracture()
+            }
+            let title=site.kind == .weld ? "焊痕" : (site.kind == .scratch ? "刻痕" : "裂纹")
+            return Piece(name:String(site.source.prefix(42))+" · "+title,paths:paths,
+                         lights:lights,depth:.mid,surface:site)
+        }
     }
 
     private final class Pen {
@@ -1652,6 +1924,42 @@ enum DirectorSetDrawing {
                     path(mix(wall,lamp,pick(44...87)),windows)
                 }
             }
+        }
+
+        // Convert the director's desired x to an exposed area on the
+        // painted material. The bars may have been split at a facade,
+        // or the feet raised to the rear edge of the actors' corridor.
+        func surface(_ mark:Mark,source:Piece) throws -> Piece {
+            typealias Site=Piece.Surface
+            let name=source.name.trimmingCharacters(in:.whitespacesAndNewlines)
+            let site:Site
+            let unavailable=DirectionFailure("paint.mark 没有可用的承托面。栏杆用 size 60–180，露出一段宽于 200 的横杆，铺装远端 y 在 840 以内")
+            if mark.kind == .crack {
+                let edge=b.y ?? h+114
+                guard edge<=900 else { throw unavailable }
+                site=Site(kind:mark.kind,source:name,support:0,x:min(1820,max(100,mark.x)),
+                          y:min(1000,max(edge+54,mark.y ?? (edge+108))))
+            } else {
+                guard let rail=railing else { throw unavailable }
+                let isWeld=mark.kind == .weld
+                let spans=rail.spans
+                var locations=[(x:Int,bar:Int)]()
+                for (index,span) in spans.enumerated() {
+                    let lo=max(80,span.lowerBound+36),hi=min(1840,span.upperBound-36)
+                    guard lo<=hi else { continue }
+                    let bar=paths.count-4*(spans.count-index)
+                    if isWeld {
+                        for post in rail.posts where (lo...hi).contains(post+5) { locations.append((post+5,bar)) }
+                    } else { locations.append((min(hi,max(lo,mark.x)),bar)) }
+                }
+                let y=rail.y-rail.height+(isWeld ? 10 : 6)
+                guard (54...1020).contains(y),let hit=locations.min(by:{ abs($0.x-mark.x)<abs($1.x-mark.x) })
+                else { throw unavailable }
+                site=Site(kind:mark.kind,source:name,support:hit.bar,x:hit.x,y:y)
+            }
+            let paper=mark.kind == .crack ? (b.tint ?? air) : (b.tint ?? mix(dark,air,22))
+            let pigment=SurfaceInk(site:site,base:paper,pen:self,mark:mark)
+            return pigment.piece()
         }
 
         func rail(_ rail:Rail) {

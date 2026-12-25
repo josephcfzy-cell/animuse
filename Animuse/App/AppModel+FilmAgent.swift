@@ -2301,6 +2301,7 @@ extension AppModel {
                             if let marks {
                                 do {
                                     try existing.checkSetCues(shots:localShots)
+                                    try existing.checkSurfaceCues(board,places:places,location:name)
                                     _ = try existing.productionEvidence(marks:marks,requiresFocusForeground:needsForeground,focus:required)
                                     continue
                                 } catch is CancellationError { throw CancellationError() }
@@ -2330,6 +2331,7 @@ extension AppModel {
                             set = try await client.ask(DirectorScenery.self,system:DirectorScenery.instructions+depth+design,
                                 input:DirectorScenery.input(name:name,brief:brief,board:board,focus:required,places:places,marks:marks ?? [])) {
                                     try $0.checkSetCues(shots:localShots)
+                                    try $0.checkSurfaceCues(board,places:places,location:name)
                                     if let marks {
                                         _ = try $0.productionEvidence(marks:marks,requiresFocusForeground:needsForeground,focus:required)
                                     } else {
