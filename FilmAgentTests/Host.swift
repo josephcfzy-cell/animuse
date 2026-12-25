@@ -93,7 +93,7 @@ actor GLM54LiveTest {
                 }
                 if selected || kind=="beacon",let shots=paint["watch"] as? [Int],shots.count<=24,
                    shots.allSatisfy({ (1...24).contains($0) }) {
-                    print("Online watch · requested local shots \(shots)")
+                    print("Online watch · requested local shots \(shots) · overhead \(paint["overhead"] as? Bool ?? false)")
                 }
                 if let mark=paint["mark"] as? [String:Any],let word=mark["kind"] as? String,
                    let type=DirectorScenery.Piece.Surface.Kind(rawValue:word),let samples=mark["trace"] as? [Int],
@@ -133,7 +133,7 @@ actor GLM54LiveTest {
                         }
                         let x=paint["x"] as? Int ?? 300,half=paint["size"] as? Int ?? 96
                         if (-300...2220).contains(x),(8...1100).contains(half) {
-                            print("Online dial · requested centre x \(x) · half width \(half)")
+                            print("Online dial · requested centre x \(x) y \(paint["y"] as? Int ?? 300) · half width \(half)")
                         }
                     }
                 }
@@ -1226,6 +1226,93 @@ actor GLM54LiveTest {
         guard contacts>0,worst<1e-5,drops.isEmpty || travel>0 else { throw FilmRequestError.failed }
     }
 
+    // Measure the vertical relation after the body, skull and eyes
+    // have moved. A correct left/right glance can still look down at
+    // an object that the story says is above the actor.
+    static func inspectLift(_ p:Project,skull:Layer,head:Layer,sockets:[Int],
+                            target:Vec2,shot:Int,cut:Range<Int>,expectsRise:Bool) throws {
+        guard let parent=p.layer(skull.parentID),!cut.isEmpty else { return }
+        let nested=parent.kind == .group && parent.name.hasSuffix(" · 面部") &&
+            parent.childIDs.first==skull.id && skull.anim.rotation.keys.isEmpty
+        let driver=nested ? parent : skull
+        guard let root=p.layer(driver.parentID) else { return }
+        let active=root.tags.contains("director:raise-head:\(shot+1)")
+        guard active || expectsRise else { return }
+        let clock=p.frameClock
+        let parts=p.layers.filter { $0.parentID==root.id }
+        let coat=parts.first { $0.tags.contains("director:body:躯干") }
+        let collar=parts.first { $0.name.hasSuffix(" · 衣领") }
+        var clearance=Double.infinity,peak=0.0,gap=0.0,angle=0.0
+        var count=0,at=cut.lowerBound
+        var observed=0,up=0,checked=0,amount=0.0
+        let first=clock.seconds(cut.lowerBound),last=clock.seconds(cut.upperBound-1)
+        for tick in (2*cut.lowerBound)...(2*(cut.upperBound-1)) {
+            try Task.checkCancellation()
+            let t=Double(tick)/(2*clock.rate),pose=Pose(project:p,time:t)
+            guard let drawing=VectorPointPose(layer:head,pose:pose),
+                  let turn=pose.layerTransform[skull.id] else { throw FilmRequestError.failed }
+            let centres=sockets.map { Rect.bounding(points:LiveCloth.polygon(drawing.canvas.shapes[$0])).center }
+            let centre=centres.reduce(Vec2.zero,+)/Double(centres.count)
+            clearance=min(clearance,centre.y-target.y)
+            if active {
+                guard let coat,let collar,let torso=pose.layerTransform[coat.id],
+                      let band=pose.layerTransform[collar.id] else { throw FilmRequestError.failed }
+                let seat=torso.apply(skull.pivot)
+                gap=max(gap,turn.apply(skull.pivot).distance(to:seat),band.apply(skull.pivot).distance(to:seat))
+                let x=turn.apply(Vec2(1,0))-turn.apply(.zero)
+                let sign=x.x*(target.x-centre.x)<0 ? -1.0 : 1.0
+                let tilt=atan2(-sign*x.y,abs(x.x))/Angle.deg2rad
+                // Measure the ocular component before the skull turn.
+                // Ignore the squeeze of a blink in the direction test.
+                for j in sockets {
+                    let shapes=drawing.local.shapes
+                    let white=Rect.bounding(points:LiveCloth.polygon(shapes[j]))
+                    guard white.height>0.001 else { continue }
+                    let inside=DirectorDrawing.Retouch.paintCoverage(.init(shapes:[shapes[j]]),tolerance:0)
+                    let pigment=VectorArt(shapes:Array(shapes[(j+1)...(j+3)]))
+                    let points=PointEditing.points(in:pigment)
+                    guard points.allSatisfy({ inside($0.position) }) else {
+                        print("Online lift · iris escaped at half frame \(tick)")
+                        throw FilmRequestError.failed
+                    }
+                    checked+=points.count
+                    guard tilt>0.5,white.height>0.21*white.width else { continue }
+                    let iris=Rect.bounding(points:LiveCloth.polygon(shapes[j+1]))
+                    let shift=(white.center.y-iris.center.y)/white.height
+                    observed+=1
+                    if shift>0 { up+=1 }
+                    amount+=shift
+                }
+                if tilt>peak {
+                    peak=tilt
+                    at=tick/2
+                    angle=atan2(centre.y-target.y,abs(centre.x-target.x))/Angle.deg2rad
+                }
+            }
+            count+=1
+        }
+        let start=driver.anim.rotation.value(at:first),end=driver.anim.rotation.value(at:last)
+        print("Online lift · shot \(shot+1) · \(count) samples · clearance \(clearance) · rise \(angle) · neck \(peak) · joint \(gap) · start \(start) end \(end)")
+        guard clearance>0,!active || (peak>0.5 && gap<0.01 && angle>0) else { throw FilmRequestError.failed }
+        guard active else { return }
+        print("Online lift · \(up)/\(observed) iris above centre · mean fraction \(amount/Double(max(1,observed))) · \(checked) controls inside")
+        guard observed==0 || up*2>=observed else { throw FilmRequestError.failed }
+        if shot>0,root.tags.contains("director:raise-head:\(shot)") {
+            let previous=driver.anim.rotation.value(at:clock.seconds(cut.lowerBound-1))
+            print("Online lift cut · shot \(shot+1) · change \(abs(start-previous))")
+            guard abs(start-previous)<3 else { throw FilmRequestError.failed }
+        }
+        if let path=ProcessInfo.processInfo.environment["ANIMUSE_GLM54_PREVIEWS"],!path.isEmpty {
+            let folder=URL(fileURLWithPath:path,isDirectory:true).appendingPathComponent("lift")
+            try FileManager.default.createDirectory(at:folder,withIntermediateDirectories:true)
+            for f in Set([cut.lowerBound,min(cut.lowerBound+3,cut.upperBound-1),at,cut.upperBound-1]).sorted() {
+                let data=try StandaloneSVG.encode(p,time:clock.seconds(f))
+                let file=folder.appendingPathComponent("frame-\(f)-\(UUID().uuidString).svg")
+                try data.write(to:file,options:.withoutOverwriting)
+            }
+        }
+    }
+
     /// Measure the actual animated skeleton in set coordinates. A camera
     /// move changes screen x even when both boots are firmly planted.
     // Compare the live bone origins to the corresponding jacket
@@ -1484,12 +1571,28 @@ actor GLM54LiveTest {
                   let shapes=fixture.art?.shapes,shapes.indices.contains(path) else { continue }
             let target=Rect.bounding(points:LiveCloth.polygon(shapes[path])).center
             let local=places.indices.filter { places[$0]==name }
+            let resolved=DirectorStage.watchedFixtures(board,locations:places,sets:sets,in:project)
+            let carried=local.enumerated().compactMap { n,k in
+                resolved[k]==target && !watch.contains(n+1) ? k : nil
+            }
+            for i in carried {
+                guard DirectorBoard.DetailLens(rawValue:board.shots[i].lens)?.isFixture==true,
+                      board.shots[i].faceBeat==nil,board.shots[i].moves==["静候"] else {
+                    throw FilmRequestError.failed
+                }
+                print("Online lift · maintaining focus offscreen through insert \(i+1)")
+                try inspectLift(project,skull:skull,head:head,sockets:sockets,target:target,shot:i,cut:cuts[i],expectsRise:false)
+            }
             for number in watch where number>0 && number<=local.count {
                 let i=local[number-1],shot=board.shots[i],cut=cuts[i]
                 guard let action=shot.moves.first,["静候","表情","点头","摇头","前行"].contains(action),
                       shot.actorView==nil,shot.faceBeat?.toward==nil,shot.faceBeat?.lowersGaze != true,
                       shot.originalPerformance==nil,
                       shot.carry==nil,shot.handoff==nil,shot.listenerReaction==nil,shot.duel==nil else { continue }
+                let story=ProcessInfo.processInfo.environment["ANIMUSE_GLM54_STORY"] ?? ""
+                let above=["clockglass","minutehand","glasslight","gallery"].contains(story) &&
+                    item.lights?.contains(where:{ $0.field == .dial || $0.field == .lantern })==true
+                try inspectLift(project,skull:skull,head:head,sockets:sockets,target:target,shot:i,cut:cut,expectsRise:above)
                 if sockets.count==1 {
                     try profileGlance(project,head:head,art:art,socket:sockets[0],cut:cut,target:target)
                     continue

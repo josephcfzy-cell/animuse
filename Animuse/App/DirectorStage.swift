@@ -1488,6 +1488,7 @@ enum DirectorStage {
         var gaze = 0.0
         var gazeY = 0.0
         var pitch = 0.0
+        var elevation = 0.0
         var lids=FilmAgentStory.LidMotion()
     }
 
@@ -1638,6 +1639,75 @@ enum DirectorStage {
         }
     }
 
+    // Look up through the remaining angle after the eyes acquire a
+    // high fixture. One sustained fixation can span an insert and a
+    // reaction. Solve from the actor's own sockets, never the frame edge.
+    private static func raiseHead(_ rig:Rig,part:DirectorPart,board:DirectorBoard,cuts:[Range<Int>],
+                                  places:[String],targets:[Int:Vec2],in p:inout Project) throws {
+        guard board.cast.count==1,!targets.isEmpty,let skull=rig.joints["头"],
+              let design=part.portrait,design.view == .right || design.view == .left,
+              let groups=part.eyeGroups ?? part.profileEye.map({ [$0] }),let bone=p.layers[skull].boundBoneIDs.first,
+              p.layers[rig.base].tags.contains(DirectorFigure.Wave.tag) else { return }
+        let sockets=groups.compactMap { $0.boxes(in:part.art)?.eye.center }
+        guard !sockets.isEmpty,sockets.count==groups.count else { return }
+        let eye=sockets.reduce(.zero,+)/Double(sockets.count)
+        let root=p.layers[rig.base],head=p.layers[skull],clock=p.frameClock
+        let hinge=design.inclinationProjection.x
+        let facing=design.view == .left ? -1.0 : 1.0
+        var slopes=[Int:Double]()
+        for (i,cut) in cuts.enumerated() {
+            guard let target=targets[i],cut.count>=8,
+                  root.tags.contains("director:rest-arms:\(i+1)"),
+                  !root.tags.contains("director:head-recovery:\(i+1)"),
+                  ["静候","表情"].contains(board.shots[i].moves.first ?? ""),
+                  board.shots[i].gestureTiming==nil else { continue }
+            let pose=Pose(project:p,time:clock.seconds(cut.lowerBound))
+            guard let map=pose.layerTransform[head.id],!pose.inactiveBoneIDs.contains(bone) else { continue }
+            let world=map * pose.skinMatrix(forBone:bone) * (head.rigidBindOffset ?? .identity)
+            let offset=target-world.apply(eye)
+            let ahead=world.inverted.apply(target)-eye
+            guard offset.y < -48,ahead.x*facing>32 else { continue }
+            let angle=atan2(-offset.y,abs(offset.x))/Angle.deg2rad
+            guard angle>6 else { continue }
+            slopes[i]=min(16,(angle-2)*0.72)
+        }
+        func linked(_ i:Int,_ j:Int) -> Bool {
+            guard slopes[j] != nil,places[i]==places[j],targets[i]==targets[j],
+                  board.shots[i].end==board.shots[j].end else { return false }
+            let a=clock.seconds(cuts[i].lowerBound),b=clock.seconds(cuts[j].lowerBound)
+            return root.anim.scaleX.value(at:a)*root.anim.scaleX.value(at:b)>0 &&
+                abs(root.anim.x.value(at:a)-root.anim.x.value(at:b))<0.01
+        }
+        func ease(_ u:Double) -> Double {
+            let x=min(1,max(0,u))
+            return x*x*(3-2*x)
+        }
+        for i in cuts.indices {
+            guard let degrees=slopes[i],!linked(i,i-1) else { continue }
+            var last=i
+            while linked(last,last+1) { last+=1 }
+            let held=last+1==cuts.count
+            let span=cuts[i].lowerBound..<cuts[last].upperBound
+            let reach=min(11,max(3,(span.count-3)/2))
+            for n in i...last { p.layers[rig.base].tags.append("director:raise-head:\(n+1)") }
+            var shot=i
+            for f in span {
+                try Task.checkCancellation()
+                let t=clock.seconds(f),j=f-span.lowerBound,left=span.upperBound-1-f
+                let end=f==cuts[shot].upperBound-1
+                if end { shot+=1 }
+                // Give the pupils two exposures of anticipation, then
+                // settle a little below the first accent. Keep the neck
+                // anchored to the coat, with no change to foot channels.
+                let lift=ease(Double(j-2)/Double(reach))
+                let settle=1+0.095*(1-ease(Double(j-2-reach)/5))
+                let release=held ? 1 : ease(Double(left)/Double(reach))
+                let value = -facing*degrees*hinge*lift*settle*release
+                p.layers[skull].anim.rotation.setKey(time:t,value:value,easing:end ? .segmentStep : .linear)
+            }
+        }
+    }
+
     /// Read the staged turn so retakes and reflected profiles share the
     /// same eye timing. The glance anticipates the bend. The upper lids
     /// settle with the body and stay partly open at the lowest point.
@@ -1659,6 +1729,64 @@ enum DirectorStage {
         let fade=min(1,Double(frame-span.lowerBound)/Double(lead))
         let glance=min(1,advance*2.3)*fade
         return EyePose(height:1-0.59*now,lift:-0.07*now,gazeY:0.94*glance,pitch:now,lids:.init(bias:0.32))
+    }
+
+    // The lower white of an upward-looking eye becomes visible while
+    // the upper lid follows the globe. Carry the ink around the opening,
+    // keeping each iris, pupil and glint together at the original scale.
+    private struct RaisedLid {
+        let white:VectorArt
+        let outline,fold,rim,pigment:Range<Int>
+        let height:Double
+
+        init?(_ group:DirectorPart.EyeGroup,art:VectorArt,points:[ArtPoint]) {
+            let first=group.first
+            guard group.eye==5,group.pupil==3,first>=2,first+5<art.shapes.count,
+                  art.shapes[first+1].gradient?.stops?.map(\.offset)==DirectorPortrait.archedLid else { return nil }
+            func slot(_ shape:Int) -> Int? { points.firstIndex(where:{ $0.ref.shape==shape }) }
+            guard let start=slot(first-2),let lash=slot(first),let paper=slot(first+1),
+                  let iris=slot(first+2),let brow=slot(first+5) else { return nil }
+            fold=start..<lash
+            outline=lash..<iris
+            rim=paper..<iris
+            pigment=iris..<brow
+            white=VectorArt(shapes:[art.shapes[first+1]])
+            height=Rect.bounding(points:LiveCloth.polygon(art.shapes[first+1])).height
+        }
+
+        func follow(_ strength:Double,in q:inout [Vec2]) {
+            guard strength>0,let ink=white.replacingPositions(Array(q[rim])) else { return }
+            let box=Rect.bounding(points:LiveCloth.polygon(ink.shapes[0]))
+            guard box.height>0.50*height else { return }
+            let amount=strength*min(1,(box.height/height-0.50)*3)
+            let mid=box.center.y
+            func stretch(_ point:Vec2) -> Vec2 {
+                Vec2(point.x,point.y+(point.y-mid)*0.175*amount)
+            }
+            guard let open=white.replacingPositions(q[rim].map(stretch)) else { return }
+            let inside=DirectorDrawing.Retouch.paintCoverage(open,tolerance:0)
+            // The exposed top edge curves away near the tear duct.
+            // Translate only as far as all three fills fit, including
+            // their curved handles. Never shrink a glint to make room.
+            let requested=0.082*box.height*amount
+            func fits(_ travel:Double) -> Bool {
+                pigment.allSatisfy { inside(q[$0]-Vec2(0,travel)) }
+            }
+            var lift=requested
+            if !fits(lift) {
+                guard fits(0) else { return }
+                var hi=lift
+                lift=0
+                for _ in 0..<8 {
+                    let proposal=(hi+lift)*0.5
+                    if fits(proposal) { lift=proposal } else { hi=proposal }
+                }
+                lift*=0.94
+            }
+            for j in outline { q[j]=stretch(q[j]) }
+            for j in fold { q[j].y+=(q[j].y-mid)*0.086*amount }
+            for j in pigment { q[j].y-=lift }
+        }
     }
 
     /// A projected pair uses the intersection of the two eyes' safe
@@ -2043,6 +2171,7 @@ enum DirectorStage {
             let mouthFrames=smile?.landmarks(cut) ?? phrase?.mouthFrames ?? []
             let span=waveSpan(board.shots[i],index:i,actor:actor,cut:cut,matches:matches,walks:walks)
             let recovery=release.flatMap { $0.covers(i) ? $0 : nil }
+            let lifted=body.tags.contains("director:raise-head:\(i+1)")
             let lowered=body.tags.contains("director:lower-head:\(i+1)")
             let held=lowered && (i==cuts.count-1 || body.tags.contains("director:head-recovery:\(i+2)"))
             var poses = cut.map { frame -> EyePose in
@@ -2101,15 +2230,25 @@ enum DirectorStage {
                     let aim=Vec2(poses[j].gaze,poses[j].gazeY).lerp(target,t*t*(3-2*t))
                     poses[j].gaze=aim.x
                     poses[j].gazeY=aim.y
+                    if lifted {
+                        let time=clock.seconds(cut.lowerBound+j)
+                        let world=ray.rotated(by:head.anim.rotation.value(at:time)*Angle.deg2rad)
+                        let strength=min(1,max(0,-world.y*4.5))*t*t*(3-2*t)
+                        let open=max(0,1-poses[j].lids.closure*3)
+                        poses[j].elevation=strength*open*open*(1-0.46*poses[j].lids.smile)
+                    }
                 }
                 if acquire { fixed.insert(min(cut.upperBound-1,cut.lowerBound+3)) }
             }
             if focus != nil,let axes=part.portrait?.inclinationProjection,
-               lowered || body.tags.contains("director:head-recovery:\(i+1)") {
+               lowered || lifted || body.tags.contains("director:head-recovery:\(i+1)") {
                 for j in poses.indices {
                     let angle=head.anim.rotation.value(at:clock.seconds(cut.lowerBound+j))
                     let depth=angle*axes.y/max(0.01,axes.x)
-                    poses[j].pitch=min(0.86,max(0,depth/20))
+                    if lifted {
+                        let turn=part.portrait?.view == .left ? -depth : depth
+                        poses[j].pitch=max(-0.69,min(0,turn/20))
+                    } else { poses[j].pitch=min(0.86,max(0,depth/20)) }
                 }
             }
             for j in poses.indices {
@@ -2149,7 +2288,7 @@ enum DirectorStage {
                 // Compare changes at eyelid, pupil, brow and lip scale.
                 // A brief closure must outweigh the slower head motion.
                 var values=[Vec2(7*p.height,10*l.closure),Vec2(p.gaze,p.gazeY)*3,
-                            Vec2(4*p.lift,0.1*p.tilt),Vec2(l.bias,l.opening)*3,Vec2(l.rise,l.angle),Vec2(0,5*p.pitch)]
+                            Vec2(4*p.lift,0.1*p.tilt),Vec2(l.bias,l.opening)*3,Vec2(l.rise,l.angle),Vec2(4*p.elevation,5*p.pitch)]
                 let smile=holds[sample.cut],phrase=smile?.source ?? phrases[sample.cut]
                 let blend=phrase?.weights(smile?.sample(sample.frame) ?? sample.frame) ?? (0,0)
                 values.append(Vec2(blend.0,blend.1)*3)
@@ -2164,7 +2303,9 @@ enum DirectorStage {
             plan.removeAll { !chosen.contains($0.frame) }
             keys=keys.filter { chosen.contains(Int(($0.key*clock.rate).rounded())) }
         }
-        let pitch=plan.contains { $0.pose.pitch>0 } ? part.portrait?.bowRelief(part,look:board.originalLook) : nil
+        let raised=plan.contains { $0.pose.elevation>0 } ? groups.compactMap { RaisedLid($0,art:art,points:points) } : []
+        let pitch=plan.contains { $0.pose.pitch>0 } ? part.portrait?.inclinationRelief(part,look:board.originalLook) : nil
+        let rise=plan.contains { $0.pose.pitch<0 } ? part.portrait?.inclinationRelief(part,look:board.originalLook,raising:true) : nil
         for sample in plan {
             try Task.checkCancellation()
             let time=clock.seconds(sample.frame)
@@ -2187,10 +2328,14 @@ enum DirectorStage {
                     if key.positions[slot].distance(to:q)>0.01 { moved=true }
                 }
             }
+            if pose.elevation>0,raised.count==groups.count {
+                for aperture in raised { aperture.follow(pose.elevation,in:&key.positions) }
+                moved=true
+            }
             // Add pitch after the gaze and hair passes. They share a
             // point track, so neither can overwrite the other's work.
-            if pose.pitch>0,let pitch {
-                for site in pitch { key.positions[site.slot] += site.delta*pose.pitch }
+            if pose.pitch != 0,let relief = (pose.pitch<0 ? rise : pitch) {
+                for site in relief { key.positions[site.slot] += site.delta*pose.pitch }
                 moved=true
             }
             keys[time] = key
@@ -2230,6 +2375,30 @@ enum DirectorStage {
                       shot.originalPerformance==nil,let move=shot.moves.first,
                       ["静候","表情","点头","摇头","前行"].contains(move) else { continue }
                 targets[i]=point
+            }
+            // The actor may be off screen while we read the very
+            // same object. Carry the fixation through that insert
+            // only when both visible reactions name this fixture.
+            // Never extend over another subject or a release of gaze.
+            let kind=item.lights?.first(where:{ $0.path==path })?.field
+            guard item.name==set.landmark,kind == .dial || kind == .lantern else { continue }
+            let indices=local.filter { targets[$0]==point }
+            for (before,after) in zip(indices,indices.dropFirst()) where after>before+1 {
+                let interval=(before+1)..<after
+                let start=board.shots[before]
+                guard start.end==board.shots[after].end,
+                      ["静候","表情"].contains(start.moves.first ?? ""),
+                      ["静候","表情"].contains(board.shots[after].moves.first ?? ""),
+                      interval.allSatisfy({ k in
+                    let shot=board.shots[k]
+                    guard locations[k]==name,shot.end==start.end,shot.moves==["静候"],
+                          shot.actorView==nil,shot.faceBeat==nil,shot.gestureTiming==nil,
+                          shot.originalPerformance==nil,shot.duel==nil,shot.listenerReaction==nil,
+                          shot.handoff==nil,shot.carry==nil,
+                          let lens=DirectorBoard.DetailLens(rawValue:shot.lens) else { return false }
+                    return lens == .fixture || (kind == .dial ? lens == .dial : lens == .lamp)
+                }) else { continue }
+                for k in interval { targets[k]=point }
             }
         }
         return targets
@@ -8715,6 +8884,9 @@ enum DirectorStage {
             if case .drawing(let parts) = sources[actor] {
                 try lowerHeads(rig,portrait:parts.first(where:{ $0.joint=="头" })?.portrait,
                                board:board,cuts:cuts,places:locations,in:&p)
+                if let head=parts.first(where:{ $0.joint=="头" }) {
+                    try raiseHead(rig,part:head,board:board,cuts:cuts,places:locations,targets:fixtures,in:&p)
+                }
                 try syncDetails(rig,in:&p)
             }
         }

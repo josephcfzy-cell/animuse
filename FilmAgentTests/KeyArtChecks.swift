@@ -2802,8 +2802,11 @@ extension FilmAgentTests {
             try bowLandmarks(rig,in:saved,facing:facing)
             guard let closed=parts.first(where:{ $0.joint=="头" }) else { throw DirectorFigure.invalid }
             let open=try model.head(at:closed.pivot,speaking:true)
-            check(model.bowRelief(closed,look:nil) != nil && model.bowRelief(open,look:nil)==nil,
-                  "a dialogue mouth stays registered on a speaking head")
+            for raising in [false,true] {
+                check(model.inclinationRelief(closed,look:nil,raising:raising) != nil &&
+                      model.inclinationRelief(open,look:nil,raising:raising)==nil,
+                      "a dialogue mouth stays registered on a speaking head")
+            }
             guard let head=rig.joints["头"],let arm=rig.joints["近臂"] else { throw DirectorFigure.invalid }
             func ink(_ i:Int,_ frame:Double) throws -> VectorArt {
                 let pose=Pose(project:saved,time:frame/24)

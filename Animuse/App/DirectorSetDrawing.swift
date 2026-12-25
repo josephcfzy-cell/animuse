@@ -65,7 +65,6 @@ enum DirectorSetDrawing {
             }
             lamp=lenses.contains(.lamp) || lenses.contains(.fixture)
             clock=lenses.contains(.dial) || lenses.contains(.fixture)
-            guard lamp || clock else { return nil }
             self.marks=marks.map { Int((Double($0)*19.2).rounded()) }
         }
 
@@ -110,6 +109,7 @@ enum DirectorSetDrawing {
         let kind:Kind
         var x,y,size,rise,minute,tiers,opacity,ignite:Int?
         var watch:[Int]?
+        var overhead:Bool?
         var mark:Mark?
         var tint,source:String?
         var stone:Bool?
@@ -119,7 +119,7 @@ enum DirectorSetDrawing {
     }
     private struct Plane:Decodable {
         let piece:Piece
-        let paint:Brush?
+        var paint:Brush?
         let landmark:Bool
         private enum Keys:String,CodingKey { case paint,landmark }
         init(from decoder:Decoder) throws {
@@ -131,6 +131,63 @@ enum DirectorSetDrawing {
             landmark=try box.decodeIfPresent(Bool.self,forKey:.landmark) ?? false
         }
     }
+    // Resolve the ceiling and the suspended object together, before
+    // painting the sky, the lamp spill or the dial's bevels. Moving the
+    // finished drawing would strand every dependent reflection.
+    private static let overheadLimit=869-500-72
+    private static func hangAboveEyes(_ planes:inout [Plane],landmark:String?,space:FixtureSpace) {
+        guard let i=planes.firstIndex(where:{ $0.piece.name==landmark }),
+              var b=planes[i].paint,b.overhead==true,b.watch?.isEmpty==false,
+              b.kind == .lamp || b.kind == .clock else { return }
+        let plate=planes[i].piece
+        let clock=b.kind == .clock
+        let proposed=b.size ?? (clock ? 96 : 68)
+        guard plate.depth == .mid,plate.paths.isEmpty,plate.lights?.isEmpty != false,
+              plate.cutouts?.isEmpty != false,
+              (clock ? 72...166 : 44...128).contains(proposed) else { return }
+        let roofs=planes.indices.filter { j in
+            planes[j].paint?.kind == .eave && planes[j].piece.depth != .far &&
+            (planes[j].piece.opacity ?? 100)>=90
+        }
+        // The solo floor is 869, the tallest native figure occupies
+        // 500 units. Under the crown, keep at least 72 units of rise
+        // even for a tall actor. Reserve enough roof for the near plane.
+        let ceiling=overheadLimit
+        let crown=clock ? 17 : 20
+        let reserve=roofs.isEmpty ? 18 : 88
+        let radius=min(proposed,(ceiling-reserve)*10/crown)
+        let requested=b.x ?? (clock ? 300 : 1400)
+        let x=space.fittedX(requested,radius:radius,isClock:clock)
+        let top=radius*crown/10
+        let y=max(top+reserve,min(ceiling,b.y ?? ceiling))
+        for j in roofs {
+            guard var roof=planes[j].paint,planes[j].piece.paths.isEmpty,
+                  planes[j].piece.cutouts?.isEmpty != false else { continue }
+            let rise=roof.rise ?? -130
+            let edge=x+(rise<0 ? -1 : 1)*radius*13/10
+            let lower=roof.y ?? 240
+            guard lower+edge*rise/1920>y-top-6 else { continue }
+            // Slide parallel to the existing roof first. Limit its
+            // slope only when a corner would leave the screen. The
+            // farthest edge of the casing must clear the lowest rafter.
+            var slope=rise
+            while true {
+                let h=y-top-6-edge*slope/1920
+                if slope==0 || min(h,h+slope)>=58 {
+                    roof.y=h
+                    roof.rise=slope
+                    break
+                }
+                slope=slope*9/10
+            }
+            planes[j].paint=roof
+        }
+        b.size=radius
+        b.x=x
+        b.y=y
+        planes[i].paint=b
+    }
+
     // The brush locates the bottom crossbar. Keep both bars in place
     // when only the post bases need to reach the lip of the platform.
     private struct Rail {
@@ -306,6 +363,9 @@ enum DirectorSetDrawing {
                 throw DirectionFailure("paint.ignite 只用于选作地标的中景 lamp，值为本场镜号，从 1 开始。主灯 size 62–84，省略 opacity")
             }
         }
+        if let space=decoder.userInfo[FixtureSpace.key] as? FixtureSpace {
+            hangAboveEyes(&planes,landmark:landmark,space:space)
+        }
         if layout.lightX==nil {
             let suns=planes.compactMap { row -> Brush? in
                 guard row.piece.depth == .far,let b=row.paint,b.kind == .glow,
@@ -441,6 +501,10 @@ enum DirectorSetDrawing {
                     }
                     guard centre+(isClock ? 16 : 14)*radius/10<1080 else {
                         throw DirectionFailure("主景缺少悬挂空间，抬高屋檐或把钟、灯放到屋檐较高的一端")
+                    }
+                    if b.overhead==true,b.watch?.isEmpty==false,centre>overheadLimit,
+                       decoder.userInfo[FixtureSpace.key] != nil {
+                        throw DirectionFailure("仰视的悬挂物低于站立人物的眼睛。请抬高屋檐，在上方给钟或吊灯留出空间。")
                     }
                     b.y=centre
                 }

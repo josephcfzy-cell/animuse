@@ -3152,11 +3152,11 @@ extension DirectorPortrait {
         return Vec2(sin(turn),cos(turn))
     }
 
-    /// Shorten the lower face on a downward turn. The ear and nape
+    /// Project the face relative to the ear. The ear and nape
     /// are landmarks, the two sockets are rigid, and the cheek shadow
     /// uses the same relief as the contour underneath it. A head with
     /// separate speech cels must keep its original mouth registration.
-    func bowRelief(_ part:DirectorPart,look:DirectorBoard.OriginalLook?) -> [(slot:Int,delta:Vec2)]? {
+    func inclinationRelief(_ part:DirectorPart,look:DirectorBoard.OriginalLook?,raising:Bool=false) -> [(slot:Int,delta:Vec2)]? {
         guard threeQuarter != nil,view == .left || view == .right,part.portrait==self,
               let eyes=part.eyeGroups,eyes.count==2 else { return nil }
         for light in look == nil ? [nil] : [look,nil] {
@@ -3175,7 +3175,7 @@ extension DirectorPortrait {
             let map=placement(part.pivot)
             func fringeDrop(_ x:Double,_ y:Double) -> Double {
                 let edge=max(0,1-pow(x/167,2))
-                return 24*edge*max(0,1-abs(y-149)/152)
+                return (raising ? 29 : 24)*edge*max(0,1-abs(y-149)/152)
             }
             // A pointwise relief field moves a loose fringe's scalp
             // anchor, and applying it separately to the highlight can
@@ -3209,8 +3209,12 @@ extension DirectorPortrait {
                         lift=(point.position.y-strand.anchor)*strand.gain
                     } else { lift=fringeDrop(x,y) }
                 } else if (outline..<cheeks.upperBound).contains(shape) || (pen.rows.count..<near.lowerBound).contains(shape) {
+                    // Lifting exposes the underside of the chin. Carry
+                    // the lip and jaw farther up than in the reverse
+                    // motion, keeping the ear and neck seat stationary.
                     let recede=max(0,min(1,(y-216)/142))
-                    lift=30*max(0,min(1,(y-64)/105))*(1-0.91*recede)
+                    let profile=raising ? 1-0.28*recede : 1-0.91*recede
+                    lift=30*max(0,min(1,(y-64)/105))*profile
                 } else { continue }
                 if lift>0 { sites.append((slot,Vec2(0,lift*map.d))) }
             }
