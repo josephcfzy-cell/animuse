@@ -167,6 +167,8 @@ actor GLM54LiveTest {
            (try? model.check()) != nil,let q=model.threeQuarter {
             let style=q.fringe ?? .sweep
             print("Online age design · maturity \(q.maturity ?? 0) · yaw \(q.degrees)")
+            print("Online structure · jaw \(model.features[0]) · cheek \(q.cheek ?? 0) · chin \(q.chin ?? 0) · midface \(q.midface ?? 0) · bridge \(q.bridge ?? 0)")
+            print("Online proportions · face \(model.anatomy?.faceWidth ?? 0) · eye \(model.anatomy?.eyeWidth ?? 0) · brow \(model.anatomy?.browWeight ?? 0) · mouth \(model.anatomy?.mouthWidth ?? 0)")
             print("Online haircut · \(style.rawValue) · length \(model.features[4]) · wind \(model.features[5]) · wave \(q.hairWave ?? 0)")
         }
         // Numeric accounting only. Neither text nor reasoning is logged.
@@ -1503,6 +1505,144 @@ actor GLM54LiveTest {
         print("Online portrait focus · \(backgrounds.count) layers · \(checked) soft samples · peak \(peak) · \(clear) sharp samples outside portraits")
     }
 
+    // In head coordinates check the air just beyond the bridge, tip,
+    // nostril and upper lip. A back lock can poke through the silhouette
+    // without covering a single pixel of the foreground mouth drawing.
+    static func inspectProfileEdge(_ layer:Layer,contour:Int) throws {
+        let times=layer.pointAnimation?.keys.map(\.time) ?? [0]
+        var checks=0
+        for time in times {
+            guard let art=layer.vectorArt(at:time),art.shapes.indices.contains(contour) else {
+                throw FilmRequestError.failed
+            }
+            let path=art.shapes[contour].commands
+            guard path.count==14,case .cubic(_,_,let bridge)=path[2],
+                  case .quad(_,let tip)=path[3],case .quad(_,let wing)=path[4],
+                  case .line(let lip)=path[6] else { throw FilmRequestError.failed }
+            let offset=Vec2((tip.x-bridge.x)*0.25,0)
+            let covered=DirectorDrawing.Retouch.paintCoverage(art,tolerance:0)
+            for q in [bridge,tip,wing,lip] {
+                if covered(q+offset) {
+                    print("Online profile · blocked silhouette at \(time) near \(q)")
+                    throw FilmRequestError.failed
+                }
+                checks+=1
+            }
+        }
+        print("Online profile · \(checks) clear nose and lip samples")
+    }
+
+    // Read the actual painted near/far contours, independently of
+    // the model's numbers. A wide chin must still meet both slopes
+    // smoothly on the inside and the outside of the line.
+    static func inspectBoneStructure(_ p:Project,board:DirectorBoard,cuts:[Range<Int>],
+                                     places:[String],sets:[String:DirectorScenery]?) throws {
+        for layer in p.layers where layer.tags.contains("director:body:头") {
+            guard let art=layer.art else { continue }
+            let types=art.pointTopology
+            if let profile=types.firstIndex(of:"MCCQQQLQCCQQQZ") {
+                try inspectProfileEdge(layer,contour:profile)
+                continue
+            }
+            let eyes=art.shapes.indices.filter { art.shapes[$0].gradient?.stops?.map(\.offset)==DirectorPortrait.archedLid }
+            guard eyes.count==2,let index=types.indices.first(where:{
+                $0>0 && types[$0]=="MCCCCCCCCCZ" && types[$0-1]==types[$0]
+            }) else { continue }
+            var flow=1.0
+            for shape in art.shapes[(index-1)...index] {
+                let curve=shape.commands
+                for k in 3...7 {
+                    guard case .cubic(_,let a,let b)=curve[k],
+                          case .cubic(let c,_,_)=curve[k+1] else { throw FilmRequestError.failed }
+                    flow=min(flow,(b-a).normalized.dot((c-b).normalized))
+                }
+            }
+            var discs=0
+            for i in eyes where types.indices.contains(i+1) && types[i+1]=="MQQLQQQQQQZ" {
+                let disc=art.shapes[i+1]
+                guard let g=disc.gradient,!g.isRadial else { continue }
+                guard let stops=g.stops,stops.count==8,
+                      DirectorDrawing.sampledInk(disc,at:Vec2(0.5,0.5))==stops[4].hex,
+                      DirectorDrawing.sampledInk(disc,at:Vec2(0.49,0.25))==stops[2].hex else {
+                    print("Online pupil · ink did not match projected eye \(i)")
+                    throw FilmRequestError.failed
+                }
+                discs+=1
+            }
+            let skin=art.shapes[index]
+            func point(_ j:Int) throws -> Vec2 {
+                guard case .cubic(_,_,let p)=skin.commands[j] else { throw FilmRequestError.failed }
+                return p
+            }
+            let cheek=try point(2).distance(to:point(8))
+            let jaw=try point(3).distance(to:point(7))
+            let chin=try point(4).distance(to:point(6))
+            let inside=DirectorDrawing.Retouch.paintCoverage(.init(shapes:[skin]),tolerance:0)
+            let boxes=eyes.map { Rect.bounding(points:LiveCloth.polygon(art.shapes[$0])) }
+            guard cheek>jaw,jaw>chin,chin>0,flow>0.9999,
+                  eyes.allSatisfy({ LiveCloth.polygon(art.shapes[$0]).allSatisfy(inside) }) else {
+                print("Online construction failed · cheek \(cheek) · jaw \(jaw) · chin \(chin) · tangent \(flow)")
+                throw FilmRequestError.failed
+            }
+            let widths=([jaw,chin]+boxes.map(\.width)).map { Int((1000*$0/cheek).rounded()) }
+            print("Online construction · jaw, chin, eyes per 1000 cheek \(widths) · tangent \(flow) · both eyes inside · sampled discs \(discs)")
+            // Silent lips live just ahead of the first two socket
+            // folds. Dialogue can move them onto a separate switch.
+            let lip=eyes[0]-7
+            let embedded=lip>=0 && types[lip..<(lip+4)].allSatisfy { $0=="MCCCCZ" }
+            let bank=p.layers.first { $0.parentID==layer.parentID && $0.kind == .switchLayer && $0.tags.contains("mouth") }
+            guard embedded || bank != nil else { continue }
+            if !embedded,let bank,let i=cuts.indices.last,let end=cuts[i].last,
+               !bank.tags.contains("film-drawn-dialogue"),board.shots[i].faceBeat?.mood=="开心",
+               layer.tags.contains("director:eyes:2"),
+               DirectorStage.watchedFixtures(board,locations:places,sets:sets,in:p)[i] != nil,
+               let phrase=FilmAgentStory.FacePhrase(actor:0,shot:board.shots[i],cut:cuts[i],cue:""),
+               phrase.first == .happy,phrase.last == .happy,
+               let closed=bank.childIDs.first,let cel=p.layer(closed),
+               let track=cel.pointAnimation,let base=cel.art {
+                let rest=PointEditing.points(in:base).map(\.position)
+                guard let settled=track.positions(at:p.frameClock.seconds(phrase.settle)),
+                      let last=track.positions(at:p.frameClock.seconds(end)),
+                      last.count==rest.count,last.count==settled.count else { throw FilmRequestError.failed }
+                let lift=zip(rest,last).map { $0.distance(to:$1) }.max() ?? 0
+                let drift=zip(settled,last).map { $0.distance(to:$1) }.max() ?? 0
+                print("Online smile · final lip offset \(lift) · drift after settling \(drift)")
+                guard lift>0.001,drift<0.001 else { throw FilmRequestError.failed }
+            }
+            var spans=[Int]()
+            for cut in cuts where !cut.isEmpty {
+                let last=cut.upperBound-1
+                for tick in stride(from:2*cut.lowerBound,through:2*last,by:5) {
+                    try Task.checkCancellation()
+                    let pose=Pose(project:p,time:Double(tick)/(2*p.frameClock.rate))
+                    guard pose.isVisible(layer),let face=VectorPointPose(layer:layer,pose:pose)?.canvas,
+                          face.pointTopology==types else { continue }
+                    let mouth:[VectorShape]
+                    if embedded { mouth=Array(face.shapes[lip..<(lip+4)]) }
+                    else if let bank,let cel=pose.activeSwitchChild(bank),pose.isVisible(cel),
+                            let drawing=VectorPointPose(layer:cel,pose:pose)?.canvas { mouth=drawing.shapes }
+                    else { continue }
+                    let painted=DirectorDrawing.Retouch.paintCoverage(.init(shapes:[face.shapes[index]]),tolerance:0)
+                    let points=mouth.flatMap { LiveCloth.polygon($0) }
+                    guard !points.isEmpty,points.allSatisfy(painted) else {
+                        print("Online lips · outside posed cheek at half frame \(tick)")
+                        throw FilmRequestError.failed
+                    }
+                    // Both lip bands meet at their two endpoints.
+                    if let first=mouth.first,first.commands.count==6,
+                       case .move(let a)=first.commands[0],case .cubic(_,_,let b)=first.commands[2],
+                       case .cubic(_,_,let c)=face.shapes[index].commands[2],
+                       case .cubic(_,_,let d)=face.shapes[index].commands[8],c.distance(to:d)>0 {
+                        spans.append(Int((1000*a.distance(to:b)/c.distance(to:d)).rounded()))
+                    }
+                }
+            }
+            if let lo=spans.min(),let hi=spans.max() {
+                print("Online lips · \(spans.count) poses inside · span per 1000 cheek \(lo)...\(hi) · embedded \(embedded)")
+            }
+        }
+    }
+
     static func inspectActing(_ project:Project,board:DirectorBoard,cuts:[Range<Int>],places:[String],
                               sets:[String:DirectorScenery]?) throws {
         guard board.cast.count==1,cuts.count==board.shots.count,places.count==cuts.count else { return }
@@ -1525,6 +1665,7 @@ actor GLM54LiveTest {
         try inspectWetRim(project,board:board,cuts:cuts)
         try inspectCornea(project,board:board,cuts:cuts,places:places,sets:sets)
         try inspectRestArms(project,cuts:cuts)
+        try inspectBoneStructure(project,board:board,cuts:cuts,places:places,sets:sets)
         try inspectHeadTurns(project,board:board,cuts:cuts)
         try inspectDetails(project,board:board,cuts:cuts,places:places,sets:sets)
         let feet=["近腿","远腿"].compactMap { label -> (Layer,Bone)? in
@@ -1745,7 +1886,7 @@ actor GLM54LiveTest {
         struct Story:Decodable { let brief:String }
         let env=ProcessInfo.processInfo.environment
         let example=env["ANIMUSE_GLM54_STORY"] ?? "returnhome"
-        guard ["summit","recognition","nightwatch","lasttrain","returnhome","seaside","gallery","courtyard","farewell","headwind","pier","breakwater","minutehand","glasslight","ridgeline","clockglass"].contains(example) else { throw FilmRequestError.notConfigured }
+        guard ["summit","recognition","nightwatch","lasttrain","returnhome","seaside","gallery","courtyard","farewell","headwind","pier","breakwater","minutehand","glasslight","ridgeline","clockglass","ferryman"].contains(example) else { throw FilmRequestError.notConfigured }
         let url=URL(fileURLWithPath:"FilmAgentTests/sets/glm54-\(example).json")
         let story=try JSONDecoder().decode(Story.self,from:Data(contentsOf:url))
         let brief:String

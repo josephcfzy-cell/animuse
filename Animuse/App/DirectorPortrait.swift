@@ -155,7 +155,7 @@ struct DirectorPortrait: Codable, Equatable {
         static let ageDirections="""
 
         When the story explicitly calls for a strict side profile (one visible eye), omit the whole threeQuarter object, including maturity. Use feature 10 for gaze relative to the face: 0 looks ahead, negative turns back, positive looks farther forward. Do not reverse the number for a left-facing actor.
-        Otherwise set threeQuarter.maturity for the adult's apparent age in this story. Integer 0..10, e.g. 0 for a young adult, 4 for a mature adult, 6 for middle age, 9 for an elder. This controls the cheek, jaw and eyelids. Keep the actor's own hair colour, build, gaze and resting expression independent. If there is no age cue you may omit it. Never change maturity between angles or to express fatigue.
+        Otherwise set threeQuarter.maturity for the adult's apparent age in this story. Integer 0..10, e.g. 0 for a young adult, 4 for a mature adult, 6 for middle age, 9 for an elder. This sets the depth of the eye socket, cheek planes and lower face. Design the jaw angle (features[0]), the width of the chin (threeQuarter.chin) and brow weight from the person's own bone structure. A broad jaw may have a short chin, and a mature face can still be slender. Do not reuse the sample's proportions. Keep the actor's own hair colour, build, gaze and resting expression independent. If there is no age cue you may omit it. Never change maturity between angles or to express fatigue.
         """
 
         static let figureDirections="""
@@ -285,7 +285,20 @@ private final class PortraitPen {
     }
     var washStyle:Bool { ink && construction != nil }
     var maturity:Int { construction?.maturity ?? 0 }
-    var lengthening:Int { (construction?.midface ?? 0)+(washStyle ? 5 : 0)+maturity*3/5 }
+    // Separate changes to the skull from the later onset of skin
+    // folds. Keep the extremes of a narrow chin and a short face.
+    private var structure:Int { min(8,max(0,maturity-1)*2) }
+    var lengthening:Int {
+        let f=construction?.midface ?? 0
+        return f+(washStyle ? 5 : 0)+maturity*3/5+structure*(10+f)/20
+    }
+
+    // The lid and the projected pigment must agree about the aperture
+    // before the gaze solver reserves space for movement.
+    private var socketScale:Double {
+        let cut=Double(maturity)*(comic ? 0.013 : ink ? 0.016 : 0.023)
+        return 1-cut-Double(structure)*(comic ? 0.004 : 0.008)
+    }
 
     // The board describes a lamp in screen space. Convert only the
     // direction to drawing space, before the left-facing projection.
@@ -457,8 +470,18 @@ private final class PortraitPen {
             if !back { neck() }
             return
         }
-        put(edge,"43 186 C 36 76 93 11 185 5 C 295 -3 356 58 356 167 C 354 228 \(356+wind) \(bottom-22) \(386+wind) \(bottom) Q 340 \(bottom-5) 320 \(bottom-25) L 332 \(bottom+6) Q 272 \(bottom-20) 232 \(bottom+19) Q 160 \(bottom-2) 98 \(bottom+17) L 104 \(bottom-5) Q 64 \(bottom+17) \(18+wind) \(bottom-2) C \(48+wind) \(bottom-26) 42 240 43 186")
-        put(root,"48 193 C 36 70 114 7 200 9 C 295 9 359 73 349 180 Q 348 \(bottom-28) \(371+wind) \(bottom-5) Q 327 \(bottom-18) 312 \(bottom-51) L 322 \(bottom-4) Q 208 \(bottom-19) 110 \(bottom+7) L 113 \(bottom-29) Q 68 \(bottom+11) \(30+wind) \(bottom-4) Q 54 255 48 193")
+        // In profile the far half of a bob is hidden by the skull.
+        // Return under the temple and let the wind pull only the nape
+        // past the neck. A front-view hem sticks out beyond the lips.
+        let profile=side && construction==nil
+        let farEdge=profile
+            ? "C 287 -3 340 60 338 142 C 325 174 274 216 222 238 Q 187 259 174 \(bottom-28) L 190 \(bottom-4) Q 157 \(bottom-16) 142 \(bottom+7) Q 124 \(bottom+1) 98 \(bottom+17) "
+            : "C 295 -3 356 58 356 167 C 354 228 \(356+wind) \(bottom-22) \(386+wind) \(bottom) Q 340 \(bottom-5) 320 \(bottom-25) L 332 \(bottom+6) Q 272 \(bottom-20) 232 \(bottom+19) Q 160 \(bottom-2) 98 \(bottom+17) "
+        let farRoot=profile
+            ? "C 285 9 334 64 331 138 Q 268 208 207 240 Q 176 254 163 \(bottom-38) L 179 \(bottom-12) Q 148 \(bottom-23) 110 \(bottom+7) "
+            : "C 295 9 359 73 349 180 Q 348 \(bottom-28) \(371+wind) \(bottom-5) Q 327 \(bottom-18) 312 \(bottom-51) L 322 \(bottom-4) Q 208 \(bottom-19) 110 \(bottom+7) "
+        put(edge,"43 186 C 36 76 93 11 185 5 "+farEdge+"L 104 \(bottom-5) Q 64 \(bottom+17) \(18+wind) \(bottom-2) C \(48+wind) \(bottom-26) 42 240 43 186")
+        put(root,"48 193 C 36 70 114 7 200 9 "+farRoot+"L 113 \(bottom-29) Q 68 \(bottom+11) \(30+wind) \(bottom-4) Q 54 255 48 193")
         hairRanges.append(start..<rows.count)
         if !back { neck() }
     }
@@ -528,14 +551,14 @@ private final class PortraitPen {
     private func nose(_ x:Int,bridge:Int,cheek:Int,limit:Int) {
         let base=254+bridge*4/5+lengthening*2/3
         let rootY=219-bridge
-        let breadth=(comic ? 17 : ink ? 12 : 11)+jaw/4+cheek/5+maturity/3
-        let projection=Int((across*Double(25+bridge)).rounded())
+        let breadth=(comic ? 17 : ink ? 12 : 11)+jaw/4+cheek/5+maturity/3+structure/2
+        let projection=Int((across*Double(25+bridge+structure/2)).rounded())
         let tip=min(limit-5,x+projection)
         let wing=x-breadth
         let far=x+Int((Double(breadth)*(1-0.83*across)).rounded())
         let septum=x+(tip-x)/3
         let key=lamp == .upperLeft ? -1 : lamp == .overhead || lamp == .diffuse ? 0 : 1
-        let reach=lamp == .overhead ? 11 : lamp == .diffuse ? 4 : 7
+        let reach=(lamp == .overhead ? 11 : lamp == .diffuse ? 4 : 7)+structure/3
         let cast=min(limit-2,septum-key*(comic ? 9 : 6))
         let ridge=x+key*2
         let bevel=tip+key*2
@@ -546,7 +569,7 @@ private final class PortraitPen {
             put(wash,"\(ridge) \(rootY) Q \(ridge) \(base-18) \(tip) \(base-9) Q \(tip+7) \(base-5) \(septum+4) \(base+2) Q \(septum) \(base+6) \(wing) \(base-1) Q \(x-2) \(base-5) \(ridge) \(rootY)")
             put(shadowInk,"\(wing-1) \(base-1) Q \(septum) \(base+2) \(max(far,tip+1)) \(base-3) Q \(cast+4) \(base+reach) \(cast) \(base+reach) Q \(wing+2) \(base+3) \(wing-1) \(base-1)")
         }
-        stroke(line,wing-1,base+2,wing+3,base-2,septum-3,base+3,comic ? 4 : 2)
+        stroke(line,wing-1,base+2,wing+3,base-2-structure/3,septum-3,base+3,comic ? 4 : 2+structure/5)
         stroke(pearl,ridge,base-(comic ? 28 : 18),bevel-3,base-8,bevel,base-6,comic ? 4 : 3)
         if comic || ink || bridge>=5 || maturity>=4 {
             // A broken edge on the bridge leaves a light interval above
@@ -573,26 +596,35 @@ private final class PortraitPen {
         let farTemple=330+Int(across*17)
         let width=comic ? 5 : ink ? 2 : 3
         let cheek=(comic ? 258 : ink ? 249 : 252)+fullness/3
-        let radius=(comic ? 119 : ink ? 112 : 115)+fullness*3/5+jaw/6
+        let radius=(comic ? 119 : ink ? 112 : 115)+fullness*3/5+jaw/6+structure/2
         let l=200-radius+Int(across*32)
         let r=min(farTemple-2,200+radius+Int(across*21))
         let lift=fullness+lengthening/3
         let shelf=355+chin/3+lengthening
         // Let the soft lower cheek settle below the zygomatic arch,
         // keeping the eye socket and the bony chin as separate axes.
-        let corner=(comic ? 290 : 293)+lift/2+jaw/3+maturity
-        let fillet=(comic ? 33 : ink ? 21 : 24)+chin+maturity*4/5
+        let square=structure*(10+min(10,jaw))/12
+        let corner=(comic ? 290 : 293)+lift/2+jaw/3+maturity+min(8,square)
+        // A wider chin needs a flatter underside. Separate its width
+        // from the angle below the ear, then foreshorten only the far
+        // half. Leave room for the ascending ramus on a steep turn.
+        let pad=structure*max(0,10+chin)/9
+        let cap=(comic ? 33 : ink ? 21 : 24)+chin+maturity*4/5+pad
+        let fillet=min(cap,centre-l-22,Int(Double(r-centre-14)/(1-0.46*across)))
         // Project the far half of the chin towards the centreline.
         let receding=Int((Double(fillet)*(1-0.46*across)).rounded())
-        let depth=10+max(0,-chin)/4
+        let depth=10+max(0,-chin)/4-min(2,pad/4)
         // Locate the jaw angle along the cheek-to-chin slope. An absolute
         // width at mouth height can cut a notch under a high cheekbone.
         let progress=Double(corner-cheek)/Double(shelf-depth-cheek)
-        let taper=Double(max(12,(comic ? 67 : 57)-2*jaw-fullness-2*maturity))/100
+        // Ease into a square jaw. A hard stop flattens the cheek
+        // against the ear and makes the broadest faces identical.
+        let cut=(comic ? 67 : 57)-2*jaw-fullness-2*maturity-square
+        let taper=(cut>=34 ? Double(cut) : 34-Double(34-cut)*0.36)/100
         func run(_ span:Int) -> Int { max(3,Int((Double(span)*progress*taper).rounded())) }
         let nearAngle=l+run(centre-fillet-l)
         let farAngle=r-run(r-centre-receding)
-        let reach=12+maturity/2
+        let reach=min(12+maturity/2,max(6,(shelf-depth-corner)*2/5))
         // The projected jaw runs farther on the near side. Match the
         // cheek and jaw slopes at the angle, then turn onto the chin at
         // a shallower slope. Both cubics meeting there use that tangent.
@@ -789,10 +821,18 @@ private final class PortraitPen {
     /// One pad of light over the cheekbone, with a taper from the
     /// wing of the nose towards the *outside* of the widest smile.
     /// On the far side a short turn may hide this crease entirely.
+    // The lip corners and the folds above them need the same origin
+    // and span, even on the widest smile. Retain the model's separate
+    // mouth width adjustment for every consonant and open vowel.
+    private var lipSpan:Double {
+        let breadth=Double(max(-10,min(10,jaw)))
+        return (comic ? 35 : 29)+Double(structure)*(0.58+0.032*breadth)
+    }
+
     private func cheekPlanes(centre:Int,nose:Int,base:Int,left:Int,right:Int,corner:Int) {
         let mouth=200+Int(92*across)
         let width=1+Double(anatomy?.mouthWidth ?? 0)*0.022
-        let smile=(comic ? 35.0 : 29.0)*1.18*width
+        let smile=lipSpan*1.18*width
         let weight=max(2,maturity/2)
         let projection=cos(turn)-0.23*across
         for side in [-1,1] {
@@ -822,12 +862,12 @@ private final class PortraitPen {
             }
             // Spend a single fill on the hollow or on bounced light,
             // depending on how much of this side the view exposes.
-            let hollow=maturity>=5 && half>93
+            let hollow=(maturity>=5 || (maturity>=4 && (construction?.cheek ?? 0)<=1)) && half>93
             if hollow {
                 let outer=centre+side*(half-14)
                 let high=centre+side*(half-35)
                 let inner=centre+side*(half-48)
-                let y=corner-16-(10-maturity)*3
+                let y=corner-14-(10-maturity)*2
                 let dark=lamp == (far ? .upperLeft : .upperRight)
                 let pigment=dark ? castInk : shadowInk
                 if comic {
@@ -837,10 +877,10 @@ private final class PortraitPen {
                     // Only the edge against the cheekbone stays hard.
                     let back=outer-side*4
                     put(pigment,"\(outer) 245 Q \(high) 259 \(inner) \(y+10) Q \(back) \(y-4) \(outer) 245")
-                    lights[rows.count-1]=Gradient(stops:[
-                        .init(offset:0,hex:"#"+pigment),
-                        .init(offset:1,hex:"#"+(dark ? shadowInk : skin))
-                    ],start:Vec2(0.5,0),end:Vec2(0.5,1))
+                    let density=min(232,92+17*(maturity-4))
+                    let tone="#"+pigment
+                    lights[rows.count-1] = .ramp([(0,tone+"00"),
+                        (0.32,tone+String(format:"%02X",density)),(1,tone+"00")])
                 }
             }
             if half>64 {
@@ -985,8 +1025,8 @@ private final class PortraitPen {
         case .angry: (stretch,near,far,drop)=(1.05,5-bias*0.18,2-bias*0.18,-1)
         }
         let x=Double(centre),y=Double(289+lengthening)
-        let a=(comic ? 35.0 : 29.0)*stretch
-        let b=(comic ? 35.0 : 29.0)*stretch*(cos(turn)-0.23*turnAmount)
+        let a=lipSpan*stretch
+        let b=a*(cos(turn)-0.23*turnAmount)
         let gasp=level==0 && silent && mood == .surprised
         let broad=level==3 || gasp
         let outer=gasp ? 1.0 : broad ? 0.93 : comic ? 0.72 : 0.82
@@ -1029,7 +1069,7 @@ private final class PortraitPen {
         if level==0 {
             // Closed consonants retain contact even during surprise. A
             // silent intake of breath can part the same two drawn edges.
-            let weight=comic ? 4.0 : ink ? 3.0 : 1.7
+            let weight=(comic ? 4.0 : ink ? 3.0 : 1.7)+Double(structure)*0.16
             let low=gasp ? 9.0 : 1.3
             band(lip,gasp ? arc(-5,-9,-9) : arc(-0.6,-weight-1,-weight*0.62),
                  gasp ? arc(6,11,11) : arc(1,2.4,1.6))
@@ -1037,8 +1077,12 @@ private final class PortraitPen {
                  gasp ? arc(5,low,low) : arc(1,1.6,low))
             let base=Int(y+drop+low)+(gasp ? 5 : 6)
             let end=centre+Int(b*0.45),start=centre-Int(a*0.45)
-            stroke(blush,start,base,centre,base+4,end,base-1,comic ? 4 : 3)
-            stroke(pearl,centre-Int(a*0.25),base-1,centre,base+1,centre+Int(b*0.26),base-2,2)
+            let lower=base+structure/2
+            // Resting lip contours are matched against speech cels
+            // before posing. Keep their paint independent of shot light.
+            let crease=HexColor.mix("#"+shade,"#"+lip,0.22)
+            stroke(maturity>=4 ? String(crease.dropFirst()) : blush,start,lower,centre,lower+4,end,lower-1,(comic ? 4 : 3)+structure/4)
+            stroke(maturity>=4 ? blush : pearl,centre-Int(a*0.25),base-1,centre,base+1,centre+Int(b*0.26),base-2,2)
             return
         }
         // Relax the jaw down much farther than the upper lip rises.
@@ -1135,7 +1179,13 @@ private final class PortraitPen {
         }
         let arch="\(X(-w)) \(inner) C \(X(-w+4)) \(top+2) \(X(-w/2)) \(top) \(X(peak)) \(top) C \(X(w/2)) \(top) \(X(w-6)) \(top+1) \(X(w)) \(tail) "
         let lower="C \(X(w-6)) \(base-1) \(X(w/2+2)) \(base+1) \(X(trough)) \(base+1) C \(X(-9)) \(base+1) \(X(-w+8)) \(base) \(X(-w)) \(inner)"
-        put(ink ? "FFFBF2" : "FFF9F3",arch+lower)
+        // Carry the socket shadow onto the white. Reserve the
+        // brightest value for the glint that travels with the eye.
+        let white=ink ? "#FFFBF2" : "#FFF9F3"
+        let shaded=lamp == (sign>0 ? .upperLeft : .upperRight)
+        let amount=Double(structure)*(shaded ? 0.031 : 0.020)
+        let sclera=HexColor.mix(white,"#"+shadowInk,amount)
+        put(String(sclera.dropFirst()),arch+lower)
     }
 
     /// Draw looking right, then mirror the complete socket with the head.
@@ -1190,8 +1240,7 @@ private final class PortraitPen {
             let orbit=far ? 1-0.61*across : 1
             let cornea=far ? 1-0.25*across : 1
             let apparent=Double(radius+opening/3-maturity/3)
-            let age=1-Double(maturity)*(comic ? 0.013 : ink ? 0.016 : 0.023)
-            let height=ry*age
+            let height=ry*socketScale
             let ideal=height*(comic ? 1.02 : ink ? 0.97 : 0.93)
             let disk=max(0.87*height,min(1.12*height,0.34*apparent+0.66*ideal))
             // Leave modest influence for the artist's eye width. A very
@@ -1215,12 +1264,8 @@ private final class PortraitPen {
             // above the pupil. It travels with the fitted pigment.
             let dark="#"+deep
             let sky=HexColor.mix(dark,"#"+self.sky,ink ? 0.42 : 0.53)
-            let core=HexColor.mix(dark,"#100C20",0.67)
             let base=HexColor.mix(dark,"#"+iris,0.22)
-            lights[rows.count-1] = .ramp([
-                (0,dark),(0.14,dark),(0.22,sky),(0.27,sky),
-                (0.31,core),(0.60,core),(0.79,base),(1,dark)
-            ],from:Vec2(0.48,0),to:Vec2(0.52,1))
+            lights[rows.count-1]=DirectorPortrait.pupilWash(dark:dark,sky:sky,base:base)
         }
         // The pupil opens into the upper shadow. At the bottom the two
         // crescents meet in a wider pool of reflected light.
@@ -1299,7 +1344,7 @@ private final class PortraitPen {
         let profile=side && !projected
         let normalWidth=side ? 36 : (ink ? 40 : 39)
         let span=washStyle ? (side ? 38 : 42) : normalWidth-(projected ? 2 : 0)
-        let w=span-maturity*3/5,y=212
+        let w=span-maturity*3/5-structure/3,y=212
         let down=12+opening/2+(projected ? 1 : 0)
         let inner=y+(washStyle ? 6 : 8),outer=y-tilt/2-(ink ? 7 : 5),top=eyeTop,base=y+down
         let weight=top-(comic ? 6 : 4)-(projected ? 0 : lashWeight*3/10)
@@ -1310,9 +1355,13 @@ private final class PortraitPen {
             stroke(shade,x-21,outer+10,x-7,base+6,x+13,base+5,comic ? 4 : 3)
         } else if maturity>=3 {
             // Both planes still use the eyelid rig, including blinks.
-            let arch=weight-9
+            let arch=weight-9-structure
             let end=outer+14
-            put(comic ? castInk : shadowInk,"\(X(-w+1)) \(inner-9) Q \(X(-w+8)) \(arch-7) \(X(6)) \(arch) Q \(X(w-8)) \(arch+2) \(X(w+5)) \(outer-8) Q \(X(7)) \(weight-12) \(X(-w+1)) \(inner-9)")
+            // Cast by the inner brow. Give the upper plane some area
+            // over the lid instead of a fold that vanishes at 1x.
+            let dark=lamp == (sign>0 ? .upperLeft : .upperRight)
+            let cast=dark || comic || lamp == .overhead ? castInk : shadowInk
+            put(cast,"\(X(-w+1)) \(inner-9) Q \(X(-w+8)) \(arch-7) \(X(6)) \(arch) Q \(X(w-8)) \(arch+2) \(X(w+5)) \(outer-8) Q \(X(7)) \(weight-12+structure) \(X(-w+1)) \(inner-9)")
             let low=base+maturity+5
             put(shadowInk,"\(X(-w+4)) \(base-4) Q \(X(2)) \(low-9) \(X(w+5)) \(end) Q \(X(6)) \(low+8) \(X(-w+4)) \(base-4)")
         } else {
@@ -1368,12 +1417,14 @@ private final class PortraitPen {
             // Shorten the aperture before fitting a mobile iris. The
             // lash, white, pigment and lid folds share this projection.
             let anchor=Vec2(Double(x),Double(y))
-            let amount=Double(maturity)*(comic ? 0.013 : ink ? 0.016 : 0.023)
-            let map=AffineTransform.translation(anchor)*AffineTransform.scale(1,1-amount)
+            let map=AffineTransform.translation(anchor)*AffineTransform.scale(1,socketScale)
             widths.append((socket..<rows.count,map*AffineTransform.translation(-anchor)))
         }
         let lidTop=washStyle ? min(top-15,outer-18) : min(weight-1,outer-19)
-        let by=lidTop-(projected ? 25 : 22)-max(0,brow-4)+maturity*3/2
+        // Seat the brow on the upper rim. Preserve its own weight,
+        // slope and expression rather than tipping the inner end down.
+        let seat=min(8,structure+max(0,anatomy?.browWeight ?? 0)/4)
+        let by=lidTop-(projected ? 25 : 22)-max(0,brow-4)+maturity*3/2+(maturity>1 ? seat : 0)
         let bridge=by+brow,tail=by-brow/2
         // The lower edge still follows the expression. Vary the weight
         // at the medial end, letting the outer tail return to a fine point.
@@ -1382,8 +1433,8 @@ private final class PortraitPen {
             // Keep the medial head soft. A deeply notched resting brow
             // reads as a scowl even after the mouth starts to smile.
             let a=by+brow*2/5,b=by-brow/3+2
-            let weight=max(2,5+pressure)
-            let arch=by-(ink ? 9 : 11)
+            let weight=max(2,5+pressure+structure/3)
+            let arch=by-(ink ? 9 : 11)+structure/2
             let end=ink ? 51 : 46
             let lead="\(X(-35)) \(a+1) Q \(X(-33)) \(a-weight+1) \(X(-23)) \(a-weight)"
             let ridge=" C \(X(-6)) \(a-weight-1) \(X(21)) \(arch-weight) \(X(end)) \(b)"
@@ -2230,7 +2281,11 @@ private final class PortraitPen {
         lock(loose,42,176,25+w,end-11,46)
         stroke(edge,46,130,17,196,30+w,end-41,2)
         stroke(hair,57,209,46+w,end-18,3+w,end-16,2)
-        stroke(edge,342,111,377,243,363+w,end-40,ink ? 2 : 1)
+        if side,construction==nil {
+            stroke(edge,314,84,345,156,377,172,ink ? 2 : 1)
+        } else {
+            stroke(edge,342,111,377,243,363+w,end-40,ink ? 2 : 1)
+        }
         if ink {
             stroke(edge,60,132,29,235,10+w,end,2)
             stroke(edge,68,188,42,end,7+w,end-10,3)
@@ -2686,6 +2741,15 @@ extension DirectorPortrait {
             try track.validate(for:art)
             layer.pointAnimation=track
         }
+    }
+
+    // The same ink is used by the painter and the visibility probe.
+    // Preserve the dark core and the narrow reflected strip in both.
+    static func pupilWash(dark:String,sky:String,base:String) -> Gradient {
+        let core=HexColor.mix(dark,"#100C20",0.67)
+        return .ramp([(0,dark),(0.14,dark),(0.22,sky),(0.27,sky),
+                      (0.31,core),(0.60,core),(0.79,base),(1,dark)],
+                     from:Vec2(0.48,0),to:Vec2(0.52,1))
     }
 
     // Anchor reflections in iris space for both the far eye and a blink.

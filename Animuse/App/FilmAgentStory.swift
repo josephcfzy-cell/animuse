@@ -3256,10 +3256,22 @@ enum FilmAgentStory {
             })
             var holds=measured == nil ? [:] :
                 SmileHold.plan(shots,cuts:cuts,phrases:phrases,blocked:blocked)
-            if side,let measured,LipActing(measured,ids:p.layers[owner].childIDs,in:p) != nil {
-                SmileHold.finish(&holds,shots:shots,cuts:cuts,beats:phrases,glances:rays)
-                if let closed=p.layers[owner].childIDs.first,let i=p.layerIndex(closed) {
-                    p.layers[i].tags.append("director:profile-expression:0")
+            if let measured,LipActing(measured,ids:p.layers[owner].childIDs,in:p) != nil {
+                if side {
+                    SmileHold.finish(&holds,shots:shots,cuts:cuts,beats:phrases,glances:rays)
+                    if let closed=p.layers[owner].childIDs.first,let i=p.layerIndex(closed) {
+                        p.layers[i].tags.append("director:profile-expression:0")
+                    }
+                } else if guide==nil,actor==0,p.layers[h].tags.contains("director:eyes:2"),
+                          let i=cuts.indices.last,!blocked.contains(i),let frame=cuts[i].last,
+                          let target=fixtures[i],phrases[i]?.last == .happy {
+                    // The paired eyes were already posed on the head.
+                    // The separate lip bank has no profile rays. Check
+                    // only the last sight line under the face parent, so
+                    // the jaw and mouth settle with the lifted cheeks.
+                    let last=try DirectorStage.sightLines(measured,head:p.layers[h],
+                        cuts:[frame..<(frame+1)],targets:[0:target],in:p)
+                    SmileHold.finish(&holds,shots:shots,cuts:cuts,beats:phrases,glances:last)
                 }
             }
             try keyMouth(owner,cuts:cuts,moods:moods,phrases:phrases,holds:holds,space:space,facing:facing,

@@ -2003,7 +2003,7 @@ struct DirectorDrawing:Decodable {
         case bounce(shadow:Pigment,warm:Pigment,center:Vec2,radius:Double)
         case cheek(base:Pigment,shade:Pigment,center:Vec2,radius:Double)
         case glint(base:Pigment,light:Pigment,center:Vec2,radius:Double)
-        case iris([(offset:Double,paint:Pigment)])
+        case iris([(offset:Double,paint:Pigment)],linearAxis:Vec2?)
         case lid(white:Pigment,shadow:Pigment,ink:Pigment,center:Vec2,radius:Double,bands:[Double])
         case band(base:Pigment,light:Pigment,start:Vec2,axis:Vec2,range:ClosedRange<Double>)
         case cel(light:Pigment,shadow:Pigment,start:Vec2,axis:Vec2,edge:Double)
@@ -2031,7 +2031,18 @@ struct DirectorDrawing:Decodable {
                g==DirectorPortrait.irisLight(shape.fillHex,graphic:true) {
                 let colors=stops.compactMap { Pigment($0.hex) }
                 guard colors.count==stops.count else { return nil }
-                self = .iris(Array(zip(stops.map(\.offset),colors)))
+                self = .iris(Array(zip(stops.map(\.offset),colors)),linearAxis:nil)
+                return
+            }
+            // The projected pupil is a linear wash, unlike the radial
+            // iris around it. On small eyes a sample can land entirely
+            // in the dark core. Only accept the native disc and stops.
+            if !g.isRadial,let stops=g.stops,stops.count==8,let a=g.start,let b=g.end,
+               g==DirectorPortrait.pupilWash(dark:shape.fillHex,sky:stops[2].hex,base:stops[6].hex),
+               VectorArt(shapes:[shape]).pointTopology==["MQQLQQQQQQZ"] {
+                let colors=stops.compactMap { Pigment($0.hex) }
+                guard colors.count==stops.count else { return nil }
+                self = .iris(Array(zip(stops.map(\.offset),colors)),linearAxis:b-a)
                 return
             }
             if g.isRadial,let c=g.start,c==Vec2(0.5,0.94),g.end==c,
@@ -2092,9 +2103,15 @@ struct DirectorDrawing:Decodable {
                 let up=(t-band.start)/(band.peak-band.start)
                 let down=(band.end-t)/(band.end-band.peak)
                 return shadow.blended(to:warm,amount:min(up,down))
-            case .iris(let stops):
+            case .iris(let stops,let axis):
                 let q=Vec2((p.x-box.minX)/box.width,(p.y-box.minY)/box.height)
-                let t=q.distance(to:DirectorPortrait.irisCenter)/DirectorPortrait.irisRadius
+                let t:Double
+                if let axis {
+                    // The two endpoints straddle the unit-box centre.
+                    t=max(0,min(1,0.5+(q-Vec2(0.5,0.5)).dot(axis)/axis.dot(axis)))
+                } else {
+                    t=q.distance(to:DirectorPortrait.irisCenter)/DirectorPortrait.irisRadius
+                }
                 guard let i=stops.firstIndex(where:{ $0.offset>t }) else { return stops[stops.count-1].paint }
                 let a=stops[i-1],b=stops[i]
                 return a.paint.blended(to:b.paint,amount:(t-a.offset)/(b.offset-a.offset))
@@ -2123,6 +2140,15 @@ struct DirectorDrawing:Decodable {
             }
         }
     }
+
+    #if ANIMUSE_FILM_HOST
+    // Exercise the same recognition and sampler as visibleEyePoints
+    // on a finished portrait, after light and paint have been applied.
+    static func sampledInk(_ shape:VectorShape,at unit:Vec2) -> String? {
+        let box=Rect(minX:0,minY:0,maxX:1,maxY:1)
+        return TonalField(shape)?.at(unit,in:box).hex
+    }
+    #endif
 
     fileprivate static func mirroredFaceShade(_ shape:VectorShape) -> Gradient? {
         guard case .cheek(_,_,let center,let radius)? = TonalField(shape),
