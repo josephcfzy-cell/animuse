@@ -24,7 +24,7 @@ enum DirectorSetDrawing {
     static let brushCommission = """
     PERSPECTIVE PAINT. 为当前地点设计原创动画背景。只返回一个短 JSON，用画笔参数交给本机作画。无需计算轮廓、节点数、采样格或阴影，勿输出 paths、人物、文字或解释。只设计地点，角色、表演和镜头由别的步骤负责。优先组合下列笔刷。仅当必需的主要物件外形无法用笔刷表达时，才回 {"custom":true} 申请自由绘制。
     本机自动绘制山体明暗与薄雾、松枝随风摆动、灯光和投影。要表现钟面映出云霞，可将中景 clock 设为 landmark，半径 96–140，配合有云的远景 sky。玻璃反光由本机按天空图层绘制。上述效果都直接用 paint 参数。
-    顶层只填 background（底色）、layout、pieces。颜色均为六位十六进制无 #。layout 含 vanish（消失点 x 0–1920）、horizon（地平线 y 380–680）、shadow、air、light、accent（天际色）、lightX（远光 x，-100–2020）、seed（整数）。
+    顶层只填 background（底色）、layout、pieces。颜色均为六位十六进制，沿用分镜色板时可保留开头的 #。layout 含 vanish（消失点 x 0–1920）、horizon（地平线 y 380–680）、shadow、air、light、accent（天际色）、lightX（远光 x，-100–2020）、seed（整数）。
     pieces 按远中近顺序，三种深度都要清楚可见，共约 6–10 件。每件格式 {"name":"独立名称","depth":"far","paint":{"kind":"笔刷名"}}。从中景中选一件有辨识度的地标，只在该件上加 "landmark":true，与 name、depth 和 paint 并列，depth 必须是 "mid"。每件都有 depth，名称不可重复。画面 1920×1080，向下为正，用整数。地标在合成后应露出多块明暗面，避开演员头脸和近景遮挡。地面要覆盖所给站位的 y=880。按剧情选笔刷，省略无关参数。paint 中 x 为 -100 至 2020，y 为 0 至 1080，size 为 8 至 1100，rise 为 -500 至 500。可用 paint.tint 指定局部色。
     far 远景 sky（paint.clouds 选 cumulus 积云、storm 雨云、veil 薄云、clear 无云，rise 正数右漂负数左漂，size 云高 16–150），ridge 山脉（y 山脚，size 山高）、town 城镇（y 底线，size 高度，只有 town 的 roofs 可选 gables 坡屋顶或 towers 楼群）。
     mid 中景 paving 地面（y 在地平线和 840 之间）、arcade 拱廊（x 靠边，距消失点至少 320，y 为近端地面，size 高）、rail 栏杆（y 底线，size 高）、clock 钟（x,y 中心，size 半径，minute 为从上一个十二点起算的分钟数 0–719，小时先对 12 取余再乘 60 加分钟）、lamp 灯（x,y 中心，size 半宽）、lake 水面（y 水线）。
@@ -38,10 +38,18 @@ enum DirectorSetDrawing {
         return String(input.dropLast(instructions.count))
     }
 
+    // The board passes #RRGGBB swatches to the painter, while paths
+    // carry RRGGBB tokens. Only a single leading hash on a valid RGB
+    // swatch is notation. Leave every malformed value for validation.
+    private static func brushRGB(_ text:String) -> String {
+        guard text.utf8.count==7,text.first=="#",DirectorCelPaint.rgb(text) != nil else { return text }
+        return String(text.dropFirst())
+    }
+
     private enum Keys:String,CodingKey { case layout, pieces, landmark }
     private struct Layout:Decodable {
         let vanish,horizon:Int
-        let shadow,air,light,accent:String
+        var shadow,air,light,accent:String
         var seed,lightX,wetness:Int?
     }
     private struct Brush:Decodable {
@@ -61,7 +69,9 @@ enum DirectorSetDrawing {
         init(from decoder:Decoder) throws {
             piece=try Piece(from:decoder)
             let box=try decoder.container(keyedBy:Keys.self)
-            paint=try box.decodeIfPresent(Brush.self,forKey:.paint)
+            var brush=try box.decodeIfPresent(Brush.self,forKey:.paint)
+            if let tint=brush?.tint { brush?.tint=brushRGB(tint) }
+            paint=brush
             landmark=try box.decodeIfPresent(Bool.self,forKey:.landmark) ?? false
         }
     }
@@ -82,14 +92,23 @@ enum DirectorSetDrawing {
     static func expand(_ decoder:Decoder) throws -> (pieces:[Piece],landmark:String?)? {
         let box=try decoder.container(keyedBy:Keys.self)
         guard var layout=try box.decodeIfPresent(Layout.self,forKey:.layout) else { return nil }
+        layout.shadow=brushRGB(layout.shadow)
+        layout.air=brushRGB(layout.air)
+        layout.light=brushRGB(layout.light)
+        layout.accent=brushRGB(layout.accent)
         func pigment(_ v:String) -> Bool { v.utf8.count==6 && DirectorCelPaint.rgb(v) != nil }
-        guard (-100...2020).contains(layout.lightX ?? 960),(0...1920).contains(layout.vanish),(380...680).contains(layout.horizon),
-              [layout.shadow,layout.air,layout.light,layout.accent].allSatisfy(pigment) else {
-            throw DirectionFailure("布景消失点应在 x 0–1920、y 380–680，远景光源 lightX 为 -100–2020，色板使用六位十六进制")
+        // Use the same field names as the brush commission. Return
+        // all offending layout fields while there is still a correction.
+        var problems=[String]()
+        if !(0...1920).contains(layout.vanish) { problems.append("layout.vanish 需要 0 至 1920 的整数") }
+        if !(380...680).contains(layout.horizon) { problems.append("layout.horizon 需要 380 至 680 的整数") }
+        if let x=layout.lightX,!(-100...2020).contains(x) { problems.append("layout.lightX 需要 -100 至 2020 的整数") }
+        if let wet=layout.wetness,!(0...100).contains(wet) { problems.append("layout.wetness 需要 0 至 100 的整数") }
+        let palette=[("shadow",layout.shadow),("air",layout.air),("light",layout.light),("accent",layout.accent)]
+        for (field,value) in palette where !pigment(value) {
+            problems.append("layout."+field+" 使用六位十六进制色值，可带一个前缀 #")
         }
-        guard (0...100).contains(layout.wetness ?? 0) else {
-            throw DirectionFailure("布景 layout.wetness 需要 0 到 100 的整数")
-        }
+        if !problems.isEmpty { throw DirectionFailure("布景 "+problems.joined(separator:"，")) }
         var rows=try box.nestedUnkeyedContainer(forKey:.pieces)
         // The sky glow may follow a brush in painter order. Collect only
         // the bounded input before painting. Lamps illuminate their own
@@ -111,7 +130,7 @@ enum DirectorSetDrawing {
                 if let rise=b.rise,!(-500...500).contains(rise) { issues.append("paint.rise 应在 -500 至 500") }
                 if let minute=b.minute,!(0...719).contains(minute) { issues.append("paint.minute 是 12 小时制钟面分钟数，应在 0 至 719") }
                 if let tiers=b.tiers,!(2...7).contains(tiers) { issues.append("paint.tiers 应在 2 至 7") }
-                if let tint=b.tint,!pigment(tint) { issues.append("paint.tint 使用六位十六进制，无 #") }
+                if let tint=b.tint,!pigment(tint) { issues.append("paint.tint 使用六位十六进制，可带一个前缀 #") }
                 if b.roofs != nil,b.kind != .town { issues.append("paint.roofs 仅适用于 town") }
                 if !issues.isEmpty {
                     throw DirectionFailure("布景第 \(planes.count+1) 件 \(b.kind.rawValue) 的"+issues.joined(separator:"，"))

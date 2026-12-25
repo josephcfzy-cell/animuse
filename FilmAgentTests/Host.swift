@@ -42,6 +42,12 @@ actor GLM54LiveTest {
             let flagged=pieces.filter { $0["landmark"] as? Bool==true }.count
             let named=object["landmark"] is String
             print("Online scenery · \(flagged) marked · named reference \(named)")
+            if let layout=object["layout"] as? [String:Any] {
+                let palette=["shadow","air","light","accent"].compactMap { layout[$0] as? String }
+                let tints=pieces.compactMap { ($0["paint"] as? [String:Any])?["tint"] as? String }
+                let count=(palette+tints).filter { $0.hasPrefix("#") && DirectorCelPaint.rgb($0) != nil }.count
+                print("Online scenery · \(count) RGB swatches with #")
+            }
         }
         let limit=CloudWire.stoppedAtLimit(provider:.anthropic,data:data)
         print("Online reply \(replies) · \(CloudWire.GLM54Messages.model) · \(stage)" + (limit ? " · output-limit" : ""))
@@ -51,16 +57,122 @@ actor GLM54LiveTest {
     /// Report only fixed categories, never the trace itself. A correction
     /// can contain the director's own field names and production notes.
     static func rejection(_ detail:String) {
-        let known=["timeout","auth","HTTP 429","configuration","connection","tls","response-limit",
+        let known=["timeout","auth","request-cancelled","configuration","connection","tls","response-limit",
+                   "HTTP 400","HTTP 404","HTTP 408","HTTP 413","HTTP 429","HTTP 500","HTTP 502","HTTP 503","HTTP 504",
+                   "HTTP 4","HTTP 5","剧情成片的总片长","模型输出参数缺失",
                    "response-format","output-limit","transport","输出上限","合法的 JSON","完整 JSON",
                    "必需的字段","字段","角色比例","全身绘制","全身原画","人像参数","地标","近臂","手指",
-                   "演员站位","景深缺失","布景消失点","layout.wetness","paint.x","paint.y","paint.size","paint.rise",
+                   "演员站位","景深缺失","layout.vanish","layout.horizon","layout.lightX","layout.wetness",
+                   "layout.shadow","layout.air","layout.light","layout.accent","paint.x","paint.y","paint.size","paint.rise",
                    "paint.minute","paint.tiers","paint.tint","paint.roofs","须引用前面",
                    "倒影需引用","分层过密","透视布景超过","铺装的远端","拱廊近端","绑定","轮廓","景层名称","中景标志","三种景层","中景 landmark",
                    "可见远/中/近景","手机校核预算","可见承托面","遮住表演区域","光晕需要独立图层",
                    "移焦","景层核验","图层、路径或画幅","校验失败"]
         guard let code=known.first(where:detail.contains) else { return }
         print("Online diagnostic · \(code)")
+    }
+
+    /// Inspect the point keys staged by the app, including in-betweens
+    /// that do not happen to be among the director's preview samples.
+    /// A shot with no blink is legitimate and supplies no closure evidence.
+    static func inspectLids(_ project:Project) throws {
+        let clock=project.frameClock
+        var eyes=0,closed=0,columns=0,transitions=0,frames=Set<Int>()
+        var narrowest:Double?
+        for head in project.layers where head.tags.contains(DirectorStage.eyeTag) {
+            guard let art=head.art,let track=head.pointAnimation else { continue }
+            let refs=PointEditing.points(in:art)
+            for index in art.shapes.indices where index>=3 &&
+                art.shapes[index].gradient?.stops?.map(\.offset)==DirectorPortrait.archedLid {
+                let group=DirectorPart.EyeGroup(first:index-1,eye:5,brow:1,pupil:3)
+                guard let aperture=DirectorPortrait.IrisShutter(art:art,eye:group),
+                      DirectorPortrait.LidContact(art:art,group:group,shutter:aperture) != nil else { continue }
+                eyes+=1
+                let white=refs.indices.filter { refs[$0].ref.shape==index }
+                var neighbors=Set<Int>()
+                for key in track.keys {
+                    let bounds=Rect.bounding(points:white.map { key.positions[$0] })
+                    guard bounds.height<1e-6 else { continue }
+                    let frame=Int((key.time*clock.rate).rounded())
+                    frames.insert(frame)
+                    neighbors.formUnion((2*frame-4)...(2*frame+4))
+                    guard let pose=art.replacingPositions(key.positions) else { throw FilmRequestError.failed }
+                    let lines=(index-3...index-1).map { LiveCloth.polygon(pose.shapes[$0]) }
+                    // Sample the central stroke away from the terminal
+                    // flicks. Two hits delimit the upper and lower edges.
+                    for step in 4...8 {
+                        let x=bounds.minX+bounds.width*Double(step)/12
+                        let hits=lines.map { line -> [Double] in
+                            var values=[Double]()
+                            guard var a=line.last else { return [] }
+                            for b in line {
+                                if (a.x<=x) != (b.x<=x) {
+                                    values.append(a.y+(x-a.x)*(b.y-a.y)/(b.x-a.x))
+                                }
+                                a=b
+                            }
+                            return values.sorted()
+                        }
+                        guard hits[2].count==2,let upper=hits[0].last,let lower=hits[1].first,
+                              upper<hits[2][0],hits[2][0]<hits[2][1],hits[2][1]<lower else {
+                            print("Online eyelids · intersecting ink at frame \(frame)")
+                            throw FilmRequestError.failed
+                        }
+                        columns+=1
+                    }
+                    closed+=1
+                }
+                for tick in neighbors.sorted() where tick>=0 {
+                    let time=Double(tick)/(clock.rate*2)
+                    guard let points=track.positions(at:time),
+                          Rect.bounding(points:white.map { points[$0] }).height>1e-6,
+                          let pose=art.replacingPositions(points) else { continue }
+                    let visible=DirectorDrawing.Retouch.paintCoverage(.init(shapes:[pose.shapes[index]]),tolerance:0)
+                    let disk=DirectorDrawing.Retouch.paintCoverage(.init(shapes:[pose.shapes[index+1]]),tolerance:0)
+                    let pigments=VectorArt(shapes:Array(pose.shapes[(index+1)...(index+3)]))
+                    let glint=VectorArt(shapes:[pose.shapes[index+3]])
+                    guard PointEditing.points(in:pigments).allSatisfy({ visible($0.position) }),
+                          PointEditing.points(in:glint).allSatisfy({ disk($0.position) }) else {
+                        print("Online eyelids · exposed ink outside eye at half frame \(tick)")
+                        throw FilmRequestError.failed
+                    }
+                    // Read the upper rim at the white's own apex. An
+                    // inner tip or flick can falsely enlarge a bounds test.
+                    if tick.isMultiple(of:2),
+                       Rect.bounding(points:white.map { points[$0] }).height<aperture.opening.bounds.height*0.80,
+                       case .cubic(_,_,let peak)=pose.shapes[index].commands[1] {
+                        let line=LiveCloth.polygon(pose.shapes[index-1])
+                        var upper=Double.infinity
+                        for (a,b) in zip(line,line.dropFirst()) where (a.x<=peak.x) != (b.x<=peak.x) {
+                            upper=min(upper,a.y+(peak.x-a.x)*(b.y-a.y)/(b.x-a.x))
+                        }
+                        guard upper.isFinite,upper<peak.y else {
+                            print("Online eyelids · upper rim lost at frame \(tick/2)")
+                            throw FilmRequestError.failed
+                        }
+                        let width=(peak.y-upper)/aperture.opening.bounds.height
+                        narrowest=min(narrowest ?? width,width)
+                    }
+                    transitions+=1
+                }
+            }
+        }
+        guard eyes>0 else { return }
+        print("Online eyelids · \(eyes) eyes · \(closed) closed · \(columns) sections · \(transitions) transitions")
+        if let narrowest {
+            print("Online eyelids · minimum rim per 1000 open height · \(Int((1000*narrowest).rounded()))")
+        }
+        // Retain only unaltered engine output. Do not enqueue additional
+        // previews or change the number required for the online pass.
+        if let frame=frames.min(),let path=ProcessInfo.processInfo.environment["ANIMUSE_GLM54_PREVIEWS"],!path.isEmpty {
+            let folder=URL(fileURLWithPath:path,isDirectory:true).appendingPathComponent("eyes")
+            try FileManager.default.createDirectory(at:folder,withIntermediateDirectories:true)
+            for f in max(0,frame-1)...(frame+1) where clock.seconds(f)<project.duration {
+                let data=try StandaloneSVG.encode(project,time:clock.seconds(f))
+                let file=folder.appendingPathComponent("frame-\(f)-\(UUID().uuidString).svg")
+                try data.write(to:file,options:.withoutOverwriting)
+            }
+        }
     }
 
     /// Inspect the actual set selected by the director. A different
@@ -91,6 +203,7 @@ actor GLM54LiveTest {
             }
             banks+=extra.count/2
         }
+        try inspectLids(project)
         let animated=project.layers.filter { $0.pointAnimation != nil }.count
         print("Online preview · \(project.layers.count) layers · \(animated) point tracks · \(ranges.count) ranges · \(banks) foothills · \(checked) bank vertices checked · \(extensionHeight) backing extension")
     }
@@ -98,12 +211,18 @@ actor GLM54LiveTest {
     @MainActor static func run() async throws {
         // Read only the public story. Never install the replay transport.
         struct Story:Decodable { let brief:String }
-        let url=URL(fileURLWithPath:"FilmAgentTests/sets/glm54-summit.json")
+        let env=ProcessInfo.processInfo.environment
+        let example=env["ANIMUSE_GLM54_STORY"] ?? "summit"
+        guard ["summit","recognition"].contains(example) else { throw FilmRequestError.notConfigured }
+        let url=URL(fileURLWithPath:"FilmAgentTests/sets/glm54-\(example).json")
         let story=try JSONDecoder().decode(Story.self,from:Data(contentsOf:url))
-        guard let brief=ChatStoryAction.styledMovie(story.brief,style:.anime),
+        let name=env["ANIMUSE_GLM54_STYLE"] ?? FilmAgentStory.FilmStyle.anime.rawValue
+        guard let style=FilmAgentStory.FilmStyle(rawValue:name),
+              let brief=ChatStoryAction.styledMovie(story.brief,style:style),
               isatty(STDIN_FILENO)==0,let key=readLine(),!key.trimmingCharacters(in:.whitespaces).isEmpty else {
             throw FilmRequestError.notConfigured
         }
+        print("Online style · \(style.rawValue) · \(example)")
         let vm=AppModel()
         vm.plannerKind = .cloud
         vm.cloudProvider = .anthropic

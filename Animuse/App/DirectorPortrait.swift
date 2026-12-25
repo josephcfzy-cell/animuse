@@ -2026,6 +2026,152 @@ extension DirectorPortrait {
     static let classicLid=[0.0,0.71,0.73,0.88,0.896,1]
     static let projectedLid=[0.0,0.755,0.775,0.90,0.916,1]
     static let archedLid=[0.0,0.767,0.787,0.89,0.906,1]
+    /// When the lids meet, the return edge of the open lash must become
+    /// the underside of one stroke. Squashing the old outline leaves the
+    /// lower lash pointing back through the upper one. Work in the signed
+    /// span between tear duct and temple, including a foreshortened eye.
+    struct LidContact {
+        private let nose,temple:Vec2
+        private let height,centre,weight:Double
+        private let wingEnd:Int
+        private let mature:Bool
+
+        init?(art:VectorArt,group:DirectorPart.EyeGroup,shutter:IrisShutter) {
+            let i=group.first
+            guard i>=2 else { return nil }
+            let ink=VectorArt(shapes:Array(art.shapes[(i-2)...(i+1)]))
+            let kind=ink.pointTopology
+            guard kind[3]=="MCCCCZ",
+                  case .move(let a)=ink.shapes[3].commands[0],
+                  case .cubic(_,_,let b)=ink.shapes[3].commands[2],
+                  abs(b.x-a.x)>1 else { return nil }
+            // Match only the contours built by PortraitPen.lid. Older
+            // drawings and hand-bound eyes keep their own articulation.
+            switch kind[2] {
+            case "MLLQLLLLLLZ": wingEnd=0
+            case "MCCQQQQLQCQQZ": wingEnd=8
+            case "MCCQQCQQZ","MCCLQCQQZ": wingEnd=4
+            default: return nil
+            }
+            mature=kind[0]=="MQQQZ" && kind[1]=="MQQZ"
+            guard mature || (kind[0]=="MCCCCZ" && kind[1]=="MCCCCZ"),
+                  case .cubic(_,_,let white)=ink.shapes[3].commands[1] else { return nil }
+            nose=a
+            temple=b
+            height=shutter.opening.bounds.height
+            centre=shutter.opening.bounds.center.y
+            if case .cubic(_,_,let lash)=ink.shapes[2].commands[1] {
+                weight=min(0.145*height,max(0.083*height,0.06*height+(white.y-lash.y)*0.5))
+            } else { weight=0.17*height }
+        }
+
+        struct Mark {
+            let rest,smile:Vec2
+            let pressure:Double
+            func pose(_ open:Vec2,_ lids:FilmAgentStory.LidMotion,whiteAxis:Double?=nil) -> Vec2 {
+                let t=lids.closure
+                guard t>0 else { return open }
+                let target=rest.lerp(smile,min(1,max(0,lids.smile)))
+                guard t<1 else { return target }
+                let fold=t*t*t
+                let mid=open-Vec2(0,pressure*(4*t*(1-t)))
+                guard let whiteAxis else { return mid.lerp(target,fold) }
+                // The white and the lash share one squeeze. Independently
+                // turning the stroke too early uncovers a dark triangle
+                // at the tear duct on the first frame after a blink.
+                let seam=Vec2(open.x,whiteAxis)
+                return mid.lerp(seam,fold)+(target-seam)*(fold*fold)
+            }
+        }
+
+        /// A single quadratic guides both edges. For its cubic handles
+        /// use the tangent at the corresponding endpoint. The pressure
+        /// is independent of the height of the remaining white.
+        func mark(_ ref:PointRef,at point:Vec2,relative:Int) -> Mark? {
+            let handle=ref.role != .anchor
+            let slant=max(-height*0.20,min(height*0.20,(temple.y-nose.y)*0.56))
+            func p(_ u:Double,_ pen:Double,_ correction:Double=0,_ pressure:Double=0) -> Mark {
+                let x=nose.x+u*(temple.x-nose.x)
+                let mid=centre+slant*(u-0.5)+pen*weight
+                let t=min(1,max(0,u))
+                let bow=4*t*(1-t)+correction
+                return Mark(rest:Vec2(x,mid+height*(0.12+0.14*bow)),
+                            smile:Vec2(x,mid+height*(0.12-0.21*bow)),pressure:pressure*weight)
+            }
+            func segment(_ a:Double,_ z:Double,_ from:Double,_ to:Double,_ quad:Bool=false,
+                         _ pressure:Double=0) -> Mark {
+                guard handle else { return p(z,to,0,pressure) }
+                let t=quad ? 0.5 : ref.role == .controlOut ? 1.0/3 : 2.0/3
+                let delta=z-a
+                let correction=delta*delta*(quad ? 1 : 4.0/9)
+                return p(a+delta*t,from+(to-from)*t,correction,pressure)
+            }
+            let c=ref.command
+            if relative<0 {
+                let upper=relative == -2
+                let left=upper ? 0.06 : 0.32
+                let right=upper ? 0.90 : 0.97
+                let level=upper ? -2.85 : 1.92
+                let middle=(left+right)*0.5
+                let width=mature ? 0.51 : 0.22
+                if c==0 { return p(left,level) }
+                if mature {
+                    if !upper || c==3 {
+                        let out=c==1
+                        let pen=handle ? level+(out ? -1 : 1)*width*2 : level
+                        return segment(out ? left : right,out ? right : left,pen,pen,true)
+                    }
+                    return c==1 ? segment(left,middle,level,level-width,true)
+                                : segment(middle,right,level-width,level,true)
+                }
+                switch c {
+                case 1: return segment(left,middle,level,level-width)
+                case 2: return segment(middle,right,level-width,level)
+                case 3: return segment(right,middle,level,level+width)
+                default: return segment(middle,left,level+width,level)
+                }
+            }
+            guard relative==0 else { return nil }
+            if c==0 { return p(0,0) }
+            if wingEnd==0 {
+                // Graphic eyes have one corner cut and no separate
+                // flicks. Walk their return lines back in order.
+                switch c {
+                case 1: return p(0.13,-0.30,0,0.14)
+                case 2: return p(0.32,-0.47,0,0.36)
+                case 3: return segment(0.32,0.79,-0.47,-0.72,true,0.39)
+                case 4: return p(1.12,-1.16,0,0.34)
+                case 5: return p(0.97,0.41)
+                case 6: return p(0.80,0.60)
+                case 7: return p(0.64,0.57)
+                case 8: return p(0.42,0.43)
+                default: return p(0.19,0.24)
+                }
+            }
+            if c==1 { return segment(0,0.5,0,-0.48,false,0.44) }
+            if c==2 { return segment(0.5,1,-0.48,-0.65,false,0.54) }
+            if c<=wingEnd {
+                // Preserve the artist's number and reach of flicks. Swing
+                // them around the outer corner instead of flattening them.
+                let u=(point.x-nose.x)/(temple.x-nose.x)
+                if c==wingEnd { return handle ? p(1.04,0.24) : p(0.97,0.49) }
+                if wingEnd==4 { return handle ? p(u,-0.78) : p(u,-1.54,0,0.42) }
+                switch c {
+                case 3: return handle ? p(u,-0.88) : p(u,-2.05,0,0.48)
+                case 4: return handle ? p(u,-1.15) : p(u,-0.51)
+                case 5: return handle ? p(u,-0.63) : p(u,-1.19,0,0.33)
+                case 6: return handle ? p(u,-0.43) : p(u,0.02)
+                default: return p(u,0.11)
+                }
+            }
+            switch c-wingEnd {
+            case 1: return segment(0.97,0.69,0.49,0.69)
+            case 2: return segment(0.69,0.42,0.69,0.39,true)
+            default: return segment(0.42,0,0.39,0,true)
+            }
+        }
+    }
+
     /// Draw the intermediate blink inside the unscaled eye, before the
     /// common lid transform. Keep the existing contours editable, including
     /// a fully obscured reflection, without inserting a mask layer.
@@ -2077,7 +2223,7 @@ extension DirectorPortrait {
             // The top lid reaches the light before the lower iris.
             // Collapse every handle into the same moving point.
             if layer==4 {
-                let t=min(1,closure/0.64)
+                let t=min(1,closure/0.74)
                 let fade=t*t*(3-2*t)
                 let stop=Vec2(light.x,iris.center.y-radius*0.53)
                 return point.lerp(stop,fade)+travel

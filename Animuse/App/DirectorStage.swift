@@ -1642,6 +1642,7 @@ enum DirectorStage {
             // as its last fill. Preserve the motion of older drawings.
             let cornea=direction != nil && art.shapes[group.first+1].gradient?.stops?.map(\.offset)==DirectorPortrait.archedLid
             let shutter=cornea ? DirectorPortrait.IrisShutter(art:art,eye:group) : nil
+            let lidInk=shutter.flatMap { DirectorPortrait.LidContact(art:art,group:group,shutter:$0) }
             let clearance=cornea ? browClearance(art.shapes[group.first+group.eye],under:art.shapes[hairStart...]) : nil
             // Tilt both lids around the socket, with the brow leading the
             // turn. Use projected width so the far eye doesn't go flat.
@@ -1660,6 +1661,7 @@ enum DirectorStage {
                     let point=rest[j]
                     let u=(point.x-socket.center.x)/max(1,socket.width*0.5)
                     let influence=max(0,1-u*u)*(upper ? 0.38 : 0.55)
+                    let stroke=lidInk?.mark(points[j].ref,at:point,relative:upper ? -2 : -1)
                     edits.append((j,{ pose in
                         let scale=max(0.08,min(limit,pose.height+paired*pose.lids.opening))
                         let center=pose.lids.offset(scale:scale,height:eye.height)
@@ -1668,7 +1670,8 @@ enum DirectorStage {
                         let cap=socket.height*(upper ? 0.15+0.32*fold : 0.12)
                         let cheek=upper ? 0 : (shutter?.cheekLift(point,lids:pose.lids) ?? 0)*scale*0.67
                         let dy=(center+edge)*influence*(1+fold)+0.55*(point.x-socket.center.x)*slope(pose)*scale
-                        return point+Vec2(0,max(-cap-cheek,min(cap,dy-cheek)))
+                        let foldPoint=point+Vec2(0,max(-cap-cheek,min(cap,dy-cheek)))
+                        return stroke?.pose(foldPoint,pose.lids) ?? foldPoint
                     }))
                 }
             }
@@ -1686,6 +1689,7 @@ enum DirectorStage {
                     // own axis so the two arcs also work under reflection.
                     let u = (point.x-socket.center.x)/max(1,socket.width*0.5)
                     let arc = (0.07-0.16*min(1.65,u*u))*eye.height
+                    let stroke=local==0 ? lidInk?.mark(ref,at:point,relative:0) : nil
                     let closedY = local==0 ? arc+0.22*(point.y-eye.center.y) : 0
                     edits.append((j,{ pose in
                         let scale = max(0.08,min(limit,pose.height+paired*pose.lids.opening))
@@ -1734,6 +1738,9 @@ enum DirectorStage {
                         let contact=Vec2(horizontal,point.y+glance.y+lift/scale)
                         let cheek=shutter?.cheekLift(contact,lids:pose.lids,pigment:sweep != nil) ?? 0
                         let openY=y+glance.y*scale+angle+lift-cheek*scale
+                        if let stroke {
+                            return stroke.pose(Vec2(horizontal,openY),pose.lids,whiteAxis:eye.center.y+shift)
+                        }
                         let blend=closure*closure*closure
                         return Vec2(horizontal,openY+(eye.center.y+shift+closedY-openY)*blend)
                     }))
