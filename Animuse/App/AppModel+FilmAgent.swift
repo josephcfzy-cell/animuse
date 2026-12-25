@@ -718,23 +718,12 @@ enum FilmShotTable {
         return "第 \(beat+1) 句"
     }
 
-    static func size(_ index:Int, of rows:[Row], speaking:Set<Int>) -> Int {
-        guard rows.indices.contains(index), rows[index] != nil else { return 0 }
-        if speaking.contains(index) { return 3 }
-        if index == 0 || speaking.contains(index-1) { return 1 }
-        return index.isMultiple(of:2) ? 1 : 2
-    }
-
-    /// Schema-valid lens guidance for a row. The director's `lens` field only
-    /// accepts 全景/推进/双人/主角/对手/中间角色/拉远, so 中景 and 近景 are
-    /// expressed with the tokens the storyboard can actually carry.
-    static func scale(_ size:Int) -> String {
-        switch size {
-        case 1: return "全景"
-        case 2: return "双人或推进"
-        case 3: return "主角、对手或中间角色（按说话者选择）"
-        default: return "全景"
-        }
+    // Assign no lens by row parity. A silent reaction can be a close-up
+    // and a reveal can be a wide shot, wherever they fall in the scene.
+    static func framing(_ index:Int, of rows:[Row], speaking:Set<Int>) -> String {
+        if rows[index] == nil { return "全景" }
+        if speaking.contains(index) { return "主角、对手或中间角色（按说话者选择）" }
+        return "自选"
     }
 
     static func direction(_ index:Int, of rows:[Row], speaking:Set<Int>) -> String {
@@ -760,10 +749,10 @@ enum FilmShotTable {
             let sentence = sourceLabel(shot:i,count:beats.count)
             let length = frames.flatMap { $0.indices.contains(i) ? "\($0[i]) 帧" : nil } ?? "按 weight"
             let notes = direction(i,of:rows,speaking:speakingShots)
-            text += "\n\(i+1) | \(sentence) | \(scale(size(i,of:rows,speaking:speakingShots))) | \(length) | \(notes)"
+            text += "\n\(i+1) | \(sentence) | \(framing(i,of:rows,speaking:speakingShots)) | \(length) | \(notes)"
         }
         text += rule
-        text += "\n景别为建议，优先遵守用户机位、对白跨镜和动作约束。按动机和情绪变换景别。每镜仍填 weight 1–8，不另加时间字段。"
+        text += "\n景别为建议，优先遵守用户机位、对白跨镜和动作约束。自选表示由你根据观众此刻要看清的具体信息，从合法 lens 中选择，不能填“自选”。只在注意力或空间关系变化时改变景别。推进要有明确的视觉目标。每镜仍填 weight 1–8，不另加时间字段。"
         text += "\n轴线：全片保持人物的左右位置关系，不越轴；正反打时两人视线方向相反、朝向对方。"
         text += "\n连续性：同一场景的布景、道具位置和人物站位在换镜后保持一致；换场景时重新建立空间。"
         text += "\n开口 表示本镜有本地配音提示，只影响构图，不需要生成声音。说话者姓名与故事完全一致，不带表演说明：林舟担心地开口 的演员是 林舟。"
@@ -2898,7 +2887,7 @@ extension AppModel {
             }
             // Refresh composite approvals after changing silhouette, ink
             // or acting. Saved scene artwork itself remains editable.
-            let reviewVersion = 27
+            let reviewVersion = 28
             let cachedVisualApproved = !rebuiltProductionSet && !finish.changed && reusableSceneDraft &&
                 (reusablePropDraft || (script.originalProps ?? [:]).isEmpty) && saved?.visualPassed == true &&
                 (board.originalLook == nil || saved?.faceReviewVersion == reviewVersion)

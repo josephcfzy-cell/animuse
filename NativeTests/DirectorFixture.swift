@@ -113,16 +113,16 @@ final class DirectorShotTableTests: XCTestCase {
         XCTAssertTrue(FilmShotTable.rows(beats: []).isEmpty)
     }
 
-    /// The speaking shot is close on the named speaker; neighbours alternate.
-    func testSpeakingShotIsCloseAndNeighboursAlternate() throws {
+    /// Only a speaker gets a speaker hint. Silent beats have no preset lens.
+    func testSpeakingShotIsCloseAndSilentFramingIsOpen() throws {
         let voice = try plan("剧情成片：8秒，小狐狸挥手。小兔说：“你好”。小狐狸点头。")
         XCTAssertEqual(voice.beatCount, 3)
         let rows = FilmShotTable.rows(beats: FilmAgentStory.storyBeats(FilmAgentStory.storyBody(voice.story) ?? ""))
         let speaking = Set(voice.speakingBeats.compactMap { FilmShotTable.shot(ofBeat: $0, in: rows) })
         XCTAssertEqual(speaking, [1], "the second sentence is the only speaking shot")
-        XCTAssertEqual(FilmShotTable.size(1, of: rows, speaking: speaking), 3, "a speaking shot is close")
-        XCTAssertNotEqual(FilmShotTable.size(0, of: rows, speaking: speaking),
-                           FilmShotTable.size(1, of: rows, speaking: speaking), "neighbours differ in size")
+        XCTAssertEqual(FilmShotTable.framing(1, of: rows, speaking: speaking), "主角、对手或中间角色（按说话者选择）")
+        XCTAssertEqual(FilmShotTable.framing(0, of: rows, speaking: speaking), "自选")
+        XCTAssertEqual(FilmShotTable.framing(2, of: rows, speaking: speaking), "自选")
         let text = FilmShotTable.instruction(beats: FilmAgentStory.storyBeats(FilmAgentStory.storyBody(voice.story) ?? ""),
                                              seconds: 8, frames: nil, speaking: voice.speakingBeats)
         XCTAssertTrue(text.contains("开口镜"), text)
@@ -139,6 +139,10 @@ final class DirectorShotTableTests: XCTestCase {
         XCTAssertTrue(text.contains("exactly 3 shots"), text)
         let unlocked = FilmShotTable.instruction(beats: rows, seconds: 6, frames: nil, speaking: [])
         XCTAssertTrue(unlocked.contains("| 按 weight |"), unlocked)
+        for hint in [text,unlocked] {
+            XCTAssertEqual(hint.components(separatedBy:"| 自选 |").count-1,rows.count)
+            XCTAssertFalse(hint.contains("双人或推进"))
+        }
     }
 
     /// The local coverage check compares a board against the table's rows: a

@@ -17,6 +17,22 @@ struct DirectorFigure: Codable, Equatable {
     /// Extra cloth at the armhole and rib cage, independent of build.
     var ease:Int? = nil
 
+    /// The model sheet separates the shoulder girdle, soft tissue and
+    /// distribution of weight from the cut or thickness of the costume.
+    /// Old drawings keep their original sockets when form is absent.
+    struct Form:Codable,Equatable {
+        let turn:Int?
+        let taper:Int?
+        let upperArm:Int?
+        let lean:Int?
+
+        static let directions="""
+
+        Include "form" INSIDE "figure" for a human figure. Use the prose and acting to choose these integers independently. turn is the torso yaw in degrees, 0 (square to us) to 60 (strong turn), unsigned. For a threeQuarter head the chest can face a different direction from the face. Omit turn on a one-eye walking profile. The other three run from -10 to 10. taper describes the waist relative to the ribs (-10 full and straight, +10 strongly tapered). upperArm describes the actual arm (-10 wiry, +10 heavily muscled). lean describes where the upper body rests over the hips (-10 drawn back, 0 centred, +10 leaning into the facing direction). Derive shoulder breadth from figure.build, not muscle or jacket size. Keep the actor's measurements consistent. Do not copy the sample or assign a physique by art style.
+        """
+    }
+    var form:Form? = nil
+
     /// Long locks are painted on their own depth plane. Short cuts keep
     /// the existing head-only construction and its local fringe controls.
     struct LongHair:Codable,Equatable {
@@ -65,6 +81,12 @@ struct DirectorFigure: Codable, Equatable {
 
     static let invalid=DirectionFailure("全身绘制需单独交回带 portrait.figure 的头部。cut 为 tailored、flight 或 wrap，四色为六位 RGB，build、stance、hem 各取 -10 到 10。")
     func check() throws {
+        if let form {
+            guard (0...60).contains(form.turn ?? 0),
+                  [form.taper,form.upperArm,form.lean].allSatisfy({ (-10...10).contains($0 ?? 0) }) else {
+                throw DirectionFailure("figure.form 的 turn 为 0 到 60 度，taper、upperArm、lean 取 −10 到 10 的整数。")
+            }
+        }
         guard (-10...10).contains(ease ?? 0) else {
             throw DirectionFailure("上衣的宽松量 ease 取 −10 至 10 的整数。")
         }
@@ -92,9 +114,9 @@ struct DirectorFigure: Codable, Equatable {
     static let instructions="""
 
     FULL HUMAN FIGURE. For an upright adult in trousers and boots, prefer this option when the design calls for a tailored uniform or coat, short flight jacket or crossed wrap tunic. In this case the ENTIRE pieces array has just the portrait head. Add "figure" INSIDE portrait. This replaces the manual body/limb, hand, layered garment and mouth instructions. Use x=0 y=-416, head size 76–88. Example complete response:
-    {"pieces":[{"part":"头","x":0,"y":-416,"portrait":{"size":80,"skin":"F6CCB2","hair":"273556","iris":"288E94","features":[-4,3,2,-4,5,1,2,-3,1,0],"threeQuarter":{"degrees":28,"bridge":-4,"chin":-3,"fringe":"wisps"},"anatomy":{"faceWidth":-5,"eyeWidth":4,"browWeight":-3,"mouthWidth":2,"legs":5,"reach":1,"hips":-3,"shoulderSlope":4},"figure":{"cut":"tailored","coat":"294668","trousers":"26304A","accent":"BA4036","metal":"E6BA69","build":-4,"stance":3,"ease":-2,"hem":-1,"garment":{"fabric":"wool","collar":"lapel","closure":"buttons","wear":1},"emblem":"leaf"}}}]}
+    {"pieces":[{"part":"头","x":0,"y":-416,"portrait":{"size":80,"skin":"F6CCB2","hair":"273556","iris":"288E94","features":[-4,3,2,-4,5,1,2,-3,1,0],"threeQuarter":{"degrees":28,"bridge":-4,"chin":-3,"fringe":"wisps"},"anatomy":{"faceWidth":-5,"eyeWidth":4,"browWeight":-3,"mouthWidth":2,"legs":5,"reach":1,"hips":-3,"shoulderSlope":4},"figure":{"cut":"tailored","coat":"294668","trousers":"26304A","accent":"BA4036","metal":"E6BA69","build":-4,"stance":3,"form":{"turn":20,"taper":2,"upperArm":-3,"lean":1},"ease":-2,"hem":-1,"garment":{"fabric":"wool","collar":"lapel","closure":"buttons","wear":1},"emblem":"leaf"}}}]}
     Choose cut ("tailored", "flight", "wrap"), four six-digit RGB colours, build (slender to broad shoulders), stance (-10 braced wide with weight back, 0 balanced, +10 narrow with weight forward) and hem (short to long within that cut). The three measurements are integers from -10 to 10. Optional emblem is star, leaf or crescent, only if appropriate. Choose stance for the resting beat: negative for holding ground, zero for standing at attention, positive for leaning into an approach. The shoulders, belt and supporting leg follow this choice. Use the story, palette, era and occupation. No extra pieces. The engine constructs both fully articulated arms with five independent fingers, legs, boots, cuffs and the whole outfit in every view. For other silhouettes, custom props worn on the body, complex outfits, concealed hands or nonhuman anatomy, omit figure and draw separate pieces as instructed.
-    """ + easeDirections + Garment.directions + LongHair.directions
+    """ + easeDirections + Form.directions + Garment.directions + LongHair.directions
 
     func parts(_ portrait:DirectorPortrait,speaking:Bool) throws -> [DirectorPart] {
         try portrait.check()
@@ -168,44 +190,82 @@ extension DirectorFigure {
         typealias Event=DirectorBoard.Shot.HandBeat
         let start,end:Event
         let cut:Range<Int>
+        let pace:DirectorBoard.Shot.HandPace?
 
         static func plan(_ board:DirectorBoard,_ cuts:[Range<Int>]) -> [Int:Self] {
             guard board.shots.count==cuts.count else { return [:] }
             var result=[Int:Self]()
             for (i,gesture) in board.handTransitions where !cuts[i].isEmpty {
-                result[i]=Self(start:gesture.start,end:gesture.end,cut:cuts[i])
+                result[i]=Self(start:gesture.start,end:gesture.end,cut:cuts[i],pace:board.shots[i].handPace)
             }
             return result
         }
 
         struct Sample {
             let lift,fold,press,clench,follow,lead:Double
+            let bends:[Double]?
             var hand:DirectorStage.HandPose {
                 let gather=0.22*lead
-                return .init(curl:max(clench,gather),spread:0.42*press+0.15*lift,pressure:0.28*press)
+                return .init(curl:max(clench,gather),spread:0.42*press+0.15*lift,pressure:0.28*press,bends:bends)
             }
         }
 
         func sample(_ frame:Int) -> Sample {
-            let rate=end == .fist ? 0.44 : 0.61
-            let length=min(end == .fist ? 14.0 : 23.0,max(1,Double(cut.count-1)*rate))
-            let t=Double(frame-cut.lowerBound)/length
-            func ease(_ a:Double,_ b:Double) -> Double {
-                let u=min(1,max(0,(t-a)/(b-a)))
+            let rate,cap:Double
+            switch pace {
+            case .hesitant: (rate,cap)=(0.84,48)
+            case .gradual: (rate,cap)=(0.81,43)
+            case .swift: (rate,cap)=(0.32,end == .fist ? 8 : 12)
+            case .sequential: (rate,cap)=(0.85,48)
+            case nil: (rate,cap)=end == .fist ? (0.44,14) : (0.61,23)
+            }
+            let length=min(cap,max(1,Double(cut.count-1)*rate))
+            let phase=min(1,max(0,Double(frame-cut.lowerBound)/length))
+            func smooth(_ at:Double,_ a:Double,_ b:Double) -> Double {
+                let u=min(1,max(0,(at-a)/(b-a)))
                 return u*u*(3-2*u)
             }
+            // Put a small recoil between two voluntary pushes. The
+            // wrist, elbow, fingers and contact shadow share this clock.
+            let t:Double
+            if pace == .hesitant,phase<1 {
+                t=0.46*smooth(phase,0,0.26)-0.13*smooth(phase,0.28,0.42)
+                    + 0.67*smooth(phase,0.51,1)
+            } else { t=phase }
+            // A sequential release finishes before raising the palm.
+            // Reverse the two stages when closing from the chest.
+            let chestT,gripT:Double
+            if pace == .sequential,end == .chest {
+                gripT=min(1,t/0.52)
+                chestT=max(0,(t-0.52)/0.48)
+            } else if pace == .sequential,start == .chest {
+                chestT=min(1,t/0.48)
+                gripT=max(0,(t-0.48)/0.52)
+            } else { chestT=t;gripT=t }
             func amount(_ state:Event,_ up:Double,_ down:Double) -> Double {
                 if start==end { return end==state ? 1 : 0 }
                 if end==state { return up }
                 return start==state ? 1-down : 0
             }
-            let reach=amount(.chest,ease(0.06,0.92),ease(0.06,0.98))
-            let elbow=amount(.chest,ease(0.12,0.92),ease(0.15,1))
-            let palm=amount(.chest,ease(0.56,1),ease(0,0.33))
-            let fist=amount(.fist,ease(0,0.78),ease(0.03,0.86))
-            let settle=amount(.fist,ease(0.19,1),ease(0.12,1))
+            let reach=amount(.chest,smooth(chestT,0.06,0.92),smooth(chestT,0.06,0.98))
+            let elbow=amount(.chest,smooth(chestT,0.12,0.92),smooth(chestT,0.15,1))
+            let palm=amount(.chest,smooth(chestT,0.56,1),smooth(chestT,0,0.33))
+            let fist=amount(.fist,smooth(gripT,0,0.78),smooth(gripT,0.03,0.86))
+            let settle=amount(.fist,smooth(gripT,0.19,1),smooth(gripT,0.12,1))
             let transient=4*reach*(1-reach)
-            return Sample(lift:reach,fold:elbow,press:palm,clench:fist,follow:settle,lead:transient)
+            // Thumb unlocks first. The four fingers leave the palm
+            // in sequence; a close runs from the little finger back
+            // towards the thumb. Keep the exact authored cut endpoints.
+            var bends:[Double]?
+            if pace == .sequential,gripT>0,gripT<1 {
+                let closing=end == .fist
+                bends=(0..<5).map { index in
+                    let delay=Double(closing ? 4-index : index)*0.16
+                    let bend=smooth(gripT,delay,delay+0.36)
+                    return closing ? bend : 1-bend
+                }
+            }
+            return Sample(lift:reach,fold:elbow,press:palm,clench:fist,follow:settle,lead:transient,bends:bends)
         }
     }
 
@@ -798,6 +858,10 @@ private struct FigureDraft {
     let build,fingerLength:Int
     let load:Double
     let hipLift,reach,hipScale,shoulderDrop:Double
+    let chestTurn:Double?
+    let chestScale:Double
+    let shoulderRadius:Double
+    let balance:Double
 
     init(_ spec:DirectorFigure,_ head:DirectorPortrait) {
         self.spec=spec
@@ -808,6 +872,22 @@ private struct FigureDraft {
         ink=head.style == .ink
         load=Double(spec.stance)*(back ? -0.1 : 0.1)
         build=spec.build*3
+        // The head and shoulder girdle can turn independently. Project
+        // an elliptical rib section and the narrower line between the
+        // humeral heads. A profile drawn for travel keeps its gait rig.
+        if let form=spec.form,side,let headTurn=head.threeQuarter?.degrees {
+            let theta=Double(form.turn ?? headTurn)*Angle.deg2rad
+            let breadth=cos(theta),depth=0.58*sin(theta)
+            chestTurn=theta
+            chestScale=hypot(breadth,depth)
+            shoulderRadius=(144+Double(build))*(0.72*breadth+0.28*chestScale)
+            balance=Double(form.lean ?? 0)*5.2
+        } else {
+            chestTurn=nil
+            chestScale=side ? 0.79 : 1
+            shoulderRadius=Double((spec.form == nil ? 172 : 144)+build)
+            balance=0
+        }
         fingerLength=head.anatomy?.fingerLength ?? 0
         hipLift=Double(head.anatomy?.legs ?? 0)*8
         reach=Double(head.anatomy?.reach ?? 0)*6
@@ -873,14 +953,17 @@ private struct FigureDraft {
     // A signed stance selects the support side in drawing coordinates.
     // The rib cage counters the pelvis. Keep the neck socket fixed, then
     // carry the displacement through the belt and the coat tails.
-    var hipShift:Double { load*56 }
+    // Anchor the throat under the head. A forward lean places the
+    // pelvis behind that anchor. Keep the support inside the ankles.
+    var hipShift:Double { min(92,max(-92,load*56-balance)) }
     func settle(_ y:Double,_ start:Double,_ end:Double) -> Double {
         let t=min(1,max(0,(y-start)/(end-start)))
         return t*t*(3-2*t)
     }
     func centre(_ y:Double) -> Double {
         let down=settle(y,118,634)
-        return hipShift*down-load*16*settle(y,0,173)*(1-down)
+        let spine=settle(y,0,173)*(1-down)
+        return hipShift*down-(load*16+0.18*balance)*spine
     }
     func roll(_ y:Double) -> Double {
         let tilt=0.102-0.246*settle(y,130,524)
@@ -908,7 +991,11 @@ private struct FigureDraft {
         let seam=settle(abs(v.x),72,167)
         let allowance=Double(spec.ease ?? 0)*1.45*rib*seam
         let chest=v.x+(v.x>0 ? allowance : -allowance)
-        let x=chest*(side ? 0.79 : 1)*pelvis(v.y)+centre(v.y)
+        // Bend the side seams towards the waist without squeezing the
+        // collar or zipper. Return to the measured pelvis at the hips.
+        let waist=settle(v.y,173,410)*(1-settle(v.y,415,634))
+        let contour=1-Double(spec.form?.taper ?? 0)*0.013*waist*settle(abs(chest),35,128)
+        let x=chest*chestScale*contour*pelvis(v.y)+centre(v.y)
         // The collar occupies the first 113 drafting units on either side.
         // Slope begins at its outside edge, never under the chin.
         let shoulder=min(1,max(0,(abs(v.x)-113)/Double(59+build)))
@@ -918,7 +1005,7 @@ private struct FigureDraft {
     }
     func leg(_ near:Bool) throws -> DirectorPart {
         let sign:Double=near != back ? 1 : -1
-        let joint=sign*(side ? 52 : 77)
+        let joint=sign*(side ? (chestTurn == nil ? 52 : 74*chestScale) : 77)
         let hip=hipShift+joint*pelvis(634)
         let spread=Double(10-spec.stance)
         // The supporting knee stays close to the hip-to-ankle line.
@@ -1080,17 +1167,37 @@ private struct FigureDraft {
             let ridge=folded && dorsal
             let rise=ridge ? [1,0,-1,-2][i] : 0
             let corner=ridge ? min(h-2,5) : (comic ? 4 : 2)
+            let sculpt=dorsal && spec.form != nil && !comic
+            // Carry the outer tangent around the pad instead of cutting
+            // off the tip. Use the same slots for its foreshortened ridge.
+            let outlineTip=sculpt
+                ? "Q \(u+h) \(t+1+rise) \(u+1) \(t+1) Q \(u-h) \(t+1-rise) \(u-h) \(t-5)"
+                : "Q \(u+h) \(t-1) \(u+corner) \(t+1+rise) L \(u-corner) \(t+1-rise) Q \(u-h-1) \(t-1) \(u-h) \(t-5)"
             let edge="\(x-9) \(root) Q \(x-2) \(root-6) \(x+9) \(root-1) L \(m+w) \(a-4) " +
                 "Q \(m+w+1) \(a-1) \(m+w-1) \(a+3) L \(d+h) \(b) L \(u+h) \(t-4) " +
-                "Q \(u+h) \(t-1) \(u+corner) \(t+1+rise) L \(u-corner) \(t+1-rise) " +
-                "Q \(u-h-1) \(t-1) \(u-h) \(t-5) L \(d-h) \(b-1) L \(m-w) \(a+1) L \(x-9) \(root)"
+                outlineTip+" L \(d-h) \(b-1) L \(m-w) \(a+1) L \(x-9) \(root)"
             panel.fill(skinLine,edge)
             let join=folded && !dorsal ? root+3 : root-3
+            let innerTip=sculpt
+                ? "Q \(u+tip) \(t-1) \(u) \(t-1) Q \(u-tip) \(t-1) \(u-tip) \(t-5)"
+                : "Q \(u+tip-1) \(t+rise) \(u-1) \(t-1) L \(u-tip) \(t-4-rise)"
             let pad="\(x-7) \(join) Q \(x-1) \(join-6) \(x+7) \(join) L \(m+r) \(a-3) " +
                 "Q \(m+r+1) \(a) \(m+r-1) \(a+3) L \(d+tip) \(b) L \(u+tip) \(t-4) " +
-                "Q \(u+tip-1) \(t+rise) \(u-1) \(t-1) L \(u-tip) \(t-4-rise) L \(d-tip) \(b) L \(m-r) \(a-1)"
+                innerTip+" L \(d-tip) \(b) L \(m-r) \(a-1)"
             panel.fill(skin,pad)
-            if dorsal {
+            if sculpt {
+                // The plane turning away from the light grows from a
+                // narrow facet beside the nail to a broad knuckle shadow.
+                // Keep one contour per digit, including during the fold.
+                let top=folded ? a-2 : b-3
+                let startX=folded ? m+r-1 : d+tip
+                let inside=folded ? u-tip+1 : u+1
+                let base=folded ? u-2 : u
+                let bend=folded ? t-8 : t-5
+                panel.fill(skinShade,"\(startX) \(top) L \(u+tip) \(t-4) Q \(u+tip) \(t-1) \(u) \(t-1) " +
+                    "Q \(u-tip) \(t-1) \(u-tip) \(t-5) L \(base) \(bend) L \(inside) \(bend-2) " +
+                    "Q \(startX) \(bend+1) \(startX-1) \(top+4)")
+            } else if dorsal {
                 if folded {
                     // The nail has turned behind the knuckle. A short,
                     // transverse highlight now describes its bony ridge.
@@ -1121,28 +1228,59 @@ private struct FigureDraft {
 
     func sleeve(_ near:Bool) -> (panel:FigurePanel,folds:[Range<Int>]) {
         let sign:Double=near != back ? 1 : -1
-        let socket=side ? (near ? -106.0 : 117.0) : sign*Double(172+build)
-        let shoulder=socket+centre(72)
         let brace=Double(max(0,-spec.stance))
         let open=max(0,-sign*load)
-        let elbow=side ? (near ? -163.0 : 163.0+brace*3)+centre(371)
-            : sign*(Double(210+build)+open*34)+centre(371)
         let clearance=spec.cut == .wrap ? 234.0 : 201.0
-        let wrist=side ? (near ? -139.0+brace*3 : clearance+brace*8)+hipShift
-            : sign*(Double(225+build)+brace*3)+hipShift*1.1
-        let tilt=roll(72)*socket+shoulderDrop
+        let socket,elbow,wrist:Double
+        if let turn=chestTurn {
+            // The receding sleeve is behind the chest. Let the elbow
+            // sweep out from its own socket and let the hand hang closer
+            // to vertical than a line drawn straight to the shifted hip.
+            let depth=sin(turn)
+            let outside=near ? -1.0 : 1.0
+            socket=outside*shoulderRadius+8*depth
+            let room=Double(spec.form?.upperArm ?? 0)*1.6+Double(spec.ease ?? 0)
+            let radius=max(0.80,chestScale)
+            let bend=near ? 39+26*depth : 38+brace*3
+            elbow=socket+outside*(bend+room)+centre(371)+balance*0.22
+            let fall=hipShift+balance*0.42
+            wrist=near ? fall-(198+Double(build)*0.64)*radius+depth*52+brace*2
+                       : fall+max(clearance,(222+Double(build)*0.50)*radius)+brace*6
+        } else {
+            socket=side ? (near ? -106 : 117) : sign*shoulderRadius
+            elbow=side ? (near ? -163 : 163+brace*3)+centre(371)
+                       : sign*(Double(210+build)+open*34)+centre(371)
+            wrist=side ? (near ? -139+brace*3 : clearance+brace*8)+hipShift
+                       : sign*(Double(225+build)+brace*3)+hipShift*1.1
+        }
+        let shoulder=socket+centre(72)
+        let tilt=roll(72)*(chestTurn == nil ? socket : socket/chestScale)+shoulderDrop
+        // A distant palm hangs from the forearm, seen on its edge.
+        // Reduce the spread towards the fingertips and let the pads
+        // curl back in. The cuff and the wrist joint stay in place.
+        let receding=chestTurn != nil && !near
+        let narrowing=receding ? 0.10+0.18*sin(chestTurn ?? 0) : 0
+        let lowerSlope=(wrist-elbow)/310
+        let hang=receding ? min(0.12,max(-0.09,lowerSlope*0.40)) : (side ? (near ? 0.09 : 0.21) : -sign*0.08)
         let panel=FigurePanel(nib) { v in
             let y=v.y
             let center=y<371 ? shoulder+(elbow-shoulder)*max(0,(y-72)/299)
                 : elbow+(wrist-elbow)*min(1,(y-371)/310)
-            let handTilt=max(0,y-681)*(side ? (near ? 0.09 : 0.21) : -sign*0.08)
+            let curl=receding ? settle(y,743,819) : 0
+            let turn=narrowing*settle(y,681,739)
+            let handTilt=max(0,y-681)*hang-8*curl
             let drape=settle(y,16,106)*(1-settle(y,194,318))
-            let width=1+Double(build)*0.004*min(1,max(0,(670-y)/128))+Double(spec.ease ?? 0)*0.020*drape
+            // Upper arm mass eases into the forearm. Keep cloth,
+            // muscle and the width of the cuff independent.
+            let mass=Double(spec.form?.upperArm ?? 0)*0.022
+            let muscle=mass*(0.60+0.40*settle(y,74,185))*(1-settle(y,239,569))
+            let width=1+Double(build)*0.004*min(1,max(0,(670-y)/128))+Double(spec.ease ?? 0)*0.020*drape+muscle
             // Arm length is independent of trunk length. Stop stretching
             // at the wrist so the palm and all five finger lengths agree.
             let extensionY=reach*min(1,max(0,(y-72)/609))
             let room=side && near ? 0 : (pelvis(y)-1)*(side ? 150 : sign*176)
-            return stage(center+v.x*(side ? -1 : sign)*width+handTilt+room,y+tilt+extensionY)
+            let across=v.x*(side ? -1 : sign)*width*(1-turn)
+            return stage(center+across+handTilt+room,y+tilt+extensionY-6*curl)
         }
         let wrap=spec.cut == .wrap
         let far=side && !near
@@ -1313,7 +1451,7 @@ private struct FigureDraft {
         let tilt=atan(roll(Double(y)))
         c.badgeMap={ point in
             let local=point-centre
-            return pin+Vec2(local.x*(side ? 0.79 : 1),local.y).rotated(by:tilt)*(height/1664)
+            return pin+Vec2(local.x*chestScale,local.y).rotated(by:tilt)*(height/1664)
         }
         defer { c.seam = .init(badge:first..<c.rows.count,pin:pin) }
         c.dot(edge,x,y+3,26)
@@ -1589,6 +1727,13 @@ private struct FigureDraft {
 private extension FigureDraft {
     var frontSeam:Int {
         guard side else { return 0 }
+        if let turn=chestTurn {
+            // Follow the front of the rib ellipse rather than the
+            // midpoint of its projected silhouette. Leave room for
+            // the far lapel and the seam allowance on an open coat.
+            let limit=spec.garment?.closure == .open ? 58 : 80
+            return min(limit,Int((104*sin(turn)/chestScale).rounded()))
+        }
         return spec.garment != nil && spec.cut != .wrap ? 58 : 80
     }
 

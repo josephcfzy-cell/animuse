@@ -114,6 +114,10 @@ struct DirectorPortrait: Codable, Equatable {
                 guard let figure=other.figure else { return outline }
                 let body=[figure.build,a?.legs ?? 0,a?.reach ?? 0,a?.hips ?? 0,a?.shoulderSlope ?? 0,a?.fingerLength ?? 0]
                 var row=outline+" "+String(describing:body)+" ease="+String(figure.ease ?? 0)
+                if let form=figure.form {
+                    let silhouette=[form.turn ?? q?.degrees ?? 0,form.taper ?? 0,form.upperArm ?? 0,form.lean ?? 0]
+                    row+=" form[turn,taper,upperArm,lean]="+String(describing:silhouette)
+                }
                 if let g=figure.garment {
                     row+=" outfit="+[figure.cut.rawValue,g.fabric.rawValue,g.collar?.rawValue,g.closure?.rawValue]
                         .compactMap { $0 }.joined(separator:"/")
@@ -186,9 +190,9 @@ struct DirectorPortrait: Codable, Equatable {
 
         static let figureDirections="""
         FULL HUMAN FIGURE. Use the approved character and scene to decide if this is an adult human suited to a standing bind pose. If the character is a child, a nonhuman, or otherwise incompatible, reply {"custom":true}. Do not change the character to fit the rig. Unspecified clothing details can be designed from the story. Reply with ONE JSON measurement record. The engine draws the complete actor, hands, face and speech. Omit paths, rig, view and style. Shot text is reference only. If visible face, human anatomy, hair, trousers, boots or one of the cuts below conflicts with the design, or special equipment is required, reply {"custom":true}.
-        {"size":80,"skin":"F6CCB2","hair":"273556","iris":"288E94","features":[-4,3,2,-4,5,1,2,-3,1,0,4,-2],"threeQuarter":{"degrees":28,"bridge":-4,"chin":-3,"fringe":"wisps","cheek":1,"midface":3,"volume":-2},"anatomy":{"faceWidth":-5,"eyeWidth":4,"browWeight":-3,"mouthWidth":2,"legs":5,"reach":1,"hips":-3,"shoulderSlope":4,"fingerLength":2},"figure":{"cut":"tailored","coat":"294668","trousers":"26304A","accent":"BA4036","metal":"E6BA69","build":-4,"stance":3,"ease":-2,"hem":-1,"garment":{"fabric":"wool","collar":"lapel","closure":"buttons","wear":1},"emblem":"leaf"}}
+        {"size":80,"skin":"F6CCB2","hair":"273556","iris":"288E94","features":[-4,3,2,-4,5,1,2,-3,1,0,4,-2],"threeQuarter":{"degrees":28,"bridge":-4,"chin":-3,"fringe":"wisps","cheek":1,"midface":3,"volume":-2},"anatomy":{"faceWidth":-5,"eyeWidth":4,"browWeight":-3,"mouthWidth":2,"legs":5,"reach":1,"hips":-3,"shoulderSlope":4,"fingerLength":2},"figure":{"cut":"tailored","coat":"294668","trousers":"26304A","accent":"BA4036","metal":"E6BA69","build":-4,"stance":3,"form":{"turn":20,"taper":2,"upperArm":-3,"lean":1},"ease":-2,"hem":-1,"garment":{"fabric":"wool","collar":"lapel","closure":"buttons","wear":1},"emblem":"leaf"}}
         Choose unique measurements from the character. Size 76–88, colours six hex digits. Other measurements are integers -10..10 except degrees 18..42. Twelve features in order: jaw width, eye opening, eye tilt, hair part, length (-10..-6 cropped, -5..7 bob, 8..10 knot), wind (-10 left, 0 still, 10 right), smile, brow determination, eye spacing, gaze (-10 looking back, 0 centred, 10 looking forward), irisSize (-10 small to 10 large), lashWeight (-10 fine upper lash to 10 heavy ink). Keep the last two stable across expressions and views. For a faceBeat, design relaxed eyes, brows and lips at rest. Keep gaze near 0 when looking at a partner. The engine animates the emotional change from that resting drawing. Use threeQuarter for both eyes, omit for strict profile. For threeQuarter choose cheek (lean to full), chin (tapered to broad), midface (compact to long) and bridge (low to projecting) independently. A full cheek can lead to a narrow chin. Choose the part and fringe together: sweep for a strong diagonal, curtain to open the brow, wisps for broken tips. Set wind to 0 in still air. Optional hairpin RGB only with knot. Figure cut tailored (uniform/coat), flight (jacket) or wrap (crossed tunic). Build slim to broad, stance (-10 braced on the back foot, 0 weight even, 10 poised over the front foot), hem short to long. Choose the stance for the resting beat of the story. Omit emblem unless star, leaf or crescent is appropriate.
-        """ + Anatomy.directions + hairDirections + ageDirections + DirectorFigure.easeDirections + DirectorFigure.Garment.directions + DirectorFigure.LongHair.directions
+        """ + Anatomy.directions + hairDirections + ageDirections + DirectorFigure.easeDirections + DirectorFigure.Form.directions + DirectorFigure.Garment.directions + DirectorFigure.LongHair.directions
 
         /// Only the initial measurement request has this shorthand. Route the
         /// result through the ordinary drawing decoder and rig quality checks.
@@ -216,6 +220,7 @@ struct DirectorPortrait: Codable, Equatable {
                 measuredInput=role.name+" · "+role.design+" facing "+(actor==0 ? "right" : "left")
                     + "\n"+board.sharedAssetDirection+board.figureBrief(actor,measurementsOnly:true)
                 measuredInput?.append("\nInclude figure.garment with a story-specific fabric and wear, plus collar and closure unless wrap. Match the approved costume across shots.")
+                measuredInput?.append("\nChoose figure.form from the person's actual proportions and bearing. Preserve a distinctive shoulder span, waist, arms and line of action even if the outfit is ordinary.")
                 if board.shots.contains(where:{ $0.wind != nil }) {
                     measuredInput?.append("\nThe storyboard animates wind over time. Design the natural fall in still air with the sixth features entry (wind) set to 0. Keep any natural waves in hairWave.")
                 }

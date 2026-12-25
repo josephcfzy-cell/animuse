@@ -1712,6 +1712,11 @@ struct DirectorBoard: Codable, Equatable {
         // quiet cuts, including off-screen inserts, until a release.
         enum HandBeat:String,Codable { case chest="抚胸", fist="握拳", release="松开" }
         var handBeat:HandBeat? = nil
+        // Pace belongs to the transition, never to the held pose.
+        enum HandPace:String,Codable {
+            case hesitant="试探", swift="迅速", gradual="缓慢", sequential="逐指"
+        }
+        var handPace:HandPace? = nil
         var freeHandHold:Bool {
             moves.count==1 && ["静候","表情","点头","摇头"].contains(moves[0]) &&
                 prop==nil && carry==nil && actorView==nil && turnIntoView != true &&
@@ -2569,6 +2574,14 @@ struct DirectorBoard: Codable, Equatable {
                     throw DirectionFailure("\(shot) 的 handBeat 仅用于单人原画静候、表情、点头或摇头。已有其他肢体动作、持物、视角切换时请省略。")
                 }
             }
+            if let pace=s.handPace {
+                guard s.handBeat != nil,let change=gestures[i],change.start != change.end else {
+                    throw DirectionFailure("\(shot) 的 handPace 只能与改变姿势的 handBeat 一起出现。静止保持时请省略。")
+                }
+                if pace == .sequential,change.start != .fist && change.end != .fist {
+                    throw DirectionFailure("\(shot) 逐指动作需要握拳或从握拳松开。抚胸、放下手可以用缓慢。")
+                }
+            }
             if let detail=DetailLens(rawValue:s.lens) {
                 if detail == .hand,gestures[i]==nil {
                     throw DirectionFailure("\(shot) 的手部特写需要本镜 handBeat 或同场延续的抚胸、握拳动作。没有对应动作请改用一般机位。")
@@ -3401,6 +3414,7 @@ struct DirectorService {
             When the story has wind moving hair, fabric, foliage or water, put a signed integer "wind" (-10...10) on the affected SHOT. Positive blows toward screen right (从左吹来), negative toward screen left (从右吹来). Choose strength from the story. Repeat on consecutive shots for a continuing breeze, use 0 when it dies down. Omit for unrelated stories. Stage a gust when it happens, not as a permanent hairstyle.
             Match the acting controls to the visible change. A silent look, a smile or a pause can be played with faceBeat alone. Reserve originalPerformance.body and steps for a weight shift or footwork the audience needs to see. Keep the feet planted when only the expression changes.
             For a solo standing adult with a free hand, use the optional SHOT field "handBeat" for physical gestures explicitly present in the story. Use "抚胸" when a hand comes to rest against their own chest, "握拳" when they clench a fist at their side, "松开" when they unclench or lower the hand. Put the event on the matching source beat. The pose persists across quiet cuts until changed. Only with moves 静候, 表情, 点头 or 摇头, no prop, gestureTiming, actorView or originalPerformance. It may accompany faceBeat. When the fingers closing, opening or resting against cloth carry a silent beat, choose lens 手部特写 to isolate that gesture. Pair it with handBeat or cut to the held gesture in the same scene. Use 推进 when the face and hand need to be seen together. Omit for ordinary emotion, touching someone else, holding an object, or actions that require two hands.
+            Only on the shot where a handBeat changes the hand pose, use optional "handPace" for a specific quality of motion in the prose. 试探 starts, checks back and tries again when the character hesitates or tests a painful movement. 迅速 for sudden action, 缓慢 for an unbroken slow gesture. 逐指 is for expressly curling or opening the fingers one by one, only into or out of a fist. Read repeated actions separately and reflect any change in effort or speed. Omit for ordinary movement or a pose already held.
             Distinguish wet eyes from a tear that actually rolls down the cheek. When the prose explicitly describes either, use faceBeat mood 担心 and choose detail 含泪 for pooling or 落泪 for release. Both can be performed with a three-quarter face. For a tear leaving the eye, include the cheek in the shot. Use blink only if supported. Never add tears just because a character is sad. Keep settle absent when the expression persists through the end of a beat.
             When the story explicitly describes a solo actor looking down, distinguish the action. For the eyes alone choose faceBeat.detail "垂眼". For lowering the head (e.g. 低下头, 垂首, 低头看) choose faceBeat.detail "低头" with moves ["静候"] or ["表情"], no originalPerformance or gestureTiming. The gaze leads a single downward head turn followed by the shoulders. Keep enough of the actor visible to read the change. Neither is a repeated nod or a greeting bow. Both release the previous fixation. Omit toward and actorView. Never add either for ordinary worry or a continued stare.
 
