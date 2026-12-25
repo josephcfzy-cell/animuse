@@ -46,6 +46,13 @@ actor GLM54LiveTest {
                let style=FilmAgentStory.FilmStyle(rawValue:name) {
                 directedStyle=style
                 print("Online director · \(style.rawValue)")
+                if let board=try? JSONDecoder().decode(DirectorBoard.self,from:Data(reply[start...end].utf8)),
+                   board.cast.count==1,board.shots.count<=24 {
+                    let ordinary=DirectorPortrait.Request.supportsFigure(board,actor:0)
+                    let support=board.needsPerformanceSupport(0)
+                    let moves=board.shots.compactMap { $0.moves.first }.filter(DirectorBoard.moves.contains)
+                    print("Online submitted cast · figure eligible \(ordinary) · leg curves \(support) · \(moves.joined(separator:"/"))")
+                }
             }
         }
         if stage=="scenery",let reply=try? CloudWire.extractText(provider:.anthropic,data:data),
@@ -104,13 +111,14 @@ actor GLM54LiveTest {
                    "HTTP 400","HTTP 404","HTTP 408","HTTP 413","HTTP 429","HTTP 500","HTTP 502","HTTP 503","HTTP 504",
                    "HTTP 4","HTTP 5","剧情成片的总片长","模型输出参数缺失",
                    "response-format","output-limit","transport","输出上限","合法的 JSON","完整 JSON",
-                   "必需的字段","字段","角色比例","全身绘制","全身原画","人像参数","地标","近臂","手指",
+                   "必需的字段","字段","可见填色过碎","指根落在掌面","手指的外轮廓","角色轮廓过密","新增服饰和发型层","角色比例","全身绘制","全身原画","人像参数","地标","近臂","手指",
                    "演员站位","景深缺失","layout.vanish","layout.horizon","layout.lightX","layout.wetness",
                    "layout.shadow","layout.air","layout.light","layout.accent","paint.x","paint.y","paint.size","paint.rise",
                    "paint.minute","paint.tiers","paint.tint","paint.roofs","须引用前面",
                    "倒影需引用","分层过密","透视布景超过","铺装的远端","拱廊近端","绑定","轮廓","景层名称","中景标志","三种景层","中景 landmark",
                    "paint.ignite","主灯玻璃","主灯需要","可见远/中/近景","手机校核预算","可见承托面","遮住表演区域","光晕需要独立图层",
-                   "移焦","景层核验","图层、路径或画幅","校验失败"]
+                   "移焦","景层核验","图层、路径或画幅","校验失败","台词角色未在分镜中找到","镜头数量与对白不一致",
+                   "台词角色与表演提示有歧义","分镜讲的是另一个故事","没有可说台词的角色","请在对白前写明说话角色"]
         guard let code=known.first(where:detail.contains) else { return }
         print("Online diagnostic · \(code)")
     }
@@ -218,6 +226,64 @@ actor GLM54LiveTest {
         }
     }
 
+    // Check the finished native layers. The fixture, the masked skin
+    // wash and the inverse shadow must share one exposure at subframes.
+    static func inspectReceivers(_ p:Project,lamp:Layer) throws {
+        guard lamp.tags.contains("film-design-landmark"),let halo=lamp.art?.shapes.first else { return }
+        let source="director:lamp-source:"+lamp.id.uuidString
+        let fills=p.layers.filter { $0.tags.contains(source) && $0.tags.contains("director:lamp-fill") }
+        let dark=p.layers.filter { $0.tags.contains(source) && $0.tags.contains("director:lamp-dim") }
+        let rising=lamp.tags.contains("film-lamp-rise")
+        let target=Rect.bounding(points:LiveCloth.polygon(halo)).center
+        var faces=0,palms=0,checks=0,directions=0
+        for layer in fills {
+            guard let parent=layer.parentID,let part=p.layer(parent),let bone=layer.boundBoneIDs.first,
+                  part.boundBoneIDs.last==bone,layer.maskStencils.map(\.source)==[parent],
+                  layer.timelineBlock==lamp.timelineBlock,layer.blendMode == .screen,
+                  let paint=layer.art?.shapes.first,let base=paint.gradient else { throw FilmRequestError.failed }
+            if part.tags.contains("director:body:头") { faces+=1 }
+            let hand=part.boundBoneIDs.count==3
+            if hand { palms+=1 }
+            let dim=dark.first { $0.parentID==parent }
+            if rising {
+                guard dim?.blendMode == .multiply,dim?.maskStencils.map(\.source)==[parent],
+                      dim?.timelineBlock==lamp.timelineBlock else { throw FilmRequestError.failed }
+            }
+            for key in paint.paintStyle?.keys ?? [PaintKey(time:0,gradient:base)] {
+                let pose=Pose(project:p,time:key.time)
+                guard let m=pose.layerTransform[parent],let start=key.gradient.start,let end=key.gradient.end else {
+                    throw FilmRequestError.failed
+                }
+                let world=m * pose.skinMatrix(forBone:bone) * (part.rigidBindOffset ?? .identity)
+                let box=hand ? layer.bounds : part.bounds
+                let axis=hand ? start-Vec2(0.5,0.5) : start-end
+                let dx=Vec2(box.width*axis.x,box.height*axis.y)
+                let centre=world.apply(box.center)
+                guard (world.apply(box.center+dx)-centre).dot(target-centre)>0,
+                      HexColor.parse(key.gradient.fromHex).a>HexColor.parse(key.gradient.toHex).a else {
+                    print("Online receivers · illumination faces away from lamp")
+                    throw FilmRequestError.failed
+                }
+                directions+=1
+            }
+            let rate=p.frameClock.rate
+            let first=lamp.anim.opacity.keys.dropLast().last?.time ?? 0
+            let last=lamp.anim.opacity.keys.last?.time ?? first
+            for tick in Int((2*first*rate).rounded())...Int((2*last*rate).rounded()) {
+                let time=Double(tick)/(2*rate),amount=lamp.anim.opacity.value(at:time)
+                guard abs(layer.anim.opacity.value(at:time)-amount)<1e-6,
+                      !rising || abs((dim?.anim.opacity.value(at:time) ?? 0)+amount-1)<1e-6 else {
+                    print("Online receivers · mistimed light")
+                    throw FilmRequestError.failed
+                }
+                checks+=1
+            }
+        }
+        print("Online receivers · \(faces) heads · \(fills.count-faces-palms) garments · \(palms) hands · \(dark.count) dark · \(directions) directions · \(checks) light samples")
+        if p.layers.contains(where:{ $0.tags.contains("director:body:头") && $0.bindingMode == .rigid }),
+           faces==0 { throw FilmRequestError.failed }
+    }
+
     /// Follow the actual edited timing, including a delayed shot
     /// entrance. Evaluate half frames as well as the hold on the last cut.
     static func inspectLightRise(_ project:Project,lamp:Layer) throws {
@@ -280,6 +346,7 @@ actor GLM54LiveTest {
                 print("Online lamp · displaced light")
                 throw FilmRequestError.failed
             }
+            try inspectReceivers(project,lamp:layer)
             try inspectLightRise(project,lamp:layer)
             centres.append(centre.x)
             print("Online lamp · \(art.shapes.count) shapes · \(stops.count) falloff stops · radius \(Int(pool.width/2)) · centre y \(Int(centre.y.rounded()))")
@@ -315,6 +382,71 @@ actor GLM54LiveTest {
             // registration without assuming GLM chose the focal lamp.
             print("Online reflection · \(Int(nearest.rounded())) px to nearest focal lamp · \(track.keys.count) keys · moving highlights \(varies)")
         }
+    }
+
+    // Measure a side glance relative to its *resting* iris, which
+    // already sits forward of the centre of the asymmetric sclera.
+    static func profileGlance(_ p:Project,head:Layer,art:VectorArt,socket:Int,cut:Range<Int>,target:Vec2) throws {
+        guard let bone=head.boundBoneIDs.first,let track=head.pointAnimation,
+              head.tags.contains("director:profile-fixation") else {
+            print("Online profile · no target motion")
+            throw FilmRequestError.failed
+        }
+        let disk=LiveCloth.polygon(art.shapes[socket+1])
+        let opening=Rect.bounding(points:LiveCloth.polygon(art.shapes[socket]))
+        let rest=Rect.bounding(points:disk).center
+        var toward=0,measured=0,narrow=0,containment=0
+        var peak=0.0
+        for tick in ((cut.lowerBound+3)*2)..<max((cut.lowerBound+3)*2,cut.upperBound*2-1) {
+            let time=Double(tick)/(2*p.frameClock.rate)
+            guard let positions=track.positions(at:time),let pose=art.replacingPositions(positions) else {
+                throw FilmRequestError.failed
+            }
+            let white=Rect.bounding(points:LiveCloth.polygon(pose.shapes[socket]))
+            if white.height>1e-5 {
+                let inside=DirectorDrawing.Retouch.paintCoverage(.init(shapes:[pose.shapes[socket]]),tolerance:0)
+                let pupils=VectorArt(shapes:Array(pose.shapes[(socket+1)...(socket+3)]))
+                guard PointEditing.points(in:pupils).allSatisfy({ inside($0.position) }) else {
+                    print("Online profile · ink outside white at half frame \(tick)")
+                    throw FilmRequestError.failed
+                }
+                containment+=1
+            }
+            guard white.height>=0.55*opening.height else { narrow+=1;continue }
+            let scene=Pose(project:p,time:time)
+            guard let matrix=scene.layerTransform[head.id] else { throw FilmRequestError.failed }
+            let world=matrix * scene.skinMatrix(forBone:bone) * (head.rigidBindOffset ?? .identity)
+            let ray=world.inverted.apply(target)-opening.center
+            let iris=Rect.bounding(points:LiveCloth.polygon(pose.shapes[socket+1])).center
+            // Undo lid squash before comparing the offsets of the iris
+            // and white, so a blink cannot count as looking upwards.
+            let y=(iris.y-white.center.y)*opening.height/white.height
+            let change=Vec2(iris.x-rest.x,y-(rest.y-opening.center.y))
+            peak=max(peak,change.length)
+            measured+=1
+            if change.dot(ray)>0 { toward+=1 }
+        }
+        print("Online profile · \(toward)/\(measured) toward · \(narrow) narrow · \(containment) contained · peak shift \(Int((peak*1000).rounded())) per 1000 px")
+        if measured>0,toward*2<measured { throw FilmRequestError.failed }
+    }
+
+    static func profileMouth(_ p:Project,head:Layer,art:VectorArt) throws {
+        let prefix="director:profile-expression:"
+        guard let tag=head.tags.first(where:{ $0.hasPrefix(prefix) }),
+              let i=Int(tag.dropFirst(prefix.count)),art.shapes.indices.contains(i),
+              case .move(let corner)=art.shapes[i].commands.first,
+              case .quad(_,let contact)=art.shapes[i].commands[1],let motion=head.pointAnimation else { return }
+        var low=0.0,high=0.0,end=0.0
+        for key in motion.keys {
+            guard let live=art.replacingPositions(key.positions),
+                  case .move(let at)=live.shapes[i].commands.first,
+                  case .quad(_,let front)=live.shapes[i].commands[1],
+                  contact.distance(to:front)<1e-6 else { throw FilmRequestError.failed }
+            end=corner.y-at.y
+            low=min(low,end)
+            high=max(high,end)
+        }
+        print("Online profile · lip corner lift \(Int((low*100).rounded()))...\(Int((high*100).rounded())) final \(Int((end*100).rounded())) per 100 px")
     }
 
     /// Measure the actual animated skeleton in set coordinates. A camera
@@ -373,12 +505,21 @@ actor GLM54LiveTest {
         }
         print("Online support · \(holds) holds · \(samples) samples · max drift \(worst) · \(walking) travelling shots · peak excursion \(travel)")
         guard worst<0.1 else { throw FilmRequestError.failed }
-        guard let sets,let head=project.layers.first(where:{ $0.tags.contains("director:body:头") }),
-              let art=head.art else { return }
+        guard let sets,let skull=project.layers.first(where:{ $0.tags.contains("director:body:头") }) else { return }
+        let detached=project.layers.first { $0.tags.contains("film-eyes") && $0.parentID==skull.parentID }
+        let head=detached ?? skull
+        guard let art=head.art else { return }
         let sockets=art.shapes.indices.filter { i in
-            i>=3 && i+3<art.shapes.count && art.shapes[i].gradient?.stops?.map(\.offset)==DirectorPortrait.archedLid
+            i>=1 && i+3<art.shapes.count && art.shapes[i].gradient?.stops?.map(\.offset)==DirectorPortrait.archedLid
         }
-        guard sockets.count==2 else { return }
+        guard (1...2).contains(sockets.count) else { return }
+        if sockets.count==1 {
+            print(detached == nil ? "Online profile · embedded" : "Online profile · separate")
+            if let mouth=project.layers.first(where:{ $0.tags.contains(where:{ $0.hasPrefix("director:profile-expression:") }) }),
+               let lips=mouth.art {
+                try profileMouth(project,head:mouth,art:lips)
+            }
+        }
         for (name,set) in sets {
             guard let item=set.pieces.first(where:{ $0.name==set.landmark }),let watch=item.watch,
                   let path=item.lights?.first(where:{ $0.field == .lantern || $0.field == .dial })?.path,
@@ -388,9 +529,13 @@ actor GLM54LiveTest {
             let local=places.indices.filter { places[$0]==name }
             for number in watch where number>0 && number<=local.count {
                 let i=local[number-1],shot=board.shots[i],cut=cuts[i]
-                guard let action=shot.moves.first,["静候","表情","点头","摇头"].contains(action),
+                guard let action=shot.moves.first,["静候","表情","点头","摇头","前行"].contains(action),
                       shot.actorView==nil,shot.faceBeat?.toward==nil,shot.originalPerformance==nil,
                       shot.carry==nil,shot.handoff==nil,shot.listenerReaction==nil,shot.duel==nil else { continue }
+                if sockets.count==1 {
+                    try profileGlance(project,head:head,art:art,socket:sockets[0],cut:cut,target:target)
+                    continue
+                }
                 // Read the animated white and iris independently. Exclude
                 // the acquisition, narrowing and complete blink frames.
                 var measured=0,toward=0
@@ -452,7 +597,7 @@ actor GLM54LiveTest {
         struct Story:Decodable { let brief:String }
         let env=ProcessInfo.processInfo.environment
         let example=env["ANIMUSE_GLM54_STORY"] ?? "returnhome"
-        guard ["summit","recognition","nightwatch","lasttrain","returnhome"].contains(example) else { throw FilmRequestError.notConfigured }
+        guard ["summit","recognition","nightwatch","lasttrain","returnhome","seaside"].contains(example) else { throw FilmRequestError.notConfigured }
         let url=URL(fileURLWithPath:"FilmAgentTests/sets/glm54-\(example).json")
         let story=try JSONDecoder().decode(Story.self,from:Data(contentsOf:url))
         let brief:String

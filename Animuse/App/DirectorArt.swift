@@ -4353,7 +4353,10 @@ struct DirectorScenery: Codable, Sendable {
     let background: String
     let pieces: [Piece]
     var landmark:String? = nil
-    private enum CodingKeys: String, CodingKey { case background, pieces, landmark }
+    // Preserve the approved night air for the final style pass, even
+    // when reopening a set without the temporary brush layout.
+    var nightAir:String? = nil
+    private enum CodingKeys: String, CodingKey { case background, pieces, landmark, nightAir }
 
     static let instructions = """
     Draw one ORIGINAL production background for the supplied story and location. Return strict JSON only.
@@ -4520,7 +4523,7 @@ struct DirectorScenery: Codable, Sendable {
         if cutoutsDropped > 0 { report.append("开孔 \(cutoutsDropped) 条") }
         if opacityDropped > 0 { report.append("不透明度 \(opacityDropped) 层") }
         if !foreground.isEmpty { report.append("前景 \(foreground.map { "第 \($0) 层" }.joined(separator: "、"))") }
-        return (DirectorScenery(background: ink, pieces: kept,landmark:landmark), report.joined(separator: "、"))
+        return (DirectorScenery(background: ink, pieces: kept,landmark:landmark,nightAir:nightAir), report.joined(separator: "、"))
     }
 
     private static func insideOpening(_ path:String,in bounds:Rect) -> Bool {
@@ -5107,8 +5110,11 @@ extension DirectorScenery {
         if let painted=try DirectorSetDrawing.expand(decoder) {
             pieces=painted.pieces
             landmark=painted.landmark
+            nightAir=painted.nightAir
             return
         }
+        if let air=try box.decodeIfPresent(String.self,forKey:.nightAir),
+           air.count==7,air.first=="#",DirectorCelPaint.rgb(air) != nil { nightAir=air }
         landmark = try? box.decode(String.self,forKey:.landmark)
         if let flat = try? box.decode([Piece].self, forKey: .pieces) { pieces = flat }
         else { pieces = try box.decode([[Piece]].self, forKey: .pieces).flatMap { $0 } }

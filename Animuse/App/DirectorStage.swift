@@ -91,7 +91,15 @@ enum DirectorStage {
                 _ = try drawing.measureProduction(scene.layers,marks:marks)
                 // Always grade a fresh copy. Rebuilding a cut must never
                 // accumulate haze on the saved original or obscure a depth.
-                if let look, look.style != nil {
+                if var look, look.style != nil {
+                    // The overall key can be the warm lamp. Reusing it
+                    // for distant cloud rims would create a second dusk
+                    // after the scene painter had already chosen night.
+                    if let night=drawing.nightAir {
+                        look.air=night
+                        look.light=HexColor.mix(night,"#FFFFFF",0.18)
+                        look.shadow=HexColor.mix(night,"#070818",0.62)
+                    }
                     let graded = DirectorScenery.lightSet(scene.layers,look:look,marks:marks)
                     do {
                         _ = try drawing.measureProduction(graded,marks:marks)
@@ -1545,6 +1553,37 @@ enum DirectorStage {
         }
     }
 
+    /// In profile the neutral pupil is already near the forward bulge
+    /// of the cornea. Keep that bias, and clip a directed shift against
+    /// every chord of this one white, including all three moving fills.
+    struct ProfileFixation {
+        typealias Opening=DirectorDrawing.Speaking.PupilTravel.Aperture
+        let window:Opening
+        let radius:Double
+
+        init?(_ head:DirectorPart) {
+            guard let group=head.profileEye ?? head.eyeGroups?.first,let range=group.range(in:head.art) else { return nil }
+            let art=VectorArt(shapes:Array(head.art.shapes[range].prefix(group.eye)))
+            guard let opening=Opening(art:art,count:group.pupil),
+                  let travel=DirectorDrawing.Speaking.PupilTravel(art:art,count:group.pupil),
+                  travel.radius>0 else { return nil }
+            window=opening
+            radius=travel.radius
+        }
+
+        func fixation(_ ray:Vec2) -> Vec2 {
+            let shift=Vec2(0.09*window.bounds.width*ray.x,0.24*window.bounds.height*ray.y)
+            var gain=1.0
+            for edge in window.edges {
+                let advance = -shift.dot(edge.inward)
+                if advance>1e-8 { gain=min(gain,(edge.room-0.5)*0.94/advance) }
+            }
+            // ProfileEye multiplies both coordinates by the same rest
+            // radius before bringing the eyelids together.
+            return shift*(max(0,gain)/radius)
+        }
+    }
+
     /// Measure how far the visible brow can rise before the front locks
     /// swallow the expression. Sample the rest drawing once per brow, so
     /// moving hair never drives the actor's performance frame by frame.
@@ -1779,9 +1818,14 @@ enum DirectorStage {
         }
         var beats=[Int:FilmAgentStory.FacePhrase]()
         for (i,phrase) in phrases.enumerated() { beats[i]=phrase }
-        let holds=focus == nil ? [:] : FilmAgentStory.SmileHold.plan(board.shots,cuts:cuts,phrases:beats)
+        let measured=focus != nil || profile != nil
+        let profileAim=profile == nil || glances.isEmpty ? nil : ProfileFixation(part)
+        var holds=measured ? FilmAgentStory.SmileHold.plan(board.shots,cuts:cuts,phrases:beats) : [:]
+        if measured,actor==0,board.cast.count==1 {
+            FilmAgentStory.SmileHold.finish(&holds,shots:board.shots,cuts:cuts,beats:beats,glances:glances)
+        }
         let moods=Set(phrases.compactMap { $0 }.flatMap { [$0.first,$0.last] })
-        let lips=focus == nil ? nil : part.portrait?.restingLips(part,moods:moods)
+        let lips=measured ? part.portrait?.restingLips(part,moods:moods) : nil
         let lipSlots=lips.map { bank in points.indices.filter { bank.range.contains(points[$0].ref.shape) } } ?? []
         let slots = edits.map { $0.slot }+lipSlots
         if let hair {
@@ -1842,12 +1886,13 @@ enum DirectorStage {
             }
             // The stage target owns only the direction of sight. Keep
             // the authored brow, emotional timing and complete blink.
-            if let focus,glances[cut.lowerBound] != nil {
+            if glances[cut.lowerBound] != nil {
                 let acquire=i>0 && glances[cut.lowerBound-1]==nil
                 for j in poses.indices {
                     guard let ray=glances[cut.lowerBound+j] else { continue }
                     let t=acquire ? min(1,Double(j)/3) : 1
-                    let aim=Vec2(poses[j].gaze,poses[j].gazeY).lerp(focus.fixation(ray),t*t*(3-2*t))
+                    guard let target=focus?.fixation(ray) ?? profileAim?.fixation(ray) else { continue }
+                    let aim=Vec2(poses[j].gaze,poses[j].gazeY).lerp(target,t*t*(3-2*t))
                     poses[j].gaze=aim.x
                     poses[j].gazeY=aim.y
                 }
@@ -1942,6 +1987,8 @@ enum DirectorStage {
         try track.validate(for:art)
         head.pointAnimation = track
         head.tags += [eyeTag,"director:eyes:\(groups.count)"]
+        if profile != nil,let lips { head.tags.append("director:profile-expression:\(lips.range.lowerBound)") }
+        if profileAim != nil { head.tags.append("director:profile-fixation") }
         if lips != nil,let jaw=part.portrait?.jawRig(part,look:board.originalLook) {
             let samples=FilmAgentStory.SmileHold.jaw(beats,holds:holds,spoken:[],cuts:cuts)
             try jaw.bake(samples,head:&head,clock:clock,tag:"film-portrait-expression")
@@ -1950,7 +1997,7 @@ enum DirectorStage {
 
     // Resolve local shot numbers against the actual staged fixture.
     // Its centre can move vertically when fitted underneath a roof.
-    private static func watchedFixtures(_ board:DirectorBoard,locations:[String],
+    static func watchedFixtures(_ board:DirectorBoard,locations:[String],
                                         sets:[String:DirectorScenery]?,in p:Project) -> [Int:Vec2] {
         guard board.cast.count==1,board.originalLook?.style != nil,let sets else { return [:] }
         var targets=[Int:Vec2]()
@@ -1967,7 +2014,7 @@ enum DirectorStage {
                 guard shot.actorView==nil,shot.listenerReaction==nil,shot.duel==nil,
                       shot.faceBeat?.toward==nil,shot.carry==nil,shot.handoff==nil,
                       shot.originalPerformance==nil,let move=shot.moves.first,
-                      ["静候","表情","点头","摇头"].contains(move) else { continue }
+                      ["静候","表情","点头","摇头","前行"].contains(move) else { continue }
                 targets[i]=point
             }
         }
@@ -1976,13 +2023,15 @@ enum DirectorStage {
 
     // Transform the line of sight back through the posed, possibly
     // reflected head. A nod moves the skull beneath a fixed target.
-    private static func sightLines(_ part:DirectorPart,head:Layer,cuts:[Range<Int>],
+    static func sightLines(_ part:DirectorPart,head:Layer,cuts:[Range<Int>],
                                    targets:[Int:Vec2],in p:Project) throws -> [Int:Vec2] {
-        guard !targets.isEmpty,let eyes=part.eyeGroups,eyes.count==2,
-              let a=eyes[0].boxes(in:part.art),let b=eyes[1].boxes(in:part.art),
+        guard !targets.isEmpty,let eyes=part.eyeGroups ?? part.profileEye.map({ [$0] }),
+              eyes.count==2 || (eyes.count==1 && DirectorPortrait.ProfileEye(part) != nil),
               head.bindingMode == .rigid,head.boundBoneIDs.count==1,
               let bone=head.boundBoneIDs.first else { return [:] }
-        let centre=(a.eye.center+b.eye.center)*0.5
+        let centres=eyes.compactMap { $0.boxes(in:part.art)?.eye.center }
+        guard centres.count==eyes.count else { return [:] }
+        let centre=centres.reduce(Vec2.zero,+)/Double(centres.count)
         var rays=[Int:Vec2]()
         for (i,target) in targets where cuts.indices.contains(i) {
             for frame in cuts[i] {
@@ -8389,6 +8438,9 @@ enum DirectorStage {
                 try installPavingShadows(rig,actor:i,parts:parts,angles:actorAngles,look:look,cuts:cuts,
                                          locations:locations,sets:originalSets,in:&p)
             }
+        }
+        if includeScenery,let look=board.originalLook,look.style != nil {
+            try receiveLanterns(rigs,look:look,cuts:cuts,in:&p)
         }
         for actor in profilePlates.keys {
             p.layers[rigs[actor].base].tags.append(FilmFootstepFoley.referenceTag)

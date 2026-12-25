@@ -195,7 +195,7 @@ enum FilmVoiceCasting {
         // Keep identity and baseline pitch stable even when the mood changes.
         func directed(_ cue:String) -> Self {
             var take = self
-            if cue.contains("低声") || cue.contains("轻声") {
+            if cue.contains("低声") || cue.contains("轻声") || cue.contains("小声") {
                 take.pace = 0.93; take.volume = 0.66
             } else if cue.contains("大声") || cue.contains("喊") || cue.contains("生气") {
                 take.pace = 1.06; take.volume = 1
@@ -2460,7 +2460,17 @@ extension AppModel {
                         let reacts = paragraph && board.shots.contains {
                             $0.listenerReaction?.actor == i || ($0.faceBeat?.actor == i && $0.actorView == nil)
                         }
-                        if needsMouth || reacts {
+                        // An unvoiced solo portrait can animate its own
+                        // eyelids and lips on the original head. Splitting
+                        // a silent profile into dialogue cels would remove
+                        // its only eye before the stage could aim it.
+                        let silentPortrait = !needsMouth && board.cast.count==1 &&
+                            portrait?.figureTrial==true && !groundFeet &&
+                            board.shots.allSatisfy { $0.listenerReaction==nil && $0.actorView==nil } &&
+                            originalSets.values.contains { set in
+                                set.pieces.contains { $0.name==set.landmark && $0.watch?.isEmpty==false }
+                            }
+                        if needsMouth || (reacts && !silentPortrait) {
                             var acting = paragraph ? "\n" + DirectorDrawing.Speaking.actingInstructions : ""
                             if paragraph,board.originalLook != nil {
                                 acting += "\n" + DirectorDrawing.Speaking.expressionInstructions
@@ -2830,6 +2840,7 @@ extension AppModel {
                 guard paragraph else { return [] }
                 var notes = [String]()
                 let cuts = board.cuts(seconds)
+                let fixtures=DirectorStage.watchedFixtures(board,locations:locations,sets:script.originalSets,in:project)
                 for index in drawnMouths.keys.sorted() {
                     guard script.sources.indices.contains(index), case let .drawing(parts) = script.sources[index],
                           board.cast.indices.contains(index), let mouths = drawnMouths[index] else { continue }
@@ -2842,7 +2853,7 @@ extension AppModel {
                     let pupilKeys = try FilmAgentStory.performDrawing(target,for:index,name:name,
                         guide:eyeGuides[index],cuts:cuts,slots:pictureSlots,roles:roles,shots:board.shots,
                         refined:board.originalLook != nil,repair:script.shotRepair,
-                        measuredHead:parts.first { $0.joint=="头" },look:board.originalLook,in:&project)
+                        measuredHead:parts.first { $0.joint=="头" },look:board.originalLook,fixtures:fixtures,in:&project)
                     let prefix="director:face-phrases:"
                     if let owner=project.layer(target),let tag=owner.tags.first(where:{ $0.hasPrefix(prefix) }),
                        let count=Int(tag.dropFirst(prefix.count)) {

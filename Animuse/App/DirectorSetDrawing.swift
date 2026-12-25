@@ -104,7 +104,15 @@ enum DirectorSetDrawing {
         }
     }
 
-    static func expand(_ decoder:Decoder) throws -> (pieces:[Piece],landmark:String?)? {
+    private static func limited(_ hue:String,_ ceiling:Int) -> String {
+        guard let rgb=DirectorCelPaint.rgb(hue) else { return hue }
+        let value=(54*rgb[0]+183*rgb[1]+19*rgb[2]+128)/256
+        guard value>ceiling else { return hue }
+        let scaled=rgb.map { ($0*ceiling+value/2)/value }
+        return String(DirectorCelPaint.colour(scaled).dropFirst())
+    }
+
+    static func expand(_ decoder:Decoder) throws -> (pieces:[Piece],landmark:String?,nightAir:String?)? {
         let box=try decoder.container(keyedBy:Keys.self)
         guard var layout=try box.decodeIfPresent(Layout.self,forKey:.layout) else { return nil }
         layout.shadow=brushRGB(layout.shadow)
@@ -455,7 +463,8 @@ enum DirectorSetDrawing {
         // distribute paired folds and rims. Leave partial groups unused.
         total=result.reduce(0) { $0+$1.paths.count }
         let extra=320-total,count=ridgelineDetails.count
-        guard count>0,extra>=4*count else { return (result,landmark) }
+        let nightAir=layout.night==true ? "#"+limited(layout.air,76) : nil
+        guard count>0,extra>=4*count else { return (result,landmark,nightAir) }
         let pairs=(extra-4*count)/2
         for (index,item) in ridgelineDetails.enumerated() {
             let old=result[item.index]
@@ -464,7 +473,7 @@ enum DirectorSetDrawing {
             result[item.index]=Piece(name:old.name,paths:old.paths+detail,foreground:old.foreground,
                 lights:old.lights,cutouts:old.cutouts,opacity:old.opacity,depth:old.depth)
         }
-        return (result,landmark)
+        return (result,landmark,nightAir)
     }
 
     /// Uniform horizontal samples let the shoreline cast a reflection
@@ -522,13 +531,6 @@ enum DirectorSetDrawing {
             // diffuse light. Preserve the hue of each darker local wash.
             let night=layout.night==true
             let environment=night && ![Brush.Kind.lamp,.glow,.shimmer,.clock].contains(brush.kind)
-            func limited(_ hue:String,_ ceiling:Int) -> String {
-                guard let rgb=DirectorCelPaint.rgb(hue) else { return hue }
-                let value=(54*rgb[0]+183*rgb[1]+19*rgb[2]+128)/256
-                guard value>ceiling else { return hue }
-                let scaled=rgb.map { ($0*ceiling+value/2)/value }
-                return String(DirectorCelPaint.colour(scaled).dropFirst())
-            }
             var local=brush
             if environment,let pigment=local.tint {
                 local.tint=limited(pigment,brush.kind == .sky ? 62 : 80)
@@ -2900,6 +2902,155 @@ extension DirectorSetDrawing {
 }
 
 extension DirectorStage {
+    // Sample the installed lamp. Its pane and halo have already been
+    // fitted to the roof, and its opacity track owns the ignition timing.
+    // Reuse the local light stack so edited drawings and moving contours
+    // remain the matte. The original head and its point keys stay intact.
+    static func receiveLanterns(_ rigs:[Rig],look:DirectorBoard.OriginalLook,
+                                cuts:[Range<Int>],in p:inout Project) throws {
+        let lamps=p.layers.filter { $0.tags.contains("film-design-landmark") &&
+            $0.tags.contains("film-design-lantern") && $0.visible }
+        guard !lamps.isEmpty else { return }
+        let clock=p.frameClock
+        var frames=Set<Int>()
+        for cut in cuts where !cut.isEmpty {
+            frames.formUnion(stride(from:cut.lowerBound,to:cut.upperBound,by:5))
+            frames.insert(cut.upperBound-1)
+        }
+        guard !frames.isEmpty,frames.count<=512 else { return }
+        let ordered=frames.sorted()
+        let rest=Pose(project:p,time:0)
+        for lamp in lamps {
+            guard let halo=lamp.art?.shapes.first,let stops=halo.gradient?.stops,
+                  halo.gradient?.isRadial==true,let last=stops.last,last.hex.count==9,
+                  lamp.tags.contains(where:{ $0.hasPrefix("film-set:") }) else { continue }
+            let pool=Rect.bounding(points:LiveCloth.polygon(halo))
+            guard !pool.isEmpty else { continue }
+            let colour=String(last.hex.prefix(7))
+            let cue=lamp.tags.contains("film-lamp-rise")
+            let owner="director:lamp-source:"+lamp.id.uuidString
+            let times=ordered.map { clock.seconds($0) }.filter { lamp.timelineBlock?.shown(at:$0) != false }
+            guard !times.isEmpty else { continue }
+            var draft=p
+            for rig in rigs {
+                guard p.layers[rig.base].tags.contains("director:drawn-rig") else { continue }
+                let angle="director:angle-owner:"+p.layers[rig.base].id.uuidString
+                let views=[p.layers[rig.base]]+p.layers.filter { $0.tags.contains(angle) }
+                for view in views {
+                    let children=view.childIDs.compactMap { p.layer($0) }
+                    let coat=children.first { $0.name==view.name+" · 外衣" } ??
+                        children.first { $0.tags.contains("director:body:躯干") }
+                    for part in children {
+                        let id=part.id
+                        let head=part.tags.contains("director:body:头")
+                        let arm=part.tags.contains("director:body:近臂") || part.tags.contains("director:body:远臂")
+                        guard head || id==coat?.id || arm,let index=p.layerIndex(id),
+                              part.kind == .vector,part.visible,let art=part.art,!art.bounds.isEmpty,
+                              part.maskStencils.isEmpty,!part.hasVisualEffects else { continue }
+                        let bone:UUID,box:Rect
+                        if arm {
+                            // Bind a small pool to the palm, not the
+                            // shoulder. The arm's final skin is the matte,
+                            // including changing gaps between the fingers.
+                            guard part.bindingMode == .smooth,part.boundBoneIDs.count==3,
+                                  let hand=p.bone(part.boundBoneIDs.last),hand.tags.contains("director:hand"),
+                                  hand.length>0 else { continue }
+                            bone=hand.id
+                            let palm=rest.restHead(hand).lerp(rest.restTail(hand),0.52)
+                            let span=max(34,hand.length*2.65)
+                            box=Rect(center:palm,size:Vec2(span,span))
+                        } else {
+                            guard part.bindingMode == .rigid,part.boundBoneIDs.count==1,
+                                  let first=part.boundBoneIDs.first else { continue }
+                            bone=first
+                            box=art.bounds
+                        }
+                        var keys=[PaintKey]()
+                        for time in times {
+                            try Task.checkCancellation()
+                            let pose=Pose(project:p,time:time)
+                            guard let transform=pose.layerTransform[id],!pose.inactiveBoneIDs.contains(bone) else { continue }
+                            let world=transform * pose.skinMatrix(forBone:bone) * (part.rigidBindOffset ?? .identity)
+                            let delta=pool.center-world.apply(box.center)
+                            // Project the incoming ray onto the two *posed*
+                            // local axes. Their lengths account for both a
+                            // mirrored head and a much longer coat panel.
+                            let u=world.apply(box.center+Vec2(box.width,0))-world.apply(box.center)
+                            let v=world.apply(box.center+Vec2(0,box.height))-world.apply(box.center)
+                            let axis=Vec2(delta.dot(u),delta.dot(v))
+                            guard axis.length>1e-6 else { continue }
+                            let edge=axis*(0.5/max(abs(axis.x),abs(axis.y)))
+                            let span=max(1,pool.width*1.10)
+                            let falloff=1/(1+delta.dot(delta)/(span*span))
+                            // Keep the broad fill below the strength of
+                            // the contour. The sharper second stop is the
+                            // cel break across the cheek or lapel.
+                            let gain=falloff*(head ? 1 : 0.73)
+                            let boundary:Double=look.style == .comic ? 0.20 : look.style == .ink ? 0.37 : 0.28
+                            let feather:Double=look.style == .ink ? 0.13 : 0.022
+                            func rgba(_ amount:Double) -> String {
+                                colour+String(format:"%02X",Int((255*gain*amount).rounded()))
+                            }
+                            let light:Gradient
+                            if arm {
+                                let centre=Vec2(0.5,0.5)+edge*0.14
+                                light = .ramp([(0,rgba(0.40)),(0.26,rgba(0.28)),(0.64,rgba(0.16)),(1,rgba(0))],
+                                              from:centre,to:centre,radius:0.42)
+                            } else {
+                                light = .ramp([(0,rgba(0.76)),(0.09,rgba(0.45)),
+                                    (boundary,rgba(0.30)),(boundary+feather,rgba(0.095)),(0.76,rgba(0)),(1,rgba(0))],
+                                    from:Vec2(0.5,0.5)+edge,to:Vec2(0.5,0.5)-edge)
+                            }
+                            keys.append(PaintKey(time:time,gradient:light))
+                        }
+                        guard let first=keys.first else { continue }
+                        func add(_ shape:VectorShape,ambient:Bool) {
+                            let label=ambient ? "灯前暗部" : "灯光反照"
+                            var layer=vector(part.name+" · "+label,[shape],ambient ? 5 : 6)
+                            layer.parentID=part.id
+                            layer.boundBoneIDs=[bone]
+                            layer.rigidBindOffset=part.rigidBindOffset
+                            layer.installMaskStack([MaskStencil(source:part.id,excludeStrokes:true)])
+                            layer.tags=["director:local-light",owner,ambient ? "director:lamp-dim" : "director:lamp-fill"]
+                            layer.timelineBlock=lamp.timelineBlock
+                            layer.blendMode=ambient ? .multiply : .screen
+                            var track=lamp.anim.opacity
+                            if ambient { track.defaultValue=1-track.defaultValue }
+                            for k in track.keys.indices {
+                                track.keys[k].id=UUID()
+                                if ambient { track.keys[k].value=1-track.keys[k].value }
+                            }
+                            layer.anim.opacity=track
+                            draft.layers[index].childIDs.append(layer.id)
+                            draft.layers.append(layer)
+                        }
+                        if cue {
+                            let shade=HexColor.mix(look.shadow,look.air,0.34)
+                            let cool:Gradient
+                            if arm {
+                                cool = .ramp([(0,shade+"68"),(0.65,shade+"60"),(1,shade+"00")],
+                                             from:Vec2(0.5,0.5),to:Vec2(0.5,0.5),radius:0.5)
+                            } else {
+                                cool = .ramp([(0,shade+"26"),(0.58,shade+(head ? "68" : "48")),(1,shade+"43")])
+                            }
+                            add(VectorShape(fillHex:shade,commands:Shapes.rect(box),gradient:cool),ambient:true)
+                        }
+                        var light=VectorShape(fillHex:colour,commands:Shapes.rect(box),gradient:first.gradient)
+                        if keys.contains(where:{ $0.gradient != first.gradient }) {
+                            light.paintStyle=PaintStyle(name:"",base:first.gradient,keys:keys)
+                        }
+                        add(light,ambient:false)
+                    }
+                }
+            }
+            guard draft.layers.count>p.layers.count else { continue }
+            do { try ProjectFile.validate(draft) }
+            catch is CancellationError { throw CancellationError() }
+            catch { continue }
+            p=draft
+        }
+    }
+
     /// The paint pass expands the slab to ordinary paths. Only a retained
     /// slab that actually crosses this actor's baseline can catch the boots.
     /// No inference from a location name, a rain cue or a backdrop colour.

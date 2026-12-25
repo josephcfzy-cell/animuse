@@ -2046,7 +2046,22 @@ struct DirectorBoard: Codable, Equatable {
             let s=shots[i]
             return "\(i+1) \(s.lens) · \(s.moves[actor]) · \(s.beat)"
         }
-        if measurementsOnly { return "\n"+style.rawValue+" · "+cues.joined(separator:" / ") }
+        if measurementsOnly {
+            var brief="\n"+style.rawValue+" · "+cues.joined(separator:" / ")
+            let motions=shots.compactMap { $0.originalPerformance?.first { $0.actor==actor && $0.requiresLegs } }
+            if !motions.isEmpty {
+                // A moving actor is still drawn at rest. Supply only the
+                // range, never the path list or performance keyframes.
+                let poses=motions.flatMap { $0.body ?? [] }
+                let rise=max(0,-(poses.map(\.y).min() ?? 0))
+                let lift=motions.flatMap { $0.steps ?? [] }.map(\.lift).max() ?? 0
+                brief+="\nKeep a balanced resting stance with knee flexion. The engine checks both leg chains against the motion (rise \(rise), foot lift \(lift) in stage units). Do not draw a step."
+                if motions.contains(where:{ $0.automaticWalk || ($0.travel ?? 0) != 0 }) {
+                    brief+=" For travel choose a strict walking profile with one visible eye. Omit threeQuarter."
+                }
+            }
+            return brief
+        }
         let priority=close.isEmpty
             ? "Prioritize the read at full length: negative space between limbs, tapered joints and one recognizable contour break."
             : "The face is seen close. Design the profile from forehead through nose, lips and chin. For each visible open eye, arch the upper lid with a Q or C curve. Keep the tapered brow at least 4 drawing units above the white, including control points. Keep all moving iris points and handles at least 1 unit inside the convex white. Mark the specified eye rig so the light and gaze can move."
@@ -3269,7 +3284,12 @@ struct DirectorService {
         let attempts = type == DirectorBoard.self || drawing ? 3 : 2
         let glm=CloudWire.GLM54Messages.matches(wire,url,model)
         var brushBrief=scenery && glm ? DirectorSetDrawing.brushBrief(system:system,input:input) : nil
-        var measurements=drawing && !groundFeet && portrait?.figureTrial==true && glm
+        // An original body curve needs tested legs. The native figure
+        // already has a knee, ankle and toe on both sides. Try it only
+        // when the caller can test reach against the actual shot clock
+        // and still commission custom anatomy on a failed trial.
+        var measurements=drawing && portrait?.figureTrial==true && glm &&
+            (!groundFeet || allButLastAttempt != nil)
         var instructions=system
         if glm,type==DirectorBoard.self,system.contains(DirectorBoard.OriginalLook.instructions) {
             instructions += """

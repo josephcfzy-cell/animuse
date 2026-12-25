@@ -121,30 +121,27 @@ struct DirectorPortrait: Codable, Equatable {
             """
         }
 
-        // A standing bind pose also serves ordinary walk cycles. Each
-        // measured boot has its own ankle and toe. The performance and
-        // contact solvers still request their special support geometry.
+        // A look back rotates the neck on the same skeleton as a walk.
+        // Static cutaways reuse the approved figure in a different view.
+        // Continuous turns and interacting hands still need custom art.
         static func supportsFigure(_ board:DirectorBoard,actor:Int) -> Bool {
             guard board.cast.indices.contains(actor),!board.shots.isEmpty,
                   board.shots.allSatisfy({ shot in
                       shot.moves.indices.contains(actor) &&
-                      ["静候","表情","点头","摇头","挥手","鞠躬","前行","前行挥手","退场"].contains(shot.moves[actor]) &&
+                      ["静候","表情","点头","摇头","挥手","鞠躬","前行","前行挥手","回望","退场"].contains(shot.moves[actor]) &&
                       // Scenery reveals need no hand contact. A carried
                       // or exchanged object still needs full limb design.
                       (shot.prop==nil || (shot.carry==nil && shot.receivingActor==nil &&
                        !shot.moves.contains("抛出") && !shot.moves.contains("共同抬举"))) &&
-                      shot.actorView==nil && shot.duel==nil && shot.handoff==nil
+                      shot.turnIntoView != true && shot.duel==nil && shot.handoff==nil
                   }) else { return false }
             let design=board.cast[actor].design.lowercased()
             func has(_ words:[String]) -> Bool { words.contains(where:design.contains) }
-            // A novel often states the actual age instead of adding
-            // “adult” as a second label. Never use a garment size as age.
-            let age=#"(?<![0-9一二三四五六七八九十百])(?:1[89]|[2-9][0-9]|十[八九]|[二三四五六七八九]十[一二三四五六七八九]?)\s*(?:周?岁|years? old|[- ]year[- ]old)"#
-            let adult=has(["成年","成人","中年","年长","老年","adult","elderly","middle-aged"]) ||
-                design.range(of:age,options:.regularExpression) != nil
-            return has(["制服","外套","夹克","交领","uniform","coat","jacket","tunic"]) &&
-                !has(["未成年","少年","少女","男孩","女孩","teenager"]) &&
-                (adult || (has(["裤","trousers","pants"]) && has(["靴","boots"]))) &&
+            // Keep known incompatible roles on the free drawing path.
+            // For a short design that omits age or garment type, let
+            // the director decide from the role and its story beats.
+            guard FilmAgentStory.cast(board.cast[actor].name).isEmpty else { return false }
+            return !has(["未成年","少年","少女","男孩","女孩","孩童","幼儿","teenager","机器人","四足","动物"]) &&
                 !has(["面具","裙","盔","帽","胡须","胡子","斗篷","儿童","赤脚","凉鞋","运动鞋","高跟","披风","翅膀","兽人",
                       "mask","skirt","dress","helmet","cloak","child","barefoot","sandal","sneaker","heels","wings"])
         }
@@ -162,7 +159,7 @@ struct DirectorPortrait: Codable, Equatable {
         """
 
         static let figureDirections="""
-        FULL HUMAN FIGURE. Design this standing adult for the approved shots. Reply with ONE JSON measurement record. The engine draws the complete actor, hands, face and speech. Omit paths, rig, view and style. Shot text is reference only. If visible face, human anatomy, hair, trousers, boots or one of the cuts below conflicts with the design, or special equipment is required, reply {"custom":true}.
+        FULL HUMAN FIGURE. Use the approved character and scene to decide if this is an adult human suited to a standing bind pose. If the character is a child, a nonhuman, or otherwise incompatible, reply {"custom":true}. Do not change the character to fit the rig. Unspecified clothing details can be designed from the story. Reply with ONE JSON measurement record. The engine draws the complete actor, hands, face and speech. Omit paths, rig, view and style. Shot text is reference only. If visible face, human anatomy, hair, trousers, boots or one of the cuts below conflicts with the design, or special equipment is required, reply {"custom":true}.
         {"size":80,"skin":"F6CCB2","hair":"273556","iris":"288E94","features":[-4,3,2,-4,5,1,2,-3,1,0,4,-2],"threeQuarter":{"degrees":28,"bridge":-4,"chin":-3,"fringe":"wisps","cheek":1,"midface":3,"volume":-2},"anatomy":{"faceWidth":-5,"eyeWidth":4,"browWeight":-3,"mouthWidth":2,"legs":5,"reach":1,"hips":-3,"shoulderSlope":4,"fingerLength":2},"figure":{"cut":"tailored","coat":"294668","trousers":"26304A","accent":"BA4036","metal":"E6BA69","build":-4,"stance":3,"ease":-2,"hem":-1,"emblem":"leaf"}}
         Choose unique measurements from the character. Size 76–88, colours six hex digits. Other measurements are integers -10..10 except degrees 18..42. Twelve features in order: jaw width, eye opening, eye tilt, hair part, length (-10..-6 cropped, -5..7 bob, 8..10 knot), wind (-10 left, 0 still, 10 right), smile, brow determination, eye spacing, gaze (-10 looking back, 0 centred, 10 looking forward), irisSize (-10 small to 10 large), lashWeight (-10 fine upper lash to 10 heavy ink). Keep the last two stable across expressions and views. For a faceBeat, design relaxed eyes, brows and lips at rest. Keep gaze near 0 when looking at a partner. The engine animates the emotional change from that resting drawing. Use threeQuarter for both eyes, omit for strict profile. For threeQuarter choose cheek (lean to full), chin (tapered to broad), midface (compact to long) and bridge (low to projecting) independently. A full cheek can lead to a narrow chin. Choose the part and fringe together: sweep for a strong diagonal, curtain to open the brow, wisps for broken tips. Set wind to 0 in still air. Optional hairpin RGB only with knot. Figure cut tailored (uniform/coat), flight (jacket) or wrap (crossed tunic). Build slim to broad, stance (-10 braced on the back foot, 0 weight even, 10 poised over the front foot), hem short to long. Choose the stance for the resting beat of the story. Omit emblem unless star, leaf or crescent is appropriate.
         """ + Anatomy.directions + hairDirections + ageDirections + DirectorFigure.easeDirections + DirectorFigure.LongHair.directions
@@ -1024,14 +1021,30 @@ private final class PortraitPen {
         }
         // Keep the resting arc inside the first open vowel, even at
         // maximum smile. The corners stay pinned across all four cels.
-        let y=290,h=openness*6,lipY=y-smile*3/5
-        let a=x-(side ? 21 : 28),b=x+(side ? 22 : 28),other=side ? 289 : lipY
+        let y=290,h=openness*6
+        var lipY=y-smile*3/5
+        var a=x-(side ? 21 : 28)
+        let b=x+(side ? 22 : 28)
+        // The nose-side contact belongs to the silhouette. Pull the
+        // visible corner into the cheek without moving that contact or
+        // changing the topology of the two strokes that meet there.
+        var arch=0
+        if side,silent,h==0 {
+            switch mood {
+            case .happy: a-=7;lipY=y-12-smile/5;arch=2
+            case .worried: a+=2;lipY=y+8-smile/5;arch = -2
+            case .angry: a-=3;lipY=y+5;arch = -1
+            case .surprised: a+=10;lipY=y+1;arch=1
+            case .neutral: break
+            }
+        }
+        let other=side ? 289 : lipY
         if h>0 {
             put(lip,"\(a) \(lipY) Q \(x) \(y-h) \(b) \(other) Q \(x) \(y+6+h) \(a) \(lipY)")
             put("592032","\(a+4) \(lipY) Q \(x) \(y-h+2) \(b-4) \(other) Q \(x) \(y+h+2) \(a+4) \(lipY)")
             if h>=12 { stroke("FFF0DD",a+5,lipY,x,y-h+5,b-6,other,5) }
         } else {
-            let curve=2*y-(lipY+other)/2
+            let curve=2*y-(lipY+other)/2+arch
             put(lip,"\(a) \(lipY) Q \(x) \(curve-2) \(b) \(other) Q \(x) \(curve+5) \(a) \(lipY)")
             stroke(line,a,lipY,x-2,curve-1,b,other,2)
             stroke(blush,x-12,300,x,305,x+12,299,4)
@@ -2873,8 +2886,28 @@ extension DirectorPortrait {
     /// ink still occupies those slots before merging it into the eye track.
     func restingLips(_ head:DirectorPart,moods:Set<FilmAgentStory.DrawnMood>)
         -> (range:Range<Int>,poses:[FilmAgentStory.DrawnMood:[Vec2]])? {
-        guard !moods.isEmpty,threeQuarter != nil,head.frontMouths==nil,head.portrait==self,
-              let eye=head.eyeGroups?.map(\.first).min(),eye>=6,
+        guard !moods.isEmpty,head.frontMouths==nil,head.portrait==self else { return nil }
+        // Hair separates a profile's mouth and eye. Only animate a
+        // complete match to the unmodified four-shape resting drawing.
+        if threeQuarter==nil {
+            guard ProfileEye(head) != nil,head.eyeGroups?.count==1 else { return nil }
+            func drawing(_ mood:FilmAgentStory.DrawnMood) -> VectorArt? {
+                let pen=PortraitPen(self)
+                pen.mouth(0,mood:mood,silent:true)
+                return try? contours(pen,at:head.pivot)
+            }
+            guard let base=drawing(.neutral),base.shapes.count==4,
+                  let start=head.art.shapes.indices.first(where:{
+                      head.art.shapes[$0...].prefix(4).elementsEqual(base.shapes)
+                  }) else { return nil }
+            var poses=[FilmAgentStory.DrawnMood:[Vec2]]()
+            for mood in moods {
+                guard let art=drawing(mood),art.pointTopology==base.pointTopology else { return nil }
+                poses[mood]=PointEditing.points(in:art).map(\.position)
+            }
+            return (start..<(start+4),poses)
+        }
+        guard let eye=head.eyeGroups?.map(\.first).min(),eye>=6,
               let base=try? speech(at:head.pivot,mood:.neutral,silent:true,levels:0...0).first,
               base.count==4,eye<=head.art.shapes.count else { return nil }
         let range=(eye-6)..<(eye-2)

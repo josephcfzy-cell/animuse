@@ -386,7 +386,9 @@ enum FilmAgentStory {
         var beatCount = 0
         /// Keep acting directions in the visual beat, never in the actor ID.
         /// Match complete stock aliases, not arbitrary names containing 猫/兔.
-        private static let actingSuffix = #"(?:(?:挥手|点头|摇头|鞠躬|眨眼|闭眼|睁眼|抬眼|垂眼|微笑|笑|轻声|低声|大声|喊|惊讶|惊喜|吃惊|开心|难过|伤心|担心|皱眉|生气)(?:着|地)?){1,4}$"#
+        private static let actingSuffix = #"(?:(?:挥手|点头|摇头|鞠躬|眨眼|闭眼|睁眼|抬眼|垂眼|微笑|笑|轻声|低声|小声|大声|喊|惊讶|惊喜|吃惊|开心|难过|伤心|担心|皱眉|生气)(?:着|地)?){1,4}$"#
+        private static let pronouns = ["她","他","它"]
+        private static let voiceDirections = ["小声","轻声","低声","大声"]
         private static func paragraphSpeaker(_ speaker:String, previous:String) throws -> String {
             guard let direction = speaker.range(of:actingSuffix,options:.regularExpression) else { return speaker }
             let name = String(speaker[..<direction.lowerBound])
@@ -395,13 +397,19 @@ enum FilmAgentStory {
                 // never silently collapse an unknown proper name to a stock role.
                 let subject = name.replacingOccurrences(of:#"(?:(?:向左|向右|往左|往右|朝左|朝右|向前|走来|跑来|走过来|跑过来|回头|转身|轻轻|慢慢|突然|又)){1,3}$"#,
                                                         with:"",options:.regularExpression)
-                if subject == "主角" { return subject }
+                if subject == "主角" || pronouns.contains(subject) { return subject }
                 guard aliases.contains(where:{ $0.contains(subject.lowercased()) }) else { return speaker }
                 return subject
             }
             let beat = FilmAgentStory.storyBeats(previous).last ?? ""
             let clauses = beat.components(separatedBy:CharacterSet(charactersIn:"，,、"))
+            let sameSentence = previous.trimmingCharacters(in:.whitespaces).last.map { "，,".contains($0) } == true
             for clause in clauses.reversed() {
+                // Preserve a singular subject in “她停下，轻声说…”.
+                // Only the reviewed cast can resolve it to a real actor.
+                let prefix = clause.trimmingCharacters(in:.whitespacesAndNewlines)
+                if sameSentence, let pronoun = pronouns.first(where:prefix.hasPrefix),
+                   !prefix.dropFirst().hasPrefix("们") { return pronoun }
                 let actors = FilmAgentStory.cast(clause)
                 if actors.count == 1 { return actors[0] }
                 if actors.count > 1 {
@@ -414,7 +422,7 @@ enum FilmAgentStory {
 
         /// A full credited name (including a name such as 阿笑) wins over
         /// any reading as an acting cue. For free-form roles accept only a
-        /// complete cast name + explicit 地/着 direction, never a word found
+        /// complete name + a voice direction or explicit 地/着, never a word found
         /// inside the dialogue, the provider's shot description or design.
         private static func delivery(_ cue:Cue, cast:[DirectorBoard.Role]) throws -> (actor:String?,acting:String) {
             guard let who = cue.actor, let subject = cue.subject else { return (cue.actor,"") }
@@ -424,10 +432,14 @@ enum FilmAgentStory {
                 _ = try actorIndex(subject,in:cast)
                 return (subject,"")
             }
+            if pronouns.contains(who), cast.count == 1 {
+                let acting = subject.range(of:actingSuffix,options:.regularExpression).map { String(subject[$0]) }
+                return (cast[0].name,acting ?? "")
+            }
             let options = names.enumerated().compactMap { (index,name) -> (Int,String)? in
                 guard !name.isEmpty, raw.hasPrefix(name) else { return nil }
                 let suffix = String(raw.dropFirst(name.count))
-                guard suffix.contains("地") || suffix.contains("着"),
+                guard voiceDirections.contains(suffix) || suffix.contains("地") || suffix.contains("着"),
                       suffix.range(of:"^" + actingSuffix,options:.regularExpression) != nil else { return nil }
                 return (index,suffix)
             }
@@ -441,20 +453,27 @@ enum FilmAgentStory {
             return (who,acting ?? "")
         }
 
+        /// A closing quote often ends a sentence without a second full
+        /// stop. Both dialogue and the edit plan need the same boundaries.
+        fileprivate static func quoteStops(_ story:String, original:Bool = false) throws -> [String.Index] {
+            let all = NSRange(story.startIndex...,in:story)
+            // A postposed credit still belongs to its line in the original.
+            let credited = original ? Set(novelCredit?.matches(in:story,range:all).map { NSMaxRange($0.range(at:2)) } ?? []) : []
+            let quotes = try NSRegularExpression(pattern:quoted)
+            return quotes.matches(in:story,range:all).compactMap { match in
+                guard !credited.contains(NSMaxRange(match.range)),
+                      let end = Range(match.range,in:story)?.upperBound,
+                      let next = story[end...].first(where:{ !$0.isWhitespace || $0.isNewline }),
+                      !next.isNewline, !"，,。；;！!？?".contains(next) else { return nil }
+                return end
+            }
+        }
+
         static func paragraph(_ rawBody:String) throws -> Self {
             let (story, cloud) = try multiProvider(rawBody,paragraph:true)
-            // A closing quote can end a beat. Insert a separator *after*
-            // complete quoted tokens, never inside the precise spoken text.
-            let quotes = try NSRegularExpression(pattern:quoted)
-            let endings = quotes.matches(in:story,range:NSRange(story.startIndex...,in:story)).compactMap { match in
-                Range(match.range,in:story)?.upperBound
-            }
             var body = "", previous = story.startIndex
-            for end in endings {
-                body += story[previous..<end]
-                if let next = story[end...].first(where:{ !$0.isWhitespace }), !"，,。；;！!？?".contains(next) {
-                    body.append("。")
-                }
+            for end in try quoteStops(story) {
+                body += story[previous..<end] + "。"
                 previous = end
             }
             body += story[previous...]
@@ -2066,7 +2085,8 @@ enum FilmAgentStory {
         var gasp:[[Vec2]]?
 
         init?(_ part:DirectorPart?,ids:[UUID],in p:Project) {
-            guard let part,let model=part.portrait,model.threeQuarter != nil,
+            guard let part,let model=part.portrait,
+                  model.threeQuarter != nil || DirectorPortrait.ProfileEye(part) != nil,
                   let rest=try? model.speech(at:part.pivot),rest.count==ids.count else { return nil }
             let arts=ids.compactMap { p.layer($0)?.art }
             guard arts.map(\.shapes)==rest else { return nil }
@@ -2078,7 +2098,7 @@ enum FilmAgentStory {
             let inhale=silent && mood == .surprised
             if let found=inhale ? gasp : poses[mood] { return found }
             guard let model=head.portrait,
-                  let cels=try? model.speech(at:head.pivot,mood:mood,silent:inhale),
+                  let cels=try? model.speech(at:head.pivot,mood:mood,silent:inhale || model.threeQuarter==nil),
                   cels.count==originals.count else { return nil }
             var result=[[Vec2]]()
             for (rest,shapes) in zip(originals,cels) {
@@ -2486,6 +2506,17 @@ enum FilmAgentStory {
                 for k in i..<j { result[k]=hold }
             }
             return result
+        }
+
+        // A last, settled smile directed at the landmark can finish
+        // on the actor's reaction. Keep the written release for any
+        // change of mood, an angle switch or a subsequent acting beat.
+        static func finish(_ holds:inout [Int:SmileHold],shots:[DirectorBoard.Shot],cuts:[Range<Int>],
+                           beats:[Int:FacePhrase],glances:[Int:Vec2]) {
+            guard let i=cuts.indices.last,shots.indices.contains(i),let last=beats[i],
+                  last.first == .happy,last.last == .happy,shots[i].faceBeat?.mood=="开心",
+                  shots[i].actorView==nil,glances[cuts[i].upperBound-1] != nil else { return }
+            holds[i]=SmileHold(source:last,last:cuts[i].upperBound-1,fade:0)
         }
 
         func sample(_ frame:Int) -> Int {
@@ -2898,7 +2929,8 @@ enum FilmAgentStory {
     private static func keyDrawnPupil(_ eye:inout Layer, count:Int, facing:Double,
                                       cuts:[Range<Int>], cues:[String], moods:[DrawnMood],
                                       listeners:[Listening?],duelGaze:[Int:Double],phrases:[Int:FacePhrase],
-                                      root:Layer?,project:Project) throws {
+                                      root:Layer?,project:Project,fixation:DirectorStage.ProfileFixation?,
+                                      rays:[Int:Vec2]) throws {
         guard let art = eye.art, let travel = DirectorDrawing.Speaking.PupilTravel(art:art,count:count) else { return }
         let points = PointEditing.points(in:art)
         var track = VectorPointAnimation(art:art)
@@ -2920,6 +2952,20 @@ enum FilmAgentStory {
                 let positions = points.map { $0.ref.shape < travel.firstShape ? $0.position : $0.position+delta }
                 track.keys.append(VectorPointKey(time:project.frameClock.seconds(frame),positions:positions,
                                                  easing:easing,hold:frame == last))
+            }
+            if let fixation,rays[start] != nil {
+                let acquire=start>0 && rays[start-1]==nil
+                for frame in cut {
+                    let u=acquire ? min(1,Double(frame-start)/3) : 1
+                    let target=rays[frame].map(fixation.fixation) ?? .zero
+                    let time=project.frameClock.seconds(frame)
+                    let mirrored=(root?.anim.scaleX.value(at:time) ?? 1)<0
+                    let rest=phrases[k]?.sample(frame,facing:facing,mirrored:mirrored).gaze ?? .zero
+                    let gaze=rest.lerp(target,u*u*(3-2*u))
+                    pose(frame,gaze*travel.radius,easing:.linear)
+                    if gaze != .zero { moved=true }
+                }
+                continue
             }
             if let phrase=phrases[k] {
                 // Match silent actors frame for frame. Keep both ends of
@@ -2971,7 +3017,7 @@ enum FilmAgentStory {
                                slots:[VoicePlan.Slot], roles:[Int:Int], shots:[DirectorBoard.Shot] = [],
                                refined:Bool=false,repair:DirectorShotRepair? = nil,
                                measuredHead:DirectorPart? = nil,look:DirectorBoard.OriginalLook? = nil,
-                               in p:inout Project) throws -> Int {
+                               fixtures:[Int:Vec2]=[:],in p:inout Project) throws -> Int {
         var pupilKeys = 0
         let invalid = DirectionFailure("原画面部结构已改变，未覆盖已有角色绑定。")
         guard let owner = p.layerIndex(target), let parent = p.layers[owner].parentID,
@@ -3020,6 +3066,7 @@ enum FilmAgentStory {
         let facing:Double = actor == 0 ? 1 : -1
         var space = head
         var eyeEnvelope:Rect?
+        var rays=[Int:Vec2]()
         if let guide {
             guard ink.shapes.count > guide.eyes+guide.brows else { throw invalid }
             let top = ink.shapes.suffix(guide.eyes+guide.brows)
@@ -3135,8 +3182,22 @@ enum FilmAgentStory {
                 }
             }
             if let count = guide.pupilInk {
+                var fixation:DirectorStage.ProfileFixation?
+                if profile != nil,let measuredHead,!fixtures.isEmpty {
+                    // The face group has inherited the head transform.
+                    // Use the posed skull before extracting the eye into
+                    // its own switch. Explicit eye direction wins. A
+                    // quieter delivery need not break eye contact.
+                    let available=fixtures.filter { i,_ in
+                        cues.indices.contains(i) && !cues[i].contains("抬眼") && !cues[i].contains("垂眼")
+                    }
+                    rays=try DirectorStage.sightLines(measuredHead,head:p.layers[h],cuts:cuts,targets:available,in:p)
+                    if !rays.isEmpty { fixation=DirectorStage.ProfileFixation(measuredHead) }
+                }
                 try keyDrawnPupil(&eye,count:count,facing:facing,cuts:cuts,cues:cues,moods:moods,
-                                  listeners:listeners,duelGaze:duelGaze,phrases:phrases,root:root,project:p)
+                                  listeners:listeners,duelGaze:duelGaze,phrases:phrases,root:root,project:p,
+                                  fixation:fixation,rays:rays)
+                if fixation != nil { eye.tags.append("director:profile-fixation") }
                 pupilKeys = eye.pointAnimation?.keys.count ?? 0
                 if let profile,!closures.isEmpty {
                     try profile.blink(&eye,closures:closures,cuts:cuts,clock:p.frameClock)
@@ -3171,12 +3232,21 @@ enum FilmAgentStory {
             p.layers[owner].tags.append("director:face-phrases:\(phrases.count)")
         }
         if moods.contains(where:{ $0 != .neutral }) || phrases.values.contains(where:{ $0.first != .neutral }) {
-            let measured=refined && guide==nil && measuredHead?.art==ink ? measuredHead : nil
+            // A silent profile can still have an editable mouth bank.
+            // Only its registered closed cel should lift at the corner.
+            let side=guide != nil && !rays.isEmpty && spoken.isEmpty && slots.isEmpty
+            let measured=refined && (guide==nil || side) && measuredHead?.art==ink ? measuredHead : nil
             let blocked=Set(slots.indices.filter { roles[$0]==actor }.compactMap { n in
                 cuts.firstIndex(where:{ $0.overlaps(slots[n].frames) })
             })
-            let holds=measured?.portrait?.threeQuarter == nil ? [:] :
+            var holds=measured == nil ? [:] :
                 SmileHold.plan(shots,cuts:cuts,phrases:phrases,blocked:blocked)
+            if side,let measured,LipActing(measured,ids:p.layers[owner].childIDs,in:p) != nil {
+                SmileHold.finish(&holds,shots:shots,cuts:cuts,beats:phrases,glances:rays)
+                if let closed=p.layers[owner].childIDs.first,let i=p.layerIndex(closed) {
+                    p.layers[i].tags.append("director:profile-expression:0")
+                }
+            }
             try keyMouth(owner,cuts:cuts,moods:moods,phrases:phrases,holds:holds,space:space,facing:facing,
                          measured:measured,spoken:spoken,in:&p)
             if let measured,let look,!phrases.isEmpty,
@@ -3635,6 +3705,7 @@ struct DirectorNovelAdaptation: Decodable {
             var events: [Event] = [], clauses: [NSRange] = []
             let quotes: [Character:Character] = ["“":"”","「":"」","『":"』","\"":"\"","【":"】","《":"》","（":"）","(":")"]
             let ns = raw as NSString
+            let stops = Set(try FilmAgentStory.VoicePlan.quoteStops(body,original:true).map { offset + $0.utf16Offset(in:body) })
             for character in body {
                 let size = String(character).utf16.count
                 let range = NSRange(location:cursor,length:size)
@@ -3653,6 +3724,14 @@ struct DirectorNovelAdaptation: Decodable {
                     clauses.append(range)
                 }
                 cursor += size
+                if open.isEmpty, stops.contains(cursor) {
+                    // A merge here inserts a comma, never overwrites the
+                    // closing quote or the first character of the next beat.
+                    let span = NSRange(location:start,length:cursor-start)
+                    events.append(.init(span:span,separator:NSRange(location:cursor,length:0),clauses:clauses))
+                    start = cursor
+                    clauses = []
+                }
             }
             if cursor > start {
                 let span = NSRange(location:start,length:cursor-start)
