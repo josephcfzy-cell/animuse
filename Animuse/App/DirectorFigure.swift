@@ -158,6 +158,79 @@ extension DirectorFigure {
         return points.map(\.position)
     }
 
+    /// The sleeve outline, palm and five outer finger contours are enough
+    /// to cast a single silhouette. Use only the original figure pattern.
+    /// An edited hand or a custom arm may have quite different paint order.
+    static func armShadow(_ part:DirectorPart,head:DirectorPortrait,arm:Layer,tint:String) throws -> Layer? {
+        guard part.joint=="近臂",let figure=head.figure,head.style != nil,head.view != nil,
+              arm.kind == .vector,arm.visible,arm.maskStencils.isEmpty,!arm.hasVisualEffects,
+              arm.boundBoneIDs.count==3,arm.bindingMode == .smooth,arm.weightOverrides != nil,
+              !arm.hasCurvers,!arm.hasPoseOffsets,arm.flexibleBoneCount==nil,arm.pinOverlayCount==nil,
+              let ink=arm.art,let fingers=part.fingers,fingers.count==5,
+              let first=fingers.map(\.first).min(),first>5,(try? head.check()) != nil,
+              let drawn=try? FigureDraft(figure,head).arm(true).first else { return nil }
+        let pattern=head.view == .left ? drawn.lookingLeft() : drawn
+        guard pattern.pivot==part.pivot,pattern.fingers==fingers,
+              pattern.art.shapes.elementsEqual(ink.shapes,by:{ $0.commands==$1.commands }),
+              ink.shapes.allSatisfy({ $0.opacity==1 && $0.liquidMode == .normal && $0.bucketRole==nil }) else { return nil }
+        let keep=Set([0,first-5]+fingers.map(\.first))
+        let silhouettes=ink.shapes.indices.filter(keep.contains).map { i -> VectorShape in
+            var solid=VectorShape(fillHex:tint,commands:ink.shapes[i].commands)
+            solid.pointRig=ink.shapes[i].pointRig
+            return solid
+        }
+        let art=VectorArt(shapes:silhouettes)
+        // Skinning samples the *original* mesh, even though most internal
+        // marks (nails, highlights and folds) have been removed.
+        var shade=DirectorStage.vector(arm.name+" · 衣上投影",[], -1)
+        shade.bindingMode=arm.bindingMode
+        shade.boundBoneIDs=arm.boundBoneIDs
+        shade.weightOverrides=arm.weightOverrides
+        shade.pivot=arm.pivot
+        shade.bounds=arm.bounds
+        shade.art=art
+        shade.tags=["director:arm-shadow"]
+        let points=PointEditing.points(in:ink)
+        let slots=points.indices.filter { keep.contains(points[$0].ref.shape) }
+        guard slots.count==PointEditing.points(in:art).count else { return nil }
+        if let tracks=arm.smartShapes {
+            let index=Dictionary(uniqueKeysWithValues:slots.enumerated().map { ($1,$0) })
+            var curves=[SmartShapeTrack]()
+            for track in tracks {
+                var stops=[SmartShapeStop]()
+                for stop in track.stops {
+                    var next=stop
+                    next.indices=[]
+                    next.deltas=[]
+                    for (j,delta) in zip(stop.indices,stop.deltas) {
+                        if let slot=index[j] { next.indices.append(slot);next.deltas.append(delta) }
+                    }
+                    // Dropping one stop would change the neighbouring
+                    // interpolation. Preserve a zero sample at its angle.
+                    if next.indices.isEmpty { next.indices=[0];next.deltas=[.zero] }
+                    stops.append(next)
+                }
+                curves.append(.init(driver:track.driver,topology:art.pointTopology,stops:stops))
+            }
+            shade.smartShapes=curves
+        }
+        if let motion=arm.pointAnimation {
+            guard motion.clothLayout==nil else { return nil }
+            var copy=VectorPointAnimation(art:art)
+            for key in motion.keys {
+                try Task.checkCancellation()
+                guard key.positions.count==points.count else { return nil }
+                var reduced=key
+                reduced.positions=slots.map { key.positions[$0] }
+                copy.keys.append(reduced)
+            }
+            guard let bounded=try DirectorStage.edgeMotion(copy,compact:true),
+                  (try? bounded.validate(for:art)) != nil else { return nil }
+            shade.pointAnimation=bounded
+        }
+        return shade
+    }
+
     /// A sleeve is only eligible while its construction lines still match
     /// the draft. Recolours are fine. Redrawn arms keep ordinary skinning.
     struct Sleeve {

@@ -8587,6 +8587,7 @@ enum DirectorStage {
         }
         var casts=0,bounces=0
         var edges=[EdgeLight]()
+        var shadows=[(paint:Layer,arm:Layer,masks:[MaskStencil],strength:Double)]()
         var modelling=[(parent:Layer,paint:Layer)]()
         func add(_ source:Layer,parent:Layer,masks:[MaskStencil],strength:Double) {
             guard let index=candidate.layers.firstIndex(where:{ $0.id==parent.id }) else { return }
@@ -8625,6 +8626,41 @@ enum DirectorStage {
             }?.value
             let portrait=drawing?.contains { $0.joint=="头" && $0.portrait != nil } == true
             if let style=look.style {
+                // Cast once after skinning. Accumulate receiving surfaces
+                // in actual paint order so fingers travel unbroken from
+                // coat to trousers. The head occludes the body, and a
+                // collar in front of the neck can receive light again.
+                if let chest=garment,let head,
+                   let arm=children.first(where:{ $0.tags.contains("director:body:近臂") }),
+                   arm.order>chest.order,let portrait=drawing?.first(where:{ $0.joint=="头" })?.portrait,
+                   let part=drawing?.first(where:{ $0.joint=="近臂" }),
+                   var shade=try DirectorFigure.armShadow(part,head:portrait,arm:arm,
+                        tint:HexColor.mix(look.shadow,"#080617",0.70)) {
+                    let distance=min(14,max(5,arm.bounds.height*0.052))*(look.key == .overhead ? 0.65 : 1)
+                    if try projectLight(ray*distance,from:arm,on:root,cuts:cuts,clock:clock,layer:&shade) {
+                        // Translation of the actor cancels from the offset. In long
+                        // holds and pans the projected direction is often constant.
+                        for path in [\Layer.anim.x,\Layer.anim.y] {
+                            let keys=shade[keyPath:path].keys
+                            if let first=keys.first,keys.allSatisfy({ abs($0.value-first.value)<1e-9 }) {
+                                shade[keyPath:path].keys=[first]
+                            }
+                        }
+                        let other=["远腿","近腿","远臂","远袖口","腰封","衣领"]
+                        let surfaces=children.filter { layer in
+                            guard layer.order<arm.order,layer.kind == .vector,layer.visible,
+                                  layer.maskStencils.isEmpty,!layer.hasVisualEffects,layer.art != nil else { return false }
+                            return layer.id==head.id || layer.id==chest.id || other.contains { layer.name==root.name+" · "+$0 }
+                        }.sorted { $0.order<$1.order }
+                        let masks=surfaces.map {
+                            MaskStencil(source:$0.id,operation:$0.id==head.id ? .subtract : .add,excludeStrokes:true)
+                        }
+                        if masks.first?.operation == .add,masks.count<=MaskStencil.limit {
+                            let strength=style == .comic ? 0.66 : style == .ink ? 0.33 : 0.48
+                            shadows.append((shade,arm,masks,strength))
+                        }
+                    }
+                }
                 let rear=children.first { $0.parentID==root.id && $0.tags.contains("director:body:远臂") }
                 for target in [head,garment].compactMap({ $0 }) {
                     if let edge=try edgeLight(style,look:look,surface:target,head:target.id==head?.id,
@@ -8681,21 +8717,32 @@ enum DirectorStage {
         p=candidate
         // A tight layer/point budget must never cost the verified contact
         // shadows or the original rig. Commit the extra passes together.
-        guard !edges.isEmpty || !modelling.isEmpty else { return }
-        for wash in modelling {
-            add(wash.paint,parent:wash.parent,masks:[MaskStencil(source:wash.parent.id,excludeStrokes:true)],strength:1)
-        }
-        for edge in edges {
-            add(edge.matte,parent:edge.surface,masks:[],strength:1)
-            var masks=[MaskStencil(source:edge.surface.id,excludeStrokes:true)]
-            if let sleeve=edge.sleeve {
-                add(sleeve.matte,parent:sleeve.surface,masks:[],strength:1)
-                masks.append(MaskStencil(source:sleeve.surface.id,excludeStrokes:true))
-                masks.append(MaskStencil(source:sleeve.matte.id,operation:.subtract))
+        if !edges.isEmpty || !modelling.isEmpty {
+            for wash in modelling {
+                add(wash.paint,parent:wash.parent,masks:[MaskStencil(source:wash.parent.id,excludeStrokes:true)],strength:1)
             }
-            masks.append(MaskStencil(source:edge.matte.id,operation:.subtract))
-            add(edge.paint,parent:edge.surface,masks:masks,strength:edge.strength)
+            for edge in edges {
+                add(edge.matte,parent:edge.surface,masks:[],strength:1)
+                var masks=[MaskStencil(source:edge.surface.id,excludeStrokes:true)]
+                if let sleeve=edge.sleeve {
+                    add(sleeve.matte,parent:sleeve.surface,masks:[],strength:1)
+                    masks.append(MaskStencil(source:sleeve.surface.id,excludeStrokes:true))
+                    masks.append(MaskStencil(source:sleeve.matte.id,operation:.subtract))
+                }
+                masks.append(MaskStencil(source:edge.matte.id,operation:.subtract))
+                add(edge.paint,parent:edge.surface,masks:masks,strength:edge.strength)
+            }
+            do { try ProjectFile.validate(candidate) }
+            catch is CancellationError { throw CancellationError() }
+            catch { candidate=p }
+            p=candidate
         }
+        guard !shadows.isEmpty else { return }
+        for shadow in shadows {
+            add(shadow.paint,parent:shadow.arm,masks:shadow.masks,strength:shadow.strength)
+        }
+        candidate.layers[rig.base].tags.removeAll { $0.hasPrefix("director:look-layers:") }
+        candidate.layers[rig.base].tags.append("director:look-layers:\(casts+shadows.count):\(bounces)")
         do { try ProjectFile.validate(candidate) }
         catch is CancellationError { throw CancellationError() }
         catch { return }

@@ -3183,6 +3183,7 @@ extension FilmAgentTests {
     static func figureChecks() throws {
         try wristTurnChecks()
         try shoulderChecks()
+        try armShadowStyleChecks()
         try supportChecks()
         if ProcessInfo.processInfo.environment["ANIMUSE_FIGURE_MATRIX"]=="1" {
             try figureMatrix(DirectorBoard.OriginalLook.Style.allCases)
@@ -4292,6 +4293,92 @@ extension FilmAgentTests {
         }
     }
 
+    private static func armShadowChecks(_ film:Project,actor:String,part:DirectorPart,
+                                        ray:Vec2,frames:[Double]) throws {
+        let tag="director:arm-shadow"
+        guard let arm=film.layers.first(where:{ $0.name==actor+" · 近臂" }),
+              let digits=part.fingers,let first=digits.map(\.first).min(),
+              let copy=film.layers.first(where:{ $0.parentID==arm.id && $0.tags.contains(tag) }),
+              let art=copy.art else { throw DirectionFailure("缺少近臂的衣上投影") }
+        let slots=Set([0,first-5]+digits.map(\.first))
+        check(arm.childIDs.contains(copy.id) && copy.order<0 && art.shapes.count==7 &&
+              copy.bounds==arm.bounds && copy.weightOverrides==arm.weightOverrides &&
+              copy.boundBoneIDs==arm.boundBoneIDs && copy.bindingMode == .smooth &&
+              copy.smartShapes?.map(\.driver)==arm.smartShapes?.map(\.driver),
+              "seven silhouettes share the exact grid, palette, elbow and shoulder corrections")
+        let receivers=copy.maskStencils.compactMap { film.layer($0.source)?.name }
+        check(receivers==["远腿","近腿","远臂","远袖口","躯干","腰封","头","衣领"].map { actor+" · "+$0 } &&
+              copy.maskStencils.map(\.operation)==[.add,.add,.add,.add,.add,.add,.subtract,.add] &&
+              copy.maskStencils.allSatisfy { $0.excludeStrokes==true },
+              "use the clothing outlines in visual order, with the face and neck occluding the torso")
+        let offset=ray*min(14,max(5,arm.bounds.height*0.052))*(ray.x==0 ? 0.65 : 1)
+        for frame in frames {
+            let pose=Pose.unprojected(project:film,time:frame/24)
+            guard let source=VectorPointPose(layer:arm,pose:pose)?.canvas,
+                  let plate=VectorPointPose(layer:copy,pose:pose)?.canvas else {
+                throw DirectionFailure("衣上投影无法求姿势")
+            }
+            let a=PointEditing.points(in:source).filter { slots.contains($0.ref.shape) }
+            let b=PointEditing.points(in:plate)
+            check(pose.isVisible(copy) && a.count==b.count && zip(a,b).allSatisfy {
+                ($0.position+offset).distance(to:$1.position)<0.001
+            },"posed sleeve, palm and each fingertip cast in the same stage direction at \(frame)")
+        }
+        if let keys=arm.pointAnimation?.keys {
+            guard let motion=copy.pointAnimation,let first=keys.first,let reduced=motion.keys.first else {
+                throw DirectionFailure("转腕时衣上投影没有保留手掌动画")
+            }
+            check(motion.keys.map(\.time)==keys.map(\.time) && motion.keys.map(\.hold)==keys.map(\.hold) &&
+                  2*reduced.positions.count<first.positions.count && art.shapes.suffix(5).allSatisfy {
+                      $0.pointRig==Array(repeating:2,count:$0.commands.count)
+                  },"pin all five digits to the palm without storing the interior costume strokes")
+        }
+    }
+
+    static func armShadowStyleChecks() throws {
+        for style in DirectorBoard.OriginalLook.Style.allCases {
+            let text=TurnaroundFixture.quarterReply(style)
+            let reply=try JSONDecoder().decode(DirectorDrawing.self,from:Data(text.utf8))
+            guard var head=reply.pieces.first?.portrait,let outfit=head.figure else { throw DirectorFigure.invalid }
+            head.view=style == .ink ? .left : .right
+            head.style=style
+            let parts=try outfit.parts(head,speaking:false)
+            var film=Project(name:"布料投影")
+            film.duration=2
+            film.fps=24
+            let rig=try DirectorStage.install(.drawing(parts),name:"演员",index:0,original:Project(),into:&film)
+            guard let part=parts.first(where:{ $0.joint=="近臂" }),let index=rig.joints[part.joint],
+                  let bones=rig.drawnLimbs[part.joint] else { throw DirectorFigure.invalid }
+            var look=TurnaroundFixture.look
+            look.style=style
+            let top=style == .comic
+            look.key=top ? .overhead : .upperLeft
+            let root=rig.base
+            film.layers[root].anim.scaleX.setKey(time:0,value:-1.12)
+            film.layers[root].anim.rotation.setKey(time:0,value:19)
+            film.bones[bones[0]].anim.rotation.setKey(time:0,value:42)
+            film.bones[bones[1]].anim.rotation.setKey(time:0,value:-70)
+            func lit(_ key:DirectorBoard.OriginalLook,_ enabled:Bool) throws -> Project {
+                var p=film
+                try DirectorStage.installCharacterLight(key,rig:rig,actor:0,parts:parts,angles:[:],
+                    cuts:[0..<24,24..<48],allowOverlays:enabled,in:&p)
+                return p
+            }
+            let saved=try ProjectFile.decode(JSONEncoder().encode(lit(look,true)))
+            try armShadowChecks(saved,actor:"演员",part:part,ray:top ? Vec2(0,1) : Vec2(0.65,0.76),frames:[0,23.5,47])
+            var edited=film.layers[index]
+            edited.art?.shapes[0].commands[1] = .line(Vec2(0,-200))
+            let altered=try DirectorFigure.armShadow(part,head:head,arm:edited,tint:look.shadow)
+            check(altered==nil,"redrawn sleeve is never interpreted as the figure pattern")
+            var diffuse=look
+            diffuse.key = .diffuse
+            for quiet in [try lit(diffuse,true),try lit(look,false)] {
+                check(!quiet.layers.contains { $0.tags.contains("director:arm-shadow") },
+                      "no extra directional shadow on diffuse or protected shots")
+            }
+        }
+    }
+
     static func edgeExposureChecks(_ name:String,in project:Project) throws {
         for piece in ["头","躯干"] {
             guard let surface=project.layers.first(where:{ $0.name==name+" · "+piece }),
@@ -4514,6 +4601,9 @@ extension FilmAgentTests {
         try pineMotionChecks(scene,in:saved)
         try pineWeatherChecks()
         try edgeExposureChecks(board.cast[0].name,in:saved)
+        guard let arm=parts.first(where:{ $0.joint=="近臂" }) else { throw DirectionFailure("实测山站缺少近臂") }
+        try armShadowChecks(saved,actor:board.cast[0].name,part:arm,ray:Vec2(-0.65,0.76),
+                            frames:[0,50,75,78.5,89,102,107,107.5,108,122.25,143])
         try timedPortraitChecks(board,brief:take.brief,in:saved)
         try waveRecoveryChecks(board,brief:take.brief,in:saved)
         guard let head=parts.first(where:{ $0.joint=="头" }),let portrait=head.portrait,
