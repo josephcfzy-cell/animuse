@@ -105,8 +105,9 @@ actor GLM54LiveTest {
                         cue=paint["ignite"] as? Int ?? 0
                         let y=paint["y"] as? Int ?? 320
                         let half=paint["size"] as? Int ?? 68
-                        if (0...1080).contains(y),(8...1100).contains(half) {
-                            print("Online fixture · requested centre y \(y) · half width \(half)")
+                        let x=paint["x"] as? Int ?? 1400
+                        if (0...1080).contains(y),(8...1100).contains(half),(-300...2220).contains(x) {
+                            print("Online fixture · requested centre x \(x) y \(y) · half width \(half)")
                         }
                     }
                 }
@@ -119,7 +120,16 @@ actor GLM54LiveTest {
                 }
                 if kind=="clock" {
                     dials+=1
-                    if selected { focus="clock" }
+                    if selected {
+                        focus="clock"
+                        if let minute=paint["minute"] as? Int,(0...719).contains(minute) {
+                            print("Online dial · requested minute \(minute)")
+                        }
+                        let x=paint["x"] as? Int ?? 300,half=paint["size"] as? Int ?? 96
+                        if (-300...2220).contains(x),(8...1100).contains(half) {
+                            print("Online dial · requested centre x \(x) · half width \(half)")
+                        }
+                    }
                 }
                 if kind=="shimmer",paint["source"] is String { linked+=1 }
             }
@@ -488,7 +498,7 @@ actor GLM54LiveTest {
             }
             try inspectLightRise(project,lamp:layer)
             centres.append(centre.x)
-            print("Online lamp · \(art.shapes.count) shapes · \(stops.count) falloff stops · radius \(Int(pool.width/2)) · centre y \(Int(centre.y.rounded()))")
+            print("Online lamp · \(art.shapes.count) shapes · \(stops.count) falloff stops · radius \(Int(pool.width/2)) · centre x \(Int(centre.x.rounded())) y \(Int(centre.y.rounded()))")
         }
         for layer in project.layers where layer.tags.contains("film-weather:shimmer") {
             guard let art=layer.art,let surface=art.shapes.first,let track=layer.pointAnimation,
@@ -600,6 +610,7 @@ actor GLM54LiveTest {
                 continue
             }
             let target:Layer,paths:[Int]
+            var metal=[Int]()
             switch lens {
             case .weld,.scratch,.crack:
                 guard request==lens,let kind=lens.mark,let set=sets?[places[i]],
@@ -626,6 +637,55 @@ actor GLM54LiveTest {
                     }
                     paths=[pane]
                 }
+                if !lamp,let ink=target.art {
+                    // Read the hand tips on the projected dial. Native
+                    // hands share a blade topology regardless of any sky
+                    // reflections inserted ahead of the minute divisions.
+                    let axle=Rect.bounding(points:LiveCloth.polygon(ink.shapes[path])).center
+                    let types=ink.pointTopology
+                    let hands=types.indices.filter { types[$0]=="MLLQLLQLZ" }
+                    if hands.count==2 {
+                        var degrees=[Int]()
+                        for i in hands {
+                            guard let tip=ink.shapes[i].commands[4].endPoint else { throw FilmRequestError.failed }
+                            let d=tip-axle
+                            degrees.append((Int((atan2(d.x,-d.y)*180/Double.pi).rounded())+360)%360)
+                        }
+                        print("Online dial · clockwise degrees from twelve \(degrees)")
+                    }
+                }
+                if lamp,shapes.count==30,let ink=target.art {
+                    // Locate each piece of the permanent casing by its
+                    // actual paths. The unlit backing omits radial light.
+                    for shape in shapes.dropFirst(3) where shape.gradient?.isRadial != true {
+                        guard let id=ink.shapes.firstIndex(where:{ $0.commands==shape.commands }) else {
+                            throw FilmRequestError.failed
+                        }
+                        metal.append(id)
+                    }
+                    guard metal.count>=20 else { throw FilmRequestError.failed }
+                    let panes=(item.lights ?? []).filter { $0.field == .glass }
+                    guard panes.count==3 else { throw FilmRequestError.failed }
+                    var facets=0
+                    for pane in panes {
+                        guard shapes.indices.contains(pane.path),
+                              let glass=ink.shapes.first(where:{ $0.commands==shapes[pane.path].commands }),
+                              let stops=glass.gradient?.stops,!stops.isEmpty else {
+                            print("Online housing · missing pane")
+                            throw FilmRequestError.failed
+                        }
+                        if target.id != plate.id {
+                            guard stops.count==7,stops[0].offset==0,stops[6].offset==1,
+                                  stops[3].offset<stops[4].offset,stops[4].offset-stops[3].offset<0.02,
+                                  stops[3].hex != stops[4].hex else {
+                                print("Online housing · reflection boundary missing")
+                                throw FilmRequestError.failed
+                            }
+                        }
+                        facets+=1
+                    }
+                    print("Online housing · \(metal.count) contours · \(facets) shaded · permanent \(target.id != plate.id)")
+                }
             case .eyes:
                 target=p.layers.first { $0.tags.contains("film-eyes") && $0.parentID==layer.parentID } ?? layer
                 guard let art=target.art else { throw FilmRequestError.failed }
@@ -643,6 +703,7 @@ actor GLM54LiveTest {
             } : []
             if lens.isInsert && actor.isEmpty { throw FilmRequestError.failed }
             var width=0.0,height=0.0,start:CameraState?
+            var edge=Double.infinity,checks=0
             for tick in (2*cut.lowerBound)...(2*(cut.upperBound-1)) {
                 try Task.checkCancellation()
                 let pose=Pose(project:p,time:Double(tick)/(2*p.frameClock.rate))
@@ -653,6 +714,14 @@ actor GLM54LiveTest {
                       let art=VectorPointPose(layer:target,pose:pose)?.canvas,
                       paths.allSatisfy(art.shapes.indices.contains) else { throw FilmRequestError.failed }
                 let box=paths.isEmpty ? art.bounds : Rect.bounding(points:paths.flatMap { LiveCloth.polygon(art.shapes[$0]) })
+                if !metal.isEmpty {
+                    let shell=Rect.bounding(points:metal.flatMap { LiveCloth.polygon(art.shapes[$0]) })
+                    let horizontal=max(camera.center.x-shell.minX,shell.maxX-camera.center.x)*camera.zoom
+                    let vertical=max(camera.center.y-shell.minY,shell.maxY-camera.center.y)*camera.zoom
+                    edge=min(edge,p.canvasWidth/2-horizontal,p.canvasHeight/2-vertical)
+                    guard edge>=0 else { throw FilmRequestError.failed }
+                    checks+=1
+                }
                 for part in actor where pose.isVisible(part) {
                     let c=camera.center,w=p.canvasWidth/(2*camera.zoom),h=p.canvasHeight/(2*camera.zoom)
                     guard let bounds=EvaluatedFraming.bounds(part.id,pose:pose),
@@ -679,6 +748,11 @@ actor GLM54LiveTest {
                 height=max(height,box.height*camera.zoom)
             }
             print("Online detail · shot \(i+1) · \(lens.rawValue) · \(cut) · peak \(Int(width)) × \(Int(height)) · zoom \(start?.zoom ?? 0)")
+            if checks>0 { print("Online housing · \(checks) samples · minimum border \(Int(edge)) px") }
+            if lens.isFixture,let art=target.art,let path=paths.first {
+                let x=Rect.bounding(points:LiveCloth.polygon(art.shapes[path])).center.x
+                print("Online insert · pane centre x \(Int(x.rounded())) · camera x \(Int(start?.center.x ?? 0))")
+            }
             // Judge a narrow seam by its length across the screen.
             // Its thickness comes from the material, not the framing.
             let span = lens == .eyes || lens.mark != nil ? width : height
@@ -1191,7 +1265,7 @@ actor GLM54LiveTest {
         struct Story:Decodable { let brief:String }
         let env=ProcessInfo.processInfo.environment
         let example=env["ANIMUSE_GLM54_STORY"] ?? "returnhome"
-        guard ["summit","recognition","nightwatch","lasttrain","returnhome","seaside","gallery","courtyard","farewell","headwind","pier","breakwater"].contains(example) else { throw FilmRequestError.notConfigured }
+        guard ["summit","recognition","nightwatch","lasttrain","returnhome","seaside","gallery","courtyard","farewell","headwind","pier","breakwater","minutehand","glasslight"].contains(example) else { throw FilmRequestError.notConfigured }
         let url=URL(fileURLWithPath:"FilmAgentTests/sets/glm54-\(example).json")
         let story=try JSONDecoder().decode(Story.self,from:Data(contentsOf:url))
         let brief:String

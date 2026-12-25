@@ -4424,7 +4424,10 @@ struct DirectorScenery: Codable, Sendable {
         let subject:String
         if let insert {
             let fixture=insert == .lamp ? "吊灯 lamp" : insert == .dial ? "挂钟 clock" : "挂钟 clock 或吊灯 lamp"
-            subject="\n物件特写选中了\(fixture)。用该物件作为唯一 mid 地标 landmark:true，paint.kind 与物件一致，表盘或灯身完整露出，与人物站位错开，留出侧面空间。"
+            let material=insert == .lamp
+                ? "若吊灯有 glow 或 shimmer，用 source 引用前面这件 lamp。"
+                : "挂钟是反光物，clock 只需写准 minute。钟面反光由引擎绘制，别把 clock 作为 source。"
+            subject="\n物件特写选中了\(fixture)。用该物件作为唯一 mid 地标 landmark:true，paint.kind 与物件一致，表盘或灯身完整露出。按剧情决定悬挂在哪一侧，按 1920 宽度把 x 与人物站位错开，给单独拍物件的横画幅留足空间。软件会在同一侧为取景微调悬挂位置。"+material
         } else { subject="" }
         let detail:String
         if let mark=local.compactMap({ DirectorBoard.DetailLens(rawValue:board.shots[$0].lens)?.mark }).first {

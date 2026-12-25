@@ -2329,7 +2329,8 @@ extension AppModel {
                             let depth = needsForeground ? DirectorScenery.focusInstructions : ""
                             let design = marks == nil ? "" : "\n"+DirectorScenery.productionInstructions
                             set = try await client.ask(DirectorScenery.self,system:DirectorScenery.instructions+depth+design,
-                                input:DirectorScenery.input(name:name,brief:brief,board:board,focus:required,places:places,marks:marks ?? [])) {
+                                input:DirectorScenery.input(name:name,brief:brief,board:board,focus:required,places:places,marks:marks ?? []),
+                                fixtureSpace:.init(board:board,places:places,location:name,marks:marks)) {
                                     try $0.checkSetCues(shots:localShots)
                                     try $0.checkSurfaceCues(board,places:places,location:name)
                                     if let marks {

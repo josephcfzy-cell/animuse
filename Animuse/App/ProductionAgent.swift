@@ -3313,6 +3313,7 @@ struct DirectorService {
     /// the second had no chance left (2026-12-19, a leg with two packed contours).
     func ask<T:Decodable>(_ type:T.Type, system:String, input:String, reviewPNGs:[Data] = [],
                          groundFeet:Bool = false,
+                         fixtureSpace:DirectorSetDrawing.FixtureSpace? = nil,
                          portrait:DirectorPortrait.Request? = nil,
                          amend: (@MainActor (DirectorBoard) -> (board:DirectorBoard, omitted:[Int]))? = nil,
                          validate:@MainActor (T)throws -> Void,
@@ -3472,13 +3473,17 @@ struct DirectorService {
                     document=expanded
                 }
                 var value:T
+                let decoder=JSONDecoder()
+                if scenery,let fixtureSpace {
+                    decoder.userInfo[DirectorSetDrawing.FixtureSpace.key]=fixtureSpace
+                }
                 do {
-                    value = try JSONDecoder().decode(T.self,from:document)
+                    value = try decoder.decode(T.self,from:document)
                 } catch DecodingError.dataCorrupted(let context) where drawing && context.codingPath.isEmpty {
                     guard let repaired=DirectorDrawing.correctedJSON(document) else {
                         throw DecodingError.dataCorrupted(context)
                     }
-                    value = try JSONDecoder().decode(T.self,from:repaired)
+                    value = try decoder.decode(T.self,from:repaired)
                     trace.step("角色原画 · 已在本机修复 JSON 格式，继续校验")
                 }
                 var corrected: [Int] = [], omitted: [Int] = [], repaired: [String] = []
@@ -4747,7 +4752,8 @@ extension DirectorService {
             let marks=marksBySet[name]
             let design=marks == nil ? "" : "\n"+DirectorScenery.productionInstructions
             let revised = try await ask(DirectorScenery.self,system:DirectorScenery.instructions+correction+depth+design,
-                input:DirectorScenery.input(name:name,brief:brief,board:board,focus:required,places:locations,marks:marks ?? [])) {
+                input:DirectorScenery.input(name:name,brief:brief,board:board,focus:required,places:locations,marks:marks ?? []),
+                fixtureSpace:.init(board:board,places:locations,location:name,marks:marks)) {
                 try $0.checkSurfaceCues(board,places:locations,location:name)
                 if let marks {
                     _ = try $0.productionEvidence(marks:marks,requiresFocusForeground:needsForeground,focus:required)

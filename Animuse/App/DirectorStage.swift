@@ -5693,6 +5693,47 @@ enum DirectorStage {
         return true
     }
 
+    // Intersect the widest camera field with the canvas, then retain
+    // the subject at the tight end of the push. Each moving body part
+    // excludes a rectangle of camera centres. At the nearest legal
+    // point either axis is unchanged or touches a rectangle edge.
+    private static func insertAxis(subject:Rect,focal:Vec2,zoom:Double,desired:Vec2,
+                                   obstacles:[Rect],canvas:Vec2) -> Vec2? {
+        let width=canvas.x*0.5/zoom,height=canvas.y*0.5/zoom
+        let w=width/0.96,h=height/0.96
+        let left=max(w,subject.maxX-width*0.92,focal.x-340/zoom)
+        let right=min(canvas.x-w,subject.minX+width*0.92,focal.x+340/zoom)
+        let top=max(h,subject.maxY-height*0.92,focal.y-185/zoom)
+        let bottom=min(canvas.y-h,subject.minY+height*0.92,focal.y+185/zoom)
+        guard left<=right,top<=bottom else { return nil }
+        let x=max(left,min(right,desired.x)),y=max(top,min(bottom,desired.y))
+        let gap=24/zoom
+        let forbidden=obstacles.map { $0.insetBy(-w-gap,-h-gap) }.filter {
+            $0.maxX>left && $0.minX<right && $0.maxY>top && $0.minY<bottom
+        }
+        // At a fixed x, merge overlapping vertical intervals instead
+        // of enumerating every pair of joints and every shutter ray.
+        let ordered=forbidden.sorted { $0.minY<$1.minY }
+        var best:Vec2?,distance=Double.infinity
+        let samples=[x]+forbidden.flatMap { [$0.minX,$0.maxX] }
+        for u in samples where u>=left && u<=right && abs(u-desired.x)<distance {
+            var start=top
+            func consider(_ end:Double) {
+                guard start<=end else { return }
+                let q=Vec2(u,max(start,min(end,y)))
+                let d=q.distance(to:desired)
+                if d<distance { best=q;distance=d }
+            }
+            for r in ordered where u>r.minX && u<r.maxX {
+                consider(min(bottom,r.minY))
+                start=max(start,r.maxY)
+                if start>bottom { break }
+            }
+            consider(bottom)
+        }
+        return best
+    }
+
     // A detail is an optical cut into existing editable artwork. Measure
     // the rest sockets through every posed skull, so a blink cannot pump
     // the lens. A glass pane or dial must belong to this location's plate.
@@ -5702,6 +5743,7 @@ enum DirectorStage {
               p.camera.multiplane==nil,p.camera.subjectCues==nil,p.camera.smartChannels==nil else { return nil }
         let skull=p.layers[index]
         let target:Int,local:Rect,glass:Bool,profile:Bool
+        var housing:Rect?
         if let kind=lens.mark {
             // The mark has its own registration independent of the
             // landmark. Frame metal by the seam, letting scuffs run
@@ -5738,6 +5780,9 @@ enum DirectorStage {
                 target=housing
             } else { target=i }
             local=Rect.bounding(points:LiveCloth.polygon(shapes[path]))
+            // Include the metal crown, side facets and bottom finial.
+            // Only the hanging stem and optical scatter can run offscreen.
+            if glass,let shell=DirectorSetDrawing.lanternEnvelope(shapes) { housing=shell }
             profile=false
         } else {
             target=index
@@ -5760,8 +5805,9 @@ enum DirectorStage {
         let times=try drawnWalkSampleTimes(cut,in:p,shutter:true)
         guard !times.isEmpty,p.layers.count+p.bones.count<=180_000/times.count else { return nil }
         let subject=p.layers[target]
-        let body=lens.isInsert ? Array(rig.joints.values) : []
-        var envelope:Rect?,silhouette:Rect?
+        let body=lens.isInsert ? framingMembers([rig],in:p)[0] : []
+        var envelope:Rect?,outer:Rect?
+        var swept=[UUID:Rect]()
         for time in times {
             try Task.checkCancellation()
             let pose=Pose(project:p,time:time)
@@ -5774,9 +5820,14 @@ enum DirectorStage {
             let box=Rect.bounding(points:corners.map(world.apply))
             // Never cut a strip of the actor into a standalone insert.
             // Measure the sleeves and hands as well as the head.
-            for part in body where pose.isVisible(p.layers[part]) {
-                guard let ink=EvaluatedFraming.bounds(p.layers[part].id,pose:pose) else { return nil }
-                silhouette=silhouette?.union(ink) ?? ink
+            for part in body where pose.isVisible(part) {
+                guard let ink=EvaluatedFraming.bounds(part.id,pose:pose) else { return nil }
+                swept[part.id]=swept[part.id]?.union(ink) ?? ink
+            }
+            if let housing {
+                let shell=Rect.bounding(points:[Vec2(housing.minX,housing.minY),Vec2(housing.maxX,housing.minY),
+                    Vec2(housing.maxX,housing.maxY),Vec2(housing.minX,housing.maxY)].map(world.apply))
+                outer=outer?.union(shell) ?? shell
             }
             envelope=envelope?.union(box) ?? box
         }
@@ -5806,30 +5857,29 @@ enum DirectorStage {
         }
         guard end.isFinite,end>=2 else { return nil }
         let sign=p.layers[rig.base].anim.scaleX.value(at:p.frameClock.seconds(cut.lowerBound))<0 ? -1.0 : 1.0
-        // Choose the nearest legal axis. The widest exposure must clear
-        // the whole actor, while the tightest must retain the subject.
+        let canvas=Vec2(p.canvasWidth,p.canvasHeight)
+        let obstacles=body.compactMap { swept[$0.id] }
+        let framed=outer?.union(box) ?? box
         func centre(at zoom:Double) -> Vec2? {
             let w=960/(zoom*0.96),h=540/(zoom*0.96)
             let x=min(1920-w,max(w,box.center.x+sign*lead/zoom))
             let y=min(1080-h,max(h,box.center.y+drop/zoom))
             let desired=Vec2(x,y)
-            var candidates=[desired]
-            if let actor=silhouette {
-                let gap=24/zoom
-                candidates += [Vec2(actor.maxX+w+gap,y),Vec2(actor.minX-w-gap,y),
-                               Vec2(x,actor.maxY+h+gap),Vec2(x,actor.minY-h-gap)]
-                candidates.removeAll { c in
-                    (abs(c.x-box.center.x)*zoom>340 || abs(c.y-box.center.y)*zoom>185) ||
-                    (c.x+w>actor.minX && c.x-w<actor.maxX && c.y+h>actor.minY && c.y-h<actor.maxY)
-                }
+            if lens.isInsert {
+                return insertAxis(subject:framed,focal:box.center,zoom:zoom,desired:desired,
+                                  obstacles:obstacles,canvas:canvas)
             }
-            return candidates.filter { c in
-                [zoom*0.96,zoom].allSatisfy {
-                    ensembleFits(box,centre:c,zoom:$0,width:p.canvasWidth,height:p.canvasHeight,safeFraction:0.92)
-                }
-            }.min { $0.distance(to:desired)<$1.distance(to:desired) }
+            guard [zoom*0.96,zoom].allSatisfy({
+                ensembleFits(box,centre:desired,zoom:$0,width:p.canvasWidth,height:p.canvasHeight,safeFraction:0.92)
+            }) else { return nil }
+            return desired
         }
-        let choices=lens.isInsert ? [end,end*1.12,end*1.24,end*1.36] : [end]
+        var choices=lens.isInsert ? [end,end*1.12,end*1.24,end*1.36] : [end]
+        if outer != nil {
+            // A tall lantern may need a small pullback to keep both
+            // finials in shot. Retain a legible central glass pane.
+            choices += [end*0.96,end*0.90,end*0.82].filter { $0>=2 && $0*box.height>=360 }
+        }
         guard let finish=choices.first(where:{ centre(at:$0) != nil }),let axis=centre(at:finish) else { return nil }
         let start=finish*0.96
         for frame in cut {

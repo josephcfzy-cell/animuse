@@ -49,6 +49,49 @@ enum DirectorSetDrawing {
     }
 
     private enum Keys:String,CodingKey { case layout, pieces, landmark }
+    /// Available only while expanding a new native set requested by
+    /// the director. Saved art has no layout and never passes through it.
+    struct FixtureSpace:Sendable {
+        static let key=CodingUserInfoKey(rawValue:"animuse.fixtureSpace")!
+        private let marks:[Int]
+        private let lamp,clock:Bool
+
+        init?(board:DirectorBoard,places:[String],location:String,marks:[Int]?) {
+            guard board.cast.count==1,board.originalLook?.style != nil,
+                  places.count==board.shots.count,let marks,!marks.isEmpty,
+                  marks.allSatisfy({ (0...100).contains($0) }) else { return nil }
+            let lenses=places.indices.filter { places[$0]==location }.compactMap {
+                DirectorBoard.DetailLens(rawValue:board.shots[$0].lens)
+            }
+            lamp=lenses.contains(.lamp) || lenses.contains(.fixture)
+            clock=lenses.contains(.dial) || lenses.contains(.fixture)
+            guard lamp || clock else { return nil }
+            self.marks=marks.map { Int((Double($0)*19.2).rounded()) }
+        }
+
+        func fittedX(_ x:Int,radius:Int,isClock:Bool) -> Int {
+            guard isClock ? clock : lamp else { return x }
+            // Leave a 16:9 field around the pane/dial at the widest
+            // exposure of the push. The final camera measures actual
+            // sleeves, glass and head after the actor has been posed.
+            let height=Double(radius)*(isClock ? 1.62 : 1.78)
+            let zoom=min(14,(isClock ? 645 : 485)/height)
+            let half=Int(ceil(960/(0.96*zoom)))
+            let margin=Int(ceil(132/zoom))
+            let edge=half-margin
+            let clearance=half+132-margin
+            // Do not flip the recorded eyeline. Intersect the intervals
+            // on the chosen side of every actor mark, including travel.
+            var lower=edge,upper=1920-edge
+            for centre in marks {
+                if x<centre { upper=min(upper,centre-clearance) }
+                else { lower=max(lower,centre+clearance) }
+            }
+            guard lower<=upper else { return x }
+            return max(lower,min(upper,x))
+        }
+    }
+
     private struct Layout:Decodable {
         let vanish,horizon:Int
         var shadow,air,light,accent:String
@@ -362,9 +405,13 @@ enum DirectorSetDrawing {
                 let radius=b.size ?? (isClock ? 96 : 68)
                 if piece.name==landmark,piece.depth == .mid,piece.paths.isEmpty,piece.lights?.isEmpty != false,
                    (isClock && (72...166).contains(radius)) || (b.kind == .lamp && (44...128).contains(radius)) {
-                    // Preserve the authored plumb line. Fit the entire crown
-                    // under the deepest edge of every later opaque eave.
-                    let x=b.x ?? (isClock ? 300 : 1400)
+                    // Fit a requested insert before measuring the eave.
+                    // The same plumb line feeds the housing, light, gaze,
+                    // glow and all source-linked reflections.
+                    let requested=b.x ?? (isClock ? 300 : 1400)
+                    let space=decoder.userInfo[FixtureSpace.key] as? FixtureSpace
+                    let x=space?.fittedX(requested,radius:radius,isClock:isClock) ?? requested
+                    if x != requested { b.x=x }
                     var centre=b.y ?? (isClock ? 300 : 320)
                     for roof in planes.dropFirst(result.count+1) {
                         guard let e=roof.paint,e.kind == .eave,roof.piece.depth != .far,
@@ -2875,6 +2922,65 @@ extension DirectorSetDrawing {
         try lightLamp(scene,layers:&layers,shots:exposures,clock:clock)
     }
 
+    /// Original native lamp, in painter order. The first three
+    /// shapes are the optical glow, stem and stem glint.
+    static func lanternEnvelope(_ shapes:[VectorShape]) -> Rect? {
+        guard shapes.count==30,shapes[0].gradient?.isRadial==true else { return nil }
+        let housing=shapes.dropFirst(3).filter { $0.gradient?.isRadial != true }
+        return Rect.bounding(points:housing.flatMap { LiveCloth.polygon($0) })
+    }
+
+    // With the filament off, the viewer sees the reflected sky and a
+    // much dimmer strip of ground across three differently tilted panes.
+    // Leave the brass bevels readable without retaining emissive ink.
+    private static func unlitLamp(_ art:VectorArt,lamp:Piece,scene:DirectorScenery,
+                                  layers:[Layer],shadow:String) -> [VectorShape] {
+        let lights=lamp.lights ?? []
+        let glass=lights.filter { $0.field == .glass }.map(\.path)
+        let native=glass.count==3 && lanternEnvelope(art.shapes) != nil
+        let sky=layers.lazy.filter { $0.tags.contains("film-design-depth:far") }
+            .compactMap { $0.art?.shapes.first }.first { shape in
+                let box=VectorArt.computeBounds([shape])
+                return box.width>=1840 && box.minY<24 && box.maxY>300
+            }
+        let air=scene.nightAir ?? sky?.gradient?.toHex ?? sky?.fillHex ?? scene.background
+        let bounce=HexColor.mix(air,"#FFFFFF",scene.nightAir==nil ? 0.25 : 0.12)
+        let side=lights.first(where:{ $0.field == .burnished })?.angle ?? 90
+        return art.shapes.enumerated().compactMap { i,shape -> VectorShape? in
+            guard shape.gradient?.isRadial != true else { return nil }
+            var plate=shape
+            plate.fillHex=HexColor.mix(shape.fillHex,shadow,native ? 0.72 : 0.84)
+            plate.gradient=nil
+            guard native else { return plate }
+            if let facet=glass.firstIndex(of:i) {
+                let facing=facet==(side>90 ? 1 : 2)
+                let glassTone=HexColor.mix(shadow,bounce,facet==0 ? 0.60 : facing ? 0.76 : 0.37)
+                let sill=HexColor.mix(shadow,air,0.27)
+                let rim=HexColor.mix(glassTone,bounce,0.39)
+                let horizon=facet==0 ? 0.56 : facing ? 0.51 : 0.61
+                let dx=facet==0 ? 0.04 : facet==1 ? -0.17 : 0.17
+                plate.fillHex=glassTone
+                plate.gradient=Gradient(stops:[
+                    .init(offset:0,hex:HexColor.mix(shadow,glassTone,0.28)),
+                    .init(offset:0.28,hex:glassTone),
+                    .init(offset:horizon-0.045,hex:rim),
+                    .init(offset:horizon,hex:glassTone),
+                    .init(offset:horizon+0.012,hex:sill),
+                    .init(offset:0.91,hex:HexColor.mix(sill,glassTone,0.32)),
+                    .init(offset:1,hex:sill)
+                ],start:Vec2(0.5-dx,0),end:Vec2(0.5+dx,1))
+            } else if lights.contains(where:{ $0.path==i && $0.field == .burnished }),
+                      var gradient=shape.gradient,let stops=gradient.stops {
+                gradient.stops=stops.map {
+                    let tint=HexColor.mix($0.hex,air,0.22)
+                    return GradientStop(offset:$0.offset,hex:HexColor.mix(shadow,tint,0.51))
+                }
+                plate.gradient=gradient
+            }
+            return plate
+        }
+    }
+
     // Keep the unlit fixture in place. Only its emitted light, pane
     // colours and linked streaks rise. The shot number refers to this
     // location's original cuts, before adjacent exposures were merged.
@@ -2911,13 +3017,7 @@ extension DirectorSetDrawing {
         // The dark plate shares every metal edge with the lit drawing.
         // Remove the outer scatter and inner diffuser instead of leaving
         // a faint copy of the luminous glass at the start of the shot.
-        let dark=art.shapes.compactMap { shape -> VectorShape? in
-            if shape.gradient?.isRadial==true { return nil }
-            var plate=shape
-            plate.fillHex=HexColor.mix(shape.fillHex,shadow,0.84)
-            plate.gradient=nil
-            return plate
-        }
+        let dark=unlitLamp(art,lamp:lamp,scene:scene,layers:layers,shadow:shadow)
         var base=DirectorStage.vector("熄灯时的灯壳",dark,layers[slot].order)
         base.tags += ["film-lamp-housing","film-design-depth:mid"]
         // Stable painter order keeps the backing immediately underneath
