@@ -261,6 +261,19 @@ enum DirectorInk:String,Sendable {
         }
     }
 
+    // A direct layer keeps its identity, depth and opacity across local
+    // movement or framing repairs. Capture them for the live receipt too.
+    struct Plane:Sendable,Equatable {
+        let name:String
+        let depth:String?
+        let front:Bool
+        let alpha:Int
+        init(_ p:DirectorScenery.Piece) {
+            name=p.name; depth=p.depth?.rawValue
+            front=p.foreground==true; alpha=p.opacity ?? 100
+        }
+    }
+
     struct Proof:Sendable {
         let medium:DirectorInk
         let rows:[[String]]
@@ -271,6 +284,8 @@ enum DirectorInk:String,Sendable {
         let movement:[Movement?]
         let attachment:[Attachment?]
         let washes:[[DirectorFinish.Band]?]
+        let planes:[Plane]
+        let landmark:String?
         let inserts:[[[Int]]?]
         let gaze:[[[Int]]?]
         var count:Int { rows.reduce(0){ $0+$1.count } }
@@ -311,6 +326,8 @@ enum DirectorInk:String,Sendable {
                      movement:(drawing as? DirectorScenery)?.pieces.map(\.movement) ?? [],
                      attachment:(drawing as? DirectorScenery)?.pieces.map(\.attachment) ?? [],
                      washes:(drawing as? DirectorScenery)?.pieces.map(\.washes) ?? [],
+                     planes:(drawing as? DirectorScenery)?.pieces.map(Plane.init) ?? [],
+                     landmark:(drawing as? DirectorScenery)?.landmark,
                      inserts:(drawing as? DirectorScenery)?.pieces.map(\.inserts) ?? [],
                      gaze:(drawing as? DirectorScenery)?.pieces.map(\.gaze) ?? [])
     }
@@ -1051,6 +1068,8 @@ extension DirectorInk {
         case track(Int,Int)
         case marks([DirectorFinish.Mark])
         case stacking
+        case targets([Int],[Int])
+        case planes
         case parts([String])
         case mouths
 
@@ -1061,7 +1080,18 @@ extension DirectorInk {
             case .marks: return "精描错笔"
             case .track: return "场景运动"
             case .stacking: return "叠层次序"
+            case .targets: return "特写和注视选区"
+            case .planes: return "分层和透明度"
             case let .parts(names): return names.joined(separator:"、")
+            }
+        }
+
+        // Further metadata requests are cheap and can never replace,
+        // insert or remove a drawing. Other replies use the regular cap.
+        var metadataOnly:Bool {
+            switch self {
+            case .targets,.planes,.stacking,.track: return true
+            default: return false
             }
         }
 
@@ -1114,6 +1144,32 @@ extension DirectorInk {
                       let data=try? JSONEncoder().encode(scene.pieces[index]),data.count<=50_000 else { return nil }
                 return "\nDATA. Zero-based layer \(index) of your drawing. Number of local shots: \(shots).\n"+String(decoding:data,as:UTF8.self)
             }
+            if case let .targets(shots,cast)=self {
+                guard let scene=source as? DirectorScenery,scene.issuedInk==true,
+                      let catalog=scene.focusCatalog() else { return nil }
+                return "\nDATA. Required local insert shots \(shots). Actor counts per local shot \(cast). Layer indices and path indices start at 0. Bounds include stroke width. The actual shapes remain unchanged.\n"+catalog
+            }
+            if case .planes=self {
+                guard let scene=source as? DirectorScenery,scene.issuedInk==true else { return nil }
+                struct Record:Encodable {
+                    let layer:Int
+                    let name,depth:String
+                    let foreground:Bool
+                    let opacity:Int
+                    let hasCutouts:Bool
+                    let box:[Int]
+                }
+                var rows=[Record]()
+                for (i,p) in scene.pieces.enumerated() {
+                    let b=DirectorPart("",0,0,p.paths.joined(separator:"\n")).art.bounds
+                    guard !b.isEmpty,b.minX>=(-1000),b.minY>=(-1000),b.maxX<=4000,b.maxY<=4000 else { return nil }
+                    let extents=[b.minX,b.minY,b.maxX,b.maxY].map { Int($0.rounded()) }
+                    rows.append(Record(layer:i,name:p.name,depth:p.depth?.rawValue ?? "",foreground:p.foreground==true,
+                                       opacity:p.opacity ?? 100,hasCutouts:p.cutouts?.isEmpty==false,box:extents))
+                }
+                guard let data=try? JSONEncoder().encode(rows),data.count<=12000 else { return nil }
+                return "\nDATA. Existing landmark name "+(scene.landmark ?? "")+". Existing layers and extents.\n"+String(decoding:data,as:UTF8.self)
+            }
             if case .stacking=self {
                 guard let scene=source as? DirectorScenery,scene.issuedInk==true else { return nil }
                 struct Plate: Encodable {
@@ -1155,7 +1211,7 @@ extension DirectorInk {
                   names.contains("头"),names.contains("躯干") else { return nil }
             let chosen:[DirectorDrawing.Piece]
             switch self {
-            case .strokes,.track,.stacking,.marks: return nil
+            case .strokes,.track,.stacking,.marks,.targets,.planes: return nil
             case .mouths:
                 guard source is DirectorDrawing.Speaking else { return nil }
                 chosen=pieces.filter { $0.part=="头" }
@@ -1184,6 +1240,16 @@ extension DirectorInk {
                 return """
                 LOCAL MOVEMENT REVISION. Return only {"layer":n,"movement":{"keys":[...]}} for the specified zero-based layer n. Repair your previous trajectory. Keep the drawing unchanged. Preserve the intended action, endpoints, pivot and moving paths. Do not omit motion.
                 """+Movement.instructions
+            case .targets:
+                return """
+                LOCAL FRAMING REVISION. These are the existing contours of your own drawing. Bind the same narrative targets to the correct visible shapes. Do not paint or invent new targets. Return only {"inserts":[...],"gaze":[...]} with BOTH arrays, empty if none.
+                Each inserts row is [shot,layer,first,count]. Include exactly one row per required insert shot. Target the subject named in that beat. Select consecutive paths on one layer, wholly inside 1920 by 1080, combined width at most 610, height at most 318, longer side at least 18. Never select backing shapes just to make up the area.
+                Each gaze row is [shot,actor,layer,first,count]. Keep all existing valid shot and actor pairs. Reference only that part of the scene they actually look at. Actor, layer and first path indices start at ZERO. Shot numbers start at ONE. Count is the number of consecutive paths to select. Later strokes and layers cover earlier ones.
+                """
+            case .planes:
+                return """
+                LOCAL LAYER REVISION. Assign the depth and order of the supplied existing layers yourself. Return only {"planes":[...],"landmark":n}. Include every supplied layer exactly once, from back to front, as an object with exactly these fields: layer (original zero-based index), depth (far, mid or near), foreground (boolean), opacity (integer percent 10–100). Use all three depths in that order. Designate one mid layer as landmark by its ORIGINAL zero-based index. Keep existing correct choices. At most two near layers can be foreground in front of actors. Retain foreground for layers with cutouts. Keep valid opacity unchanged. Do not repaint.
+                """
             case .stacking:
                 return """
                 LOCAL PAINTER ORDER REVISION. You decide the painter order of your existing layers. Respect the reported visibility and depth constraints. Return only {"order":[...]} containing ALL supplied zero-based layer indices exactly once, in back to front paint order. Later paint covers earlier paint. Fix the reported occlusion with a minimal change, retaining far then mid then near. Foreground plates stay in front. Preserve all drawings and story relationships. Do not add a layer.
@@ -1250,6 +1316,14 @@ extension DirectorInk {
                 do { try patch.movement.check(set.pieces[i].paths.count,shots:shots) }
                 catch let problem as DirectionFailure { throw DirectionFailure(problem.message,redraw:self) }
                 set.pieces[i].movement=patch.movement
+                if let result=set as? T { return result }
+            case let .targets(required,actors):
+                guard var set=draft as? DirectorScenery,set.issuedInk==true else { throw bad }
+                try set.bindTargets(data,required:required,cast:actors,retry:self)
+                if let result=set as? T { return result }
+            case .planes:
+                guard var set=draft as? DirectorScenery,set.issuedInk==true else { throw bad }
+                try set.arrangePlanes(data)
                 if let result=set as? T { return result }
             case .stacking:
                 let invalid=DirectionFailure("只返回 order 整数数组，列出从后到前的全部图层下标，每个仅一次。",redraw:self)
@@ -1473,5 +1547,106 @@ extension DirectorPart {
               let shown=try? masked.resolvingLiquidShapes(),shown.shapes.count==art.shapes.count,
               masks.allSatisfy({ !shown.shapes[$0.lowerBound].commands.isEmpty }) else { return self }
         return withArt(masked)
+    }
+}
+
+extension DirectorScenery {
+    /// Provide measured extents and the authored colour of every path.
+    /// Indices are tied to this draft. The engine selects no subject.
+    fileprivate func focusCatalog() -> String? {
+        struct Item:Encodable {
+            let path:Int
+            let colour:String
+            let box:[Int]
+        }
+        struct Layer:Encodable {
+            let layer:Int
+            let name:String
+            let foreground:Bool
+            let inserts,gaze:[[Int]]?
+            let contours:[Item]
+        }
+        var catalog=[Layer]()
+        for (i,p) in pieces.enumerated() {
+            let shapes=DirectorPart("",0,0,p.paths.joined(separator:"\n")).art.shapes
+            guard shapes.count==p.paths.count else { return nil }
+            var marks=[Item]()
+            for (k,shape) in shapes.enumerated() {
+                let b=VectorArt(shapes:[shape]).bounds
+                guard !b.isEmpty,b.minX>=(-1000),b.minY>=(-1000),b.maxX<=4000,b.maxY<=4000 else { return nil }
+                let box=[Int(floor(b.minX)),Int(floor(b.minY)),Int(ceil(b.maxX)),Int(ceil(b.maxY))]
+                marks.append(.init(path:k,colour:shape.fillHex,box:box))
+            }
+            catalog.append(.init(layer:i,name:p.name,foreground:p.foreground==true,inserts:p.inserts,gaze:p.gaze,contours:marks))
+        }
+        guard let data=try? JSONEncoder().encode(catalog),data.count<=48000 else { return nil }
+        return String(decoding:data,as:UTF8.self)
+    }
+
+    fileprivate mutating func bindTargets(_ data:Data,required:[Int],cast:[Int],retry:DirectorInk.Correction) throws {
+        let invalid=DirectionFailure("只返回 inserts 和 gaze 两个整数行数组。镜号从 1 数起，层、角色和笔画从 0 数起。请保留已有的注视关系。",redraw:retry)
+        guard let object=try? JSONDecoder().decode([String:[[Int]]].self,from:data),
+              Set(object.keys)==["inserts","gaze"],let frames=object["inserts"],let looks=object["gaze"],
+              frames.count==required.count,looks.count<=cast.reduce(0,+) else { throw invalid }
+        func valid(_ shot:Int,_ actor:Int) -> Bool {
+            shot>0 && shot<=cast.count && actor>=0 && actor<cast[shot-1]
+        }
+        let existing=Set(pieces.flatMap { ($0.gaze ?? []).compactMap { row -> [Int]? in
+            guard row.count>=2,valid(row[0],row[1]) else { return nil }
+            return [row[0],row[1]]
+        } })
+        var next=pieces,needed=Set(required),saved=existing
+        for i in next.indices {
+            next[i].inserts=nil
+            next[i].gaze=nil
+        }
+        for row in frames+looks {
+            guard (4...5).contains(row.count) else { throw invalid }
+            let end=row.count
+            let i=row[end-3],start=row[end-2],count=row[end-1]
+            guard pieces.indices.contains(i),pieces[i].paths.indices.contains(start),
+                  count>0,count<=pieces[i].paths.count-start else { throw invalid }
+            if end==4 {
+                guard needed.remove(row[0]) != nil else { throw invalid }
+                next[i].inserts=(next[i].inserts ?? [])+[[row[0],start,count]]
+            } else {
+                guard saved.remove([row[0],row[1]]) != nil else { throw invalid }
+                next[i].gaze=(next[i].gaze ?? [])+[[row[0],row[1],start,count]]
+            }
+        }
+        guard needed.isEmpty,saved.isEmpty,frames.allSatisfy({ $0.count==4 }),looks.allSatisfy({ $0.count==5 }) else { throw invalid }
+        pieces=next
+    }
+
+    fileprivate mutating func arrangePlanes(_ data:Data) throws {
+        struct Fix:Decodable {
+            struct Row:Decodable {
+                let layer:Int
+                let depth:Piece.Depth
+                let foreground:Bool
+                let opacity:Int
+            }
+            let planes:[Row]
+            let landmark:Int
+        }
+        let invalid=DirectionFailure("请用 planes 重新指定原有每层的 layer、depth、foreground、opacity。landmark 填原有中景层下标。",redraw:.planes)
+        guard let root=try JSONSerialization.jsonObject(with:data) as? [String:Any],Set(root.keys)==["planes","landmark"],
+              let rows=root["planes"] as? [[String:Any]],rows.allSatisfy({ Set($0.keys)==["layer","depth","foreground","opacity"] }),
+              let fix=try? JSONDecoder().decode(Fix.self,from:data),fix.planes.map(\.layer).sorted()==Array(pieces.indices),
+              fix.planes.contains(where:{ $0.layer==fix.landmark && $0.depth == .mid }),
+              fix.planes.filter({ $0.foreground }).count<=2 else { throw invalid }
+        var next=[Piece]()
+        for row in fix.planes {
+            var p=pieces[row.layer]
+            let prior=p.opacity ?? 100
+            guard (10...100).contains(row.opacity),(!(10...100).contains(prior) || prior==row.opacity),
+                  !row.foreground || row.depth == .near,row.foreground || p.cutouts?.isEmpty != false else { throw invalid }
+            p.depth=row.depth
+            p.foreground=row.foreground
+            if prior != row.opacity { p.opacity=row.opacity }
+            next.append(p)
+        }
+        landmark=pieces[fix.landmark].name
+        pieces=next
     }
 }

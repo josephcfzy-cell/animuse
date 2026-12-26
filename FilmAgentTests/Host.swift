@@ -159,7 +159,7 @@ actor GLM54LiveTest {
                 pending[medium]=doc
                 if medium == .character || medium == .scenery {
                     recentSheets.append(doc)
-                    if recentSheets.count>3 { recentSheets.removeFirst() }
+                    if recentSheets.count>5 { recentSheets.removeFirst() }
                 }
                 if let object=try? JSONSerialization.jsonObject(with:doc) as? [String:Any] {
                     let single=medium == .prop || (medium == .character && object["part"] != nil)
@@ -430,7 +430,8 @@ actor GLM54LiveTest {
         }
         let computed=try issued.compile(on:canvas)
         guard final.rows==computed.compiledRows(),final.count==base.count+computed.count,final.registration==nil,
-              final.medium != .scenery || (final.washes==computed.washes && final.movement==computed.tracks && final.inserts==base.inserts && final.gaze==base.gaze) else {
+              final.medium != .scenery || (final.washes==computed.washes && final.movement==computed.tracks && final.inserts==base.inserts && final.gaze==base.gaze &&
+                  final.planes==base.planes && final.landmark==base.landmark) else {
             print("Online second pass · compiled geometry mismatch")
             throw FilmRequestError.failed
         }
@@ -490,7 +491,7 @@ actor GLM54LiveTest {
     func confirm(_ document:Data,proof:DirectorInk.Proof,receipts:[Data]) throws {
         let medium=proof.medium
         guard pending.removeValue(forKey:medium)==document,let first=receipts.first,receipts.last==document,
-              (1...3).contains(receipts.count),medium != .prop || receipts.count==1,
+              (1...(medium == .scenery ? 5 : 3)).contains(receipts.count),medium != .prop || receipts.count==1,
               let raw=try JSONSerialization.jsonObject(with:first) as? [String:Any],
               raw["layout"]==nil,raw["figure"]==nil,raw["casework"]==nil else { throw FilmRequestError.failed }
         var groups=medium == .prop ? [raw] : raw["pieces"] as? [[String:Any]] ?? []
@@ -527,6 +528,7 @@ actor GLM54LiveTest {
                 guard try JSONDecoder().decode(DirectorPropDrawing.Lid.self,from:bytes)==lid else { throw FilmRequestError.failed }
             }
         } else if proof.lid != nil { throw FilmRequestError.failed }
+        var subject=raw["landmark"] as? String ?? groups.first(where:{ $0["landmark"] as? Bool == true })?["name"] as? String
         var mouthSource=raw
         if medium == .character || medium == .scenery {
             var index=0
@@ -542,6 +544,40 @@ actor GLM54LiveTest {
             // are not inputs to this independent reconstruction.
             for data in receipts.dropFirst() {
                 guard let change=try JSONSerialization.jsonObject(with:data) as? [String:Any] else { throw FilmRequestError.failed }
+                if Set(change.keys)==["inserts","gaze"] {
+                    guard let shots=change["inserts"] as? [[Int]],let glances=change["gaze"] as? [[Int]] else { throw FilmRequestError.failed }
+                    for i in groups.indices {
+                        groups[i]["inserts"]=nil
+                        groups[i]["gaze"]=nil
+                    }
+                    for row in shots {
+                        guard row.count==4,groups.indices.contains(row[1]) else { throw FilmRequestError.failed }
+                        let old=groups[row[1]]["inserts"] as? [[Int]] ?? []
+                        groups[row[1]]["inserts"]=old+[[row[0],row[2],row[3]]]
+                    }
+                    for row in glances {
+                        guard row.count==5,groups.indices.contains(row[2]) else { throw FilmRequestError.failed }
+                        let old=groups[row[2]]["gaze"] as? [[Int]] ?? []
+                        groups[row[2]]["gaze"]=old+[[row[0],row[1],row[3],row[4]]]
+                    }
+                    print("Online target correction · \(shots.count) inserts · \(glances.count) gaze references · all paths retained")
+                    continue
+                }
+                if Set(change.keys)==["planes","landmark"] {
+                    guard let rows=change["planes"] as? [[String:Any]],let chosen=change["landmark"] as? Int,
+                          groups.indices.contains(chosen),rows.count==groups.count else { throw FilmRequestError.failed }
+                    subject=groups[chosen]["name"] as? String
+                    var seen=Set<Int>(),revised=[[String:Any]]()
+                    for row in rows {
+                        guard let i=row["layer"] as? Int,groups.indices.contains(i),seen.insert(i).inserted else { throw FilmRequestError.failed }
+                        var plate=groups[i]
+                        for key in ["depth","foreground","opacity"] { plate[key]=row[key] }
+                        revised.append(plate)
+                    }
+                    groups=revised
+                    print("Online depth correction · \(groups.count) planes · all paths retained")
+                    continue
+                }
                 if Set(change.keys)==["layer","movement"] {
                     guard let i=change["layer"] as? Int,groups.indices.contains(i),groups[i]["movement"] != nil,
                           let move=change["movement"] as? [String:Any] else { throw FilmRequestError.failed }
@@ -608,7 +644,8 @@ actor GLM54LiveTest {
             if used>0 { print("Online contour reuse · layer \(i+1) · \(used) within submitted geometry") }
         }
         if medium == .scenery {
-            guard proof.movement.count==groups.count,proof.gaze.count==groups.count,proof.inserts.count==groups.count,
+            guard proof.landmark==subject,proof.planes.count==groups.count,
+                  proof.movement.count==groups.count,proof.gaze.count==groups.count,proof.inserts.count==groups.count,
                   proof.attachment.count==groups.count,proof.attachment.allSatisfy({ $0==nil }) else {
                 throw FilmRequestError.failed
             }
@@ -618,7 +655,10 @@ actor GLM54LiveTest {
                     let body=try JSONSerialization.data(withJSONObject:item)
                     movement=try JSONDecoder().decode(DirectorInk.Movement.self,from:body)
                 }
-                guard movement==proof.movement[i],(group["gaze"] as? [[Int]])==proof.gaze[i],
+                let plate=proof.planes[i]
+                guard plate.name==group["name"] as? String,plate.depth==group["depth"] as? String,
+                      plate.front==(group["foreground"] as? Bool ?? false),plate.alpha==(group["opacity"] as? Int ?? 100),
+                      movement==proof.movement[i],(group["gaze"] as? [[Int]])==proof.gaze[i],
                       (group["inserts"] as? [[Int]])==proof.inserts[i] else { throw FilmRequestError.failed }
             }
         }
@@ -643,6 +683,7 @@ actor GLM54LiveTest {
         for set in scenery {
             guard set.issuedInk==true,accepted[.scenery]?.contains(where:{ $0.rows==set.pieces.map(\.paths) &&
                 $0.movement==set.pieces.map(\.movement) && $0.attachment==set.pieces.map(\.attachment) &&
+                $0.planes==set.pieces.map(DirectorInk.Plane.init) && $0.landmark==set.landmark &&
                 $0.gaze==set.pieces.map(\.gaze) &&
                 $0.washes==set.pieces.map(\.washes) && $0.inserts==set.pieces.map(\.inserts) })==true else {
                 print("Online scene provenance mismatch")
@@ -806,7 +847,7 @@ actor GLM54LiveTest {
     /// Report only fixed categories, never the trace itself. A correction
     /// can contain the director's own field names and production notes.
     static func drawingFailure(_ detail:String,notes:String) {
-        let codes=["可见眼眉","两眼","分组","精绘","虹膜","主景特写","movement","盖面","铰链","路径","口型","板层","轮廓","颈部","眼球","膝","画幅","交接","肢体","手指","接缝",
+        let codes=["foreground","景深","inserts","gaze","opacity","light","landmark","镂空","图层","上限","重复","透明度","可见眼眉","两眼","分组","精绘","虹膜","主景特写","movement","盖面","铰链","路径","口型","板层","轮廓","颈部","眼球","膝","画幅","交接","肢体","手指","接缝",
                    "色面","投影","RGB","字段","关节","角色","布景","道具","服饰","笔触","T 须","旧格式字段","空层","超过 1200","轴点","承托面","折返","遮挡","近景","景层","原画","JSON"]
         let flags=codes.filter(detail.contains).joined(separator:" / ")
         let count=notes.components(separatedBy:"paths[").count-1

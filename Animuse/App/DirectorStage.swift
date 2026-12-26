@@ -164,6 +164,24 @@ enum DirectorStage {
         let art = VectorArt(shapes:shapes)
         return Layer(name:name,kind:.vector,order:order,art:art,pivot:art.bounds.center,bounds:art.bounds,bindingMode:.rigid)
     }
+    /// Binding may create weights, tracks and light receivers. Every
+    /// painted part must retain its own geometry, pigments and brush data,
+    /// even when other layers contain an identical shape.
+    private static func requireSourceInk(_ parts:[DirectorPart],joints:[String:Int],fills:[String:String],project:Project) throws {
+        let error=DirectionFailure("绑定后笔画与图稿不一致，请复核原画分层。")
+        guard parts.count+fills.count==joints.count else { throw error }
+        for part in parts {
+            guard let index=joints[part.joint],project.layers.indices.contains(index),
+                  project.layers[index].art?.shapes==part.art.shapes else { throw error }
+        }
+        for (name,owner) in fills {
+            guard let index=joints[name],project.layers.indices.contains(index),
+                  let source=parts.first(where:{ $0.joint==owner })?.hiddenInk,
+                  let ink=project.layers[index].art,!ink.shapes.isEmpty,
+                  ink.shapes.allSatisfy({ source.shapes.contains($0) }) else { throw error }
+        }
+    }
+
     /// One neutral canvas, all three independent drawings, identical scale
     /// and baseline. Use the same layer order, rig and light as a film shot.
     static func turnaround(name:String,primary:[DirectorPart],front:[DirectorPart],back:[DirectorPart],
@@ -202,6 +220,9 @@ enum DirectorStage {
             p.layers[rig.shadow].anim.y.setKey(time:0,value:976)
             try installCharacterLight(look,rig:rig,actor:i,parts:drawings[i],angles:[:],
                                       cuts:[0..<24],allowOverlays:allowOverlays,in:&p)
+            if drawings[i].allSatisfy({ $0.portrait==nil }) {
+                try requireSourceInk(drawings[i],joints:rig.joints,fills:rig.fills,project:p)
+            }
         }
         try ProjectFile.validate(p)
         return p
@@ -3397,6 +3418,9 @@ enum DirectorStage {
                 p.layers.append(layer)
             }
             bindShoulders(head,elbows:elbows,joints:joints,in:&p)
+            if head==nil {
+                try requireSourceInk(parts,joints:joints,fills:fills,project:p)
+            }
             var drawnLimbs:[String:[Int]] = [:]
             var drawnTrails:[String:Rig.Trail] = [:]
             if let bind {

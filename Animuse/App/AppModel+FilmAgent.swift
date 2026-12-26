@@ -5181,6 +5181,12 @@ private actor FilmAgentWorker {
                          angle:DirectorBoard.ActorAngle?,previous:[DirectorPart]?,portrait:Bool,
                          protectContact:Bool) throws -> (parts:[DirectorPart],count:Int,eyes:Int,rims:Int,folds:Int,
                                                         glints:Int,bands:Int,planes:Int) {
+        // An unstaged turnaround view also enters here. Only legacy
+        // measured portraits ever request the procedural portrait finish.
+        try Task.checkCancellation()
+        guard parts.contains(where:{ $0.joint=="头" && $0.portrait != nil }) else {
+            return (parts,0,0,0,0,0,0,0)
+        }
         let base=try DirectorDrawing.finishMaterials(parts,look:look,angle:angle,previous:previous)
         guard portrait else { return (base.parts,base.count,0,0,0,0,0,0) }
         let volume=try DirectorDrawing.finishFaceVolume(base.parts,look:look,angle:angle,previous:previous)
@@ -5323,6 +5329,7 @@ private actor FilmAgentWorker {
             // A reviewed, possibly repainted shot always wins over the design draft.
             if let live=staged[key] { return live }
             guard let raw=bank[key] else { throw DirectionFailure(name+" 缺少"+angle.label+"原画。") }
+            guard raw.contains(where:{ $0.portrait != nil }) else { return raw }
             return try finishMaterials(raw,look:look,angle:angle,previous:nil,portrait:portrait,protectContact:false).parts
         }
         let p=try DirectorStage.turnaround(name:name,primary:parts,front:try view(.front),back:try view(.back),

@@ -3775,7 +3775,11 @@ struct DirectorService {
         let drawing = type == DirectorDrawing.self || type == DirectorDrawing.Speaking.self
         let glm=CloudWire.GLM54Messages.matches(wire,url,model)
         let ink=DirectorInk.medium(for:type)
-        let attempts = type == DirectorBoard.self || ink != nil ? 3 : 2
+        let standardAttempts = type == DirectorBoard.self || ink != nil ? 3 : 2
+        // A successful movement repair can expose an independent framing
+        // issue. Permit only short metadata corrections beyond the usual
+        // three attempts. No additional full drawing can be requested.
+        let attempts = scenery ? standardAttempts+2 : standardAttempts
         var instructions=system
         if let ink { instructions += ink.instructions }
         if glm,type==DirectorBoard.self {
@@ -3860,7 +3864,8 @@ struct DirectorService {
                 // authorization checks and per-response token ceiling.
                 let boardRetry=glm && type==DirectorBoard.self
                 if let failure = error as? FilmRequestError, case .cutOff = failure,
-                   attempt<attempts,attempt==1 || (glm && (drawing || scenery)) || boardRetry {
+                   attempt<attempts,attempt<standardAttempts || correction?.metadataOnly==true,
+                   attempt==1 || (glm && (drawing || scenery)) || boardRetry {
                     trace.step("\(stage) · 回答在输出上限处被截断 · 重新求一次完整 JSON",failed:true)
                     let truncated="\nYour previous answer was cut off at the output limit before its JSON was complete. Return the whole JSON and nothing else."
                     if !hint.contains(truncated) {
@@ -4035,7 +4040,7 @@ struct DirectorService {
                     // A new, unrelated structural fault can still request a
                     // whole sheet within the original three-response limit.
                     let site=(error as? DirectionFailure)?.correction ?? (decoded ? nil : correction)
-                    if let site,let data=site.input(previous) {
+                    if let site,attempt<standardAttempts || site.metadataOnly,let data=site.input(previous) {
                         correction=site
                         reference=data
                         hint="\nCorrect only the requested unit. Validation feedback: "+reason
@@ -4047,6 +4052,7 @@ struct DirectorService {
                     correction=nil
                     reference=""
                 }
+                guard attempt<standardAttempts else { throw DirectionFailure(reason) }
                 if ink != nil || finishing,error is DecodingError || reason.contains("JSON") {
                     hint += "\n严格输出完整的单个 JSON 对象。每条路径只写在一个双引号字符串内。对象之间、路径之间必须有英文逗号，最后一项不要多写逗号，不要省略号或注释。"
                 }

@@ -4975,7 +4975,7 @@ struct DirectorScenery: Codable, Sendable {
     static let instructions = """
     Draw one ORIGINAL production background for the supplied story and location. Return strict JSON only.
     Return an object with background (six hex digits) and pieces (an ordered array of objects with name and paths). Paths is a nonempty list of coloured path strings.
-    Use 3-12 named editable depth layers in painter order (far to near), 2-20 closed colored contours per layer, 12-100 total. Canvas 1920x1080, y down, when foot marks are supplied support them near y=880, otherwise use the floor in the shot. Compose story-specific architecture, terrain, props, depth, lighting and shadows; do not include actors, captions or generic placeholder objects. Use distinct silhouettes and rich lighting. Keep the actor area clear. For directional shading on an existing contour, optional piece field "lights":[{"path":0,"to":"334455","angle":90}] adds a native gradient to the zero-based contour. Use at most eight per piece, distinct path indices, 0–360 degrees. Optional "foreground":true on at most two pieces places small edge framing or low foreground silhouettes in front of actors. Do not cover faces or the main action; foreground must be narrow at one side or low along the bottom. For an actual opening in a foreground piece (a window, railing or foliage gaps), optional "cutouts" lists 1–4 closed contours inside that piece in the same path format. These subtract alpha. For actual tinted glass or mist, optional piece "opacity" is an integer from 10 to 100 percent. Apply it to the whole piece so overlapping paths share one translucent sheet. Omit it for opaque art. All other pieces are behind actors. Each path: six hex digits (no #), space, M x y followed by L x y, Q cx cy x y or C cx cy cx cy x y, finish Z. Absolute coordinates, coordinate bounds x -300...2220 y -300...1380. No SVG markup or external resources. The background color fills the whole stage.
+    Use 3-12 named editable depth layers in painter order (far to near), 2-20 closed colored contours per layer, 12-100 total. Canvas 1920x1080, y down, when foot marks are supplied support them near y=880, otherwise use the floor in the shot. Compose story-specific architecture, terrain, props, depth, lighting and shadows; do not include actors, captions or generic placeholder objects. Use distinct silhouettes and rich lighting. Keep the actor area clear. For directional shading on an existing contour, optional piece field "lights":[{"path":0,"to":"334455","angle":90}] adds a native gradient to the zero-based contour. Use at most eight per piece, distinct path indices, 0–360 degrees. Optional "foreground":true on at most two pieces places that actual paint in front of actors. Never cover the face or main action. If depth and foot marks are given, frames and apertures may span the shot, leaving a genuine opening for the actor. Otherwise keep foreground low or along an edge. For an actual opening in a foreground piece (a window, railing or foliage gaps), optional "cutouts" lists 1–4 closed contours inside that piece in the same path format. These subtract alpha. For actual tinted glass or mist, optional piece "opacity" is an integer from 10 to 100 percent. Apply it to the whole piece so overlapping paths share one translucent sheet. Omit it for opaque art. All other pieces are behind actors. Each path: six hex digits (no #), space, M x y followed by L x y, Q cx cy x y or C cx cy cx cy x y, finish Z. Absolute coordinates, coordinate bounds x -300...2220 y -300...1380. No SVG markup or external resources. The background color fills the whole stage.
     """
     struct FocusLayers: Sendable {
         var foreground = Set<String>()
@@ -5035,7 +5035,7 @@ struct DirectorScenery: Codable, Sendable {
         """
     }
 
-    static let focusInstructions = "\nThis location is used for rack focus. Include at least one separate foreground:true layer visibly inside the canvas, narrow along an edge or low along the bottom."
+    static let focusInstructions = "\nThis location is used for rack focus. Include at least one separate foreground:true layer visibly inside the canvas, with a clear view of the actors through actual negative space."
 
     static func visibleForeground(_ layer: Layer) -> Bool {
         let bounds = layer.bounds
@@ -5169,8 +5169,8 @@ struct DirectorScenery: Codable, Sendable {
     func layers(requiresFocusForeground: Bool = false,focus:FocusLayers = .init()) throws -> [Layer] {
         // The same text is the model's correction hint. It names the rule and
         // the layer by number, never the provider's own words.
-        func invalid(_ reason: String) -> DirectionFailure {
-            DirectionFailure("AI 原创场景未通过图层、路径或画幅检查（\(reason)）；未使用内置场景替代。")
+        func invalid(_ reason: String,planes:Bool=false) -> DirectionFailure {
+            DirectionFailure("AI 原创场景未通过图层、路径或画幅检查（\(reason)）；未使用内置场景替代。",redraw:planes && issuedInk==true ? .planes : nil)
         }
         guard background.range(of:#"^[A-Fa-f0-9]{6}$"#,options:.regularExpression) != nil else {
             throw invalid("background 须是 6 位十六进制颜色，不带 #")
@@ -5180,7 +5180,7 @@ struct DirectorScenery: Codable, Sendable {
         guard pieces.allSatisfy({ $0.held==nil }) else { throw invalid("仍有未完成的错笔返修") }
         guard (3...16).contains(pieces.count) else { throw invalid("pieces 需要 3–16 层，当前 \(pieces.count) 层") }
         guard Set(pieces.map(\.name)).count == pieces.count else { throw invalid("各层的 name 不能重复") }
-        guard pieces.filter({ $0.foreground == true }).count <= 2 else { throw invalid("标 foreground 的图层最多 2 层") }
+        guard pieces.filter({ $0.foreground == true }).count <= 2 else { throw invalid("标 foreground 的图层最多 2 层",planes:true) }
         let total = pieces.reduce(0) { $0+$1.paths.count }
         guard (12...320).contains(total) else { throw invalid("轮廓总数需为 12–320，当前 \(total)") }
         let sky = VectorShape(fillHex:"#"+background,commands:Shapes.rect(Rect(minX:-300,minY:-300,maxX:2220,maxY:1380)))
@@ -5315,10 +5315,14 @@ struct DirectorScenery: Codable, Sendable {
                 shapes=placed.shapes
             }
             let foreground = piece.foreground == true
-            if foreground {
+            // A hollow, overhanging or diagonal plate may span the whole
+            // frame. On a commissioned depth stack use its actual alpha at
+            // the performance marks in measureProduction, not its extent.
+            let measured=issuedInk==true && piece.depth == .near && landmark != nil
+            if foreground && !measured {
                 let bounds = art.bounds
                 guard (bounds.maxX <= 400 || bounds.minX >= 1520 || bounds.minY >= 900) else {
-                    throw invalid("\(which)标了 foreground，但前景只能窄贴画面一侧，或压在 y 不小于 900 的底部")
+                    throw invalid("\(which)标了 foreground，但前景只能窄贴画面一侧，或压在 y 不小于 900 的底部",planes:true)
                 }
             }
             let towers=issuedInk != true && lights.first?.field == .towers && piece.depth == .far && piece.paths.count==35
@@ -5388,7 +5392,7 @@ struct DirectorScenery: Codable, Sendable {
                 layer.tags.append("film-design-towers")
             }
             if let opacity = piece.opacity {
-                guard (10...100).contains(opacity) else { throw invalid("\(which)的 opacity 须是 10–100 的整数百分比") }
+                guard (10...100).contains(opacity) else { throw invalid("\(which)的 opacity 须是 10–100 的整数百分比",planes:true) }
                 if opacity < 100 {
                     layer.anim.opacity.setKey(time:0,value:Double(opacity)/100,easing:.linear)
                 }
@@ -5595,10 +5599,15 @@ extension DirectorScenery {
 
     func checkSurfaceCues(_ board:DirectorBoard,places:[String],location:String) throws {
         let local=zip(places,board.shots).compactMap { place,shot in place==location ? shot : nil }
-        if pieces.contains(where:{ $0.inserts != nil }) || !pieces.contains(where:{
-            $0.lights?.contains(where:{ $0.field != nil })==true
-        }) { try checkInserts(local:local) }
-        try checkGaze(local:local)
+        do {
+            if issuedInk==true || pieces.contains(where:{ $0.inserts != nil }) || !pieces.contains(where:{
+                $0.lights?.contains(where:{ $0.field != nil })==true
+            }) { try checkInserts(local:local) }
+            try checkGaze(local:local)
+        } catch let issue as DirectionFailure where issuedInk==true {
+            let slots=local.indices.filter { local[$0].lens==DirectorBoard.DetailLens.fixture.rawValue }.map { $0+1 }
+            throw DirectionFailure(issue.message,redraw:.targets(slots,local.map { $0.moves.count }))
+        }
         if issuedInk==true { try checkPaintedFocus(shots:local.count) }
         let sites=pieces.compactMap(\.surface)
         guard sites.count<=1 else { throw DirectionFailure("每个场地最多一处 paint.mark 细节。") }
@@ -6073,24 +6082,24 @@ extension DirectorScenery {
     /// after painting, so labels, control-point bounds and hidden copies
     /// alone cannot qualify a scene.
     func measureProduction(_ native:[Layer],marks:[Int]) throws -> ProductionEvidence {
-        func fail(_ why:String) -> DirectionFailure {
-            DirectionFailure("精制原画未通过本机景层核验（"+why+"），不以默认布景替代。")
+        func fail(_ why:String,planes:Bool=false) -> DirectionFailure {
+            DirectionFailure("精制原画未通过本机景层核验（"+why+"），不以默认布景替代。",redraw:planes && issuedInk==true ? .planes : nil)
         }
         guard !marks.isEmpty,marks.count<=77,marks.allSatisfy({ (12...88).contains($0) }) else {
             throw fail("演员站位须在画宽的 12% 至 88% 之间")
         }
         guard pieces.allSatisfy({ $0.depth != nil && ($0.foreground != true || $0.depth == .near) }) else {
-            throw fail("景深缺失或前景标记错误。每件必须写 depth，值为 far、mid 或 near。仅 near 可用 foreground:true")
+            throw fail("景深缺失或前景标记错误。每件必须写 depth，值为 far、mid 或 near。仅 near 可用 foreground:true",planes:true)
         }
         guard let landmark,!landmark.isEmpty,landmark.count<=48,
               pieces.filter({ $0.name==landmark && $0.depth == .mid }).count==1 else {
-            throw fail("中景 landmark 必须指向一件确实存在且名称唯一的 mid 图层")
+            throw fail("中景 landmark 必须指向一件确实存在且名称唯一的 mid 图层",planes:true)
         }
         let levels:[Piece.Depth]=[.far,.mid,.near]
         let sorted=pieces.compactMap { row in row.depth.flatMap { levels.firstIndex(of:$0) } }
         guard Set(sorted).count==3 else {
             let absent=levels.indices.filter { !sorted.contains($0) }.map { levels[$0].rawValue }
-            throw fail("缺少景深 "+absent.joined(separator:" / ")+"。请从后到前画出三种可见景层。")
+            throw fail("缺少景深 "+absent.joined(separator:" / ")+"。请从后到前画出三种可见景层。",planes:true)
         }
         if sorted != sorted.sorted() {
             throw DirectionFailure("现有布景的绘制顺序打乱了景深。请保持原有笔画，将图层按 far、mid、near 从后到前排列，同一深度保留正确的遮挡关系。",redraw:issuedInk==true ? .stacking : nil)
@@ -6376,6 +6385,27 @@ extension DirectorScenery {
                 evaluate(Vec2(mark,y)).contains { readable($0) && !plates[$0.plate].foreground && plates[$0.plate].depth != .far }
             }
             guard ground else { throw fail("人物站位 \(x)% 下缺少可见承托面。请在 mid 或未标 foreground 的 near 层画出实际地面，经过 (\(Int(mark.rounded())),876)，与下层区分且不被覆盖。") }
+            // Broad hollow plates have visible paint on both sides of the
+            // actor. Probe the entire corridor, accounting for actual holes
+            // and group opacity. Keep the original checks on legacy sets.
+            if issuedInk==true,plates.contains(where:{ $0.foreground }) {
+                for sample in 0..<25 {
+                    let y=310.0+Double(sample)*20.0
+                    var covered=0.0
+                    for column in -4...4 {
+                        let point=Vec2(mark+Double(column)*15,y)
+                        let amount=evaluate(point).reduce(0.0) { total,hit in
+                            total+(plates[hit.plate].foreground ? hit.weight : 0)
+                        }
+                        covered+=amount
+                        if amount>=0.28 && abs(column)<=1 {
+                            throw fail("近景遮住人物站位 \(x)% 的表演中心，请在可见色层留出实际开口。",planes:true)
+                        }
+                    }
+                    if covered>2.7 { throw fail("近景在人物 \(x)% 站位遮挡过多，请保留通透的表演区域。",planes:true) }
+                }
+                continue
+            }
             for dx in [-42.0,0.0,42.0] {
                 for y in [310.0,430.0,550.0,670.0,790.0] {
                     guard !evaluate(Vec2(mark+dx,y)).contains(where:{ plates[$0.plate].foreground && $0.weight>=0.28 }) else {
