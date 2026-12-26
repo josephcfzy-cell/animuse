@@ -27,7 +27,7 @@ enum DirectorSetDrawing {
     PERSPECTIVE PAINT. 为当前地点设计原创动画背景。只返回一个短 JSON，用画笔参数交给本机作画。无需计算轮廓、节点数、采样格或阴影，勿输出 paths、人物、文字或解释。只设计地点，角色、表演和镜头由别的步骤负责。优先组合下列笔刷。仅当必需的主要物件外形无法用笔刷表达时，才回 {"custom":true} 申请自由绘制。
     从此地点的剧情和镜头决定构图。角色注视、认出、等待的固定景物优先当主景，放在角色视线前方的留白里。其余形体退后，降低反差，给表情近景留干净背景。不要照搬笔刷清单，不添加与事件无关的醒目物件。本机按 paint 参数绘制山体与雾、风、玻璃反光、灯光和投影。
     顶层只填 background（底色）、layout、pieces。颜色均为六位十六进制，沿用分镜色板时可保留开头的 #。layout 含 vanish（消失点 x 0–1920）、horizon（地平线 y 380–680）、shadow、air、light、accent（天际色）、lightX（远光 x，-100–2020）、可选 wetness（地面湿度 0–100，雨后可用 65–90）、seed（整数）。已经入夜时在 layout 写 "night":true，air 取夜空环境色，light 只给灯火与窗光。日落、晚霞或黄昏省略 night。
-    pieces 按远中近顺序，三种深度都要清楚可见，共约 6–10 件。画面合成后远、中景各至少占画幅约 6%，近景约 2% 以上。透明碎光、雨丝或小光点单独作为一层景深常常太弱。水边有大块中景 lake 时，优先把演员脚下的 paving 放在 near，排在 lake、水上交通及 mid 栏杆之后，地面上缘和水线之间留出能看清的水域。薄栏杆、雨丝、shimmer 或 glow 都不能单独构成 near，户外不为补足面积添加屋檐。每件格式 {"name":"独立名称","depth":"far","paint":{"kind":"笔刷名"}}。从中景中选一件有辨识度的地标，只在该件上加 "landmark":true，与 name、depth 和 paint 并列，depth 必须是 "mid"。每件都有 depth，名称不可重复。画面 1920×1080，向下为正，用整数。地标在合成后应露出多块明暗面，避开演员头脸和近景遮挡。地面要覆盖所给站位的 y=880。按剧情选笔刷，省略无关参数。paint 中 x 为 -100 至 2020，y 为 0 至 1080，size 为 8 至 1100，rise 为 -500 至 500。可用 paint.tint 指定局部色。
+    pieces 按远中近顺序，三种深度都要清楚可见，宜用 6–9 件。展开后总计最多 320 条轮廓，town、pine、arcade、paving、rail、train、rain 每件按 40 条预留。画面合成后远、中景各至少占画幅约 6%，近景约 2% 以上。透明碎光、雨丝或小光点单独作为一层景深常常太弱。水边有大块中景 lake 时，优先把演员脚下的 paving 放在 near，排在 lake、水上交通及 mid 栏杆之后，地面上缘和水线之间留出能看清的水域。薄栏杆、雨丝、shimmer 或 glow 都不能单独构成 near。广场或廊下同一层石地只用一次 paving，放在有足够面积的 mid 建筑之后，可作 near。已有一整片地面时不要再叠第二块，也不要为补足面积添加屋檐。每件格式 {"name":"独立名称","depth":"far","paint":{"kind":"笔刷名"}}。从中景中选一件有辨识度的地标，只在该件上加 "landmark":true，与 name、depth 和 paint 并列，depth 必须是 "mid"。每件都有 depth，名称不可重复。画面 1920×1080，向下为正，用整数。地标在合成后应露出多块明暗面，避开演员头脸和近景遮挡。地面要覆盖所给站位的 y=880。按剧情选笔刷，省略无关参数。paint 中 x 为 -100 至 2020，y 为 0 至 1080，size 为 8 至 1100，rise 为 -500 至 500。可用 paint.tint 指定局部色。
     far 远景 sky（paint.clouds 选 cumulus 积云、storm 雨云、veil 薄云、clear 无云，rise 正数右漂负数左漂，size 云高 16–150），ridge 山脉（y 山脚，size 山高）、town 城镇（y 底线，size 高度，只有 town 的 roofs 可选 gables 坡屋顶或 towers 楼群）。
     mid 中景 paving 地面（y 在地平线和 840 之间）、arcade 拱廊（x 靠边，距消失点至少 320，y 为近端地面，size 高）、rail 栏杆（y 底杆，size 高，设在站台远端时 y 取 paving.y 减 14。石栏、石栏杆在 paint 内选 \"stone\":true，size 48–240。金属栏杆省略 stone，焊痕和刻痕只用金属栏杆）、clock 钟（仅剧情涉及时使用，x,y 中心，主景半径 size 96–140，minute 为从上一个十二点起算的分钟数 0–719）、lamp 吊灯（x,y 发光中心，size 半宽，做主景时用 62–84，灯身避开屋檐，paint.tint 指灯光颜色，默认用 layout.light，自带散光，无需另加 glow）、lake 水面（y 水线）。
     剧场、戏台等演出空间可选 curtain 台口帷幕（mid 或 near，x 为台口中心，y 下摆，size 开口半宽 420–840，tint 布色，trim 绳色，左右侧幕和顶幔共用一层）。露天演出场地的远景可从台口看出去。地面按材质设计，木舞台或木栈道用 paving 并在 paint 内写 boards:true、tint 木色，石地省略 boards。地点特有的形状优先。
@@ -1112,22 +1112,39 @@ enum DirectorSetDrawing {
         // A long pavement can span more than one depth plane. Reserve
         // all authored details first. Place its nearest stones underneath
         // weather and reflections and outside the actors' footing.
-        if space != nil,let deck,let paving,let road,paving.mark==nil,paving.boards != true,deck<=824,
+        // At a covered street or station entrance the stone floor runs
+        // past a colonnade. Avoid both the original plinth and every bay
+        // of its moving mirror, including horizontal displacement by rain.
+        let arches=planes.compactMap { row -> ClosedRange<Int>? in
+            guard let brush=row.paint,brush.kind == .arcade else { return nil }
+            let v=layout.vanish,x=brush.x ?? (v>960 ? 0 : 1920)
+            return (min(x,v)-76)...(max(x,v)+76)
+        }
+        let plaza = !arches.isEmpty && !proscenium && planes.allSatisfy { row in
+            guard let brush=row.paint,brush.kind == .arcade || brush.kind == .reflection else { return true }
+            return row.piece.paths.isEmpty && row.piece.cutouts?.isEmpty != false &&
+                row.piece.foreground != true && row.piece.depth == .mid
+        }
+        if space != nil,let deck,let paving,let road,paving.mark==nil,paving.boards != true,deck<840,
            let base=decks.first?.piece,base.cutouts?.isEmpty != false,result.count<16,
            let edge=result.firstIndex(where:{ $0.depth == .near }),
-           planes.contains(where:{ $0.paint?.kind == .lake || $0.paint?.kind == .tracks }),
-           !planes.contains(where:{ $0.paint?.kind == .arcade || $0.paint?.source==base.name }),
+           plaza || arches.isEmpty && planes.contains(where:{ $0.paint?.kind == .lake || $0.paint?.kind == .tracks }),
+           !planes.contains(where:{ $0.paint?.source==base.name }),
            planes.dropFirst(road+1).allSatisfy({ row in
                guard row.piece.paths.isEmpty,row.piece.cutouts?.isEmpty != false,let item=row.paint else { return false }
                if item.kind == .rail {
                    return item.mark==nil && (item.y ?? layout.horizon+110)+14<=870
                }
                if item.kind == .pine { return row.piece.depth == .near }
+               if plaza {
+                   if item.kind == .reflection || item.kind == .arcade { return true }
+                   if item.kind == .lamp { return (item.y ?? 320)+4*(item.size ?? 68)<880 }
+               }
                return [.rain,.shimmer,.glow].contains(item.kind)
            }) {
             let title=String(base.name.prefix(40))+" · 近处铺石"
             let draw=Pen(layout,paving)
-            draw.forecourt(deck)
+            draw.forecourt(deck,avoiding:arches)
             let count=result.reduce(0) { $0+$1.paths.count }
             let insert:Int? = base.depth == .mid ? edge : result.firstIndex(where:{ $0.name==base.name }).map { $0+1 }
             if let insert,draw.paths.count>=3,draw.paths.count<=40,draw.lights.count<=8,
@@ -2970,8 +2987,8 @@ enum DirectorSetDrawing {
             }
         }
 
-        func forecourt(_ y:Int) {
-            guard y>h,y<=824 else { return }
+        func forecourt(_ y:Int,avoiding occupied:[ClosedRange<Int>]) {
+            guard y>h,y<840 else { return }
             let grid=PavingGrid(h:h,v:v,back:y+16)
             let stone=b.tint ?? air
             let cool=mix(stone,lit,wetness/5),toe=mix(dark,stone,4)
@@ -2988,6 +3005,8 @@ enum DirectorSetDrawing {
                     let l=grid.joint(n,top)+5,r=grid.joint(n+1,top)-2
                     let a=grid.joint(n,bottom)+6,d=grid.joint(n+1,bottom)-3
                     guard r>0,l<1920,r-l>=68,d-a>=68 else { continue }
+                    let span=min(l,a)...max(r,d)
+                    guard !occupied.contains(where:{ $0.overlaps(span) }) else { continue }
                     let center=(l+r)/2
                     let tone=min(2,pick(0...2)+(abs(center-keyX)<380 ? 1 : 0))
                     let k=pick(2...11),cut=pick(2...6)

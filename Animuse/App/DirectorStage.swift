@@ -6601,6 +6601,58 @@ enum DirectorStage {
         return true
     }
 
+    /// Stage a quiet exchange from the marks the director chose. The
+    /// two actors stay in the scene. Keep the listener outside the wider
+    /// field, and leave space for the speaker's gaze at the narrow end.
+    /// Use the same aperture across consecutive beats on one actor.
+    private static func singleLens(_ pair:[Rig],actor:Int,cut:Range<Int>,
+                                   in p:inout Project) throws -> Bool {
+        guard pair.count==2,pair.indices.contains(actor),let index=pair[actor].joints["头"],
+              (12...240).contains(cut.count),p.camera.useTrackCenter,p.camera.multiplane==nil,
+              p.camera.subjectCues==nil,p.camera.smartChannels==nil else { return false }
+        let times=try drawnWalkSampleTimes(cut,in:p,shutter:true)
+        guard !times.isEmpty,p.layers.count+p.bones.count<=180_000/times.count else { return false }
+        let head=p.layers[index]
+        let other=framingMembers([pair[1-actor]],in:p)[0]
+        var envelope:Rect?,partner:Rect?
+        for t in times {
+            try Task.checkCancellation()
+            let pose=Pose(project:p,time:t)
+            guard pose.isVisible(head),let box=EvaluatedFraming.bounds(head.id,pose:pose) else { return false }
+            envelope=envelope?.union(box) ?? box
+            for layer in other where pose.isVisible(layer) {
+                guard let bounds=EvaluatedFraming.bounds(layer.id,pose:pose) else { return false }
+                partner=partner?.union(bounds) ?? bounds
+            }
+        }
+        guard let face=envelope,let listener=partner,!face.isEmpty,!listener.isEmpty,
+              face.maxX<listener.minX || face.minX>listener.maxX else { return false }
+        let towards=listener.center.x>face.center.x ? 1.0 : -1.0
+        let canvas=Vec2(p.canvasWidth,p.canvasHeight)
+        // Framing a reaction needs eyes, hair and the leading shoulder.
+        // If a nearer mark reaches into this frame, try a slightly tighter
+        // shot before keeping the original shared composition.
+        for height in [410.0,480.0,558.0] {
+            let zoom=min(7.0,height/face.height)
+            guard zoom>=2.5,zoom*face.width<=880,zoom*face.height>=320 else { continue }
+            let desired=face.center+Vec2(268*towards,172)/zoom
+            guard let axis=insertAxis(subject:face,focal:face.center,zoom:zoom,desired:desired,
+                                      obstacles:[listener],canvas:canvas),
+                  (axis.x-face.center.x)*towards*zoom>=112,
+                  ensembleFits(face,centre:axis,zoom:zoom,width:canvas.x,height:canvas.y,
+                               safeFraction:0.91) else { continue }
+            for frame in cut {
+                let t=p.frameClock.seconds(frame),u=Double(frame-cut.lowerBound)/Double(cut.count-1)
+                let easing:Easing=frame==cut.upperBound-1 ? .segmentStep : .linear
+                p.camera.x.setKey(time:t,value:axis.x,easing:easing)
+                p.camera.y.setKey(time:t,value:axis.y,easing:easing)
+                p.camera.zoom.setKey(time:t,value:zoom*(0.96+0.04*u*u*(3-2*u)),easing:easing)
+            }
+            return true
+        }
+        return false
+    }
+
     // Intersect the widest camera field with the canvas, then retain
     // the subject at the tight end of the push. Each moving body part
     // excludes a rectangle of camera centres. At the nearest legal
@@ -8984,6 +9036,20 @@ enum DirectorStage {
     static func compile(_ board:DirectorBoard,brief:String,seconds:Int,sources:[Source],original:Project, includeScenery:Bool = true, originalSets:[String:DirectorScenery]? = nil, originalProps:[String:DirectorPropDrawing]? = nil, shotRepair:DirectorShotRepair? = nil,
                         actorAngles:[DirectorBoard.ActorView:[DirectorPart]] = [:],
                         checkpoint:((String)->Void)? = nil) throws -> Project {
+        #if ANIMUSE_FILM_HOST
+        // Bound host profiling to fixed labels. Never print a screenplay,
+        // shot text, model reply, or anything supplied by the provider.
+        var lastMark=DispatchTime.now().uptimeNanoseconds
+        func finishStageLap(_ section:StaticString) {
+            let now=DispatchTime.now().uptimeNanoseconds
+            if GLM54LiveTest.enabled {
+                print("Online compute · \(section) · \((now-lastMark)/1_000_000) ms")
+            }
+            lastMark=now
+        }
+        #else
+        func finishStageLap(_ section:StaticString) {}
+        #endif
         checkpoint?("校验分镜与动作时钟")
         _ = try board.checked(brief:brief)
         try board.validateClock(seconds)
@@ -9073,6 +9139,7 @@ enum DirectorStage {
             // Only historical fixture callers omit the original art contract.
             return PropFactory.art(name,colorHex:color)
         }
+        finishStageLap("set")
         checkpoint?("安装角色骨架")
         var rigs:[Rig] = []
         for i in sources.indices {
@@ -9810,6 +9877,7 @@ enum DirectorStage {
                 try syncDetails(rig,in:&p)
             }
         }
+        finishStageLap("keys")
         checkpoint?("合并手部与服饰轨迹")
         var handSeams = [Int:Set<Int>]()
         for walk in walks {
@@ -9833,6 +9901,7 @@ enum DirectorStage {
         // Ordinary automatically composed wide/two-shots may be repaired
         // before the existing presence audit. A later dialogue pass retains
         // its own independent camera validation.
+        finishStageLap("props")
         let cameraIntent = FilmAgentStory.routingBrief(brief)
         let explicitCamera = ["固定机位","横移","推近","拉远","特写","俯拍","仰拍","镜头","机位","全景","双人景"]
             .contains(where:cameraIntent.contains)
@@ -9964,6 +10033,7 @@ enum DirectorStage {
             try applyEyes(parts,rig:rig,actor:actor,board:board,cuts:visible,repair:shotRepair,
                           matches:matched,walks:walks,release:release,fixtures:fixtures,in:&p)
         }
+        finishStageLap("rig")
         let lockedCamera = FilmSceneContinuity.cameraLocks(blocking)
         var inserts=[Int:UUID]()
         var portraits=Set<Int>()
@@ -9976,6 +10046,40 @@ enum DirectorStage {
                 !fixed.contains(where:(cameraIntent+" "+board.shots[i].beat).lowercased().contains)
         }
         if rigs.count==2,board.originalLook != nil,!requestsStageFocus(brief) {
+            func single(_ i:Int) -> Int? {
+                let shot=board.shots[i]
+                guard !explicitCamera,eligible(i),shot.lens=="主角" || shot.lens=="对手",
+                      let actor=DirectorBoard.focusIndex(shot,count:2),
+                      shot.faceBeat==nil || shot.faceBeat?.actor==actor,
+                      shot.moves.allSatisfy({ ["静候","表情","点头","摇头"].contains($0) }),
+                      shot.cameraTiming==nil,shot.focusTiming==nil,shot.listenerReaction==nil,
+                      shot.actorView==nil,shot.turnIntoView != true,shot.handBeat==nil,
+                      shot.gestureTiming==nil,shot.originalPerformance?.isEmpty != false,
+                      shot.prop==nil,shot.propAction==nil,!DirectorBoard.hasPerformanceContact(shot),
+                      !["全景","同框","双人景","两人入画","two shot","two-shot"].contains(where:shot.beat.lowercased().contains),
+                      case .drawing(let parts)=sources[actor],
+                      parts.contains(where:{ $0.joint=="头" && $0.portrait?.figure != nil })
+                else { return nil }
+                return actor
+            }
+            var through = -1
+            for (i,cut) in cuts.enumerated() where i>through {
+                guard let actor=single(i),let head=rigs[actor].joints["头"] else { continue }
+                var last=i
+                while cuts.indices.contains(last+1),single(last+1)==actor,
+                      cuts[last].upperBound==cuts[last+1].lowerBound,
+                      cuts[last+1].upperBound-cut.lowerBound<=240,locations[last+1]==locations[i],
+                      blocking[last+1].start==blocking[i].start {
+                    last+=1
+                }
+                through=last
+                if try singleLens(rigs,actor:actor,cut:cut.lowerBound..<cuts[last].upperBound,in:&p) {
+                    for j in i...last {
+                        p.layers[head].tags.append("director:single:\(j+1)")
+                        portraits.insert(j)
+                    }
+                }
+            }
             // A close-up within a pair is an optical cut. Do not move
             // either mark, hide the listener, or exchange the drawings.
             for (i,cut) in cuts.enumerated() where eligible(i) {
@@ -10094,6 +10198,7 @@ enum DirectorStage {
                 for beat in beats { try duelEchoes(rigs,shot:i,beat:beat,in:&p) }
             }
         }
+        finishStageLap("framing")
         try verifyOriginalTravelSeams(board,cuts:cuts,blocking:blocking,locations:locations,rigs:rigs,in:&p)
         try auditOriginalActorShots(board,cuts:cuts,rigs:rigs,sources:sources,in:&p)
         try ProjectFile.validate(p)
@@ -10109,10 +10214,12 @@ enum DirectorStage {
         _ = try handoffNotes(board,seconds:seconds,in:p)
         try bakeHandoffCarry(board,brief:brief,seconds:seconds,in:&p)
         _ = try drapeNotes(in:p)
+        finishStageLap("continuity")
         checkpoint?("复核镜头与角色取景")
         try checkFraming(board,cuts:cuts,rigs:rigs,alternates:alternates,inserts:inserts,project:p)
         try checkWalkFraming(walks,rigs:rigs,profilePlates:profilePlates,project:p)
         _ = try pairedWalkNotes(board,brief:brief,seconds:seconds,in:p)
+        finishStageLap("presence")
         // Sample after all rig repairs and visible angle switches. A
         // perspective bridge has no pair of independently bound ankles.
         if board.originalLook != nil || (includeScenery && FilmAgentStory.cinematicSet(brief)) {
@@ -10144,6 +10251,7 @@ enum DirectorStage {
         if includeScenery,let look=board.originalLook,look.style != nil {
             try receiveLanterns(rigs,look:look,cuts:cuts,in:&p)
         }
+        finishStageLap("lighting")
         // A wet rim follows the posed head, after all point, view and
         // lighting passes. Keep it out of ground silhouettes and mattes.
         for (actor,rig) in rigs.enumerated() {
@@ -10171,10 +10279,12 @@ enum DirectorStage {
                 p=candidate
             }
         }
+        finishStageLap("eyes")
         if includeScenery,let originalSets,board.originalLook?.style != nil,
            !portraits.isEmpty,!explicitCamera,!requestsStageDepth(brief),p.camera.multiplane==nil {
             try portraitBackground(portraits,cuts:cuts,places:locations,sets:originalSets,in:&p)
         }
+        finishStageLap("focus")
         for actor in profilePlates.keys {
             p.layers[rigs[actor].base].tags.append(FilmFootstepFoley.referenceTag)
         }
@@ -13314,11 +13424,13 @@ enum DirectorStage {
         }
         var portraits=[Int:UUID]()
         for (i,shot) in board.shots.enumerated() {
-            guard let actor=shot.faceBeat?.actor,rigs.indices.contains(actor),let skull=rigs[actor].joints["头"],
+            let role=shot.faceBeat?.actor ?? DirectorBoard.focusIndex(shot,count:rigs.count)
+            guard let actor=role,rigs.indices.contains(actor),let skull=rigs[actor].joints["头"],
                   shot.actorView==nil,shot.handBeat==nil,
                   rigs.count==2 || shot.moves==["静候"] || shot.moves==["表情"] else { continue }
             let head=p.layers[skull]
-            let measured=head.tags.contains("director:portrait-push:\(i+1)") ||
+            let measured=head.tags.contains("director:single:\(i+1)") ||
+                head.tags.contains("director:portrait-push:\(i+1)") ||
                 head.tags.contains("director:portrait-pull:\(i+1)") ||
                 head.tags.contains("director:detail:\(i+1):"+DirectorBoard.DetailLens.face.rawValue)
             if measured { portraits[i]=head.id }

@@ -279,7 +279,9 @@ actor GLM54LiveTest {
                    "必需的字段","字段","可见填色过碎","指根落在掌面","手指的外轮廓","无法够到指定脚踝位置","骨盆无法平顺补偿","角色图形不完整","角色轮廓过密","新增服饰和发型层","角色比例","全身绘制","全身原画","量体 features","量体颜色","人像眼眶","人像参数","眼眉范围","虹膜超出","人像超出","斜侧人像","threeQuarter.maturity","threeQuarter.templeSilver","上衣的宽松量","地标","近臂","手指",
                    "演员站位","景深缺失","layout.vanish","layout.horizon","layout.lightX","layout.wetness",
                    "layout.shadow","layout.air","layout.light","layout.accent","paint.x","paint.y","paint.size","paint.rise",
-                   "paint.ticks","paint.minute","paint.tiers","paint.tint","paint.roofs","须引用前面",
+                   "paint.ticks","paint.minute","paint.tiers","paint.tint","paint.trim","paint.roofs","paint.watch","须引用前面",
+                   "仰视的悬挂物","岸边缺少","主景缺少","只画在","景层顺序","分镜遗漏了","转身","灯的光晕",
+                   "演员动作","镜头的移动","拍摄时长","总帧数","不应改动","需要带","叙事顺序","必须使用原文",
                    "倒影需引用","分层过密","透视布景超过","铺装的远端","拱廊近端","绑定","轮廓","景层名称","中景标志","三种景层","中景 landmark",
                    "paint.mark","远灯 beacon 被遮住","远灯 beacon 参数不符","远灯 beacon 要用独立","远灯 beacon","材质细节","痕迹","paint.ignite","主钟的表盘","主景缺少悬挂空间","局部特写只用于","双人表演特写","主灯玻璃","主灯需要","可见远/中/近景","手机校核预算","可见承托面","遮住表演区域","光晕需要独立图层",
                    "头缺少相接的宽亮暗面","躯干缺少相接的宽亮暗面","缺少相接的宽亮暗面","缺少必选角色","players","人物反应","手持物","propAction","faceBeat.settle","faceBeat","originalLook","标记的眼睛或可动瞳孔","颈部在轴点","肢体轴点","骨节之间","没有可核对的体积","原画精制","眼眉分组","头身","发型分层","角色绘制",
@@ -3558,7 +3560,7 @@ actor GLM54LiveTest {
             let shift:Double?
             let width:Double
         }
-        var shared=0,observed=Set<Int>(),toward=0,samples=0
+        var shared=0,observed=Set<Int>(),toward=0,samples=0,singles=0
         var details=0
         var seen=Set<Int>(),minimum=Double.infinity
         for i in cuts.indices {
@@ -3576,6 +3578,13 @@ actor GLM54LiveTest {
                 guard !actors[1-actor].contains(where:{ $0.tags.contains(tag) }) else { throw FilmRequestError.failed }
                 if actors[actor].contains(where:{ $0.tags.contains(tag) }) { details+=1 }
                 print("Online pair close · shot \(i+1) · actor \(actor) · \(shot.lens) · F\(f) · measured \(actors[actor].contains { $0.tags.contains(tag) })")
+            }
+            let tag="director:single:\(i+1)"
+            let solo=actors.indices.filter { k in actors[k].contains { $0.tags.contains(tag) } }
+            if let actor=solo.first {
+                guard solo.count==1,DirectorBoard.focusIndex(shot,count:2)==actor,
+                      lens==nil,["主角","对手"].contains(shot.lens) else { throw FilmRequestError.failed }
+                singles+=1
             }
             for frame in frames.sorted() {
                 try Task.checkCancellation()
@@ -3613,6 +3622,15 @@ actor GLM54LiveTest {
                     return Face(position:position,onScreen:viewport.contains(position),shift:shift,width:span)
                 }
                 let pair=[face(0),face(1)]
+                if let actor=solo.first {
+                    guard let subject=pair[actor],let listener=pair[1-actor],subject.onScreen,!listener.onScreen,
+                          subject.width>145 else { throw FilmRequestError.failed }
+                    let lead=(half.x-subject.position.x)*(listener.position.x>subject.position.x ? 1 : -1)
+                    guard lead>0 else { throw FilmRequestError.failed }
+                    if frame==f {
+                        print("Online single · \(i+1) · actor \(actor) · F\(frame) · head \(Int(subject.width)) px · nose room \(Int(lead)) px")
+                    }
+                }
                 if lens == .face || lens == .eyes,let actor=expression?.actor,
                    actors[actor].contains(where:{ $0.tags.contains("director:detail:\(i+1):"+shot.lens) }) {
                     guard let subject=pair[actor],subject.onScreen,subject.width>300,
@@ -3641,7 +3659,7 @@ actor GLM54LiveTest {
             }
         }
         let separation=minimum.isFinite ? Int(minimum.rounded()) : 0
-        print("Online pair · \(seen.count) visible actors · \(observed.count) shots together · \(shared) joint samples · smallest spacing \(separation) px · gaze \(toward)/\(samples) · measured \(details)")
+        print("Online pair · \(seen.count) visible actors · \(observed.count) shots together · \(shared) joint samples · smallest spacing \(separation) px · gaze \(toward)/\(samples) · measured \(details) · singles \(singles)")
         if ProcessInfo.processInfo.environment["ANIMUSE_GLM54_STORY"]=="reunion" {
             guard seen.count==2,shared>0,separation>0 else { throw FilmRequestError.failed }
         }
