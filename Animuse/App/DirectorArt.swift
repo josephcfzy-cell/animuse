@@ -2189,6 +2189,38 @@ struct DirectorDrawing:Decodable {
         return Gradient(stops:stops,start:point,end:point,radial:true,radius:radius)
     }
 
+    // A transparent pad over an opaque cheek does not punch a hole
+    // in the shadow. Recognize only the native four-arc pad. Sample
+    // its actual two opacity intervals over the next visible fill.
+    private struct CheekPad {
+        let tone:Pigment
+        let core,shoulder,knee:Double
+
+        init?(_ shape:VectorShape) {
+            guard let g=shape.gradient,g.isRadial,let stops=g.stops,stops.count==3,
+                  shape.opacity==1,shape.paintStyle==nil,shape.styleLinks==nil,
+                  shape.pointColors==nil,shape.liquidMode == .normal,
+                  shape.commands.count==6,case .move=shape.commands[0],
+                  case .close=shape.commands[5],
+                  shape.commands[1...4].allSatisfy({ if case .cubic=$0 { return true };return false }),
+                  let paint=Pigment(shape.fillHex) else { return nil }
+            let alpha=String(stops[0].hex.suffix(2))
+            guard ["70","93","62"].contains(alpha),
+                  g==DirectorPortrait.cheekPad(shape.fillHex,alpha:alpha) else { return nil }
+            tone=paint
+            core=HexColor.parse(stops[0].hex).a
+            shoulder=HexColor.parse(stops[1].hex).a
+            knee=stops[1].offset
+        }
+
+        func over(_ base:Pigment,at p:Vec2,in box:Rect) -> Pigment {
+            let uv=Vec2((p.x-box.minX)/box.width,(p.y-box.minY)/box.height)
+            let r=min(1,2*uv.distance(to:Vec2(0.5,0.5)))
+            let alpha=r<knee ? core+(shoulder-core)*r/knee : shoulder*(1-r)/(1-knee)
+            return base.blended(to:tone,amount:alpha)
+        }
+    }
+
     private struct ArtProbe {
         let slot:Int
         let layer:String
@@ -2196,6 +2228,7 @@ struct DirectorDrawing:Decodable {
         let ring:[Vec2]
         let bounds:Rect
         let field:TonalField?
+        var pad:CheekPad? = nil
 
         func contains(_ p:Vec2,includeEdge:Bool = true) -> Bool {
             guard bounds.contains(p),var a=ring.last else { return false }
@@ -2377,6 +2410,7 @@ struct DirectorDrawing:Decodable {
 
     private static func torsoOrHeadProof(_ part:DirectorPart,painter:[ArtProbe],scale:Int=1) throws -> Int {
         let side=24*scale,box=part.art.bounds
+        var glazed=0
         guard !box.isEmpty else { throw DirectionFailure("原画的\(part.joint)没有可核对的体积。") }
         var grid=[Pigment?]()
         for y in 0..<side {
@@ -2386,8 +2420,16 @@ struct DirectorDrawing:Decodable {
                            box.minY+box.height*(Double(y)+0.5)/Double(side))
                 // Unsupported visible paint still occludes the underlying
                 // swatch. Do not award volume to a fully hidden shadow.
-                if let front=painter.last(where:{ $0.contains(p) }),front.owner==part.joint,let material=front.field {
+                guard let index=painter.lastIndex(where:{ $0.contains(p) }),
+                      painter[index].owner==part.joint else { grid.append(nil);continue }
+                let front=painter[index]
+                if let material=front.field {
                     grid.append(material.at(p,in:front.bounds))
+                } else if let pad=front.pad,
+                          let base=painter[..<index].last(where:{ $0.contains(p) }),
+                          base.owner==front.owner,base.layer==front.layer,let material=base.field {
+                    grid.append(pad.over(material.at(p,in:base.bounds),at:p,in:front.bounds))
+                    glazed+=1
                 } else { grid.append(nil) }
             }
         }
@@ -2403,6 +2445,7 @@ struct DirectorDrawing:Decodable {
                                 halftone:{ $0.liesBetween($1,$2) }) { $0.distinguishesPlane($1) }
         #if ANIMUSE_FILM_HOST
         if GLM54LiveTest.enabled {
+            if glazed>0 { print("Online cheek pad · \(glazed) samples · grid \(side)") }
             print("Online planes · \(part.joint) · \(seen) visible · minimum \(minimum) · \(proof.smaller)+\(proof.larger) samples · \(proof.edges) edges")
         }
         #endif
@@ -2686,7 +2729,8 @@ struct DirectorDrawing:Decodable {
                 segments += ring.count
                 guard segments<=36_000 else { throw DirectionFailure("角色轮廓过密，超出精制原画测量上限。请保留大色面，减少碎细节。") }
                 painter.append(.init(slot:slot,layer:part.joint,owner:DirectorPartLayout.owners[part.joint] ?? part.joint,
-                                     ring:ring,bounds:b,field:TonalField(shape)))
+                                     ring:ring,bounds:b,field:TonalField(shape),
+                                     pad:part.portrait?.paintRevision==4 ? CheekPad(shape) : nil))
             }
         }
         return painter

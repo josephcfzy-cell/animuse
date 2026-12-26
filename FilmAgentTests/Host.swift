@@ -105,8 +105,9 @@ actor GLM54LiveTest {
             for row in pieces {
                 guard let paint=row["paint"] as? [String:Any],let kind=paint["kind"] as? String else { continue }
                 let selected=row["landmark"] as? Bool==true || (landmark != nil && row["name"] as? String==landmark)
-                if ["lake","paving","rail","town","eave","shimmer","rain","pine"].contains(kind),
+                if ["lake","paving","rail","town","eave","shimmer","rain","pine","curtain"].contains(kind),
                    let raw=row["depth"] as? String,let depth=DirectorScenery.Piece.Depth(rawValue:raw) {
+                    if kind=="paving",paint["boards"] as? Bool==true { print("Online floor · boards") }
                     let y=paint["y"] as? Int ?? -1
                     print("Online plane · \(kind) · \(depth.rawValue) · y \((-1...1080).contains(y) ? y : -1)")
                 }

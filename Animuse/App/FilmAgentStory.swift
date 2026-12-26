@@ -2313,7 +2313,12 @@ enum FilmAgentStory {
         let emphasis:String?
         let smile:DirectorBoard.Shot.FaceBeat.Smile?
         var incoming:DirectorBoard.Shot.FaceBeat.Smile?
+        var incomingStrength:Double = 0
         var continues=false
+
+        // A smile reached at the end of a change of mood is stronger
+        // than one already winding down. Match the actual last pose.
+        private var settledStrength:Double { first==last ? 0.68 : 0.88 }
 
         // The stage establishes physical continuity once. Share those
         // joins with both the embedded lips and the editable speech bank.
@@ -2325,6 +2330,7 @@ enum FilmAgentStory {
                       next.first == .happy,let style=earlier.smile else { continue }
                 beats[i-1]?.continues=true
                 beats[i]?.incoming=style
+                beats[i]?.incomingStrength=earlier.settledStrength
             }
         }
 
@@ -2333,7 +2339,7 @@ enum FilmAgentStory {
         func carried(_ frame:Int) -> Double {
             guard incoming != nil,frame<peak else { return 0 }
             let t=min(1,max(0,Double(frame-cut.lowerBound)/Double(peak-cut.lowerBound)))
-            return 0.68*(1-t*t*(3-2*t))
+            return incomingStrength*(1-t*t*(3-2*t))
         }
 
         static func eligible(actor:Int,shot:DirectorBoard.Shot,frontDrawing:Bool=false) -> Bool {
@@ -2402,10 +2408,10 @@ enum FilmAgentStory {
             let resolved=lead==2 ? min(release+3,landing) : landing
             if frame<=hit {
                 let rise=ramp(start,hit)
-                return (incoming==nil ? rise : 0.68+0.32*rise,0)
+                return (incomingStrength+(1-incomingStrength)*rise,0)
             }
             if frame<=release { return (1,0) }
-            let strength:Double = first==last ? 0.68 : 0.88
+            let strength=settledStrength
             if frame<resolved {
                 let t=ramp(release,resolved)
                 return (1-t,strength*t)
@@ -2472,7 +2478,7 @@ enum FilmAgentStory {
             let gaze:Vec2
             // A fixed target does not drift back toward the nose just
             // because the actor's expression softens.
-            let strength:Double=first==last ? 0.68 : 0.88
+            let strength=settledStrength
             let down=cue.contains("垂眼") && !cue.contains("抬眼")
             let carry=down && ((enterDown && frame<=peak) || (exitDown && frame>=peak))
             let fixation=carry || (incoming != nil && frame<=peak) ? 1 : min(1,look+then/strength)
@@ -2522,8 +2528,9 @@ enum FilmAgentStory {
             } else { shut=0 }
             // A full laugh briefly closes on the upturned lash. Keep
             // an explicitly directed blink or open eye independent.
-            if !opens && !closes && !cue.contains("眨眼"),smile == .laugh {
-                let t=min(1,max(0,(live-0.74)/0.24))
+            if !opens && !closes && !cue.contains("眨眼"),smile == .laugh || incoming == .laugh {
+                let laugh=(smile == .laugh ? live : 0)+(incoming == .laugh ? previous : 0)
+                let t=min(1,max(0,(laugh-0.74)/0.24))
                 shut=max(shut,t*t*(3-2*t))
             }
             height=height*(1-shut)+0.08*shut

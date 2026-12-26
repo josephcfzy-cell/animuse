@@ -1918,8 +1918,8 @@ enum DirectorStage {
         // explicitly directed smiles at the same mark and facing.
         for i in beats.keys.sorted() where i>0 {
             guard let before=beats[i-1],let next=beats[i],
-                  before.first == .happy,before.last == .happy,before.smile != nil,
-                  next.first == .happy,next.last == .happy,next.smile != nil,
+                  before.last == .happy,before.smile != nil,
+                  next.first == .happy,next.smile != nil,
                   before.cue.isEmpty,next.cue.isEmpty,places[i-1]==places[i],
                   board.shots[i-1].end==board.shots[i].end,
                   cuts[i-1].upperBound==cuts[i].lowerBound,

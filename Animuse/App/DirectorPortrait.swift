@@ -292,7 +292,7 @@ struct DirectorPortrait: Codable, Equatable {
             spec.style=style
             spec.view=view
             if source==nil {
-                spec.paintRevision=spec.threeQuarter != nil && spec.lidCurve != nil ? 3 : nil
+                spec.paintRevision=spec.threeQuarter != nil && spec.lidCurve != nil ? 4 : nil
             }
             if source != nil && spec.figure==nil {
                 // A view request owns the body projection. It cannot silently
@@ -311,6 +311,7 @@ private final class PortraitPen {
     let comic,ink,side,back,mirror:Bool
     let projectedFeatures:Bool
     let turnedLight:Bool
+    let nearLight:Bool
     let jaw,opening,tilt,part,length,curl,smile,brow,spacing,gaze:Int
     let irisSize,lashWeight:Int
     let lidCurve:Int?,lashFan:Int
@@ -381,8 +382,10 @@ private final class PortraitPen {
         let comic=p.style == .comic,ink=p.style == .ink
         self.comic=comic
         self.ink=ink
-        projectedFeatures=p.paintRevision==2 || p.paintRevision==3
-        turnedLight=p.paintRevision==3
+        let revision=p.paintRevision ?? 0
+        projectedFeatures=(2...4).contains(revision)
+        turnedLight=(3...4).contains(revision)
+        nearLight=revision==4
         mirror=p.view == .left
         side=p.view == .right || p.view == .left
         back=p.view == .back
@@ -747,14 +750,15 @@ private final class PortraitPen {
             return "C \(far-5) \(cheek+14) \(angle+tangent) \(corner-reach) \(angle) \(corner) " +
                 "C \(angle-tangent) \(corner+reach) \(b+sweep) \(ordinate(z-depth,-sweep,slope)) \(b) \(z-depth) "
         }
-        func jawline(_ inset:Int) -> String {
+        func chinArc(_ inset:Int) -> String {
+            if comic { return graphicChin(inset) }
             let a=centre-fillet+inset,b=centre+receding-inset,z=shelf-inset
-            if comic { return farJaw(inset)+graphicChin(inset) }
             let ca=(centre-a)/3,cb=(b-centre)/3
             let ya=ordinate(z-depth,ca,left.slope),yb=ordinate(z-depth,cb,right.slope)
-            return farJaw(inset)+"C \(b-cb) \(yb) \(centre+cb) \(z-4) \(centre) \(z-4) " +
+            return "C \(b-cb) \(yb) \(centre+cb) \(z-4) \(centre) \(z-4) " +
                 "C \(centre-ca) \(z-4) \(a+ca) \(ya) \(a) \(z-depth) "
         }
+        func jawline(_ inset:Int) -> String { farJaw(inset)+chinArc(inset) }
         for inset in [0,width] {
             let x=temple+inset,y=34+inset,far=farTemple-inset
             put(inset==0 ? line : skin,"\(x) 178 C \(x) \(y) \(far) \(y) \(far) 178 "+farCheek(inset)+jawline(inset)+nearJaw(inset))
@@ -791,6 +795,27 @@ private final class PortraitPen {
             planeEdge="L \(centre-16) 143 L \(socket-52) 156 L \(socket+3) 179 L \(socket-8) 221 " +
                 "L \(cheekEdge) 238 L \(bridgeEdge) 245 L \(bridgeEdge+4) 251 L \(bridgeEdge-7) 265 " +
                 "L \(centre-49) 277 "+chinPlane
+        } else if nearLight && lidCurve != nil {
+            // The near plane is broadest at the cheekbone. It turns
+            // around the smile and ends on the *far* chin tangent.
+            // The outside edge is shared with the original jaw.
+            let mouth=200+Int(92*across)
+            let stretch=1+Double(anatomy?.mouthWidth ?? 0)*0.022
+            let clearance=mouth-Int(ceil(1.39*lipSpan*stretch))-5
+            let orbit=socket-bridge/2
+            let wrap=min(7,max(0,(length-270)/13))
+            let cheekX=min(orbit-6,l+span*((ink ? 69 : 64)+fullness/3+wrap)/100)
+            let turnX=min(clearance,l+span*(70+structure/2+wrap/2)/100)
+            let turnY=289+lengthening
+            let under=z-depth-(ink ? 15 : 17)
+            let b=centre+receding-d
+            let shelfX=centre-min(14,fillet/2)
+            let handle=max(5,(shelfX-turnX)/3)
+            planeEdge="Q \(centre-49) 138 \(orbit-21) 157 Q \(orbit+15) 168 \(orbit) 200 " +
+                "C \(orbit-7) 220 \(cheekX+13) \(high-15) \(cheekX) \(high) " +
+                "C \(cheekX-12) \(high+14) \(turnX-5) \(turnY-17) \(turnX) \(turnY) " +
+                "C \(turnX+5) \(turnY+17) \(shelfX-handle) \(under) \(shelfX) \(under) " +
+                "C \(shelfX+handle) \(under) \(b-7) \(under+4) \(b) \(z-depth) "+chinArc(d)
         } else if ink {
             planeEdge="Q \(centre-71) 134 \(socket-24) 160 Q \(socket+21) 172 \(socket) 204 " +
                 "C \(socket-11) 221 \(ridge+8) 218 \(ridge) \(high) " +
@@ -966,9 +991,7 @@ private final class PortraitPen {
                 let tone="#"+pigment
                 oval(pigment,u,v,w,(ink ? 10 : 13)+fullness/4)
                 let alpha=lit ? (ink ? "70" : "93") : "62"
-                let pad=Vec2(0.5,0.5)
-                lights[rows.count-1] = .ramp([(0,tone+alpha),(0.48,tone+"49"),(1,tone+"00")],
-                                            from:pad,to:pad,radius:0.5)
+                lights[rows.count-1] = DirectorPortrait.cheekPad(tone,alpha:alpha)
                 // Keep the same two paths under every lamp so a
                 // relight cannot move the animated eye or hair indices.
                 let highlight=lit && lamp != .diffuse
@@ -2941,6 +2964,12 @@ extension DirectorPortrait {
     // A small pool of reflected colour at the outer cheek leaves a
     // continuous shadow from socket to jaw. The old full-width wash
     // remains readable on previously painted heads.
+    static func cheekPad(_ tone:String,alpha:String) -> Gradient {
+        let pad=Vec2(0.5,0.5)
+        return .ramp([(0,tone+alpha),(0.48,tone+"49"),(1,tone+"00")],
+                     from:pad,to:pad,radius:0.5)
+    }
+
     static func cheekBounce(shadow:String,warm:String,right:Bool) -> Gradient {
         let centre=Vec2(right ? 0.934 : 0.066,0.64)
         return .ramp([(0,warm),(0.18,warm),(0.36,warm),(0.94,shadow),(1,shadow)],
