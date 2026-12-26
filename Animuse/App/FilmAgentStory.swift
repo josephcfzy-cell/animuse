@@ -3550,10 +3550,12 @@ enum FilmAgentStory {
                                   fixation:fixation,rays:rays)
                 if fixation != nil { eye.tags.append("director:profile-fixation") }
                 if fixation != nil,!tracking.isEmpty,eye.pointAnimation != nil { eye.tags.append("director:ink-gaze") }
-                pupilKeys = eye.pointAnimation?.keys.count ?? 0
                 if let profile {
                     try profile.blink(&eye,closures:closures,cuts:cuts,clock:p.frameClock)
+                } else if root?.tags.contains("director:ink-actor")==true,measuredHead?.portrait==nil {
+                    try DirectorInk.profileAperture(&eye,count:count,cuts:cuts,clock:p.frameClock)
                 }
+                pupilKeys = eye.pointAnimation?.keys.count ?? 0
             }
             let remaining = VectorArt(shapes:Array(ink.shapes.dropLast(top.count)))
             if let hair = p.layers[h].pointAnimation {

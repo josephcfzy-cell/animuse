@@ -1122,6 +1122,8 @@ struct DirectorDrawing:Decodable {
         var eyeGroups:[[Int]]? = nil
         private(set) var declaresFingers = false
         private(set) var declaresEyeGroups = false
+        // This flag is derived from the request channel, never from JSON.
+        var directPaths = false
         // A commission may keep the other parts while a damaged path list
         // is redrawn. No object with an outstanding issue can be staged.
         private(set) var inkFailure:String?
@@ -1144,6 +1146,7 @@ struct DirectorDrawing:Decodable {
             portrait = try box.decodeIfPresent(DirectorPortrait.self,forKey:.portrait)
             if let ink=decoder.userInfo[DirectorInk.key] as? DirectorInk {
                 guard portrait==nil else { throw DirectorInk.required }
+                directPaths=true
                 let rows=try box.decode([String].self,forKey:.paths)
                 let hidden=try box.decodeIfPresent([String].self,forKey:.underpaint)
                 var compiled=[String]()
@@ -1208,7 +1211,7 @@ struct DirectorDrawing:Decodable {
     var pieces:[Piece]
 
     static let eyeInstruction = """
-    For a non-speaking head with clearly visible eyes, add optional "eyeGroups" to the 头 piece. One row per visible eye, one or two rows. Each row is [first,E,B,P]. Draw that complete eye in E consecutive paths (1–5), immediately followed by B brow paths (1–2) above it. first is the zero-based path index on 头. P counts the final 1–3 eye paths (pupil and glint) fully inside the preceding convex eye white, or 0 with no movable pupil. Groups must be disjoint from hair and each other. Match eye height and placement across views. Omit for rear views and when a mouths bank is requested, which uses faceInk instead.
+    For visible open eyes on a speaking OR silent actor, add "eyeGroups" on the 头 piece. One row per visible eye, one or two rows. Each row is [first,E,B,P]. Draw that complete eye in E consecutive paths (1–5), immediately followed by B brow paths (1–2) above it. first is the zero-based path index on 头. P counts the final 1–3 moving eye paths (iris first, then optional pupil and glint), or 0 with no movable pupil. The immediately preceding contour is their eye white. Keep the iris centre well inside the white. Lids may occlude an edge of the iris. Groups must be disjoint from hair and each other. Match eye height and placement across views. Omit for rear views or no exposed eyes. Two exposed eyes ALWAYS use two eyeGroups even when mouths are requested. A speaking profile with ONE eye can instead use faceInk.
     """
     static let fingerInstruction = """
     Decide the hand pose from the story. Draw the complete contours of fingers even when grouped in a simplified silhouette. Only add the optional fingers rig when all five digits move independently, are fully visible and can be indexed reliably. For a gripping, obscured or relaxed hand, omit fingers and articulate the wrist and palm via limb. For a fully open hand on 近臂 or 远臂 draw the palm separately from five tapered fingers, shorter opposing thumb and little finger, longest middle finger. On that arm include "fingers" with exactly five rows in thumb, index, middle, ring, little order. Each row is [first,count,baseX,baseY,tipX,tipY] using integers. first is the zero-based path index of one complete finger, count 1–3 includes only its adjacent nail or highlights. Use distinct knuckles inside the palm, tips inside their contours, length 5–55 units. Never include sleeve, palm or another finger. Use the same absolute stage coordinates as the saved arm. Omit if fingers cannot be separated or anatomy differs. The engine closes the hand during contact.
@@ -1314,14 +1317,14 @@ struct DirectorDrawing:Decodable {
         smaller than 65% head width and 40% head height. No words, audio or unrequested fields.
         """
         static let actingInstructions = """
-        Optional third top-level field for an editable profile: "faceInk":[E,B].
+        Speech is independent of eye count. Keep both eyes in 头.eyeGroups when both are visible.
+        Only for a profile with ONE exposed eye you may use top-level "faceInk":[E,B] INSTEAD of eyeGroups.
         The last E+B paths of 头 must then be ONE complete visible eye (E=1-5 contours,
         including pupil and glint), then its eyebrow (B=1-2). Place both entirely
         inside the face above all mouths. Omit faceInk for any other design.
-        For editable gaze, prefer "faceInk":[4,1],"pupilInk":2 (outline, convex eye white,
-        iris, glint, then brow). Optional top-level pupilInk counts the final 1-3 eye
-        contours moving together. Keep all their anchors and handles several units
-        inside the immediately preceding convex eye white. Omit pupilInk if unsure.
+        With faceInk, optional top-level pupilInk counts the final 1-3 eye
+        contours moving together. Paint the iris first in this group. Centre
+        it well inside the preceding white. Omit pupilInk if unsure.
         """
 
         static let expressionInstructions = """
@@ -1501,7 +1504,20 @@ struct DirectorDrawing:Decodable {
                 }
             }
 
-            init?(art:VectorArt, count:Int) {
+            init?(art:VectorArt,count:Int,allowClip:Bool=false) {
+                if let exact=Self(contained:art,count:count) {
+                    self=exact
+                    return
+                }
+                guard (1...3).contains(count),count<art.shapes.count,
+                      allowClip || art.shapes.suffix(count).allSatisfy({ $0.liquidMode == .clip }),
+                      let travel=DirectorInk.maskedTravel(art,count:count) else { return nil }
+                firstShape=art.shapes.count-count
+                margin=0
+                radius=travel
+            }
+
+            private init?(contained art:VectorArt,count:Int) {
                 guard let aperture=Aperture(art:art,count:count) else { return nil }
                 let bounds=aperture.bounds
                 let white=art.shapes[art.shapes.count-count-1]
@@ -1712,10 +1728,16 @@ struct DirectorDrawing:Decodable {
                 let limit = ink.shapes.count-counts[0]-counts[1]
                 protected[i] = parts[i].withHair(locks.filter { $0.first <= limit-$0.count })
             }
-            if let i = protected.firstIndex(where:{ $0.joint == "头" }) {
-                let profile = face.map { guide in
-                    DirectorPart.EyeGroup(first:ink.shapes.count-guide.eyes-guide.brows,eye:guide.eyes,
-                                          brow:guide.brows,pupil:guide.pupilInk ?? 0)
+            // A mouth bank does not imply a profile. Leave paired eye
+            // tracks on the head unless an actual eye suffix was issued.
+            if let guide=face,let i = protected.firstIndex(where:{ $0.joint == "头" }) {
+                if protected[i].eyeGroups != nil {
+                    throw DirectionFailure("头部 eyeGroups 和侧脸 faceInk 只能选一种。请按视角保留实际露出的眼睛。",redraw:.parts(["头"]))
+                }
+                let profile=DirectorPart.EyeGroup(first:ink.shapes.count-guide.eyes-guide.brows,eye:guide.eyes,
+                                                  brow:guide.brows,pupil:guide.pupilInk ?? 0)
+                if pieces.first(where:{ $0.part=="头" })?.directPaths==true {
+                    protected[i]=protected[i].withApertures([profile])
                 }
                 protected[i] = protected[i].withProfileEye(profile)
             }
@@ -1933,7 +1955,9 @@ struct DirectorDrawing:Decodable {
                     throw DirectionFailure("\(part.joint)返修需要保留五指轮廓及指根、指尖标记。")
                 }
                 let styled = piece.hair == nil ? repaired : repaired.withHair(piece.locks())
-                let eyes = styled.withEyes(piece.eyeGroups == nil ? styled.eyeGroups : piece.eyes())
+                let groups=piece.eyeGroups == nil ? styled.eyeGroups : piece.eyes()
+                let masked=piece.directPaths ? styled.withApertures(groups) : styled
+                let eyes = masked.withEyes(groups)
                 try DirectorPart.preserveEyes([part],in:[eyes])
                 var result = eyes
                 if let paths = piece.underpaint { result.hiddenInk = DirectorDrawing.hiddenArt(paths,offset:0) }
@@ -2907,7 +2931,10 @@ struct DirectorDrawing:Decodable {
         var painter=[ArtProbe](),segments=0
         for part in DirectorPartLayout.dressed(parts,rear:angle == .back) {
             try Task.checkCancellation()
-            for (slot,shape) in part.art.shapes.enumerated() {
+            // Sample the same at-rest apertures as the camera. A hidden
+            // part of an iris cannot prove pupil contrast or cover skin.
+            let paint=part.art.hasLiquidShapes ? try part.art.resolvingLiquidShapes() : part.art
+            for (slot,shape) in paint.shapes.enumerated() {
                 guard shape.opacity>=0.01,
                       shape.gradient != nil || shape.paintStyle != nil || HexColor.parse(shape.fillHex).a>=0.01 else { continue }
                 let ring=LiveCloth.polygon(shape),b=Rect.bounding(points:ring)
@@ -4750,7 +4777,9 @@ struct DirectorDrawing:Decodable {
             }
             var part = DirectorPart(p.part, joint.x, joint.y, paths)
             if part.art.shapes.count == p.paths.count {
-                part = DirectorCelPaint.apply(p.cel,to:part).withHair(p.locks(offset:offset)).withEyes(p.eyes())
+                part = DirectorCelPaint.apply(p.cel,to:part).withHair(p.locks(offset:offset))
+                if p.directPaths { part=part.withApertures(p.eyes()) }
+                part=part.withEyes(p.eyes())
             }
             if let points = p.embrace {
                 // An embrace-ready mark is optional; the torso stays without it.
@@ -4912,7 +4941,8 @@ struct DirectorScenery: Codable, Sendable {
         var washes:[DirectorFinish.Band]? = nil
         // Non-codable, request-local. An incomplete layer has NO paths.
         var held:DirectorInk.Held? = nil
-        private enum CodingKeys: String, CodingKey { case name, paths, foreground, lights, cutouts, opacity, depth, motion, pavingWetness, lampOn, building, watch, ticks, surface, transit, movement, inserts, gaze, washes }
+        var attachment:DirectorInk.Attachment? = nil
+        private enum CodingKeys: String, CodingKey { case name, paths, foreground, lights, cutouts, opacity, depth, motion, pavingWetness, lampOn, building, watch, ticks, surface, transit, movement, inserts, gaze, washes, attachment }
         /// A contour the model wrapped in an object is the same contour.
         private enum Contour: Decodable {
             case text(String), wrapped(String?)
@@ -5082,6 +5112,7 @@ struct DirectorScenery: Codable, Sendable {
                 settled.inserts=piece.inserts
                 settled.gaze=piece.gaze
                 settled.movement=piece.movement
+                settled.attachment=piece.attachment
                 settled.washes=piece.washes
                 settled.transit=piece.transit
                 settled.lampOn=piece.lampOn
@@ -5593,12 +5624,16 @@ extension DirectorScenery {
             throw DirectionFailure("每个地点只在一件注视对象上写 paint.watch")
         }
         for (i,item) in pieces.enumerated() {
+            if let attachment=item.attachment {
+                guard let track=item.movement else { throw DirectorInk.required }
+                try attachment.validate(count:item.paths.count,whole:track.run==nil)
+            }
             if let track=item.movement {
                 guard item.motion==nil,item.transit==nil,item.ticks==nil,item.lampOn==nil,
                       item.surface==nil,item.building==nil,item.cutouts?.isEmpty != false else {
                     throw DirectionFailure("运动色层请单独分层，不要把带镂空的遮片与运动路径混合。")
                 }
-                do { try track.check(item.paths.count,shots:shots) }
+                do { try track.check(item.attachment?.base ?? item.paths.count,shots:shots) }
                 catch let issue as DirectionFailure { throw DirectionFailure(issue.message,redraw:.track(i,shots)) }
             }
             if let lane=item.transit {
@@ -6053,7 +6088,13 @@ extension DirectorScenery {
         }
         let levels:[Piece.Depth]=[.far,.mid,.near]
         let sorted=pieces.compactMap { row in row.depth.flatMap { levels.firstIndex(of:$0) } }
-        guard sorted==sorted.sorted(),Set(sorted).count==3 else { throw fail("原画按远景、中景、近景顺序排列，并保留三种景层") }
+        guard Set(sorted).count==3 else {
+            let absent=levels.indices.filter { !sorted.contains($0) }.map { levels[$0].rawValue }
+            throw fail("缺少景深 "+absent.joined(separator:" / ")+"。请从后到前画出三种可见景层。")
+        }
+        if sorted != sorted.sorted() {
+            throw DirectionFailure("现有布景的绘制顺序打乱了景深。请保持原有笔画，将图层按 far、mid、near 从后到前排列，同一深度保留正确的遮挡关系。",redraw:issuedInk==true ? .stacking : nil)
+        }
 
         let plates=try productionPlates(native)
         let base=HexColor.parse(background)
@@ -6383,6 +6424,7 @@ extension DirectorScenery.Piece {
         inserts=try box.decodeIfPresent([[Int]].self,forKey:.inserts)
         gaze=try box.decodeIfPresent([[Int]].self,forKey:.gaze)
         washes=try box.decodeIfPresent([DirectorFinish.Band].self,forKey:.washes)
+        attachment=try box.decodeIfPresent(DirectorInk.Attachment.self,forKey:.attachment)
         if let ink=decoder.userInfo[DirectorInk.key] as? DirectorInk {
             name=try box.decode(String.self,forKey:.name)
             movement=try box.decodeIfPresent(DirectorInk.Movement.self,forKey:.movement)

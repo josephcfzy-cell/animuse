@@ -2501,22 +2501,22 @@ enum DirectorStage {
     /// every chord of this one white, including all three moving fills.
     struct ProfileFixation {
         typealias Opening=DirectorDrawing.Speaking.PupilTravel.Aperture
-        let window:Opening
+        let window:Opening?
         let radius:Double
         let margin:Double
 
         init?(_ head:DirectorPart) {
             guard let group=head.profileEye ?? head.eyeGroups?.first,let range=group.range(in:head.art) else { return nil }
             let art=VectorArt(shapes:Array(head.art.shapes[range].prefix(group.eye)))
-            guard let opening=Opening(art:art,count:group.pupil),
-                  let travel=DirectorDrawing.Speaking.PupilTravel(art:art,count:group.pupil),
+            guard let travel=DirectorDrawing.Speaking.PupilTravel(art:art,count:group.pupil),
                   travel.radius>0 else { return nil }
-            window=opening
+            window=travel.margin>0 ? Opening(art:art,count:group.pupil) : nil
             radius=travel.radius
             margin=travel.margin
         }
 
         func fixation(_ ray:Vec2) -> Vec2 {
+            guard let window else { return ray.length>1 ? ray.normalized : ray }
             let shift=Vec2(0.09*window.bounds.width*ray.x,0.24*window.bounds.height*ray.y)
             var gain=1.0
             for edge in window.edges {
@@ -2612,11 +2612,17 @@ enum DirectorStage {
             }
             sockets.append((group,range,eye,brow,travel))
         }
+        let directLids=body.tags.contains("director:ink-actor") && part.portrait==nil &&
+            art.shapes.allSatisfy({ $0.liquidMode == .normal || $0.liquidMode == .clip })
+        var movingIris=[Range<Int>]()
         let focus=board.originalLook == nil ? nil : PairedGaze(part)
         let profile=board.originalLook == nil ? nil : DirectorPortrait.ProfileEye(part)
         let hairStart=sockets.map { $0.range.upperBound }.max() ?? art.shapes.count
         let centres=sockets.map { $0.eye.center.x }.sorted()
         for (group,range,eye,brow,travel) in sockets {
+            if directLids,let travel {
+                movingIris.append((group.first+travel.firstShape)..<(group.first+group.eye))
+            }
             let gap = eye.minY-brow.maxY
             let rise = min(gap*0.3,art.bounds.maxY-eye.maxY)
             let limit = 1+2*max(0,rise)/eye.height
@@ -2715,6 +2721,7 @@ enum DirectorStage {
                         let drop=max(0,min(1,(pose.gazeY-0.90)*10))
                         let reach=dy+extra*drop*max(0,1-abs(pose.gaze))
                         var glance=Vec2(dx*pose.gaze,reach*pose.gazeY)
+                        if directLids,radius>0 { return point+glance }
                         if let reflection {
                             let x=reflection.width*0.045,y=reflection.height*0.04
                             glance.x -= max(-x,min(x,glance.x*0.37))
@@ -3056,6 +3063,12 @@ enum DirectorStage {
         var track = VectorPointAnimation(art:art)
         track.keys = keys.values.sorted { $0.time < $1.time }
         try track.validate(for:art)
+        if !movingIris.isEmpty {
+            let masked=try DirectorInk.aperture(art,iris:movingIris)
+            try track.validate(for:masked)
+            head.art=masked
+            head.tags.append(DirectorInk.eyeClip)
+        }
         head.pointAnimation = track
         head.tags += [eyeTag,"director:eyes:\(groups.count)"]+cornerKeys
         if !registered.isEmpty {
@@ -11660,7 +11673,7 @@ enum DirectorStage {
                 add(shade,parent:caster,masks:[MaskStencil(source:receiver.id,excludeStrokes:true)],strength:0.24)
                 casts+=1
             }
-            if let head,let part=drawing?.first(where:{ $0.joint=="头" }),part.art==head.art,
+            if let head,let part=drawing?.first(where:{ $0.joint=="头" }),DirectorInk.sameDrawing(part.art,on:head),
                let locks=part.hair,var shade=lockPlate(locks,head:head,tint:tint) {
                 var matte=shade
                 guard try projectLight(ray*5,from:head,on:root,cuts:cuts,clock:clock,layer:&shade) else { continue }

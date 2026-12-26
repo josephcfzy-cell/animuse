@@ -44,7 +44,7 @@ enum DirectorInk:String,Sendable {
     func prepare(_ decoder:JSONDecoder,document:Data,singlePart:Bool=false) throws {
         guard let root=try JSONSerialization.jsonObject(with:document) as? [String:Any] else { throw Self.required }
         let construction:Set<String>=["layout","paint","figure","portrait","casework","custom","building","motion",
-            "transit","surface","ticks","watch","lampOn","pavingWetness","nightAir","washes","issuedInk"]
+            "transit","surface","ticks","watch","lampOn","pavingWetness","nightAir","washes","issuedInk","attachment"]
         func noPresets(_ o:[String:Any],at whereIn:String) throws {
             if let key=construction.intersection(o.keys).sorted().first {
                 let tip=key=="motion" ? "请在对应色层使用 movement.keys 来指定运动。" : "请只提交直接绘制的 paths 及其绑定。"
@@ -269,6 +269,7 @@ enum DirectorInk:String,Sendable {
         let registration:Registration?
         let lid:DirectorPropDrawing.Lid?
         let movement:[Movement?]
+        let attachment:[Attachment?]
         let washes:[[DirectorFinish.Band]?]
         let inserts:[[[Int]]?]
         let gaze:[[[Int]]?]
@@ -308,6 +309,7 @@ enum DirectorInk:String,Sendable {
                      registration:Registration(parts),
                      lid:(drawing as? DirectorPropDrawing)?.lid,
                      movement:(drawing as? DirectorScenery)?.pieces.map(\.movement) ?? [],
+                     attachment:(drawing as? DirectorScenery)?.pieces.map(\.attachment) ?? [],
                      washes:(drawing as? DirectorScenery)?.pieces.map(\.washes) ?? [],
                      inserts:(drawing as? DirectorScenery)?.pieces.map(\.inserts) ?? [],
                      gaze:(drawing as? DirectorScenery)?.pieces.map(\.gaze) ?? [])
@@ -762,6 +764,22 @@ extension DirectorInk {
     /// One track in a layer's own drawing space. The same instructions can
     /// move any subset of paths or bend them away from an authored root.
     /// No subject names, language matching, canned motions or extra ink.
+    /// Additional paint can bind to the same clock without changing the
+    /// numbered source run or the bounds from which it derives its pivot.
+    /// This record is compiled from the finish commands, never an input.
+    struct Attachment:Codable,Sendable,Equatable {
+        let base:Int
+        let moving:[Int]
+
+        func validate(count:Int,whole:Bool) throws {
+            guard base>0,base<count,moving.count<=count-base,moving==moving.sorted(),
+                  Set(moving).count==moving.count,moving.allSatisfy({ $0>=base && $0<count }),
+                  !whole || moving.count==count-base else {
+                throw DirectionFailure("精描的笔画编号与原始运动层不一致。")
+            }
+        }
+    }
+
     struct Movement:Codable,Sendable,Equatable {
         var run:[Int]?
         var pivot:[Int]?
@@ -809,10 +827,13 @@ extension DirectorInk {
             guard at==100 else { throw DirectionFailure("movement 本场第 \(prior) 镜必须有时间为 100 的终点。") }
         }
 
-        func bake(_ layer:inout Layer,shots:[Range<Int>],clock:FrameClock,budget:inout Int) throws {
+        func bake(_ layer:inout Layer,shots:[Range<Int>],clock:FrameClock,budget:inout Int,attachment:Attachment?) throws {
             guard let art=layer.art,layer.pointAnimation==nil,clock.rate>0 else { throw invalid }
-            try check(art.shapes.count,shots:shots.count)
-            let moving=try indices(art.shapes.count)
+            try attachment?.validate(count:art.shapes.count,whole:run==nil)
+            let issued=attachment?.base ?? art.shapes.count
+            try check(issued,shots:shots.count)
+            let moving=try indices(issued)
+            let extra=Set(attachment?.moving ?? [])
             let data=PointEditing.points(in:art)
             guard (1...4096).contains(data.count) else { throw invalid }
             let base=data.map(\.position)
@@ -823,7 +844,7 @@ extension DirectorInk {
             if let p=pivot,p.count==4 { axis=Vec2(Double(p[2]),Double(p[3]))-center }
             else { axis=nil }
             let weights=data.map { vertex -> Double in
-                guard moving.contains(vertex.ref.shape) else { return 0 }
+                guard moving.contains(vertex.ref.shape) || extra.contains(vertex.ref.shape) else { return 0 }
                 guard let axis else { return 1 }
                 let t=max(0,min(1,(vertex.position-center).dot(axis)/axis.dot(axis)))
                 return t*t*(3-2*t)
@@ -875,7 +896,7 @@ extension DirectorScenery {
             guard let i=layers.firstIndex(where:{ $0.name==piece.name && $0.tags.contains("film-original-set") }) else {
                 throw DirectorInk.required
             }
-            try track.bake(&layers[i],shots:shots,clock:clock,budget:&budget)
+            try track.bake(&layers[i],shots:shots,clock:clock,budget:&budget,attachment:piece.attachment)
         }
     }
 }
@@ -1028,6 +1049,7 @@ extension DirectorInk {
     enum Correction:Sendable {
         case strokes
         case track(Int,Int)
+        case marks([DirectorFinish.Mark])
         case stacking
         case parts([String])
         case mouths
@@ -1036,6 +1058,7 @@ extension DirectorInk {
             switch self {
             case .mouths: return "口型"
             case .strokes: return "布景错笔"
+            case .marks: return "精描错笔"
             case .track: return "场景运动"
             case .stacking: return "叠层次序"
             case let .parts(names): return names.joined(separator:"、")
@@ -1065,6 +1088,27 @@ extension DirectorInk {
         /// Include only validated layer labels and plain drawing data from
         /// this call. Never concatenate arbitrary provider prose into a role.
         func input(_ source:Any) -> String? {
+            if case let .marks(rows)=self {
+                guard let paint=source as? DirectorFinish else { return nil }
+                struct Redraw:Encodable {
+                    let on:String
+                    let run:Int
+                    let row:Int
+                    let stroke:String
+                    let before:String?
+                    let after:String?
+                }
+                var targets=[Redraw]()
+                for bad in rows {
+                    guard paint.runs.indices.contains(bad.run) else { return nil }
+                    let run=paint.runs[bad.run],j=bad.row
+                    guard run.paths.indices.contains(j),run.paths[j]==bad.stroke else { return nil }
+                    targets.append(.init(on:run.on,run:bad.run,row:j,stroke:bad.stroke,
+                                         before:j==0 ? nil : run.paths[j-1],after:j+1<run.paths.count ? run.paths[j+1] : nil))
+                }
+                guard let data=try? JSONEncoder().encode(targets),data.count<=45000 else { return nil }
+                return "\nDATA. Repair only these \(targets.count) invalid marks. before and after are context.\n"+String(decoding:data,as:UTF8.self)
+            }
             if case let .track(index,shots)=self {
                 guard let scene=source as? DirectorScenery,scene.pieces.indices.contains(index),
                       let data=try? JSONEncoder().encode(scene.pieces[index]),data.count<=50_000 else { return nil }
@@ -1111,7 +1155,7 @@ extension DirectorInk {
                   names.contains("头"),names.contains("躯干") else { return nil }
             let chosen:[DirectorDrawing.Piece]
             switch self {
-            case .strokes,.track,.stacking: return nil
+            case .strokes,.track,.stacking,.marks: return nil
             case .mouths:
                 guard source is DirectorDrawing.Speaking else { return nil }
                 chosen=pieces.filter { $0.part=="头" }
@@ -1131,13 +1175,18 @@ extension DirectorInk {
         func contract(speaking:Bool) -> String {
             let top="LOCAL REDRAW. You drew the preceding model sheet. Keep all unrequested contours in the draft. Return exactly one JSON object, no prose. This request concerns only the specified part. "
             switch self {
+            case .marks:
+                return """
+                LOCAL FINISH REDRAW. You are the artist of the supplied drawing. A few marks of your own final ink pass cannot be compiled. Return ONE object with a single key "fixes", an array. For each listed mark in order, copy its zero-based "run" and "row" numbers and draw a corrected "stroke" string. Each element has exactly those THREE keys, no extra fields. Do not return the whole pass, surrounding marks or movement. Keep intended placement, weight, colour and style. Match the current drawing's coordinate system.
+                Use a complete filled contour with six RGB hex digits, space, M x y, at least two L x y, Q cx cy x y or C cx cy cx cy x y segments then Z. Or use six RGB digits followed by T x y width x y width for two distinct points. One width per point, each 0.25 to 32. Coordinates use at most three decimals. No comments.
+                """
             case .track:
                 return """
                 LOCAL MOVEMENT REVISION. Return only {"layer":n,"movement":{"keys":[...]}} for the specified zero-based layer n. Repair your previous trajectory. Keep the drawing unchanged. Preserve the intended action, endpoints, pivot and moving paths. Do not omit motion.
                 """+Movement.instructions
             case .stacking:
                 return """
-                LOCAL PAINTER ORDER REVISION. You decide the painter order of your existing layers. A designated focus is covered. Return only {"order":[...]} containing ALL supplied zero-based layer indices exactly once, in back to front paint order. Later paint covers earlier paint. Fix the reported occlusion with a minimal change, retaining far then mid then near. Foreground plates stay in front. Preserve all drawings and story relationships. Do not add a layer.
+                LOCAL PAINTER ORDER REVISION. You decide the painter order of your existing layers. Respect the reported visibility and depth constraints. Return only {"order":[...]} containing ALL supplied zero-based layer indices exactly once, in back to front paint order. Later paint covers earlier paint. Fix the reported occlusion with a minimal change, retaining far then mid then near. Foreground plates stay in front. Preserve all drawings and story relationships. Do not add a layer.
                 """
             case .strokes:
                 return """
@@ -1179,6 +1228,20 @@ extension DirectorInk {
             guard let raw=try JSONSerialization.jsonObject(with:data) as? [String:Any] else { throw bad }
             let decoder=JSONDecoder()
             switch self {
+            case let .marks(rows):
+                let invalid=DirectionFailure("精描 fixes 只重交所列的 run、row、stroke，各组下标从 0 数起。",redraw:self)
+                guard var paint=draft as? DirectorFinish,Set(raw.keys)==["fixes"],
+                      let dataRows=raw["fixes"] as? [[String:Any]],dataRows.count==rows.count,
+                      dataRows.allSatisfy({ Set($0.keys)==["run","row","stroke"] }),
+                      let changes=try? decoder.decode([String:[DirectorFinish.Mark]].self,from:data)["fixes"] else { throw invalid }
+                for (patch,prior) in zip(changes,rows) {
+                    let i=prior.run,j=prior.row
+                    guard patch.run==i,patch.row==j,paint.runs.indices.contains(i),
+                          paint.runs[i].paths.indices.contains(j),paint.runs[i].paths[j]==prior.stroke,
+                          !patch.stroke.isEmpty,patch.stroke.utf8.count<=1200 else { throw invalid }
+                    paint.runs[i].paths[j]=patch.stroke
+                }
+                if let result=paint as? T { return result }
             case let .track(i,shots):
                 let invalid=DirectionFailure("只返回指定 layer 下标与修订后的 movement 对象。",redraw:self)
                 guard var set=draft as? DirectorScenery,set.pieces.indices.contains(i),set.pieces[i].movement != nil,
@@ -1256,5 +1319,159 @@ extension DirectorInk {
             }
             throw bad
         }
+    }
+}
+
+
+extension DirectorInk {
+    static let eyeClip="director:ink-lid-mask"
+
+    /// The white immediately preceding each explicitly registered iris
+    /// is the moving aperture. Retain all the original control points.
+    /// The renderer intersects pigment with the posed white after skinning.
+    static func aperture(_ art:VectorArt,iris:[Range<Int>]) throws -> VectorArt {
+        var result=art
+        for range in iris {
+            guard range.lowerBound>0,range.upperBound<=art.shapes.count,(1...3).contains(range.count),
+                  result.shapes[range.lowerBound-1].liquidMode == .normal else { throw required }
+            for i in range {
+                guard result.shapes[i].liquidMode == .normal || result.shapes[i].liquidMode == .clip else { throw required }
+                result.shapes[i].liquidOperation = .clip
+            }
+        }
+        try result.validateLiquidShapes()
+        return result
+    }
+
+    static func sameDrawing(_ source:VectorArt,on layer:Layer) -> Bool {
+        guard var shown=layer.art else { return false }
+        if source==shown { return true }
+        if layer.tags.contains(eyeClip),source.shapes.count==shown.shapes.count {
+            for i in shown.shapes.indices where shown.shapes[i].liquidMode == .clip && source.shapes[i].liquidMode == .normal {
+                shown.shapes[i].liquidOperation=nil
+            }
+        }
+        return source==shown
+    }
+
+    /// A speaking profile has an independent eye layer with keyed scale.
+    /// The outer lid and white retain those keys. Invert their vertical
+    /// compression on the iris group only, keeping the artist's unclipped
+    /// pupil motion and highlights rigid under the closing lids.
+    static func profileAperture(_ layer:inout Layer,count:Int,cuts:[Range<Int>],clock:FrameClock) throws {
+        guard let art=layer.art,art.shapes.allSatisfy({ $0.liquidMode == .normal || $0.liquidMode == .clip }),
+              let pupil=DirectorDrawing.Speaking.PupilTravel(art:art,count:count) else { return }
+        let iris=pupil.firstShape..<art.shapes.count
+        let points=PointEditing.points(in:art)
+        let indices=points.indices.filter { iris.contains(points[$0].ref.shape) }
+        guard !indices.isEmpty else { return }
+        let frames=Set(cuts.flatMap { $0 }).sorted()
+        guard !frames.isEmpty,frames.count<=1_000_000/points.count else { return }
+        let old=layer.pointAnimation
+        var previous=[Vec2](),changed=false
+        var track=VectorPointAnimation(art:art)
+        let original=points.map(\.position)
+        for (n,f) in frames.enumerated() {
+            try Task.checkCancellation()
+            let time=clock.seconds(f)
+            let scale=layer.anim.scaleY.value(at:time),dy=layer.anim.y.value(at:time)
+            guard scale>=0.025,scale<=4 else { return }
+            var posed=old?.positions(at:time) ?? original
+            guard posed.count==points.count else { throw required }
+            if abs(scale-1)>1e-7 || abs(dy)>1e-7 {
+                changed=true
+                for i in indices {
+                    posed[i].y=layer.pivot.y+(posed[i].y-layer.pivot.y-dy)/scale
+                }
+            }
+            // Extend a static key to the last identical frame. Restore
+            // its end before a transition, including both sides of cuts.
+            if n>0,posed==previous {
+                track.keys[track.keys.count-1].hold=true
+            } else {
+                if n>0,posed != previous,track.keys.last?.hold==true,
+                   let last=track.keys.last,last.time<clock.seconds(frames[n-1])-1e-7 {
+                    track.keys.append(.init(time:clock.seconds(frames[n-1]),positions:previous,
+                        easing:.linear,hold:frames[n-1]+1 != f))
+                }
+                track.keys.append(.init(time:time,positions:posed,easing:.linear))
+            }
+            previous=posed
+        }
+        guard changed else { return }
+        let masked=try aperture(art,iris:[iris])
+        try track.validate(for:masked)
+        layer.pointAnimation=track
+        layer.art=masked
+        layer.tags.append(eyeClip)
+    }
+}
+
+extension DirectorInk {
+    /// An open lid often cuts into a much larger moving iris. The model
+    /// owns both outlines. Only accept a mask if the actual leading iris
+    /// remains readable in this aperture and has positive travel inside it.
+    static func maskedTravel(_ art:VectorArt,count:Int) -> Double? {
+        guard (1...3).contains(count),count<art.shapes.count else { return nil }
+        let start=art.shapes.count-count
+        let mask=art.shapes[start-1],iris=art.shapes[start]
+        guard mask.liquidMode == .normal,mask.opacity>=0.9,
+              art.shapes.suffix(count).allSatisfy({ ($0.strokeHex==nil || $0.strokeWidth==0) &&
+                  $0.opacity>0 && ($0.liquidMode == .normal || $0.liquidMode == .clip) }) else { return nil }
+        let rim=LiveCloth.polygon(mask)
+        let window=Rect.bounding(points:rim)
+        let body=Rect.bounding(points:LiveCloth.polygon(iris))
+        guard rim.count>=3,!body.isEmpty,!window.isEmpty,window.width>1,window.height>1,
+              body.width<=window.width*1.35,body.height<=window.height*1.9 else { return nil }
+        let center=body.center
+        let inside=DirectorDrawing.Retouch.paintCoverage(VectorArt(shapes:[mask]),tolerance:0)
+        let painted=DirectorDrawing.Retouch.paintCoverage(VectorArt(shapes:[iris]),tolerance:0)
+        guard inside(center),painted(center) else { return nil }
+        var clearance=Double.infinity,prior=rim[rim.count-1]
+        for p in rim {
+            clearance=min(clearance,center.distanceToSegment(prior,p))
+            prior=p
+        }
+        let radius=min(6,window.width*0.14,window.height*0.18,clearance*0.55)
+        guard radius>=min(0.5,0.022*min(window.width,window.height)) else { return nil }
+        var total=0,hits=0
+        for j in 0..<13 {
+            for i in 0..<13 {
+                let point=Vec2(body.minX+body.width*(Double(i)+0.5)/13,body.minY+body.height*(Double(j)+0.5)/13)
+                if painted(point) {
+                    total+=1
+                    if inside(point) { hits+=1 }
+                }
+            }
+        }
+        guard hits>=12,hits*5>=total*2 else { return nil }
+        for mark in art.shapes.suffix(count-1) {
+            let box=Rect.bounding(points:LiveCloth.polygon(mark))
+            guard !box.isEmpty,box.width<=body.width*1.1,box.height<=body.height*1.1,
+                  box.center.distance(to:center)<=max(body.width,body.height)*0.9 else { return nil }
+        }
+        return radius
+    }
+}
+
+extension DirectorPart {
+    /// Opt in only for an authored, index-checked group. Leave ordinary
+    /// free pupils alone. Never infer masks from a colour, species or size.
+    func withApertures(_ requested:[EyeGroup]?) -> Self {
+        typealias Travel=DirectorDrawing.Speaking.PupilTravel
+        guard let requested,let verified=withEyes(requested).eyeGroups,
+              requested.count==verified.count else { return self }
+        var masks=[Range<Int>]()
+        for (group,strict) in zip(requested,verified) where group.pupil>0 && strict.pupil==0 {
+            guard let span=group.range(in:art) else { return self }
+            let eye=VectorArt(shapes:Array(art.shapes[span].prefix(group.eye)))
+            guard Travel(art:eye,count:group.pupil,allowClip:true) != nil else { continue }
+            let end=group.first+group.eye
+            masks.append((end-group.pupil)..<end)
+        }
+        guard !masks.isEmpty,let masked=try? DirectorInk.aperture(art,iris:masks),
+              let shown=try? masked.resolvingLiquidShapes(),shown.shapes.count==art.shapes.count,
+              masks.allSatisfy({ !shown.shapes[$0.lowerBound].commands.isEmpty }) else { return self }
+        return withArt(masked)
     }
 }
