@@ -2122,6 +2122,26 @@ private struct InkRibbon {
         let visible: Bool
     }
 
+    // Shared with the framing proof. The sample lattice belongs to the
+    // rest path, including peaks authored partway through an edge.
+    static func steps(_ ref:PathCommand,from original:Vec2,to q:Vec2,cap:Int,divisions:Int) throws -> Int {
+        let span: Double, minimum: Int
+        switch ref {
+        case .quad(let c, _):
+            span = original.distance(to: c) + c.distance(to: q); minimum = 10
+        case .cubic(let a, let b, _):
+            span = original.distance(to: a) + a.distance(to: b) + b.distance(to: q); minimum = 16
+        default:
+            span = original.distance(to: q); minimum = 1
+        }
+        guard span.isFinite else { throw InkError.path }
+        let baseSteps = min(cap, max(minimum, Int(min(Double(cap), ceil(span / 3.5)))))
+        // Include every specified peak/tip exactly on the source Bézier, even
+        // on a short straight segment with zero-width ends. Additional steps
+        // are bounded by the global interiorWidths budget and stay stable on playback.
+        return ((baseSteps+divisions-1)/divisions)*divisions
+    }
+
     private func samples(_ shape: VectorShape, rest: VectorShape, cap: Int) throws -> [Piece] {
         var pieces: [Piece] = []
         let stops = Dictionary(grouping: profile.stops, by: \.command)
@@ -2139,23 +2159,9 @@ private struct InkRibbon {
                 continue
             }
             let end = command.endPoint ?? first, ref = rest.commands[i], q = ref.endPoint ?? origin
-            let span: Double, minimum: Int
-            switch ref {
-            case .quad(let c, _):
-                span = original.distance(to: c) + c.distance(to: q); minimum = 10
-            case .cubic(let a, let b, _):
-                span = original.distance(to: a) + a.distance(to: b) + b.distance(to: q); minimum = 16
-            default:
-                span = original.distance(to: q); minimum = 1
-            }
-            guard span.isFinite else { throw InkError.path }
-            let baseSteps = min(cap, max(minimum, Int(min(Double(cap), ceil(span / 3.5)))))
             let inner = stops[i]?.first(where:{$0.time == nil})?.segmentWidths ?? []
             let divisions = inner.count+1
-            // Include every specified peak/tip exactly on the source Bézier, even
-            // on a short straight segment with zero-width ends. Additional steps
-            // are bounded by the global interiorWidths budget and stay stable on playback.
-            let n = ((baseSteps+divisions-1)/divisions)*divisions
+            let n=try Self.steps(ref,from:original,to:q,cap:cap,divisions:divisions)
             var points = [p], distances = [0.0]
             for j in 1...n {
                 let u = Double(j)/Double(n)
@@ -3901,6 +3907,218 @@ enum EvaluatedFraming {
         guard !box.isEmpty,box.width > 0,box.height > 0,
               [box.minX,box.minY,box.maxX,box.maxY].allSatisfy({ $0.isFinite && abs($0)<1e8 }) else { return nil }
         return box
+    }
+
+    /// A camera scan changes only camera keys. Prepare immutable artwork
+    /// once and evaluate the pose at each requested time, including subframes.
+    /// Any unsupported pen, mesh or switch tween uses the full drawing.
+    struct Scan {
+        private struct Extent {
+            var x=Double.infinity, y=Double.infinity
+            var r = -Double.infinity, b = -Double.infinity
+            mutating func add(_ p:Vec2) {
+                x=min(x,p.x); y=min(y,p.y); r=max(r,p.x); b=max(b,p.y)
+            }
+            mutating func append(_ shape:VectorShape,_ world:AffineTransform) -> Bool {
+                func point(_ p:Vec2) -> Bool {
+                    guard VectorPointAnimation.valid(p) else { return false }
+                    add(world.apply(p))
+                    return true
+                }
+                for command in shape.commands {
+                    switch command {
+                    case .move(let v),.line(let v): guard point(v) else { return false }
+                    case .quad(let c,let v):guard point(c),point(v) else { return false }
+                    case .cubic(let a,let b,let v):guard point(a),point(b),point(v) else { return false }
+                    case .close:break
+                    }
+                }
+                return true
+            }
+            func box(_ pad:Double) -> Rect? {
+                let box=Rect(minX:x-pad,minY:y-pad,maxX:r+pad,maxY:b+pad)
+                guard !box.isEmpty,box.width>0,box.height>0,
+                      [box.minX,box.minY,box.maxX,box.maxY].allSatisfy({ $0.isFinite && abs($0)<1e8 }) else { return nil }
+                return box
+            }
+        }
+
+        // A pressure contour wholly inside the control hull's bounding
+        // box cannot change the camera. Border contours still use the
+        // renderer's InkRibbon, with its original round caps and miters.
+        private struct Outlined {
+            let cap:Int
+            let pad:Double
+            let width:[Int:Double]
+            let art:VectorArt
+            init?(_ layer:Layer) {
+                guard layer.kind == .vector,let source=layer.art,source.shapes.count<=512,
+                      source.hasInk,!layer.hasSmartPaint,!layer.hasCurvers,layer.jointPatch==nil,
+                      !source.hasLiquidShapes,!source.hasBucketRegions,!source.hasArtTracks,
+                      !source.hasAnimatedInk,(try? source.validateInk()) != nil else { return nil }
+                var limit=source.shapes.reduce(0) { $0+$1.commands.count }
+                guard limit<=8192 else { return nil }
+                let count=source.shapes.reduce(0) { $0+($1.ink==nil ? 0 : $1.commands.count) }
+                cap=min(160,8192/max(1,count))
+                var weights=[Int:Double]()
+                for (i,shape) in source.shapes.enumerated() {
+                    guard let p=shape.ink else { continue }
+                    let color=HexColor.parse(shape.strokeHex ?? "#202531")
+                    guard !p.hasNoise,p.stops.allSatisfy({ HexColor.parse($0.hex)==color }) else { return nil }
+                    var weight=InkProfile().stop(0,on:shape,at:nil).width
+                    var divisions=[Int:Int]()
+                    for stop in p.stops {
+                        weight=max(weight,stop.width,stop.segmentWidths?.max() ?? 0)
+                        divisions[stop.command]=(stop.segmentWidths?.count ?? 0)+1
+                    }
+                    guard weight.isFinite else { return nil }
+                    weights[i]=weight
+                    // A visible interval emits at most eight commands, even
+                    // with both caps. Respect the full path's work limit.
+                    var last=Vec2.zero,origin=Vec2.zero
+                    let hidden=Set(p.hiddenEdges)
+                    for (j,c) in shape.commands.enumerated() {
+                        if case .move(let v)=c { origin=v; last=v; continue }
+                        let end=c.endPoint ?? origin
+                        if !hidden.contains(j) {
+                            guard let n=try? InkRibbon.steps(c,from:last,to:end,cap:cap,divisions:divisions[j] ?? 1) else { return nil }
+                            limit+=8*n
+                            guard limit<=32768 else { return nil }
+                        }
+                        last=end
+                    }
+                }
+                width=weights
+                art=source
+                pad=(source.shapes.map { $0.strokeWidth/2 }.max() ?? 0)+1
+            }
+
+            func bounds(_ id:UUID,pose:Pose) -> Rect? {
+                guard pose.depthPlanes==nil,pose.time.isFinite,pose.switchDrawings[id]==nil,
+                      let layer=pose.layerAt(id),let world=pose.layerTransform[id],
+                      world.array.allSatisfy({ $0.isFinite && abs($0)<1e7 }),
+                      let posed=VectorPointPose(layer:layer,pose:pose)?.posed,
+                      posed.shapes.count==art.shapes.count else { return nil }
+                var all=Extent()
+                var pens=[(Int,Extent,Double)]()
+                for (i,shape) in posed.shapes.enumerated() {
+                    if let w=width[i] {
+                        var hull=Extent()
+                        guard hull.append(shape,world),hull.x.isFinite else { return nil }
+                        all.add(Vec2(hull.x,hull.y)); all.add(Vec2(hull.r,hull.b))
+                        pens.append((i,hull,w))
+                    } else if !all.append(shape,world) { return nil }
+                }
+                let sx=abs(world.a)+abs(world.c),sy=abs(world.b)+abs(world.d)
+                for (index,hull,w) in pens {
+                    // Bézier samples are convex combinations. Nib radius is
+                    // <= w/2, miter extension <= radius/0.6 and round cap
+                    // controls <= (1+kappa)*radius. Include rounding margin.
+                    let dx=(w+0.001)*(sx+1e-8),dy=(w+0.001)*(sy+1e-8)
+                    if hull.x-dx>all.x,hull.r+dx<all.r,hull.y-dy>all.y,hull.b+dy<all.b { continue }
+                    let shape=posed.shapes[index]
+                    guard let p=shape.ink else { return nil }
+                    var outlines=[VectorShape]()
+                    do {
+                        try InkRibbon(profile:p,time:pose.time,projectRate:pose.project.frameRate)
+                            .append(shape,rest:art.shapes[index],cap:cap,to:&outlines)
+                    } catch { return nil }
+                    for outline in outlines where !all.append(outline,world) { return nil }
+                }
+                return all.box(pad)
+            }
+        }
+
+        private struct Binding {
+            let bone:UUID?
+            let offset:AffineTransform?
+            let slots:[Int]
+        }
+        private struct Part {
+            let rest:[Vec2]
+            let track:VectorPointAnimation?
+            let binding:[Binding]
+            let pad:Double
+            init?(_ layer:Layer) {
+                guard layer.kind == .vector,let art=layer.art,!art.isEmpty,
+                      art.shapes.count<=512,art.shapes.reduce(0,{ $0+$1.commands.count })<=8192,
+                      !layer.hasSmartPaint,!layer.hasSmartShapes,!layer.hasCurvers,
+                      !art.hasArtTracks,!art.hasInk,!art.hasBucketRegions,
+                      !art.hasLiquidShapes,layer.pinOverlayCount==nil,layer.jointPatch==nil,
+                      !layer.tags.contains(LiveCloth.enabled) || layer.tags.contains(LiveCloth.paused) else { return nil }
+                let bones=Array(layer.skinBaseIDs.prefix(60))
+                let flexible=min(bones.count,max(0,layer.flexibleBoneCount ?? bones.count))
+                let guide=PointEditing.points(in:art)
+                guard !guide.isEmpty else { return nil }
+                var groups=[Int:[Int]]()
+                for (i,point) in guide.enumerated() {
+                    let shape=art.shapes[point.ref.shape]
+                    let owner=point.ref.command-(point.ref.role == .controlOut ? 1 : 0)
+                    let slot:Int
+                    if !bones.isEmpty,let rig=shape.pointRig,rig.count==shape.commands.count,
+                       rig.indices.contains(owner),rig[owner] != -2 {
+                        slot=bones.indices.contains(rig[owner]) ? rig[owner] : -1
+                    } else if flexible<2 { slot=flexible-1 }
+                    else { return nil }
+                    groups[slot,default:[]].append(i)
+                }
+                rest=guide.map(\.position)
+                track=layer.hasPointKeys && layer.pointAnimation?.topology==art.pointTopology ? layer.pointAnimation : nil
+                binding=groups.map { slot,indices in
+                    guard slot>=0 else { return Binding(bone:nil,offset:nil,slots:indices) }
+                    return Binding(bone:bones[slot],offset:layer.bindInverse(slot:slot),slots:indices)
+                }
+                pad=(art.shapes.map { $0.strokeWidth/2 }.max() ?? 0)+1
+            }
+
+            func bounds(_ id:UUID,pose:Pose) -> Rect? {
+                guard pose.depthPlanes==nil,pose.time.isFinite,pose.switchDrawings[id]==nil,
+                      let world=pose.layerTransform[id],world.array.allSatisfy(\.isFinite) else { return nil }
+                let points=track?.positions(at:pose.time) ?? rest
+                guard points.count==rest.count else { return nil }
+                var all=Extent()
+                for group in binding {
+                    var local=AffineTransform.identity
+                    if let bone=group.bone {
+                        local=pose.skinMatrix(forBone:bone)
+                        if let offset=group.offset { local=local*offset }
+                    }
+                    for i in group.slots {
+                        let v=world.apply(local.apply(points[i]))
+                        guard v.x.isFinite,v.y.isFinite else { return nil }
+                        all.add(v)
+                    }
+                }
+                return all.box(pad)
+            }
+        }
+
+        private let parts:[UUID:Part]
+        private let ink:[UUID:Outlined]
+        init(_ project:Project,layers:[Layer]) {
+            let ids=Set(layers.map(\.id))
+            var plans=[UUID:Part](),pens=[UUID:Outlined]()
+            var remaining=200_000
+            for layer in project.layers where remaining>0 && ids.contains(layer.id) {
+                if let part=Part(layer),part.rest.count<=remaining {
+                    plans[layer.id]=part
+                    remaining-=part.rest.count
+                } else if let pen=Outlined(layer) {
+                    let cost=pen.art.shapes.reduce(0) { $0+3*$1.commands.count }
+                    guard cost<=remaining else { continue }
+                    pens[layer.id]=pen
+                    remaining-=cost
+                }
+            }
+            parts=plans
+            ink=pens
+        }
+        func bounds(_ id:UUID,pose:Pose) -> Rect? {
+            direct(id,pose:pose) ?? EvaluatedFraming.bounds(id,pose:pose)
+        }
+        func direct(_ id:UUID,pose:Pose) -> Rect? {
+            parts[id]?.bounds(id,pose:pose) ?? ink[id]?.bounds(id,pose:pose)
+        }
     }
 
     // Resolve matte-only members once per project before frame scans.

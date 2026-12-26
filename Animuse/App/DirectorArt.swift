@@ -2733,7 +2733,7 @@ struct DirectorDrawing:Decodable {
                 guard segments<=36_000 else { throw DirectionFailure("角色轮廓过密，超出精制原画测量上限。请保留大色面，减少碎细节。") }
                 painter.append(.init(slot:slot,layer:part.joint,owner:DirectorPartLayout.owners[part.joint] ?? part.joint,
                                      ring:ring,bounds:b,field:TonalField(shape),
-                                     pad:part.portrait?.paintRevision==4 ? CheekPad(shape) : nil))
+                                     pad:(4...5).contains(part.portrait?.paintRevision ?? 0) ? CheekPad(shape) : nil))
             }
         }
         return painter
@@ -4463,7 +4463,7 @@ struct DirectorScenery: Codable, Sendable {
             let angle: Int
             enum Field: String, Codable, Sendable {
                 case glow, vertical, pool, glass, reflection, mountain, terrace
-                case burnished, dial, skyMirror, lantern, beacon, towers, auditorium
+                case burnished, dial, skyMirror, lantern, beacon, towers, auditorium, pendant
             }
             var field: Field? = nil
         }
@@ -4897,7 +4897,7 @@ struct DirectorScenery: Codable, Sendable {
                     let centre=Vec2(0.5,0.5)
                     shapes[light.path].gradient=Gradient(stops:[.init(offset:0,hex:source),
                         .init(offset:1,hex:"#"+light.to+"00")],start:centre,end:centre,radial:true,radius:0.5)
-                } else if light.field == .vertical || light.field == .mountain || light.field == .terrace || light.field == .towers || light.field == .auditorium {
+                } else if light.field == .vertical || light.field == .mountain || light.field == .terrace || light.field == .towers || light.field == .auditorium || light.field == .pendant {
                     // A free-angle gradient spans the diagonal. These bands
                     // must meet exactly even on an extremely wide canvas.
                     shapes[light.path].gradient=Gradient(stops:[.init(offset:0,hex:source),
@@ -4945,6 +4945,9 @@ struct DirectorScenery: Codable, Sendable {
             // layout has been expanded. Freehand plates need no inference
             // from a location name, colour or number of contours.
             if lights.first?.field == .lantern { layer.tags.append("film-design-lantern") }
+            if lights.first?.field == .pendant,lights.first?.path==5,piece.paths.count==14 {
+                layer.tags.append("film-design-pendant")
+            }
             if lights.first?.field == .beacon { layer.tags.append("film-design-beacon") }
             if lights.first?.field == .mountain { layer.tags.append("film-design-mountain") }
             if lights.first?.field == .auditorium,piece.depth == .far,piece.paths.count==40 {

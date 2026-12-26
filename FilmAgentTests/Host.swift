@@ -1469,6 +1469,87 @@ actor GLM54LiveTest {
     // A valid chain alone does not show whether the wrist is readable.
     // Sample the actual posed sleeve against the jacket, including the
     // middle of the gesture where a resting hand used to vanish.
+    static func inspectBows(_ p:Project,board:DirectorBoard,cuts:[Range<Int>]) throws {
+        for actor in board.cast.indices {
+            guard let root=p.layers.first(where:{ $0.parentID==nil && $0.order==30+actor*50 &&
+                      $0.tags.contains(DirectorFigure.Wave.tag) }),
+                  let axis=DirectorFigure.Bow.Projection.axis(root) else { continue }
+            let family=Set(p.descendants(ofLayer:root.id))
+            func member(_ label:String) -> Layer? {
+                p.layers.first { family.contains($0.id) && $0.tags.contains("director:body:"+label) }
+            }
+            guard let front=member("近臂"),let rear=member("远臂"),let leg=member("近腿"),
+                  let other=member("远腿"),let torso=member("躯干"),let head=member("头") else { continue }
+            let bank=p.layers.first { $0.parentID==head.parentID && $0.tags.contains("mouth") && $0.kind == .switchLayer }
+            for (i,cut) in cuts.enumerated() where cut.count>=7 && board.shots.indices.contains(i) {
+                let shot=board.shots[i]
+                guard shot.moves.indices.contains(actor),shot.moves[actor]=="鞠躬",shot.actorView==nil,
+                      shot.originalPerformance?.contains(where:{ $0.actor==actor }) != true else { continue }
+                let registered=head.tags.contains("director:bow-cel:\(i)")
+                var planted=[UUID:Vec2](),feet=0.0,sleeve=0.0,collar=0.0,drift=0.0
+                var seen=0,depth=0.0,turn=0.0,normal=0.0,shift=0.0,held=0
+                let timed=shot.gestureTiming?.first { $0.actor==actor }
+                let window=timed?.window(cut) ?? cut.lowerBound...(cut.upperBound-1)
+                let mid=(window.upperBound+window.lowerBound)/2
+                let stances=Set([cut.lowerBound,window.lowerBound+window.count/4,mid,
+                                 window.lowerBound+window.count*3/4,cut.upperBound-1])
+                for f in cut {
+                    try Task.checkCancellation()
+                    let t=p.frameClock.seconds(f),pose=Pose(project:p,time:t)
+                    guard pose.isVisible(torso),let body=pose.layerTransform[torso.id],
+                          let face=pose.layerTransform[head.id] else { continue }
+                    seen+=1
+                    let a=abs(root.anim.rotation.value(at:t))*Angle.deg2rad
+                    let h=torso.anim.scaleY.value(at:t)
+                    // Reconstruct the unprojected spine from both channels.
+                    normal=max(normal,abs(h*hypot(sin(a)/axis,cos(a))-1))
+                    depth=max(depth,1-h)
+                    turn=max(turn,a*Angle.rad2deg)
+                    if a>1e-4,abs(a-abs(root.anim.rotation.value(at:p.frameClock.seconds(mid)))*Angle.deg2rad)<1e-6 { held+=1 }
+                    collar=max(collar,face.apply(head.pivot).distance(to:body.apply(head.pivot)))
+                    for leg in [leg,other] {
+                        guard let foot=p.bone(leg.boundBoneIDs.last),
+                              let m=pose.layerTransform[leg.id] else { throw FilmRequestError.failed }
+                        let pos=m.apply(pose.boneTail(foot))
+                        if let rest=planted[leg.id] { feet=max(feet,pos.distance(to:rest)) }
+                        else { planted[leg.id]=pos }
+                    }
+                    for arm in [front,rear] {
+                        guard let first=p.bone(arm.boundBoneIDs.first),
+                              let m=pose.layerTransform[arm.id] else { throw FilmRequestError.failed }
+                        let pos=m.apply(pose.boneHead(first))
+                        sleeve=max(sleeve,pos.distance(to:body.apply(arm.pivot)))
+                    }
+                    if registered,let bank,bank.childIDs.count==4 {
+                        var delta:Vec2?
+                        for id in bank.childIDs {
+                            guard let cel=p.layer(id),let art=cel.art,
+                                  let positions=cel.pointAnimation?.positions(at:t) else { throw FilmRequestError.failed }
+                            let base=PointEditing.points(in:art)
+                            guard positions.count==base.count else { throw FilmRequestError.failed }
+                            for j in positions.indices {
+                                let d=positions[j]-base[j].position
+                                if let delta { drift=max(drift,d.distance(to:delta)) } else { delta=d }
+                                shift=max(shift,d.length)
+                            }
+                        }
+                    }
+                    if stances.contains(f),let path=ProcessInfo.processInfo.environment["ANIMUSE_GLM54_PREVIEWS"],!path.isEmpty {
+                        let folder=URL(fileURLWithPath:path,isDirectory:true).appendingPathComponent("bows")
+                        try FileManager.default.createDirectory(at:folder,withIntermediateDirectories:true)
+                        let data=try StandaloneSVG.encode(p,time:t)
+                        try data.write(to:folder.appendingPathComponent("frame-\(f)-\(UUID().uuidString).svg"),options:.withoutOverwriting)
+                    }
+                }
+                guard seen>0 else { continue }
+                print("Online bow · shot \(i+1) · \(seen) frames · hold \(held) · peak F\(mid) · angle \(turn) · shortening \(depth) · length error \(normal)")
+                print("Online bow seams · feet \(feet) · shoulders \(sleeve) · collar \(collar) · linked \(registered) · lip shift \(shift) · layer drift \(drift)")
+                guard depth>0,turn>0,normal<0.012,feet<0.75,collar<0.3,sleeve<0.3,
+                      !registered || (shift>0.05 && drift<1e-5) else { throw FilmRequestError.failed }
+            }
+        }
+    }
+
     static func inspectRestArms(_ p:Project,cuts:[Range<Int>]) throws {
         let roots=p.layers.filter { $0.tags.contains(where:{ $0.hasPrefix("director:rest-arms:") }) }
         for (actor,root) in roots.enumerated() {
@@ -1751,6 +1832,46 @@ actor GLM54LiveTest {
         }
     }
 
+    // Inspect the authored keys, including turnarounds and settle.
+    // A translated collar or a single rigid swing cannot pass as two
+    // cloth lengths. Measure each end relative to its own length.
+    static func inspectKnit(_ art:VectorArt,_ track:VectorPointAnimation,
+                            _ tails:Range<Int>,_ split:Int) throws {
+        guard tails.count==8,split==tails.lowerBound+4 else { throw FilmRequestError.failed }
+        let guide=PointEditing.points(in:art)
+        var drift=0.0,motion=[Double](),history=[[Double]](),strain=0.0
+        for group in [tails.lowerBound..<split,split..<tails.upperBound] {
+            let ids=guide.indices.filter { group.contains(guide[$0].ref.shape) }
+            let box=Rect.bounding(points:ids.map { guide[$0].position })
+            let top=box.minY+box.height*0.21
+            let seam=ids.filter { guide[$0].position.y<=top }
+            let fringe=ids.filter { guide[$0].ref.shape==group.upperBound-1 }
+            guard !seam.isEmpty,fringe.count>1,box.height>0 else { throw FilmRequestError.failed }
+            let left=fringe.min(by:{ guide[$0].position.x<guide[$1].position.x })!
+            let right=fringe.max(by:{ guide[$0].position.x<guide[$1].position.x })!
+            let width=guide[left].position.distance(to:guide[right].position)
+            guard width>0 else { throw FilmRequestError.failed }
+            var path=[Double](),peak=0.0
+            for key in track.keys {
+                for j in seam { drift=max(drift,key.positions[j].distance(to:guide[j].position)) }
+                var lateral=0.0
+                for j in fringe { lateral+=key.positions[j].x-guide[j].position.x }
+                lateral/=Double(fringe.count)
+                path.append(lateral/box.height)
+                peak=max(peak,abs(lateral))
+                let hem=key.positions[left].distance(to:key.positions[right])
+                strain=max(strain,abs(hem/width-1))
+            }
+            motion.append(peak)
+            history.append(path)
+        }
+        var delta=0.0
+        for (a,b) in zip(history[0],history[1]) { delta+=(a-b)*(a-b) }
+        let rms=sqrt(delta/Double(max(1,track.keys.count)))
+        print("Online knitted ends · lateral \(motion) · normalized difference \(rms) · seam drift \(drift) · hem strain \(strain)")
+        guard motion.allSatisfy({ $0>0 }),drift<1e-6,rms>0,strain<0.08 else { throw FilmRequestError.failed }
+    }
+
     static func inspectWind(_ p:Project,board:DirectorBoard,cuts:[Range<Int>]) throws {
         guard board.shots.contains(where:{ $0.wind != nil }) ||
               p.layers.contains(where:{ $0.tags.contains("film-transit:train") }) else { return }
@@ -1777,6 +1898,10 @@ actor GLM54LiveTest {
                     throw FilmRequestError.failed
                 }
                 ends=limits[0]..<limits[1]
+                if let split=layer.tags.first(where:{ $0.hasPrefix("director:wind-knit:") })?
+                    .split(separator:":").last.flatMap({ Int($0) }) {
+                    try inspectKnit(art,track,ends,split)
+                }
             }
             if cords {
                 guard endOfCollar>=8,endOfCollar<=art.shapes.count else { throw FilmRequestError.failed }
@@ -1866,6 +1991,27 @@ actor GLM54LiveTest {
             ratios.append(visible*1000/max(1,samples))
         }
         print("Online parting · \(art.shapes.count) paths · uncovered per 1000 \(ratios)")
+        let arcs=marks.filter { i in
+            guard let axis=art.shapes[i].gradient?.start else { return false }
+            return abs(axis.x-0.5)>0.06
+        }
+        if !arcs.isEmpty {
+            let shapes=arcs.map { art.shapes[$0] }
+            var areas=[Double](),weights=[Int]()
+            for shape in shapes {
+                let pts=LiveCloth.polygon(shape)
+                guard pts.count>2,let stops=shape.gradient?.stops,stops.count==5 else { throw FilmRequestError.failed }
+                var sum=0.0
+                for i in pts.indices {
+                    let a=pts[i],b=pts[(i+1)%pts.count]
+                    sum+=a.x*b.y-a.y*b.x
+                }
+                areas.append(abs(sum)*0.5)
+                weights.append(Int((HexColor.parse(stops[2].hex).a*255).rounded()))
+            }
+            print("Online hair arcs · \(arcs.count) spans · areas ×100 \(areas.map { Int(($0*100).rounded()) }) · peak opacity \(weights)")
+            guard arcs.count==marks.count,areas.allSatisfy({ $0.isFinite && $0>0.001 }) else { throw FilmRequestError.failed }
+        }
         guard ratios.count.isMultiple(of:2),ratios.contains(where:{ $0>0 }) else { throw FilmRequestError.failed }
     }
 
@@ -3065,7 +3211,8 @@ actor GLM54LiveTest {
                 }
             }
             var spans=[Int](),visible=0,checked=0,contacts=0
-            var peakCavity=0.0
+            var peakCavity=0.0,continuity=1.0
+            var joins=0
             var grins=[Int:(opening:Double,enamel:Double,gap:Double,span:Double,frame:Int)]()
             func inspectBands(_ mouth:[VectorShape],shot:Int,tick:Int) throws {
                 guard mouth.count==4,["#D57578","#C66C69"].contains(mouth[2].fillHex.uppercased()) else { return }
@@ -3081,6 +3228,16 @@ actor GLM54LiveTest {
                     return row
                 }
                 guard bands.allSatisfy({ $0.count==13 }) else { throw FilmRequestError.failed }
+                // Both seams must flow through their centre in posed
+                // space, including half frames across a change of mood.
+                for band in bands {
+                    for j in [3,9] {
+                        let before=band[j]-band[j-1],after=band[j+1]-band[j]
+                        guard before.length>1e-6,after.length>1e-6 else { throw FilmRequestError.failed }
+                        continuity=min(continuity,before.normalized.dot(after.normalized))
+                        joins+=1
+                    }
+                }
                 for col in 1...5 {
                     let a=bands[1][col],z=bands[1][12-col]
                     let axis=z-a
@@ -3165,6 +3322,10 @@ actor GLM54LiveTest {
             }
             if let lo=spans.min(),let hi=spans.max() {
                 if contacts>0 { print("Online mouth · \(contacts) matched bands · maximum opening \(peakCavity)") }
+                if joins>0 {
+                    print("Online lip tangents · \(joins) joins · minimum dot \(continuity)")
+                    guard continuity>0.999 else { throw FilmRequestError.failed }
+                }
                 print("Online lips · \(spans.count) poses inside · span per 1000 cheek \(lo)...\(hi) · embedded \(embedded)")
             }
         }
@@ -3758,6 +3919,8 @@ actor GLM54LiveTest {
     static func inspectActing(_ project:Project,board:DirectorBoard,cuts:[Range<Int>],places:[String],
                               sets:[String:DirectorScenery]?) throws {
         try inspectAccessories(project)
+        try inspectBounds(project,cuts:cuts)
+        try inspectBows(project,board:board,cuts:cuts)
         if let sets { try inspectHouse(project,sets:sets) }
         if ProcessInfo.processInfo.environment["ANIMUSE_GLM54_STORY"]=="reunion",board.cast.count != 2 {
             print("Online two actors missing")
@@ -4122,6 +4285,81 @@ actor GLM54LiveTest {
     /// Use the actual posed drawings, not an independent set of joint
     /// measurements. Compare every anchor and forward/backward handle
     /// of a directly skinned layer, then check the point-tool inverse.
+    static func inspectPendants(_ p:Project,cuts:[Range<Int>]) throws {
+        let lamps=p.layers.filter { $0.tags.contains("film-design-pendant") }
+        guard !lamps.isEmpty else { return }
+        var counts=[Int](),highest=0.0,wide=0
+        for cut in cuts where !cut.isEmpty {
+            var softened=0
+            for frame in Set([cut.lowerBound,(cut.lowerBound+cut.upperBound-1)/2,cut.upperBound-1]) {
+                let pose=Pose(project:p,time:p.frameClock.seconds(frame))
+                for lamp in lamps where pose.isVisible(lamp) {
+                    guard lamp.art?.shapes.count==14 else { throw FilmRequestError.failed }
+                    let radius=pose.evaluatedEffects(lamp).blur * pose.camera.zoom
+                    guard radius.isFinite,radius<=22.5 else { throw FilmRequestError.failed }
+                    if pose.camera.zoom<=1.65 {
+                        wide+=1
+                        if frame==cut.lowerBound || frame==cut.upperBound-1 {
+                            guard radius<1e-6 else { throw FilmRequestError.failed }
+                        }
+                    }
+                    if radius>0.1 { softened+=1 }
+                    highest=max(highest,radius)
+                }
+            }
+            counts.append(softened)
+        }
+        print("Online pendants · \(lamps.count) fittings · soft \(counts) · wide \(wide) · peak \(highest) px")
+    }
+
+    static func inspectBounds(_ p:Project,cuts:[Range<Int>]) throws {
+        let layers=p.layers.filter { $0.kind == .vector && $0.tags.contains { $0.hasPrefix("director:body:") } }
+        let scan=EvaluatedFraming.Scan(p,layers:layers)
+        var checks=0,keyed=0,skipped=0,pens=0,present=0
+        var reasons=Set<String>()
+        var swift:UInt64=0,full:UInt64=0
+        for cut in cuts where !cut.isEmpty {
+            let middle=(cut.lowerBound+cut.upperBound-1)/2
+            let time=p.frameClock.seconds(middle)
+            for t in [time,time+0.25/p.frameClock.rate] {
+                try Task.checkCancellation()
+                let pose=Pose(project:p,time:t)
+                for layer in layers where pose.isVisible(layer) {
+                    let begin=DispatchTime.now().uptimeNanoseconds
+                    let ink=layer.art?.hasInk==true
+                    if ink { present+=1 }
+                    guard let a=scan.direct(layer.id,pose:pose) else {
+                        skipped+=1
+                        if ink { reasons.insert("ink") }
+                        if layer.art?.hasAnimatedInk==true { reasons.insert("animated") }
+                        if layer.hasSmartPaint { reasons.insert("smart paint") }
+                        if layer.hasSmartShapes { reasons.insert("corrective") }
+                        if layer.tags.contains(LiveCloth.enabled) { reasons.insert("cloth") }
+                        if layer.hasCurvers { reasons.insert("curve") }
+                        if layer.art?.hasLiquidShapes==true { reasons.insert("liquid") }
+                        if layer.art?.hasBucketRegions==true { reasons.insert("bucket") }
+                        if pose.depthPlanes != nil { reasons.insert("depth") }
+                        if pose.switchDrawings[layer.id] != nil { reasons.insert("switch") }
+                        continue
+                    }
+                    let after=DispatchTime.now().uptimeNanoseconds
+                    let b=EvaluatedFraming.bounds(layer.id,pose:pose)
+                    full+=DispatchTime.now().uptimeNanoseconds-after
+                    swift+=after-begin
+                    guard a==b else {
+                        print("Online bounds mismatch · F\(middle) · keyed \(layer.hasPointKeys)")
+                        throw FilmRequestError.failed
+                    }
+                    checks+=1
+                    if layer.hasPointKeys { keyed+=1 }
+                    if ink { pens+=1 }
+                }
+            }
+        }
+        let before=Double(full)/1_000_000,after=Double(swift)/1_000_000
+        print("Online scan · \(checks) exact rectangles · \(keyed) keyed · \(pens)/\(present) ink · \(skipped) delegated \(reasons.sorted()) · \(before) to \(after) ms")
+    }
+
     static func inspectDirectSkin(_ p:Project,cuts:[Range<Int>]) throws {
         var layers=0,points=0,inverted=0
         var quick:UInt64=0,slow:UInt64=0
@@ -4171,6 +4409,7 @@ actor GLM54LiveTest {
             print("Online timeline · invalid cut list")
             throw FilmRequestError.failed
         }
+        try inspectPendants(film.project,cuts:film.cuts)
         try inspectDirectSkin(film.project,cuts:film.cuts)
         let end=film.frames-1
         for speed in [0.25,0.5,1.0] {

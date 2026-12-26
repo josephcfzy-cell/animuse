@@ -15,6 +15,30 @@ enum FilmAgentStory {
         var originalProps: [String:DirectorPropDrawing]? = nil
         var shotRepair: DirectorShotRepair? = nil
         var actorAngles: [DirectorBoard.ActorView:[DirectorPart]] = [:]
+
+        // Transient staging evidence. Regenerate from the actual cels,
+        // paced edit and voice slots after a retake or draft recovery.
+        var bowCels:[Int:Set<Int>] = [:]
+
+        func registeredBows(_ mouths:[Int:[[VectorShape]]],profiles:Set<Int>,
+                            cuts:[Range<Int>],slots:[VoicePlan.Slot],roles:[Int:Int]) -> Script {
+            var copy=self
+            copy.bowCels=[:]
+            guard board.originalLook != nil,cuts.count==board.shots.count else { return copy }
+            for (i,shot) in board.shots.enumerated() where cuts[i].count>=7 && shot.actorView==nil &&
+                shot.turnIntoView != true && shot.prop==nil {
+                for actor in shot.moves.indices where shot.moves[actor]=="鞠躬" {
+                    guard sources.indices.contains(actor),!profiles.contains(actor),
+                          let cels=mouths[actor],cels.count==4,case .drawing(let parts)=sources[actor],
+                          !slots.indices.contains(where:{ roles[$0]==actor && slots[$0].frames.overlaps(cuts[i]) }),
+                          let head=parts.first(where:{ $0.joint=="头" }),let model=head.portrait,
+                          (model.paintRevision ?? 0)>=5,let original=try? model.speech(at:head.pivot),
+                          original==cels else { continue }
+                    copy.bowCels[actor,default:[]].insert(i)
+                }
+            }
+            return copy
+        }
     }
 
     /// A user-owned shot clock, separate from the prose sent to the director.
@@ -3164,6 +3188,71 @@ enum FilmAgentStory {
         eye.tags.append("film-pupil")
     }
 
+    /// The face moved before lighting and eye reflections were built.
+    /// Move every exposure in its verified speech bank by precisely the
+    /// same amount. Editing a bank later never reruns this registration.
+    private static func registerBow(_ part:DirectorPart,actor:Int,head h:Int,face:Int,owner:Int,
+                                    cuts:[Range<Int>],shots:[DirectorBoard.Shot],
+                                    look:DirectorBoard.OriginalLook?,in p:inout Project) throws {
+        let ids=p.layers[owner].childIDs,clock=p.frameClock
+        let head=p.layers[h]
+        guard head.tags.contains("director:bow-relief") else { return }
+        let failure=DirectionFailure("低头动作与分层口型未能对齐，请核对角色的头部与口型原画。")
+        guard shots.count==cuts.count,let model=part.portrait,part.art==head.art,
+              let body=p.layer(p.layers[face].parentID),
+              let track=head.pointAnimation,ids.count==4,LipActing(part,ids:ids,in:p) != nil,
+              let relief=model.inclinationRelief(part,look:look,separateMouth:true) else { throw failure }
+        var bends=[Int:Int]()
+        for i in cuts.indices where head.tags.contains("director:bow-cel:\(i)") {
+            for f in cuts[i] { bends[f]=i }
+        }
+        var shifts=[Int:Vec2]()
+        for key in track.keys {
+            let frame=Int((key.time*clock.rate).rounded())
+            guard let i=bends[frame] else { continue }
+            guard let pose=DirectorStage.bowEyes(shots[i],actor:actor,body:body,
+                      cut:cuts[i],frame:frame,clock:clock) else { throw failure }
+            shifts[frame]=relief.lipShift(pose.pitch)
+        }
+        guard shifts.values.contains(where:{ $0.length>0.01 }) else { throw failure }
+        let frames=shifts.keys.sorted()
+        for i in Set(bends.values) {
+            guard shifts[cuts[i].lowerBound] == .zero,shifts[cuts[i].upperBound-1] == .zero else { throw failure }
+        }
+        var staged=[Int:Layer]()
+        var box=p.layers[owner].bounds
+        for id in ids {
+            guard let n=p.layerIndex(id),let art=p.layers[n].art,
+                  p.layers[n].boundBoneIDs==head.boundBoneIDs else { throw failure }
+            var layer=p.layers[n]
+            let rest=PointEditing.points(in:art).map(\.position)
+            let old=layer.pointAnimation
+            var animation=old ?? VectorPointAnimation(art:art)
+            // Preserve every expression outside the bow. Frames inside
+            // a silent bow have a single held drawing between cut gates.
+            animation.keys.removeAll { shifts[Int(($0.time*clock.rate).rounded())] != nil }
+            for frame in frames {
+                guard let delta=shifts[frame],let i=bends[frame] else { throw failure }
+                let time=clock.seconds(frame)
+                let base=old?.positions(at:time) ?? rest
+                let points=base.map { $0+delta }
+                let last=frame==cuts[i].upperBound-1
+                animation.keys.append(.init(time:time,positions:points,easing:.linear,hold:last))
+                layer.bounds=layer.bounds.union(Rect.bounding(points:points))
+            }
+            animation.keys.sort { $0.time<$1.time }
+            try animation.validate(for:art)
+            layer.pointAnimation=animation
+            box=box.union(layer.bounds)
+            staged[n]=layer
+        }
+        // Commit as a unit. A partially matched bank must never leave
+        // the closed mouth in the original pose under a tilted nose.
+        p.layers[owner].bounds=box
+        p.layers[face].bounds=p.layers[face].bounds.union(head.bounds).union(box)
+        for (i,layer) in staged { p.layers[i]=layer }
+    }
+
     /// Only the freshly validated director drawing is eligible. A pasted
     /// branch, even with identical names, tags or colours, has its own rig.
     static func performDrawing(_ target:UUID, for actor:Int, name:String,
@@ -3430,6 +3519,10 @@ enum FilmAgentStory {
                 let samples=SmileHold.jaw(phrases,holds:holds,spoken:spoken,cuts:cuts)
                 try jaw.install(samples,head:h,tag:"film-portrait-expression",in:&p)
             }
+        }
+        if refined,guide==nil,let measuredHead {
+            try registerBow(measuredHead,actor:actor,head:h,face:face,owner:owner,
+                            cuts:cuts,shots:shots,look:look,in:&p)
         }
         if refined,let guide,let eyeEnvelope {
             let bank=p.layers[owner].bounds

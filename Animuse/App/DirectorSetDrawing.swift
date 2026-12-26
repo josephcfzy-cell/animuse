@@ -1527,6 +1527,7 @@ enum DirectorSetDrawing {
             if brushOnly,lights.isEmpty,angle==90 {
                 if b.kind == .ridge { field = .mountain }
                 if b.kind == .auditorium { field = .auditorium }
+                if b.kind == .lamp { field = .pendant }
                 if b.kind == .town { field = lowRise ? .terrace : .towers }
             }
             lights.append(.init(path:paths.count-1,to:c,angle:angle,field:field))
@@ -3717,7 +3718,7 @@ enum DirectorSetDrawing {
         /// A view from the stage. The boxes and balcony follow one
         /// curved wall. The seat banks fan out towards the apron, with
         /// a single uninterrupted aisle down to the orchestra pit.
-        /// 1 wall + 2 coves + 5×3 boxes + 2 sconces + 4 fasciae +
+        /// 1 wall + 1 cove + 1 pit + 5×3 boxes + 2 sconces + 4 fasciae +
         /// 4×2×2 banks. The whole plate fits in one 40-path layer.
         func auditorium() {
             let edge=max(400,min(930,pavingEdge ?? h+114))
@@ -3744,8 +3745,11 @@ enum DirectorSetDrawing {
             bar(plaster,-182,-172,2284,1450)
             if lights.count<lightBudget { fade(pit) }
             cove(wood,line/4-56,47)
-            if lights.count<lightBudget { fade(aged) }
-            cove(mix(aged,rim,46),line/4-8,4)
+            let depth=max(34,line/4)
+            let top=line+depth+max(20,(edge-line)/11)
+            // The darkness between individual chairs should read all
+            // the way to the floor, including the last row at the apron.
+            bar(mix(pit,wood,12),-92,top-8,2104,edge-top+56)
             var lamps=[[String]](),rays=[[String]]()
             // Each box has a rim, a dark opening and one continuous
             // drape. The hems of the wings run behind the gallery.
@@ -3778,20 +3782,25 @@ enum DirectorSetDrawing {
             shapes(mix(brass,bulb,70),lamps)
             // Keep the fascia below the box openings dark. Break the
             // polished edge into short, directional glints.
-            let depth=max(34,line/4)
             cove(wood,line-4,depth)
             if lights.count<lightBudget { fade(mix(plaster,brass,16)) }
             cove(aged,line-6,8)
             cove(mix(wood,brass,39),line+depth-12,5)
             var glints=[[String]]()
-            for i in -3...3 {
+            for i in [-3,-1,1,3] {
                 let x=960+i*278+pick(-56...56),size=pick(36...99)
                 glints.append([point(x-size,y(x-size,line-5)),point(x+size,y(x+size,line-5)),
                                point(x,y(x,line-2)),point(x-size/2,y(x-size/2,line-3))])
             }
-            shapes(mix(rim,aged,17),glints)
+            // Four low brass nosings follow the widening centre aisle.
+            for (i,offset) in [13,33,59,89].enumerated() {
+                let step=top+(edge-top)*offset/100
+                let side=37+22*i
+                glints.append([point(middle-side,step),point(middle+side,step),
+                               point(middle+side-6,step+2+i),point(middle-side+9,step+2+i)])
+            }
+            shapes(mix(rim,aged,38),glints)
 
-            let top=line+depth+max(20,(edge-line)/11)
             for row in 0..<4 {
                 let offset=[0,17,38,65][row]
                 let y0=top+(edge-top)*offset/100
@@ -3799,35 +3808,45 @@ enum DirectorSetDrawing {
                 let left=middle-42-24*row,right=middle+42+24*row
                 for side in 0...1 {
                     let l=side==0 ? -40 : right,r=side==0 ? left : 1960
-                    let seats=min(14,max(6,(r-l)/(63+18*row)))
+                    let seats=min(12,max(6,(r-l)/(69+16*row)))
                     let key=keyX<960 ? 0 : 1
                     let shadow=mix(velvet,pit,70-2*row)
                     let cover=mix(velvet,pit,54-row*9)
-                    let facing=mix(cover,brass,side==key ? 10 : 5)
+                    let facing=mix(cover,brass,side==key ? 18 : 11)
                     // The gap between two rounded cushions reveals the
                     // row behind it. Keep both sides of the aisle
                     // open even when the vanishing point is off centre.
                     func bank(_ ink:String,_ inset:Int) {
                         let foot=row==3 ? edge+32 : top+(edge-top)*[17,38,65][row]/100+max(8,seat/5)
-                        var outline=point(l,foot+8)
                         func arc(_ x:Int) -> Int {
                             let d=x-middle
                             return y0+inset-(16+row*5)*d*d/1_250_000
                         }
+                        // Both cubic shoulders meet at the crown. Return
+                        // to the baseline between chairs, so a pair of
+                        // handles near the crown cannot fill the whole row.
+                        var chairs=[String]()
+                        let gap=2+row
                         for j in 0..<seats {
-                            let a=l+(r-l)*j/seats+3,b=l+(r-l)*(j+1)/seats-3
-                            let centre=(a+b)/2
-                            let dx=max(5,(b-a)/5),dy=max(9,seat/3)
-                            outline+=" L \(point(a,arc(a)+dy))"
-                            outline+=" C \(point(a+1,arc(a)+3)) \(point(a+dx,arc(a))) \(point(centre,arc(centre)))"
-                            outline+=" C \(point(b-dx,arc(b))) \(point(b-1,arc(b)+3)) \(point(b,arc(b)+dy))"
+                            let a=l+(r-l)*j/seats+gap+(key==0 ? inset : inset/3)
+                            let b=l+(r-l)*(j+1)/seats-gap-(key==1 ? inset : inset/3)
+                            let centre=(a+b)/2,crest=arc(centre)
+                            let dx=max(1,(b-a)/16)
+                            let shoulder=crest+max(5,seat/7)
+                            let base=foot+8
+                            let crown=point(centre,crest)
+                            let start=point(a,base)
+                            let left=" C \(point(a,shoulder)) \(point(a+dx,crest)) \(crown)"
+                            let right=" C \(point(b-dx,crest)) \(point(b,shoulder)) \(point(b,base))"
+                            // A retraced baseline closes each cushion.
+                            // Up to 12 seats and 47 commands per bank.
+                            chairs.append(start+left+right+" L \(point(a,base))")
                         }
-                        outline+=" L \(point(r,foot+8))"
-                        path(ink,outline)
+                        path(ink,chairs.joined(separator:" L "))
                     }
                     bank(facing,0)
                     bank(cover,3+row)
-                    if row==3,lights.count<lightBudget { fade(shadow) }
+                    if row>=2,lights.count<lightBudget { fade(shadow) }
                 }
             }
         }

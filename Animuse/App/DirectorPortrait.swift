@@ -210,9 +210,9 @@ struct DirectorPortrait: Codable, Equatable {
         static let figureDirections="""
         FULL HUMAN FIGURE. Use the approved character and scene to decide if this is an adult human suited to a standing bind pose. If the character is a child, a nonhuman, or otherwise incompatible, reply {"custom":true}. Do not change the character to fit the rig. Unspecified clothing details can be designed from the story. Reply with ONE JSON measurement record. The engine draws the complete actor, hands, face and speech. Omit paths, rig, view and style. Shot text is reference only. If visible face, human anatomy, hair, trousers, boots or one of the cuts below conflicts with the design, or special equipment is required, reply {"custom":true}.
         Required top-level keys are size (integer), skin, hair, iris (three separate six-digit RGB strings without #), features (array of exactly 14 integers), anatomy (object), figure (object), and threeQuarter (object, omitted on a one-eye profile). Do not enclose the record in portrait or pieces.
-        figure must contain cut, coat, trousers, accent, metal, build, stance, hem, ease, form and garment. coat, trousers, accent and metal are individual six-digit RGB strings. Use the named measurements below for anatomy, form and garment. For threeQuarter include degrees, bridge, chin, fringe, cheek, midface, volume, hairWave, hairline, templeSilver and maturity.
+        figure must contain cut, coat, trousers, accent, metal, build, stance, hem, ease, form and garment. coat, trousers, accent and metal are individual six-digit RGB strings. Use the named measurements below for anatomy, form and garment. For threeQuarter supply the string field "fringe" using exactly "sweep", "curtain" or "wisps". Use these spellings even for short hair. Supply numeric fields degrees, bridge, chin, cheek, midface, volume, hairWave, hairline, templeSilver and maturity separately.
         Ground the design in this one person. Read the role and pronouns, age, era, trade, habitual posture, hair and wardrobe in the original passage. Preserve the specific attributes of this person. Where the text is silent, design a plausible individual whose facial planes, brow weight, eye proportions, hair silhouette and clothing work together. Use the art style for brushwork and colour. Do not infer an era, traditional dress, a uniform, a topknot or long hair from a painting style. A crossed wrap needs a reason in the costume or story. For everyday work choose a practical cut, fastening, material and degree of wear for the occupation. Let the character's age and grooming inform the drawing even in close-up.
-        Choose unique measurements from the character. Size 76–88, colours six hex digits. Other measurements are integers -10..10 except degrees 18..42. Fourteen features in order: jaw width, resting eye opening, eye tilt (-10 drooping to 10 upswept), hair part, length (-10..-6 cropped, -5..7 bob, 8..10 knot), wind (-10 left, 0 still, 10 right), smile, brow determination, eye spacing, gaze (-10 looking back, 0 centred, 10 looking forward), irisSize (-10 small to 10 large), lashWeight (-10 fine upper lash to 10 heavy ink), lidCurve (-10 long angular, 0 almond, 10 round), lashFan (-10 close cropped, 0 short taper, 10 long fanned tips). Design all fourteen for this person. Match their permanent features to the story. Invent remaining details from the character, using the range. Keep the last four stable across expressions and views. For a faceBeat, design relaxed eyes, brows and lips at rest. Keep gaze near 0 when looking at a partner. The engine animates the emotional change from that resting drawing. Use threeQuarter for both eyes, omit for strict profile. For threeQuarter choose cheek (lean to full), chin (tapered to broad), midface (compact to long) and bridge (low to projecting) independently. A full cheek can lead to a narrow chin. Choose the part and fringe together: sweep for a strong diagonal, curtain to open the brow, wisps for broken tips. Set wind to 0 in still air. Optional hairpin RGB only with knot. Figure cut tailored (uniform/coat), flight (jacket) or wrap (crossed tunic). Build slim to broad, stance (-10 braced on the back foot, 0 weight even, 10 poised over the front foot), hem short to long. Choose the stance for the resting beat of the story. Omit emblem unless star, leaf or crescent is appropriate.
+        Choose unique measurements from the character. Size 76–88, colours six hex digits. Use integers -10..10 for features and the other numeric measurements unless specified otherwise. For threeQuarter.degrees use an integer 18..42. Fourteen features in order: jaw width, resting eye opening, eye tilt (-10 drooping to 10 upswept), hair part (-10 deep part at the near temple, 0 centre, 10 by the far temple), length (-10..-6 cropped, -5..7 bob, 8..10 knot), wind (-10 left, 0 still, 10 right), smile, brow determination, eye spacing, gaze (-10 looking back, 0 centred, 10 looking forward), irisSize (-10 small to 10 large), lashWeight (-10 fine upper lash to 10 heavy ink), lidCurve (-10 long angular, 0 almond, 10 round), lashFan (-10 close cropped, 0 short taper, 10 long fanned tips). Design all fourteen for this person. Match their permanent features to the story. Invent remaining details from the character, using the range. Keep the last four stable across expressions and views. For a faceBeat, design relaxed eyes, brows and lips at rest. Keep gaze near 0 when looking at a partner. The engine animates the emotional change from that resting drawing. Use threeQuarter for both eyes, omit for strict profile. For threeQuarter choose cheek (lean to full), chin (tapered to broad), midface (compact to long) and bridge (low to projecting) independently. A full cheek can lead to a narrow chin. Choose the part and fringe together: sweep for a strong diagonal, curtain to open the brow, wisps for broken tips. Distinguish a sleek bob from a tousled one with hairWave, not the wind feature. Set wind to 0 in still air. Optional hairpin RGB only with knot. Figure cut tailored (uniform/coat), flight (jacket) or wrap (crossed tunic). Build slim to broad, stance (-10 braced on the back foot, 0 weight even, 10 poised over the front foot), hem short to long. Choose the stance for the resting beat of the story. Omit emblem unless star, leaf or crescent is appropriate.
         """ + Anatomy.directions + hairDirections + ageDirections + DirectorFigure.easeDirections + DirectorFigure.Form.directions + DirectorFigure.Garment.directions + DirectorFigure.LongHair.directions
 
         /// The director's palette uses #RRGGBB. The pen consumes six
@@ -331,7 +331,10 @@ struct DirectorPortrait: Codable, Equatable {
             spec.style=style
             spec.view=view
             if source==nil {
-                spec.paintRevision=spec.threeQuarter != nil && spec.lidCurve != nil ? 4 : nil
+                if spec.figure?.garment?.neckwear?.kind == .scarf {
+                    spec.figure?.garment?.neckwear?.knitRevision=1
+                }
+                spec.paintRevision=spec.threeQuarter != nil && spec.lidCurve != nil ? 6 : nil
             }
             if source != nil && spec.figure==nil {
                 // A view request owns the body projection. It cannot silently
@@ -351,6 +354,8 @@ private final class PortraitPen {
     let projectedFeatures:Bool
     let turnedLight:Bool
     let nearLight:Bool
+    let smoothLips:Bool
+    let combedLocks:Bool
     let jaw,opening,tilt,part,length,curl,smile,brow,spacing,gaze:Int
     let irisSize,lashWeight:Int
     let lidCurve:Int?,lashFan:Int
@@ -422,9 +427,11 @@ private final class PortraitPen {
         self.comic=comic
         self.ink=ink
         let revision=p.paintRevision ?? 0
-        projectedFeatures=(2...4).contains(revision)
-        turnedLight=(3...4).contains(revision)
-        nearLight=revision==4
+        projectedFeatures=(2...6).contains(revision)
+        turnedLight=(3...6).contains(revision)
+        nearLight=(4...6).contains(revision)
+        smoothLips=(5...6).contains(revision)
+        combedLocks=revision==6 && !comic && p.figure?.longHair==nil && (-5...7).contains(p.features[4])
         mirror=p.view == .left
         side=p.view == .right || p.view == .left
         back=p.view == .back
@@ -578,7 +585,7 @@ private final class PortraitPen {
             put(lip,"94 195 L 307 190 Q 279 279 168 334 L 152 296")
         }
         let start=rows.count
-        if hairWave != 0 {
+        if hairWave != 0 || combedLocks {
             shapedNape()
             hairRanges.append(start..<rows.count)
             if !back { neck() }
@@ -1280,7 +1287,23 @@ private final class PortraitPen {
         let d=[parting,13,20,28][level]*(mood == .angry ? 0.86 : 1)
         let side=broad ? 0.57 : 0.39
         var axis=[-a,-a*outer,-a*inner,0,b*inner,b*outer,b]
-        let seam=[near,near*0.57,drop-0.5,drop,drop-0.5,far*0.57,far]
+        var seam=[near,near*0.57,drop-0.5,drop,drop-0.5,far*0.57,far]
+        if smoothLips {
+            // Round the wider half of the cheek first. The farther corner
+            // has less room to turn in a three-quarter view. The outer
+            // handles determine how abruptly the lips meet the cheek.
+            let cheek:Double=gasp ? 0.92 : (laugh || level==3 ? 0.84 : (bright ? 0.81 : 0.75))
+            let centre:Double=broad ? 0.43 : (bright ? 0.40 : 0.345)
+            axis[1] = -a*cheek
+            axis[2] = -a*centre
+            axis[4] = b*(centre+turnAmount*0.065)
+            axis[5] = b*(cheek+turnAmount*0.044)
+            let ease=happy ? 0.41 : 0.49
+            seam[1]=near*ease+drop*(1-ease)
+            seam[5]=far*(ease+0.05*turnAmount)+drop*(1-ease-0.05*turnAmount)
+            seam[2]=drop
+            seam[4]=drop
+        }
         // A narrow chin can cut into the outer handles of a low vowel.
         // Limit each column at its lowest point on the inner cheek, before
         // applying the actor's mouth width. Keep the same two corners.
@@ -1301,7 +1324,11 @@ private final class PortraitPen {
         func band(_ color:String,_ upper:[Double],_ lower:[Double]) {
             func point(_ i:Int,_ edge:[Double]) -> String {
                 let u=((x+axis[i])*100).rounded()/100
-                let v=((y+seam[i]+edge[i])*100).rounded()/100
+                // Share the tangent through the middle of both cubic
+                // segments, even between a closed lip and a laugh. Keep
+                // matching handles on enamel, tongue and negative space.
+                let index=smoothLips && (i==2 || i==4) ? 3 : i
+                let v=((y+seam[index]+edge[index])*100).rounded()/100
                 return "\(u) \(v)"
             }
             var path=point(0,upper)
@@ -1321,6 +1348,17 @@ private final class PortraitPen {
                 // All four contours share their end points, columns and
                 // paint order with the resting mouth. Keep a dark interval
                 // beside the tongue and taper the teeth into the corners.
+                if smoothLips {
+                    let roof=arc(laugh ? -3.1 : -2.75,-5.4,-5.4)
+                    let floor=arc(laugh ? 10.0 : 3.85,parting-2.2,parting-2.2)
+                    let enamel=arc(laugh ? -2.68 : -2.50,0,laugh ? 1.55 : 4.25)
+                    let tongue=arc(laugh ? 9.25 : 3.80,0,laugh ? 12.7 : 7.05)
+                    band(lip,arc(laugh ? -4.55 : -3.85,-7,-7),arc(laugh ? 12.1 : 5.45,parting,parting))
+                    band(comic ? edge : line,roof,floor)
+                    band(ink ? "C66C69" : "D57578",tongue,floor)
+                    band(pearl,roof,enamel)
+                    return
+                }
                 let roof=arc(-1.8,-5.8,-5.2)
                 let jaw=arc(laugh ? 8.2 : 3.2,parting-2,parting-2.4)
                 let enamel=arc(-1.7,laugh ? 1.6 : 5.4,laugh ? 2.0 : 6.0)
@@ -1837,6 +1875,29 @@ private final class PortraitPen {
                    " C \(rail(end,to,-1,1)) \(rail(start,from,1,1)) \(p(a))"
         }
 
+        // Cross the convex ridge of a single lock. The reflected plane
+        // thins as it turns under. On the smaller return lock keep just
+        // one unbroken glint so the two shapes never repeat a notch.
+        func arc(_ centre:Double,_ width:Double,skew:Double,returning:Bool,ink:Bool) -> String {
+            func q(_ v:Double,_ u:Double) -> String {
+                let depth=(returning ? 0.18 : 0.09)+(returning ? 0.60 : 0.80)*v
+                let t=centre+skew*(v-0.5)+width*u
+                return Self.xy(point(t,depth))
+            }
+            if returning {
+                return "\(q(0,-0.52)) C \(q(0.29,-0.13)) \(q(0.75,-0.72)) \(q(1,0.42))" +
+                       " C \(q(0.55,0.18)) \(q(0.48,0.78)) \(q(0,-0.52))"
+            }
+            if ink {
+                return "\(q(0,0.14)) C \(q(0.26,-0.88)) \(q(0.81,-0.66)) \(q(1,0.29))" +
+                       " Q \(q(0.82,0.05)) \(q(0.73,0.21)) L \(q(0.78,0.52))" +
+                       " C \(q(0.55,0.04)) \(q(0.29,0.67)) \(q(0,0.14))"
+            }
+            return "\(q(0,0.16)) C \(q(0.26,-0.81)) \(q(0.83,-0.82)) \(q(1,0.33))" +
+                   " L \(q(0.73,0.16)) L \(q(0.74,0.49)) Q \(q(0.61,0.21)) \(q(0.48,0.61))" +
+                   " L \(q(0.49,0.09)) Q \(q(0.30,0.42)) \(q(0,0.16))"
+        }
+
         // A reflected band cuts across the fibres. Adjacent tongues
         // start at different lengths and leave a notch of local colour.
         func gleam(_ centre:Double,_ low:Double,_ high:Double,_ width:Double,fall:Double) -> String {
@@ -1866,7 +1927,7 @@ private final class PortraitPen {
         let lift=3+0.55*volume+max(0,wave)*0.7
         let loose=construction?.fringe == .wisps
         let open=construction?.fringe == .curtain
-        let wideLeft=part>=200
+        let wideLeft=combedLocks ? ridge>=200 : part>=200
         let pigment="#"+hair
         let dark="#"+root
         let room=128-rows.count-((construction?.templeSilver ?? 0)>0 ? 6 : 0)
@@ -1879,12 +1940,16 @@ private final class PortraitPen {
             let wide=left==wideLeft
             let lit=facesLight(left)
             let beam=lit && lamp != .diffuse
-            let side=left ? 43.0 : 349.0
-            let end=left ? 96+across*40 : 307+across*31
+            let looseness=min(1,max(-1,wave*0.10))
+            let widthBias=wide ? (loose ? 6.0 : open ? 2.0 : 9.0) : -3.0
+            let breadth=combedLocks ? widthBias+looseness*5 : 0
+            let side=(left ? 43.0 : 349.0)+s*breadth
+            let temple=left ? 96+across*40 : 307+across*31
+            let end=temple+(combedLocks ? s*(open ? 9 : wide ? -11 : 0) : 0)
             let angle=left ? 1.0 : -1.0
             let p=ridge+s*(wide ? -4.0 : 2.0)
             let depth=wide ? 1.0 : 0.75
-            let h=lift*depth+s*pitch+(wide ? 1.5 : -2.5)
+            let h=lift*depth+s*pitch+(wide ? 1.5 : -2.5)+(combedLocks ? breadth*1.3 : 0)
             let blade=side-p
             // The arc lifts away at the part. Keep its outer edge
             // independent of the lamp so the matte still fits at dusk.
@@ -1903,7 +1968,8 @@ private final class PortraitPen {
                 outer1:Vec2(end+s*(23+wave),67),inner0:Vec2(p+short*0.18,wide ? 94 : 118),
                 inner1:Vec2(end-s*(19-wave),85),tip:Vec2(end-s*4,fall+s*5+(wide ? 9 : -16)))
             let base=mix(hair,root,lit ? 0.14 : 0.48)
-            let glow=mix(hair,lit ? sky : sheen,lit ? (ink ? 0.66 : 0.54) : 0.28)
+            let skylight=lit ? (ink ? 0.66 : 0.54) : 0.28
+            let glow=mix(hair,lit ? sky : sheen,combedLocks ? skylight*(wide ? 1.16 : 0.93) : skylight)
             let key=mix(sky,lustre,beam ? 0.9 : lit ? 0.59 : 0.17)
             let colour=mix(sheen,sky,lit ? 0.82 : 0.33)
             let rim=mix(hair,colour,lit ? 0.73 : 0.39)
@@ -1925,6 +1991,30 @@ private final class PortraitPen {
             paint(mix(base,root,0.56),c.body(0))
             paint(rim,c.body(0.045),.ramp([(0,"#"+rim),(0.36,high),(0.60,pigment),(1,inner)]))
             let u=0.44+0.022*s+(wide ? -0.048 : 0.064)+(lamp == .overhead ? -0.055 : 0)+0.003*wave
+            if combedLocks {
+                // Follow the key rather than centring two equal reflections
+                // on either side of the part. The cool secondary bounce is
+                // broad and dim. Each return is a fraction of its main arc.
+                let front=wide ? 1.0 : 0.76
+                let sweep=0.092+0.002*wave+(open ? 0.03 : loose ? -0.06 : 0)
+                let axis=u+(beam ? 0.065 : lit ? 0.04 : -0.027)
+                let span=(ink ? 0.203 : 0.143)*front
+                let light=mix(glow,key,beam ? 0.98 : lit ? 0.80 : 0.40)
+                let vivid=beam ? "EB" : lit ? "B9" : "61"
+                let primary=["#"+glow+"20","#"+colour+"95","#"+light+vivid,"#"+light+vivid,"#"+rim+"21"]
+                let bounce=["#"+glow+"13","#"+colour+"90","#"+light+"A9","#"+light+"91","#"+rim+"12"]
+                func wash(_ colors:[String]) -> Gradient {
+                    .ramp(Array(zip(DirectorPortrait.partingStops,colors)),from:Vec2(left ? 0.61 : 0.39,0),
+                          to:Vec2(left ? 0.39 : 0.61,1))
+                }
+                paint(base,b.strand(0.14,0.82,0.52,0.88,0.028))
+                paint(root,c.strand(0.21,0.91,0.67,0.48,0.024))
+                paint(colour,b.arc(axis,span,skew:sweep,returning:false,ink:ink),wash(primary))
+                paint(rim,c.arc(axis+0.026,span*0.79,skew:sweep*0.83,returning:true,ink:ink),wash(bounce))
+                paint(lit ? sky : rim,a.strand(0.22,0.73,0.16,0.20,lit ? 0.062 : 0.032))
+                paint(lit ? colour : base,c.strand(0.15,0.75,0.66,0.72,ink ? 0.019 : 0.027))
+                continue
+            }
             let shine="#"+key,edgeLight="#"+colour
             let bands=[edgeLight+"25",shine+"BD",shine,edgeLight+"DE",edgeLight+"27"]
             let wash=Gradient.ramp(Array(zip(DirectorPortrait.partingStops,bands)))
@@ -2838,7 +2928,7 @@ private final class PortraitPen {
             if back { backLocks() }
             return
         }
-        if hairWave != 0 { shapedCrown(); return }
+        if hairWave != 0 || combedLocks { shapedCrown(); return }
         if washStyle { inkHair(); return }
         let a=part,w=curl,end=length
         if back {
@@ -4017,6 +4107,13 @@ extension DirectorPortrait {
             var linear:Double = 0
         }
         var sites=[Site]()
+        var mouth:Site?
+
+        func lipShift(_ pitch:Double) -> Vec2 {
+            guard let mouth else { return .zero }
+            let a=pitch*23*Angle.deg2rad
+            return Vec2(mouth.slide*(1-cos(a)),mouth.depth*sin(a)-mouth.height*(1-cos(a)))
+        }
 
         func apply(_ pitch:Double,to points:inout [Vec2]) {
             let angle=pitch*23*Angle.deg2rad
@@ -4032,14 +4129,16 @@ extension DirectorPortrait {
     /// are landmarks, the two sockets are rigid, and the cheek shadow
     /// uses the same relief as the contour underneath it. A head with
     /// separate speech cels must keep its original mouth registration.
-    func inclinationRelief(_ part:DirectorPart,look:DirectorBoard.OriginalLook?,raising:Bool=false) -> Inclination? {
+    func inclinationRelief(_ part:DirectorPart,look:DirectorBoard.OriginalLook?,
+                           raising:Bool=false,separateMouth:Bool=false) -> Inclination? {
         guard let design=threeQuarter,view == .left || view == .right,part.portrait==self,
               let eyes=part.eyeGroups,eyes.count==2 else { return nil }
         for light in look == nil ? [nil] : [look,nil] {
             // A finishing pass can add a hair gradient after drawing.
             // Match every contour, eye group and lock, keeping the
-            // finished pigment. A speech mouth or redrawn path must fail.
-            guard let proof=try? head(at:part.pivot,speaking:false,light:light),
+            // finished pigment. A separate mouth needs its own registered
+            // bank. Never apply the embedded-mouth rig to that drawing.
+            guard let proof=try? head(at:part.pivot,speaking:separateMouth,light:light),
                   proof.eyeGroups==eyes,proof.hair==part.hair,
                   proof.art.shapes.elementsEqual(part.art.shapes,by:{ $0.commands==$1.commands }) else { continue }
             let pen=PortraitPen(self,light:light)
@@ -4073,7 +4172,13 @@ extension DirectorPortrait {
             let bridge=Double(design.bridge ?? 0)
             let chin=Double(design.chin ?? 0)
             let nose=(outline+3)..<cheeks.lowerBound
+            guard near.lowerBound>=pen.rows.count+2 else { continue }
             let lips=pen.rows.count..<(near.lowerBound-2)
+            if separateMouth {
+                guard lips.isEmpty,!raising else { continue }
+                rig.mouth = .init(slot:0,slide:-across*102*map.a,
+                                  height:(77+Double(pen.lengthening))*map.d,depth:102*map.d)
+            }
             let nearSocket=(near.lowerBound-2)..<near.upperBound
             let farSocket=(far.lowerBound-2)..<far.upperBound
             func smooth(_ t:Double) -> Double {
@@ -4641,7 +4746,22 @@ private extension PortraitPen {
         let y0=face ? 107.0 : 91.0
         let fall=sign*Double(part-200)*0.22
         let stagger=face ? 5+12*full*sign : (loose ? 5-5*sign : 7+2*sign)
-        let end=Double(length)+fall+stagger
+        let wide=(part>=200) == (s<0)
+        let curtain=construction?.fringe == .curtain
+        let wisps=construction?.fringe == .wisps
+        let volume=Double(construction?.volume ?? 0)/10
+        // Tuck the light side under the ear and carry more weight on
+        // the long diagonal. The two sides keep their own rhythm when
+        // a breeze reverses, even in a straight chin-length bob.
+        var shift=0.0
+        if combedLocks {
+            let seam=curtain ? 4.0 : wisps ? 7.0 : 10.0
+            let cut=length<300 ? -11.0 : length<337 ? 0 : 3.0
+            shift=cut+(wide ? seam*0.66 : -seam)
+            if face { shift-=wide && !curtain ? 1 : 11 }
+            if loose { shift-=9+3*sign }
+        }
+        let end=Double(length)+fall+stagger+shift
         let reach=max(y0+142,end)
         let u:[Double]=[0,0.23,0.43,0.60,0.77,0.91,1]
         let radius:[Double]
@@ -4679,9 +4799,27 @@ private extension PortraitPen {
             }
             let asymmetry=face ? [0.0,-2,3,4,-3,-9,-20] : [0.0,3,-1,-5,4,-5,-13]
             r+=asymmetry[i]*full*sign
+            if combedLocks {
+                // Bend the whole section at the jaw before cutting its
+                // tips. Keep both anchors outside the eye aperture.
+                if face {
+                    let around=curtain ? 9.0 : wisps ? -4.0 : (wide ? -8.0 : 8.0)
+                    r+=around*[0,0.18,0.28,0.86,1,0.59,0.19][i]
+                } else {
+                    let balance=curtain ? (wide ? 5.0 : 0.0) : (wide ? 10.0 : -7.0)
+                    r+=(balance+4*volume)*[0.0,0.22,0.53,0.93,1,0.79,0.55][i]
+                    let under=curtain ? 22.0 : wisps ? 6.0 : (wide ? 13.0 : 26.0)
+                    let hook=under*(1-full)-15*full
+                    r-=hook*[0.0,0,0,-0.09,-0.17,0.13,1.0][i]
+                }
+            }
             let x=200+sign*r+bias*(1-t)+wind*t*t*(face ? 0.55 : 1)
             let y=y0+t*(reach-y0)+sign*full*[0.0,1,7,9,5,2,0][i]*(face ? -1:1)
-            let width=widths[i]*(1+0.23*full-0.07*smooth)
+            var width=widths[i]*(1+0.23*full-0.07*smooth)
+            if combedLocks {
+                let bias=face ? (curtain ? -0.17 : wide ? 0.02 : -0.22) : (wide ? 0.075 : -0.048)
+                width*=1+t*(bias+(wisps ? -0.086 : 0))
+            }
             centres.append(Vec2(x,y))
             offsets.append(Vec2(sign*width,width*[0.0,-0.10,0.04,0.14,0.04,-0.24,0][i]*full))
         }
@@ -4715,12 +4853,15 @@ private extension PortraitPen {
         let bright=facesLight(s<0)
         let a=lock.centres[5],b=lock.centres[6],width=lock.offsets[5]
         let spring=Double(hairWave)/10
-        let long=s<0 ? 1.16 : 1.29
-        let short=s<0 ? 0.67 : 0.44
+        let wide=(part>=200) == (s<0)
+        let even=construction?.fringe == .curtain
+        let long=combedLocks ? (even ? 1.06 : wide ? 1.33 : 1.13) : (s<0 ? 1.16 : 1.29)
+        let short=combedLocks ? (even ? 0.77 : wide ? 0.52 : 0.71) : (s<0 ? 0.67 : 0.44)
         func point(_ t:Double,_ u:Double) -> Vec2 {
             // Comb across the breadth of the lock, then bend the entire
             // comb as a unit. A sleek cut rolls under at the jaw.
-            let curve=(0.17*spring-0.07)*t*t
+            let roll=combedLocks ? (even ? 0.21 : wide ? 0.14 : 0.08) : 0.07
+            let curve=(0.17*spring-roll)*t*t
             return a.lerp(b,t)+width*(u+curve)
         }
         // The two sides of the fine return share the same chord. Keep
@@ -4731,6 +4872,14 @@ private extension PortraitPen {
             let first=p(short-inset*0.6,0.81-inset*0.2),fork=p(-0.12-inset,0.62-inset*0.31)
             let last=p(long-inset,-0.06),notch=p(0.36-inset,-0.46)
             let inner=p(0.97-inset,-1.04+inset)
+            if combedLocks && even {
+                // The inward cut has mass. Turn under in a shallow
+                // scallop and expose only a sliver of the dark underside.
+                let w=0.93-inset*0.61
+                return " C \(p(0.25,w)) \(p(0.51,w)) \(first) Q \(p(0.57,0.67)) \(p(0.35,0.53))" +
+                       " Q \(p(1.16-inset,0.23)) \(last) Q \(p(1.01,-0.47)) \(p(0.67-inset,-0.73+inset))" +
+                       " L \(inner) Q \(p(0.44,-w))"
+            }
             return " Q \(p(0.26,0.98-inset*0.57)) \(first) Q \(p(0.12,0.69-inset*0.32)) \(fork)" +
                    " C \(p(0.57,0.65-inset)) \(p(1.09,0.52-inset)) \(last)" +
                    " Q \(p(0.76,0.06+inset)) \(notch) Q \(p(0.77,-0.71+inset)) \(inner)" +

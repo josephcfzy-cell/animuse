@@ -2170,7 +2170,7 @@ enum DirectorStage {
     /// Read the staged turn so retakes and reflected profiles share the
     /// same eye timing. The glance anticipates the bend. The upper lids
     /// settle with the body and stay partly open at the lowest point.
-    private static func bowEyes(_ shot:DirectorBoard.Shot,actor:Int,body:Layer,cut:Range<Int>,
+    static func bowEyes(_ shot:DirectorBoard.Shot,actor:Int,body:Layer,cut:Range<Int>,
                                 frame:Int,clock:FrameClock) -> EyePose? {
         guard cut.count>=7,shot.moves.indices.contains(actor),shot.moves[actor]=="鞠躬",
               body.tags.contains(DirectorFigure.Wave.tag),shot.faceBeat?.actor != actor,
@@ -2179,8 +2179,11 @@ enum DirectorStage {
         let timing=shot.gestureTiming?.first { $0.actor==actor }
         let span=timing?.window(cut) ?? cut.lowerBound...(cut.upperBound-1)
         guard frame>span.lowerBound,frame<span.upperBound else { return .init() }
+        let axis=DirectorFigure.Bow.Projection.axis(body)
         func lean(_ f:Int) -> Double {
-            min(1,abs(body.anim.rotation.value(at:clock.seconds(f)))/24)
+            let angle=body.anim.rotation.value(at:clock.seconds(f))
+            if let axis { return DirectorFigure.Bow.Projection.progress(axis,degrees:angle) }
+            return min(1,abs(angle)/24)
         }
         let now=lean(frame)
         let lead=min(3,span.count/6)
@@ -2408,7 +2411,7 @@ enum DirectorStage {
     private static func bakeEyes(_ part:DirectorPart,body:Layer,head:inout Layer,actor:Int,
                                 board:DirectorBoard,cuts:[Range<Int>],clock:FrameClock,repair:DirectorShotRepair?,
                                 matches:[Int:FilmActionMatch.Pair],walks:[FilmWalkMatch.Run],release:FilmWaveRelease?=nil,
-                                glances:[Int:Vec2]=[:]) throws {
+                                glances:[Int:Vec2]=[:],bows:Set<Int> = []) throws {
         guard let groups = part.eyeGroups,part.withEyes(groups).eyeGroups == groups,
               let art = head.art,art == part.art,head.smartShapes == nil,
               board.shots.count == cuts.count,clock.rate > 0 else { return }
@@ -2809,6 +2812,11 @@ enum DirectorStage {
         }
         let raised=plan.contains { $0.pose.elevation>0 } ? groups.compactMap { RaisedLid($0,art:art,points:points) } : []
         let pitch=plan.contains { $0.pose.pitch>0 } ? part.portrait?.inclinationRelief(part,look:board.originalLook) : nil
+        // Project the speaking head here, before the corneas, shadow,
+        // fringe matte and edge-light plates take their geometry from it.
+        let separate=pitch==nil && !bows.isEmpty && DirectorFigure.Bow.Projection.axis(body) != nil
+            ? part.portrait?.inclinationRelief(part,look:board.originalLook,separateMouth:true) : nil
+        var registered=Set<Int>()
         let rise=plan.contains { $0.pose.pitch<0 } ? part.portrait?.inclinationRelief(part,look:board.originalLook,raising:true) : nil
         for sample in plan {
             try Task.checkCancellation()
@@ -2849,6 +2857,10 @@ enum DirectorStage {
             if pose.pitch != 0,let relief = (pose.pitch<0 ? rise : pitch) {
                 relief.apply(pose.pitch,to:&key.positions)
                 moved=true
+            } else if pose.pitch>0,bows.contains(sample.cut),let separate {
+                separate.apply(pose.pitch,to:&key.positions)
+                registered.insert(sample.cut)
+                moved=true
             }
             keys[time] = key
         }
@@ -2858,6 +2870,11 @@ enum DirectorStage {
         try track.validate(for:art)
         head.pointAnimation = track
         head.tags += [eyeTag,"director:eyes:\(groups.count)"]
+        if !registered.isEmpty {
+            head.tags.append("director:bow-relief")
+            for i in registered.sorted() { head.tags.append("director:bow-cel:\(i)") }
+            for key in track.keys { head.bounds=head.bounds.union(Rect.bounding(points:key.positions)) }
+        }
         if profile != nil,let lips { head.tags.append("director:profile-expression:\(lips.range.lowerBound)") }
         if profileAim != nil { head.tags.append("director:profile-fixation") }
         if lips != nil,let jaw=part.portrait?.jawRig(part,look:board.originalLook) {
@@ -2959,13 +2976,13 @@ enum DirectorStage {
     private static func applyEyes(_ parts:[DirectorPart],rig:Rig,actor:Int,board:DirectorBoard,
                                   cuts:[Range<Int>],repair:DirectorShotRepair? = nil,
                                   matches:[Int:FilmActionMatch.Pair] = [:],walks:[FilmWalkMatch.Run] = [],
-                                  release:FilmWaveRelease?=nil,fixtures:[Int:Vec2]=[:],in p:inout Project) throws {
+                                  release:FilmWaveRelease?=nil,fixtures:[Int:Vec2]=[:],bows:Set<Int> = [],in p:inout Project) throws {
         guard let index = rig.joints["头"],let part = parts.first(where:{ $0.joint == "头" }),
               part.eyeGroups != nil else { return }
         let body = p.layers[rig.base],clock = p.frameClock
         let glances=try sightLines(part,head:p.layers[index],cuts:cuts,targets:fixtures,in:p)
         try bakeEyes(part,body:body,head:&p.layers[index],actor:actor,board:board,cuts:cuts,clock:clock,
-                     repair:repair,matches:matches,walks:walks,release:release,glances:glances)
+                     repair:repair,matches:matches,walks:walks,release:release,glances:glances,bows:bows)
     }
 
     /// The original drawing's face overlays can share its exact head bind.
@@ -3099,6 +3116,9 @@ enum DirectorStage {
             let head=parts.first { $0.joint=="头" }?.portrait
             let measured=angle==nil && bind?.ids["近臂"]?.count==3 && head?.figure != nil
             if measured { group.tags.append(DirectorFigure.Wave.tag) }
+            if measured,let head,let axis=DirectorFigure.Bow.Projection.tag(head) {
+                group.tags.append(axis)
+            }
             p.layers.append(group)
             var joints:[String:Int] = [:],fills:[String:String] = [:]
             var elbows=[String:Vec2]()
@@ -6470,13 +6490,19 @@ enum DirectorStage {
                 (6...40).contains(art.shapes.count) && art.bounds.width>=192 &&
                 art.bounds.height<=320 && art.pointTopology.first?.hasPrefix("MLLLLLLLZ")==true &&
                 art.pointTopology.filter({ $0=="MLLLZ" }).count>=4
-            guard far || arcade || rail else { continue }
+            // An ordinary hanging fitting can pass through the edge
+            // of a close-up. Keep the separate unlit and lit plates of
+            // a signalling lamp, and every object insert, untouched.
+            let pendant=layer.tags.contains("film-design-pendant") && item.lampOn==nil &&
+                !layer.tags.contains("film-design-landmark")
+            guard far || arcade || rail || pendant else { continue }
             let bounds=art.bounds
             var keys=[LayerEffects.Key]()
             func radius(_ t:Double) -> Double {
                 let z=p.camera.zoom.value(at:t)
-                let cap=far ? 36.0 : 27.0
-                return min(cap,max(0,z-1.65)*(far ? 4.5 : 3.3))/max(1,z)
+                let cap=far ? 36.0 : (pendant ? 22.0 : 27.0)
+                let slope=far ? 4.5 : (pendant ? 2.75 : 3.3)
+                return min(cap,max(0,z-1.65)*slope)/max(1,z)
             }
             for i in cuts.indices where !cuts[i].isEmpty {
                 let cut=cuts[i],start=p.frameClock.seconds(cut.lowerBound)
@@ -6535,16 +6561,17 @@ enum DirectorStage {
         let arm=framesHand ? p.layers.first {
             $0.parentID==root.id && $0.tags.contains("director:body:近臂")
         } : nil
+        let geometry=EvaluatedFraming.Scan(p,layers:[head]+[arm].compactMap { $0 })
         var envelope:Rect?,turn=false
         for t in times {
             try Task.checkCancellation()
             let pose=Pose(project:p,time:t)
             let alternate=bank.flatMap { pose.activeSwitchChild($0) }
             guard let visible=pose.isVisible(head) ? head : alternate,pose.isVisible(visible),
-                  let box=EvaluatedFraming.bounds(visible.id,pose:pose) else { return nil }
+                  let box=geometry.bounds(visible.id,pose:pose) else { return nil }
             if visible.id != head.id { turn=true }
             envelope=envelope?.union(box) ?? box
-            if let arm,let hand=EvaluatedFraming.bounds(arm.id,pose:pose) {
+            if let arm,let hand=geometry.bounds(arm.id,pose:pose) {
                 envelope=envelope?.union(hand)
             }
         }
@@ -6614,14 +6641,15 @@ enum DirectorStage {
         guard !times.isEmpty,p.layers.count+p.bones.count<=180_000/times.count else { return false }
         let head=p.layers[index]
         let other=framingMembers([pair[1-actor]],in:p)[0]
+        let geometry=EvaluatedFraming.Scan(p,layers:[head]+other)
         var envelope:Rect?,partner:Rect?
         for t in times {
             try Task.checkCancellation()
             let pose=Pose(project:p,time:t)
-            guard pose.isVisible(head),let box=EvaluatedFraming.bounds(head.id,pose:pose) else { return false }
+            guard pose.isVisible(head),let box=geometry.bounds(head.id,pose:pose) else { return false }
             envelope=envelope?.union(box) ?? box
             for layer in other where pose.isVisible(layer) {
-                guard let bounds=EvaluatedFraming.bounds(layer.id,pose:pose) else { return false }
+                guard let bounds=geometry.bounds(layer.id,pose:pose) else { return false }
                 partner=partner?.union(bounds) ?? bounds
             }
         }
@@ -6932,6 +6960,7 @@ enum DirectorStage {
         guard !times.isEmpty,p.layers.count+p.bones.count<=180_000/times.count else { return nil }
         let subject=p.layers[target]
         let body=lens.isInsert ? insertRig.map { framingMembers([$0],in:p)[0] } ?? [] : []
+        let geometry=EvaluatedFraming.Scan(p,layers:body)
         var envelope:Rect?,outer:Rect?
         var swept=[UUID:Rect]()
         for time in times {
@@ -6947,7 +6976,7 @@ enum DirectorStage {
             // Never cut a strip of the actor into a standalone insert.
             // Measure the sleeves and hands as well as the head.
             for part in body where pose.isVisible(part) {
-                guard let ink=EvaluatedFraming.bounds(part.id,pose:pose) else { return nil }
+                guard let ink=geometry.bounds(part.id,pose:pose) else { return nil }
                 swept[part.id]=swept[part.id]?.union(ink) ?? ink
             }
             if let housing {
@@ -7144,9 +7173,12 @@ enum DirectorStage {
     private struct PlantedBow {
         let hips,offset:Vec2
         let localDegrees,follow:Double
-        var draft:DirectorFigure.Bow { .init(hips:hips,degrees:localDegrees) }
+        let projection:DirectorFigure.Bow.Projection?
+        var draft:DirectorFigure.Bow { .init(hips:hips,degrees:localDegrees,projection:projection) }
 
-        init?(_ rig:Rig,in p:Project,degrees:Double,facing:Double,reflection:Double,phase:Double) {
+        init?(_ rig:Rig,in p:Project,degrees:Double,facing:Double,reflection:Double,phase:Double,
+              projection:DirectorFigure.Bow.Projection?) {
+            self.projection=projection
             guard p.layers[rig.base].tags.contains(DirectorFigure.Wave.tag),
                   let near=rig.joints["近腿"],let far=rig.joints["远腿"],
                   rig.drawnLimbs["近腿"]?.count==3,rig.drawnLimbs["远腿"]?.count==3 else { return nil }
@@ -7192,6 +7224,35 @@ enum DirectorStage {
             let t=min(1,max(0,(base[j].y-knot.y)/max(1,cloth.height*0.84)))
             return t*t*(3-2*t)
         }
+        // A long knitted end bends along its length. Integrating the
+        // tangent along a circular arc keeps the centre line inextensible
+        // and the rolled seam still. The two ends have different clocks.
+        struct End {
+            var origin:Vec2
+            var length:Double
+            var span:Double
+            func bend(_ point:Vec2,_ pressure:Double) -> Vec2 {
+                let v=point-origin
+                guard v.y>0 else { return point }
+                let limit=min(1.15,0.68*length/max(1,span))
+                let theta=min(limit,max(-limit,pressure))*v.y/length
+                guard abs(theta)>1e-6 else { return point }
+                let s=sin(theta),c=cos(theta)
+                return origin+Vec2(v.y*(c-1)/theta+v.x*c,v.y*s/theta+v.x*s)
+            }
+        }
+        var ends=[End]()
+        if let split=pattern.secondEnd {
+            for group in [pattern.tails.lowerBound..<split,split..<pattern.tails.upperBound] {
+                let paint=tails.compactMap { j in group.contains(points[j].ref.shape) ? base[j] : nil }
+                guard !paint.isEmpty else { throw DirectionFailure("围巾的两条末端缺少完整轮廓。") }
+                let bounds=Rect.bounding(points:paint)
+                let rootY=bounds.minY+bounds.height*0.21
+                let root=Rect.bounding(points:paint.filter { $0.y<=rootY }).center.x
+                let span=max(abs(root-bounds.minX),abs(root-bounds.maxX))
+                ends.append(End(origin:Vec2(root,rootY),length:max(1,bounds.maxY-rootY),span:span))
+            }
+        }
         guard let plan=Drape.sampling(cuts,points:points.count) else { return }
         let roots=slots.map { Rect.bounding(points:LiveCloth.polygon(art.shapes[$0])).center }
         let moving=slots.map { start in points.indices.filter { (start+1...start+3).contains(points[$0].ref.shape) } }
@@ -7199,8 +7260,12 @@ enum DirectorStage {
         var track=VectorPointAnimation(art:art),bounds=art.bounds
         var angle=[0.0,0.0],speed=angle,moved=false
         var sway=0.0,velocity=0.0,loose=false
+        var fold=[0.0,0.0],rate=fold
         for cut in cuts where !cut.isEmpty {
-            if !joins.contains(cut.lowerBound) { angle=[0,0];speed=[0,0];sway=0;velocity=0 }
+            if !joins.contains(cut.lowerBound) {
+                angle=[0,0];speed=[0,0];sway=0;velocity=0
+                fold=[0,0];rate=[0,0]
+            }
             for frame in cut {
                 let time=clock.seconds(frame)
                 let sign=p.layers[rig.base].anim.scaleX.value(at:time)<0 ? -1.0 : 1.0
@@ -7214,7 +7279,17 @@ enum DirectorStage {
                         angle[i]+=speed[i]*dt*0.5
                     }
                 }
-                if !tails.isEmpty {
+                if !ends.isEmpty {
+                    for i in ends.indices {
+                        let omega=i==0 ? 10.7 : 7.4
+                        let turn=target*(i==0 ? 1.00 : 1.52)
+                        for _ in 0..<2 {
+                            let torque=omega*omega*(turn-fold[i])-1.28*omega*rate[i]
+                            rate[i]+=torque*dt*0.5
+                            fold[i]+=rate[i]*dt*0.5
+                        }
+                    }
+                } else if !tails.isEmpty {
                     // Silk and wool lag the wind differently. Pin the
                     // fabric under the knot and bend the free ends.
                     let omega:Double=fabric == .kerchief ? 12.0 : 8.0
@@ -7239,7 +7314,13 @@ enum DirectorStage {
                     }
                     moved=true
                 }
-                if abs(sway*fade)>1e-6 {
+                if let split=pattern.secondEnd,ends.count==2 {
+                    for j in tails {
+                        let i=points[j].ref.shape<split ? 0 : 1
+                        pose[j]=ends[i].bend(base[j],fold[i]*fade)
+                        if !loose,pose[j].distance(to:base[j])>1e-6 { loose=true }
+                    }
+                } else if abs(sway*fade)>1e-6 {
                     for (k,j) in tails.enumerated() where weights[k]>0 {
                         pose[j]=knot+(base[j]-knot).rotated(by:sway*fade*weights[k])
                         loose=true
@@ -7256,6 +7337,9 @@ enum DirectorStage {
         if moved { p.layers[index].tags.append(windCordTag) }
         if loose {
             p.layers[index].tags.append(windNeckTag)
+            if let split=pattern.secondEnd {
+                p.layers[index].tags.append("director:wind-knit:\(split)")
+            }
             p.layers[index].tags.append("director:wind-ends:\(pattern.tails.lowerBound):\(pattern.tails.upperBound)")
         }
     }
@@ -7328,14 +7412,17 @@ enum DirectorStage {
                 let limit=abs(now)*0.35
                 let lag=min(limit,max(-limit,0.45*(past-now)))
                 let turn=(0.91*now+lag)*Angle.deg2rad
-                let projection=DirectorFigure.Bow(hips:hip,degrees:-now)
+                let depth:Double
+                if DirectorFigure.Bow.Projection.axis(p.layers[rig.base]) != nil {
+                    depth=max(0,min(0.35,1-p.layers[torso].anim.scaleY.value(at:time)))
+                } else { depth=DirectorFigure.Bow(hips:hip,degrees:-now).depth }
                 var points=base
                 let bend=bow && !end && frame>cut.lowerBound && abs(turn)>1e-6
                 if bend {
                     for i in weights.indices where weights[i]>0 {
                         // Undo the chest foreshortening below the hip.
                         let fall=(base[i]-hip).rotated(by:turn*weights[i])
-                        let restore=1+weights[i]*projection.depth/(1-projection.depth)
+                        let restore=1+weights[i]*depth/(1-depth)
                         points[i]=hip+Vec2(fall.x,fall.y*restore)
                     }
                 }
@@ -7422,9 +7509,13 @@ enum DirectorStage {
         let reach = min(1,max(0,min(handPhase/0.19,(0.58-handPhase)/0.29)))
         let wave = waving ? gestureGain * min(1,gesture*2.5) * (119 + 17*sin(6*Double.pi*u)) :
             ["抛出","接住"].contains(action) ? 91*reach*reach*(3-2*reach) : 0
-        let bow = action == "鞠躬" ? accent * 24 : 0
-        let planted = action=="鞠躬" && !run && !pairedProfile && sprint==nil
-            ? PlantedBow(rig,in:p,degrees:bow,facing:facing,reflection:reflection,phase:u) : nil
+        let bending=action=="鞠躬" && !run && !pairedProfile && sprint==nil
+        let projection=bending ? DirectorFigure.Bow.Projection.axis(p.layers[rig.base]).map {
+            DirectorFigure.Bow.Projection(axis:$0,phase:u,gain:gestureGain)
+        } : nil
+        let bow = projection?.angle ?? (action == "鞠躬" ? accent * 24 : 0)
+        let planted = bending ? PlantedBow(rig,in:p,degrees:bow,facing:facing,reflection:reflection,
+                                            phase:projection?.phase ?? u,projection:projection) : nil
         let lean = (evade ? -10*pulse : strike ? 11*hit : 0)+3*crouch+bow
         let ground = 869.0 + Double(actor)*11
         let pivot = p.layers[rig.base].pivot
@@ -7484,6 +7575,9 @@ enum DirectorStage {
             switch label {
             case "头":
                 rotation = side*((action == "回望" ? -14 : -3)*pulse-lean*0.6+nod+shake+bow*0.8)
+                if let projection {
+                    rotation=side*(0.20*bow-3*sin(Double.pi*projection.phase))
+                }
                 if let greeting { rotation=side*greeting.nod }
                 if action == "摇头" { p.layers[i].anim.x.setKey(time:t,value:shake*0.8,easing:.linear) }
             case "尾","飘带","衣带": rotation = (label == "尾" ? 19 : 10)*sin(t*5+u)+13*hit
@@ -7783,10 +7877,16 @@ enum DirectorStage {
                     guard abs(expected-key.value)<1e-6 else { throw bad }
                     meaningful = meaningful || abs(expected-original)>0.1
                 } else if j==0 {
-                    guard let expected=visualGestureExpected(action,actor:actor,u:u,gain:gain),
-                          abs(key.value-expected)<1e-6,
-                          let unmodified=visualGestureExpected(action,actor:actor,u:u,gain:1) else { throw bad }
-                    meaningful = meaningful || abs(expected-unmodified)>0.1
+                    func expected(_ factor:Double) -> Double? {
+                        if action=="鞠躬",let axis=DirectorFigure.Bow.Projection.axis(root) {
+                            let bend=DirectorFigure.Bow.Projection(axis:axis,phase:u,gain:factor)
+                            return (actor==0 ? 1 : -1)*(0.2*bend.angle-3*sin(Double.pi*bend.phase))
+                        }
+                        return visualGestureExpected(action,actor:actor,u:u,gain:factor)
+                    }
+                    guard let value=expected(gain),abs(key.value-value)<1e-6,
+                          let unmodified=expected(1) else { throw bad }
+                    meaningful = meaningful || abs(value-unmodified)>0.1
                 } else if action=="挥手" {
                     let side=actor==0 ? 1.0 : -1.0
                     let accent=pow(sin(Double.pi*u),2)*gain
@@ -7937,11 +8037,21 @@ enum DirectorStage {
                         }
                     }
                 case "鞠躬":
-                    try verify(track) { _,pulse,accent in side*(-3*pulse+4.8*accent) }
                     // Allow a mirrored profile, but not a missing torso bow.
                     let middle = Double((window.lowerBound+window.upperBound)/2)/24
                     let direction = root.anim.rotation.value(at:middle) < 0 ? -1.0 : 1.0
-                    try verify(root.anim.rotation) { _,_,accent in direction*24*accent }
+                    if let axis=DirectorFigure.Bow.Projection.axis(root) {
+                        try verify(track) { u,_,_ in
+                            let bend=DirectorFigure.Bow.Projection(axis:axis,phase:u,gain:cue.gain)
+                            return side*(0.20*bend.angle-3*sin(Double.pi*bend.phase))
+                        }
+                        try verify(root.anim.rotation) { u,_,_ in
+                            direction*DirectorFigure.Bow.Projection(axis:axis,phase:u,gain:cue.gain).angle
+                        }
+                    } else {
+                        try verify(track) { _,pulse,accent in side*(-3*pulse+4.8*accent) }
+                        try verify(root.anim.rotation) { _,_,accent in direction*24*accent }
+                    }
                 default: throw fail
                 }
                 if let recovery,recovery.incoming==i {
@@ -9035,7 +9145,7 @@ enum DirectorStage {
 
     static func compile(_ board:DirectorBoard,brief:String,seconds:Int,sources:[Source],original:Project, includeScenery:Bool = true, originalSets:[String:DirectorScenery]? = nil, originalProps:[String:DirectorPropDrawing]? = nil, shotRepair:DirectorShotRepair? = nil,
                         actorAngles:[DirectorBoard.ActorView:[DirectorPart]] = [:],
-                        checkpoint:((String)->Void)? = nil) throws -> Project {
+                        bowCels:[Int:Set<Int>] = [:],checkpoint:((String)->Void)? = nil) throws -> Project {
         #if ANIMUSE_FILM_HOST
         // Bound host profiling to fixed labels. Never print a screenplay,
         // shot text, model reply, or anything supplied by the provider.
@@ -10034,7 +10144,7 @@ enum DirectorStage {
             try applyHair(parts,rig:rig,cuts:visible.filter { !$0.isEmpty },continuingAt:continuous,wind:wind,in:&p)
             finishStageLap("hair")
             try applyEyes(parts,rig:rig,actor:actor,board:board,cuts:visible,repair:shotRepair,
-                          matches:matched,walks:walks,release:release,fixtures:fixtures,in:&p)
+                          matches:matched,walks:walks,release:release,fixtures:fixtures,bows:bowCels[actor] ?? [],in:&p)
             finishStageLap("eyes and acting")
         }
         let lockedCamera = FilmSceneContinuity.cameraLocks(blocking)
@@ -12796,6 +12906,7 @@ enum DirectorStage {
         func fits(_ box:Rect,centre:Vec2,zoom:Double) -> Bool {
             ensembleFits(box,centre:centre,zoom:zoom,width:2*w,height:2*h,safeFraction:safeFraction)
         }
+        let geometry=EvaluatedFraming.Scan(p,layers:members.flatMap { $0 })
         var candidate = p,reports:[EnsembleRepair] = []
         for shot in Set(eligible).sorted() {
             try Task.checkCancellation()
@@ -12822,7 +12933,7 @@ enum DirectorStage {
                     var subject:Rect?
                     for layer in actor {
                         guard let receiver = resolved[layer.id],pose.isVisible(receiver) else { continue }
-                        guard let b = EvaluatedFraming.bounds(layer.id,pose:pose),!b.isEmpty,
+                        guard let b = geometry.bounds(layer.id,pose:pose),!b.isEmpty,
                               [b.minX,b.minY,b.maxX,b.maxY].allSatisfy(\.isFinite) else {
                             complete = false;break
                         }
@@ -13457,6 +13568,7 @@ enum DirectorStage {
         guard members.allSatisfy({ !$0.isEmpty && $0.allSatisfy { resolved[$0.id] != nil } }) else {
             throw DirectionFailure("角色清单包含无效或缺失图层。")
         }
+        let geometry=EvaluatedFraming.Scan(p,layers:members.flatMap { $0 })
         var seen = Set<Int>()
         for (k,cut) in cuts.enumerated() {
             for frame in cut {
@@ -13471,7 +13583,7 @@ enum DirectorStage {
                 // at least a fifth of frame height, even at the wide end.
                 if let id=portraits[k] {
                     guard let head=resolved[id],pose.isVisible(head),
-                          let box=EvaluatedFraming.bounds(id,pose:pose),box.height*z>=p.canvasHeight*0.20,
+                          let box=geometry.bounds(id,pose:pose),box.height*z>=p.canvasHeight*0.20,
                           ensembleFits(box,centre:c,zoom:z,width:p.canvasWidth,height:p.canvasHeight,
                                        safeFraction:0.98) else {
                         throw DirectionFailure("镜 \(k+1) 第 \(frame) 帧人物反应太小或被裁切，请调整人物近景。")
@@ -13482,7 +13594,7 @@ enum DirectorStage {
                     var unavailable = false
                     let visible = members[i].contains { layer in
                         guard let receiver = resolved[layer.id],pose.isVisible(receiver) else { return false }
-                        guard let box = EvaluatedFraming.bounds(layer.id,pose:pose) else {
+                        guard let box = geometry.bounds(layer.id,pose:pose) else {
                             unavailable = true; return false
                         }
                         let dx = min(c.x+w,box.maxX)-max(c.x-w,box.minX)

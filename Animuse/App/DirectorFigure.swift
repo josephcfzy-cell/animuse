@@ -72,6 +72,8 @@ struct DirectorFigure: Codable, Equatable {
             enum Kind:String,Codable { case tie,kerchief,scarf }
             let kind:Kind
             let tint:String
+            // Old model sheets retain their original collar geometry.
+            var knitRevision:Int? = nil
             var dye:String { tint.hasPrefix("#") ? String(tint.dropFirst()) : tint }
         }
         var neckwear:Neckwear? = nil
@@ -182,8 +184,51 @@ extension DirectorFigure {
     struct Bow {
         let hips:Vec2
         let degrees:Double
+        var projection:Projection? = nil
         var radians:Double { degrees*Angle.deg2rad }
-        var depth:Double { min(0.22,1.40*(1-cos(radians))) }
+        var depth:Double { projection?.shortening ?? min(0.22,1.40*(1-cos(radians))) }
+
+        /// Resolve a forward bend into screen inclination and apparent
+        /// spine length. A square chest faces more towards the viewer
+        /// than the same actor in profile. Retain a little of the head's
+        /// direction when the body turns towards the recipient.
+        struct Projection {
+            static let prefix="director:bow-axis:"
+            static let full=42.0*Angle.deg2rad
+            let amount,angle,shortening,phase:Double
+
+            static func tag(_ portrait:DirectorPortrait) -> String? {
+                guard (portrait.paintRevision ?? 0)>=5,
+                      let turn=portrait.threeQuarter?.degrees,(18...42).contains(turn),
+                      let figure=portrait.figure else { return nil }
+                let chest=figure.form?.turn ?? turn
+                return prefix+String(3*chest+turn)
+            }
+
+            static func axis(_ root:Layer) -> Double? {
+                guard let value=root.tags.first(where:{ $0.hasPrefix(prefix) }),
+                      let number=Int(value.dropFirst(prefix.count)),(18...222).contains(number) else { return nil }
+                return sin(Double(number)*0.25*Angle.deg2rad)
+            }
+
+            init(axis:Double,phase u:Double,gain:Double) {
+                // Descend for three counts, suspend for one, rise for
+                // four. Zero angular velocity at both edges of the hold.
+                let t=min(1,max(0,u))
+                phase=t<0.375 ? t*(4.0/3.0) : max(0.5,t)
+                let pulse=sin(Double.pi*phase)
+                amount=pulse*pulse*gain
+                let inclination=Self.full*amount
+                let x=axis*sin(inclination),y=cos(inclination)
+                angle=atan2(x,y)*Angle.rad2deg
+                shortening=max(0,1-hypot(x,y))
+            }
+
+            static func progress(_ yaw:Double,degrees:Double) -> Double {
+                let a=abs(degrees)*Angle.deg2rad
+                return min(1,atan2(sin(a),yaw*cos(a))/full)
+            }
+        }
         func drop(_ point:Vec2) -> Double { (hips.y-point.y)*depth }
 
         /// Aim in the unreflected drawing. The wrist slides along the
@@ -194,7 +239,7 @@ extension DirectorFigure {
             guard abs(degrees)>1e-7 else { return [0,0,0] }
             let sign:Double=degrees<0 ? -1 : 1
             let a=bones[0],b=bones[1],hand=bones[2]
-            let mix=min(1,abs(degrees)/24)
+            let mix=min(1,projection?.amount ?? (abs(degrees)/24))
             let elbow=(sign*(near ? -20 : -10)-b.restAngle)*mix
             let flex=(b.restAngle+elbow)*Angle.deg2rad
             let reach=Vec2(a.length+b.length*cos(flex),b.length*sin(flex))
@@ -456,6 +501,7 @@ extension DirectorFigure {
         var eyelets=[Int]()
         var tails:Range<Int> = 0..<0
         var accessory:Range<Int> = 0..<0
+        var secondEnd:Int?
     }
     static func collarRig(_ art:VectorArt,portrait:DirectorPortrait) -> CollarRig {
         guard let figure=portrait.figure,figure.cut != .wrap,let g=figure.garment,
@@ -2177,6 +2223,45 @@ private extension FigureDraft {
             p.fill(body,"-83 -4 Q 10 15 82 -6 L 96 \(low-22) Q -5 \(low+18) -94 \(low-18)")
             p.line(light,-83,1,-20,19,75,0,6)
             p.accent(fold,-87,10,-5,low-6,63,low-12,9)
+            rig.accessory=start..<p.rows.count
+            return rig
+        }
+        if cloth.kind == .scarf,cloth.knitRevision==1,garment.button==nil {
+            // Wool turns over itself in two wide overlapping rolls.
+            // Paint each hanging end as one cloth, fold and woven border,
+            // then lock both upper seams behind the lower roll.
+            let throat=u-24
+            for long in [false,true] {
+                if long { rig.secondEnd=p.rows.count }
+                let cx=long ? throat-47 : throat+34
+                let w=long ? 46 : 40,z=long ? 326 : 244
+                let l=cx-w,r=cx+w,a=long ? -8 : 8
+                let q=throat+(long ? -29 : 19)
+                let fall=long ? 33 : -17
+                let colour=long ? body : fold
+                p.fill(dark,"\(q-37) 52 C \(l-16) 135 \(l+fall) \(z-83) \(l-5) \(z-9) Q \(cx+4) \(z+10) \(r+6) \(z-4) " +
+                       "C \(r+12) \(z-72) \(r-fall) 136 \(q+42) 44")
+                p.fill(colour,"\(q-33) 55 C \(l-9) 139 \(l+fall+5) \(z-78) \(l) \(z-13) Q \(cx-5) \(z+4) \(r) \(z-8) " +
+                       "C \(r+5) \(z-72) \(r-fall-5) 136 \(q+36) 50")
+                p.fill(long ? fold : dark,"\(q-29) 57 Q \(q-6) 99 \(cx+4) 128 C \(l+3) 177 \(cx+4) \(z-92) \(l+18) \(z-15) " +
+                       "L \(l+1) \(z-13) C \(l+fall+6) \(z-79) \(l-9) 139 \(q-29) 57")
+                p.fill(long ? light : body,"\(l+6) \(z-36) Q \(cx+a) \(z-21) \(r-3) \(z-32) L \(r-2) \(z-24) " +
+                       "Q \(cx) \(z-10) \(l+5) \(z-29)")
+            }
+            rig.tails=start..<p.rows.count
+            let w=116+max(-8,min(13,build/2))
+            p.fill(dark,"-\(w) -19 Q -89 -40 -55 -26 Q -7 -12 \(w-13) -31 C \(w+9) -18 \(w+5) 21 \(w) 40 " +
+                   "Q \(w-7) 79 \(throat+35) 99 C \(throat-23) 122 -\(w-3) 83 -\(w+3) 36 Q -\(w+12) -1 -\(w) -19")
+            p.fill(fold,"-\(w-5) -15 Q -54 -1 \(w-6) -21 Q \(w+2) 16 \(w-9) 48 " +
+                   "C \(throat+40) 114 \(throat-44) 110 -\(w-3) 42 Q -\(w+4) 4 -\(w-5) -15")
+            p.fill(body,"-\(w-7) -14 Q -29 14 \(w-5) -22 Q \(w-23) 22 \(throat+28) 58 " +
+                   "Q \(throat-48) 42 -\(w-4) 5")
+            p.line(light,-w+12,-10,0,15,w-11,-17,7)
+            p.accent(fold,-w+15,-4,throat,41,w-18,8,13)
+            p.fill(body,"-\(w-5) 20 Q -40 69 \(throat+27) 62 Q \(w-39) 43 \(w-3) 5 " +
+                   "Q \(w-19) 54 \(throat+61) 66 Q \(throat+21) 77 \(throat-7) 94 Q -91 76 -\(w-5) 20")
+            p.accent(light,-w+8,31,throat,100,throat+60,60,9)
+            p.accent(dark,throat+32,85,w-41,65,w-16,25,11)
             rig.accessory=start..<p.rows.count
             return rig
         }

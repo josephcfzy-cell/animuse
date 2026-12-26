@@ -3036,9 +3036,14 @@ extension AppModel {
                 let blocking = returned.isEmpty ? try FilmSceneContinuity.plan(board,brief:brief,places:locations) : returned
                 actionMatches = try FilmActionMatch.pairs(board,brief:brief,seconds:seconds,staging:blocking)
             } else { actionMatches = [] }
+            func actingScript() -> FilmAgentStory.Script {
+                guard paragraph,!drawnMouths.isEmpty else { return script }
+                return script.registeredBows(drawnMouths,profiles:Set(eyeGuides.keys),
+                                             cuts:proofCuts,slots:pictureSlots,roles:roles)
+            }
             let count = board.shots.count
             update("编排动作与镜头",0.38)
-            var film = try await worker.compile(script,brief:brief,seconds:seconds,source:source,
+            var film = try await worker.compile(actingScript(),brief:brief,seconds:seconds,source:source,
                                                 hasBackdrop:assets.hasBackdrop,trace:trace)
             try check()
             trace.step("动作编排完成 · 进入面部与镜头检查")
@@ -3197,7 +3202,7 @@ extension AppModel {
                     voiceScript.actorAngles = revisedAngles
                     voiceScript.shotRepair = shotRepair
                     do {
-                        film = try await worker.compile(script,brief:brief,seconds:seconds,source:source,hasBackdrop:false,trace:trace)
+                        film = try await worker.compile(actingScript(),brief:brief,seconds:seconds,source:source,hasBackdrop:false,trace:trace)
                     } catch let failure as DirectionFailure {
                         // One local retry, always from the source rig. Reuse
                         // the reviewed artwork and the original cloud budget.
@@ -3206,7 +3211,7 @@ extension AppModel {
                         shotRepair=retry
                         script.shotRepair=retry
                         voiceScript.shotRepair=retry
-                        film = try await worker.compile(script,brief:brief,seconds:seconds,source:source,hasBackdrop:false,trace:trace)
+                        film = try await worker.compile(actingScript(),brief:brief,seconds:seconds,source:source,hasBackdrop:false,trace:trace)
                     }
                     try check()
                     if shotRepair.moderated==true {
@@ -5035,7 +5040,7 @@ actor FilmStageCompiler {
         return try DirectorStage.compile(script.board,brief:brief,seconds:seconds,sources:script.sources,
                                          original:source,includeScenery:!hasBackdrop,originalSets:script.originalSets,
                                          originalProps:script.originalProps,shotRepair:script.shotRepair,actorAngles:script.actorAngles,
-                                         checkpoint:{ stage in
+                                         bowCels:script.bowCels,checkpoint:{ stage in
             guard let trace else { return }
             trace.step("动作编排 · "+stage)
             #if !ANIMUSE_FILM_HOST
@@ -5220,11 +5225,24 @@ private actor FilmAgentWorker {
     func castSample(_ board:DirectorBoard,brief:String,seconds:Int,sources:[DirectorStage.Source],
                     source:Project,scenery:Bool,originalSets:[String:DirectorScenery]) throws -> Data {
         var p = try previewStage(board,brief:brief,seconds:seconds,scenery:scenery,originalSets:originalSets)
+        let places=try FilmAgentStory.locations(brief,board:board)
+        let marks=try FilmSceneContinuity.plan(board,brief:brief,places:places).first?.start ?? []
+        if scenery,let first=places.first {
+            for i in p.layers.indices { p.layers[i].tags.append("film-set:"+first) }
+        }
+        var rigs=[DirectorStage.Rig]()
         for (i,actor) in sources.enumerated() {
             try Task.checkCancellation()
             let rig = try DirectorStage.install(actor,name:board.cast[i].name,index:i,original:source,into:&p)
-            let x = 100 * Double(i+1) / Double(board.cast.count+1)
+            let x=marks.indices.contains(i) ? Double(marks[i]) : 100*Double(i+1)/Double(board.cast.count+1)
             DirectorStage.act(rig,"静候",i,x,0,0,&p)
+            rigs.append(rig)
+        }
+        // The progress thumbnail shows a single still while waiting
+        // for another cast member. Use the same light and surface masks
+        // as the staged actors, sampled at the opening position only.
+        if scenery,let look=board.originalLook,look.style != nil {
+            try DirectorStage.receiveLanterns(rigs,look:look,cuts:[0..<1],in:&p)
         }
         try media.prepare(p)
         return try media.sample(0)
