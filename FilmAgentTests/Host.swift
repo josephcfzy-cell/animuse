@@ -3007,7 +3007,7 @@ actor GLM54LiveTest {
         struct Story:Decodable { let brief:String }
         let env=ProcessInfo.processInfo.environment
         let example=env["ANIMUSE_GLM54_STORY"] ?? "returnhome"
-        guard ["summit","recognition","nightwatch","lasttrain","returnhome","seaside","gallery","courtyard","farewell","headwind","pier","breakwater","minutehand","glasslight","ridgeline","clockglass","ferryman","windbreak","clockwork","rewind","heartbeat","resolve","respite","pulse","recovery","stevedore","violinist","courier","alarm","localtrain","outbound","express","landing","railwind","concourse","crossing","tidepool","shorecall","westbank","glassbay"].contains(example) else { throw FilmRequestError.notConfigured }
+        guard ["summit","recognition","nightwatch","lasttrain","returnhome","seaside","gallery","courtyard","farewell","headwind","pier","breakwater","minutehand","glasslight","ridgeline","clockglass","ferryman","windbreak","clockwork","rewind","heartbeat","resolve","respite","pulse","recovery","stevedore","violinist","courier","alarm","localtrain","outbound","express","landing","railwind","concourse","crossing","tidepool","shorecall","westbank","glassbay","inheritance"].contains(example) else { throw FilmRequestError.notConfigured }
         let url=URL(fileURLWithPath:"FilmAgentTests/sets/glm54-\(example).json")
         let story=try JSONDecoder().decode(Story.self,from:Data(contentsOf:url))
         let brief:String

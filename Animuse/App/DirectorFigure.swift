@@ -1509,7 +1509,9 @@ private struct FigureDraft {
         c.line(edge,91,411,111,376,113,354,5)
         // Keep the turned-away rib cage in one contiguous plane, even
         // with the near sleeve overlapping the side of the jacket.
-        if side,let garment=spec.garment,!wrap,garment.closure != .open {
+        if flight,chestTurn != nil,let garment=spec.garment,garment.closure != .open {
+            closedJacket(c,placket:seam,ridge:ridge,chest:chest)
+        } else if side,let garment=spec.garment,!wrap,garment.closure != .open {
             // The near arm screens most of the dark side. Carry the
             // turn of the rib cage down to the waistband in the exposed
             // strip between sleeve and placket, even on a narrow chest.
@@ -1630,6 +1632,31 @@ private struct FigureDraft {
             c.line(deep,-waist,310,-87,335,-62,333,6)
         }
         return c
+    }
+
+    /// The near sleeve hides the side seam. Turn the chest light with
+    /// the fastening and let the shadow wrap back under the ribs. On a
+    /// square stance the far panel is wide, on a turn the pocket side
+    /// takes more of the light. Keep the welt, pocket and trim on top.
+    private func closedJacket(_ c:FigurePanel,placket x:Int,ridge:Int,chest:Int) {
+        let rib=chest-7,hem=waist-6
+        let roll=(x-104)/2
+        let tuck=x+(hem-x)/2
+        // The returning flank and the fold above the welt form one
+        // continuous shadow. Use the bodice curves at both armholes.
+        c.fill(shade,"-\(ridge-12) 68 Q -24 89 \(ridge-22) 62 Q \(ridge-24) 90 \(rib) 174 C \(chest+8) 264 \(hem+21) 359 \(hem) 420 Q 7 440 -\(hem) 417 C -\(hem+21) 342 -\(chest) 262 -\(rib) 185")
+        // Keep the dye continuous across the breast. Turn the lower
+        // edge up around the far ribs before the worn placket crosses
+        // it. The pocket sits on the near plane, above the waist fold.
+        c.fill(coat,"\(roll-51) 71 Q 5 89 \(ridge-23) 60 Q \(ridge-29) 97 \(rib-3) 172 Q \(rib-11) 230 \(tuck+9) 251 L \(tuck+35) 249 Q \(tuck+6) 277 \(x-9) 287 L \(x+7) 291 Q \(x-31) 309 \(roll) 355 L \(roll+3) 337 L \(roll-26) 368 Q \(roll-39) 311 \(roll-16) 246 L \(roll-36) 267 Q \(roll-10) 177 \(roll-51) 71")
+        // Grazing light belongs on the shoulder and the outboard
+        // fold. A second stripe down the whole front splits the dye
+        // and visually doubles the width of the fastening.
+        let crest=max(x+5,ridge-79)
+        c.fill(light,"\(crest) 80 L \(ridge-25) 67 Q \(ridge-30) 100 \(rib-12) 168 L \(rib-32) 196 L \(rib-26) 169 Q \(ridge-55) 115 \(crest) 80")
+        c.accent(shade,roll-31,262,roll-8,289,x-24,296,9)
+        c.accent(light,roll-10,311,roll+4,312,x-26,304,6)
+        c.accent(coat,x+17,389,tuck+6,367,hem-10,321,11)
     }
 
     func costume() throws -> [DirectorPart] {

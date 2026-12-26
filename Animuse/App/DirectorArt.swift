@@ -2262,11 +2262,19 @@ struct DirectorDrawing:Decodable {
         init(_ x:Int,_ y:Int) { a=min(x,y);b=max(x,y) }
     }
 
+    fileprivate struct PlaneEvidence {
+        var largest=0
+        var smaller=0
+        var larger=0
+        var edges=0
+        var adjoining:Bool { edges>=4 }
+    }
+
     /// A remote pair of bright/dark chips cannot provide modelling for
     /// the subject. Count shared edges only on the largest visible island.
     fileprivate static func planeEvidence<Ink:Equatable>(_ grid:[Ink?],side:Int,minimum:Int,
                                                         halftone:((Ink,Ink,Ink)->Bool)? = nil,
-                                                        distinct:(Ink,Ink)->Bool) -> (largest:Int,adjoining:Bool) {
+                                                        distinct:(Ink,Ink)->Bool) -> PlaneEvidence {
         func adjacent(_ i:Int) -> [Int] {
             var out=[Int]()
             if i%side>0 { out.append(i-1) }
@@ -2297,7 +2305,7 @@ struct DirectorDrawing:Decodable {
             return (ids,sizes,colors)
         }
         let body=regions(sameTone:false)
-        guard let largest=body.counts.indices.max(by:{ body.counts[$0]<body.counts[$1] }) else { return (0,false) }
+        guard let largest=body.counts.indices.max(by:{ body.counts[$0]<body.counts[$1] }) else { return PlaneEvidence() }
         let painted=regions(sameTone:true)
         var borders=[PlanePair:Int]()
         for i in grid.indices {
@@ -2320,7 +2328,23 @@ struct DirectorDrawing:Decodable {
                 }
             }
         }
-        return (body.counts[largest],borders.values.contains(where:{ $0>=4 }))
+        var proof=PlaneEvidence(largest:body.counts[largest])
+        for (pair,edges) in borders {
+            let a=painted.counts[pair.a],b=painted.counts[pair.b]
+            // Break ties by area so the live report is independent of
+            // dictionary iteration order. Only the edge count gates art.
+            let small=min(a,b),large=max(a,b)
+            if (edges,small,large)>(proof.edges,proof.smaller,proof.larger) {
+                proof=PlaneEvidence(largest:proof.largest,smaller:small,larger:large,edges:edges)
+            }
+        }
+        #if ANIMUSE_FILM_HOST
+        if GLM54LiveTest.enabled,!proof.adjoining {
+            let counts=painted.counts.sorted(by:>).prefix(6)
+            print("Online paint regions · largest connected areas \(Array(counts)) · minimum \(minimum)")
+        }
+        #endif
+        return proof
     }
 
     private static func torsoOrHeadProof(_ part:DirectorPart,painter:[ArtProbe]) throws -> Int {
@@ -2343,6 +2367,11 @@ struct DirectorDrawing:Decodable {
         let minimum=max(14,(seen*8+99)/100)
         let proof=planeEvidence(grid,side:side,minimum:minimum,
                                 halftone:{ $0.liesBetween($1,$2) }) { $0.distinguishesPlane($1) }
+        #if ANIMUSE_FILM_HOST
+        if GLM54LiveTest.enabled {
+            print("Online planes · \(part.joint) · \(seen) visible · minimum \(minimum) · \(proof.smaller)+\(proof.larger) samples · \(proof.edges) edges")
+        }
+        #endif
         let maxSilhouette=proof.largest
         guard seen>=96,maxSilhouette*100 >= seen*72 else {
             throw DirectionFailure("原画精制 · \(part.joint)可见填色过碎或被遮挡。请用连贯大形保留清晰的头部／衣服轮廓，不要以散点、碎边代替。")
