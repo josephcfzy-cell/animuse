@@ -482,6 +482,7 @@ struct DirectorSheet:View {
                 instruction += "\nExactly \(timing.frames.count) shots, one per story sentence. Do not add or remove shots or return lockedShotFrames."
             }
             if lock != nil { instruction += DirectorCastLock.instruction }
+            else { instruction += DirectorBoard.inkViewPrompt }
             // Each shot's real frame range: an optional performance must fit its shot.
             let clock: @MainActor (DirectorBoard) -> [Range<Int>] = { board in
                 var timed = board
@@ -549,7 +550,7 @@ struct DirectorSheet:View {
                         status = "绘制角色 \(i+1) / \(b.cast.count)"
                         let role = b.cast[i]
                         let client = try service()
-                        let input = role.name+" · "+role.design+(i == 0 ? " facing right" : " facing left")+"\nShared art direction: "+b.sharedArtDirection
+                        let input = role.name+" · "+role.design+" facing "+b.inkDirection(i)+"\nShared art direction: "+b.sharedArtDirection
                         let spec = DirectorDrawing.instructions + DirectorBoard.walkArtInstruction(visualBrief) + b.performanceArtInstruction(i) + (needArm ? DirectorDrawing.timedArmInstruction : "") + (b.needsHandoff ? DirectorStage.handoffArmInstruction : b.needsHandshakeBeat ? DirectorStage.handshakeArmInstruction : b.needsThrowArc ? DirectorStage.throwArmInstruction : "")
                         let response = try await client.ask(DirectorDrawing.self,system:spec,input:input) {
                             try b.requirePerformanceArt(i,parts:$0.parts(),trial:trial)

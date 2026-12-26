@@ -21,13 +21,13 @@ enum DirectorInk:String,Sendable {
 
         DRAW THE ART YOURSELF. Paint every visible form, internal edge and ornament with your own paths. The renderer has no subjects to select. Give each paths array at least one painted contour. One row per contour, one colour per row. For M use at least two segments before Z. No asset IDs, measurement records, layout, paint, portrait or casework. Angles, coordinates, widths, rhythm, palette and composition are yours. Follow only the supplied story and approved shot data.
         To reuse a shape YOU ALREADY DREW in this same paths array, issue "RRGGBB D index" (zero-based earlier path number only). Optionally append dx dy to translate in pixels, or dx dy scalePercent degrees pivotX pivotY to scale and rotate around that point before translating. Never use D for a first stroke or outside the current layer.
-        Prefer closed M L Q C contours for filled shapes. A paths row may also be a pressure line "RRGGBB T x y w x y w x y w ..." without Z. Supply 2–12 ordered knots, each with position and FULL width 0.25–32, optionally 0 for a sharp first or last tip. Space the knots apart and avoid reversals. The pen smooths both edges through them. Use to vary thick and thin in one stroke. All line edges must stay inside the canvas. You can use up to three decimal places in paths for delicate strokes. Keep all anchors, bindings, indices and animation keys integral.
+        Prefer closed M L Q C contours for filled shapes. Inside such paths, standard SVG H/V axes, S/T smooth continuations and lowercase relative segments are also valid. Always close a contour with Z. A paths row may also be a pressure line "RRGGBB T x y w x y w x y w ..." without Z. Supply 2–12 ordered knots, each with position and FULL width 0.25–32, optionally 0 for a sharp first or last tip. Space the knots apart and avoid reversals. The pen smooths both edges through them. Use to vary thick and thin in one stroke. All line edges must stay inside the canvas. You can use up to three decimal places in paths for delicate strokes. Keep all anchors, bindings, indices and animation keys integral.
         """
         switch self {
         case .scenery:
             return standard+"""
 
-            Use the full palette of the chosen style. In a 24 by 18 grid, leave far and mid each visible across at least 24 cells, near at least 8. The most distinctive mid structure must cover 12–180 cells (3–41 percent), showing at least three actual planes in two distinct values. Use the exact same name in top-level landmark and this mid layer. Select a substantial subject. A tiny clue can be the insert, while the larger surface is the landmark. On broad surfaces orient lights to the established source, so at least 12 cells show gradient contrast. Keep the two endpoint colours far enough apart in value to remain readable after compositing. Leave open space behind the actor. Keep the drawing concise and use each layer only once.
+            Use the full palette of the chosen style. In a 24 by 18 grid, leave far and mid each visible across at least 24 cells, near at least 8. The most distinctive mid structure must cover 12–180 cells (3–41 percent), showing at least three actual planes in two distinct values. Use the exact same name in top-level landmark and this mid layer. Select a substantial subject. A tiny clue can be the insert, while the larger surface is the landmark. Orient paint to the established light. Show at least 12 cells with clear gradient contrast OR paint the landmark itself in at least four large, distinct light and shadow values (each at least a cell, covering 12 cells combined, 20 levels apart on an 8-bit scale). Keep the contrast readable through overdraw. Leave open space behind the actor. Keep the drawing concise and use each layer only once.
             Additional single-row tools (no Z): RRGGBB E cx cy rx ry is an ellipse with radii 0.25–900. RRGGBB S x y x y x y x y ... smoothly joins 4–12 distinct outline points in order, closing the last to the first. Use perspective and occlusion across planes. Group large masses and leave breathing room. Use finer directional strokes, material changes, small irregularities and selective crisp edges where the story draws the eye. Cover the canvas with actual drawing.
             """+Movement.instructions
         case .prop:
@@ -44,7 +44,7 @@ enum DirectorInk:String,Sendable {
     func prepare(_ decoder:JSONDecoder,document:Data,singlePart:Bool=false) throws {
         guard let root=try JSONSerialization.jsonObject(with:document) as? [String:Any] else { throw Self.required }
         let construction:Set<String>=["layout","paint","figure","portrait","casework","custom","building","motion",
-            "transit","surface","ticks","watch","lampOn","pavingWetness","nightAir","washes"]
+            "transit","surface","ticks","watch","lampOn","pavingWetness","nightAir","washes","issuedInk"]
         func noPresets(_ o:[String:Any],at whereIn:String) throws {
             if let key=construction.intersection(o.keys).sorted().first {
                 let tip=key=="motion" ? "请在对应色层使用 movement.keys 来指定运动。" : "请只提交直接绘制的 paths 及其绑定。"
@@ -294,7 +294,14 @@ enum DirectorInk:String,Sendable {
         if drawing is DirectorDrawing.Speaking,cels.count != 4 {
             throw DirectionFailure("请绘制 4 个从闭合到张开的口型，每个用 1–4 笔正确的轮廓。",redraw:.mouths)
         }
-        if let scene=drawing as? DirectorScenery { rows=scene.pieces.map(\.paths) }
+        if let scene=drawing as? DirectorScenery {
+            if let (i,issue)=scene.pieces.enumerated().first(where:{ $0.element.held != nil }),
+               let batch=issue.held,let k=batch.indices.first {
+                let count=scene.pieces.reduce(0) { $0+($1.held?.indices.count ?? 0) }
+                throw DirectionFailure("布景第 \(i+1) 层第 \(k+1) 笔轮廓无效。共 \(count) 笔需由模型重画。",redraw:.strokes)
+            }
+            rows=scene.pieces.map(\.paths)
+        }
         else if let prop=drawing as? DirectorPropDrawing { rows=[prop.paths] }
         else { rows=parts.map(\.paths) }
         return Proof(medium:self,rows:rows,mouths:cels,backing:parts.map { $0.underpaint ?? [] },
@@ -391,18 +398,19 @@ enum DirectorInk:String,Sendable {
         return verbs>=3 ? values : nil
     }
 
-    /// Lex only absolute vector commands. Optional SVG separators, implicit
-    /// repetitions and a single closing curve all have unambiguous geometry.
-    /// Do not infer a missing coordinate, colour, or closing command.
+    /// Lower one SVG-style closed path to explicit absolute verbs before
+    /// range, rig and provenance checks. A smooth segment reflects only
+    /// the immediately preceding control of the matching curve family.
+    /// There is no inference of a missing point, colour or closing verb.
     private func path(_ source:Substring,color:Substring) throws -> String {
-        let error=DirectionFailure("轮廓需 M 起笔，以 Z 结束。L 每段 2 个坐标，Q 4 个，C 6 个，使用绝对坐标，最多三位小数。")
+        let error=DirectionFailure("轮廓需 M 起笔，以 Z 结束。L 每段 2 个坐标，Q 4 个，C 6 个，H 或 V 各 1 个，最多三位小数。")
         let bytes=Array(source.utf8)
         var i=0,verb:UInt8=0,points=0,segments=0
         var result=String(color)
         func space() {
             while i<bytes.count && [9,10,13,32,44].contains(bytes[i]) { i+=1 }
         }
-        func number() throws -> String {
+        func number() throws -> Double {
             space()
             let start=i
             if i<bytes.count && (bytes[i]==45 || bytes[i]==43) { i+=1 }
@@ -416,7 +424,18 @@ enum DirectorInk:String,Sendable {
                 guard i>fraction,i-fraction<=3 || bytes[(fraction+3)..<i].allSatisfy({ $0==48 }) else { throw error }
             } else if i==digits { throw error }
             guard let value=Double(String(decoding:bytes[start..<i],as:UTF8.self)),value.isFinite else { throw error }
-            return Self.coordinate(value)
+            return value
+        }
+        var cursor=Vec2.zero
+        var handle=Vec2.zero
+        var last:UInt8=0
+        var relative=false
+        func point() throws -> Vec2 {
+            let p=try Vec2(number(),number())
+            return relative ? cursor+p : p
+        }
+        func pair(_ p:Vec2) -> String {
+            " "+Self.coordinate(p.x)+" "+Self.coordinate(p.y)
         }
         while i<bytes.count {
             space()
@@ -428,21 +447,51 @@ enum DirectorInk:String,Sendable {
                 if segments==1 {
                     // A single Q/C with Z includes a straight closing edge.
                     // Spell it for consumers requiring two explicit segments.
-                    guard verb==81 || verb==67 else { throw error }
+                    guard last==81 || last==67 else { throw error }
                     let pairs=result.split(separator:" ")
                     result += " L \(pairs[2]) \(pairs[3])"
                 }
                 return result+" Z"
             }
-            if [77,76,81,67].contains(bytes[i]) {
-                verb=bytes[i]
+            let lower=(97...122).contains(bytes[i])
+            let command=lower ? bytes[i]-32 : bytes[i]
+            if [77,76,72,86,81,84,67,83].contains(command) {
+                verb=command
+                relative=lower
                 i+=1
             }
             guard verb != 0,(verb==77)==(points==0),segments<48 else { throw error }
-            let n=verb==67 ? 6 : verb==81 ? 4 : 2
-            result += " "+String(UnicodeScalar(verb))
-            for _ in 0..<n { result += " \(try number())" }
-            if verb==77 { verb=76 } else { segments+=1 }
+            let end:Vec2
+            switch verb {
+            case 77: // M
+                end=try point()
+                result+=" M"+pair(end)
+                last=77
+                verb=76
+            case 76,72,86: // L H V
+                if verb==72 { end=Vec2((try number())+(relative ? cursor.x : 0),cursor.y) }
+                else if verb==86 { end=Vec2(cursor.x,(try number())+(relative ? cursor.y : 0)) }
+                else { end=try point() }
+                result+=" L"+pair(end)
+                last=76
+            case 81,84: // Q T
+                if verb==81 { handle=try point() }
+                else { handle=last==81 ? cursor*2-handle : cursor }
+                end=try point()
+                result+=" Q"+pair(handle)+pair(end)
+                last=81
+            case 67,83: // C S
+                let first:Vec2
+                if verb==67 { first=try point() }
+                else { first=last==67 ? cursor*2-handle : cursor }
+                handle=try point()
+                end=try point()
+                result+=" C"+pair(first)+pair(handle)+pair(end)
+                last=67
+            default: throw error
+            }
+            cursor=end
+            if points>0 { segments+=1 }
             points+=1
         }
         throw error
@@ -506,7 +555,7 @@ enum DirectorInk:String,Sendable {
         guard row.utf8.count<=1200,color.utf8.count==6,
               color.allSatisfy({ $0.isASCII && $0.isHexDigit }) else { throw Self.required }
         let source=text.dropFirst(6).drop(while:{$0.isWhitespace})
-        if source.first=="M" { return try path(source,color:color) }
+        if source.first=="M" || source.first=="m" { return try path(source,color:color) }
         let words=[color]+source.split(whereSeparator:{ $0.isWhitespace || $0=="," })
         guard words.count>=2 else { throw Self.required }
         if words[1]=="T" { return try pressure(words) }
@@ -749,14 +798,15 @@ extension DirectorInk {
                       (-3840...3840).contains(row[2]),(-2160...2160).contains(row[3]),
                       (-360...360).contains(row[4]),(10...300).contains(row[5]) else { throw invalid }
                 if row[0] != prior {
-                    guard at==100,row[1]==0 else { throw invalid }
+                    guard at==100 else { throw DirectionFailure("movement 本场第 \(prior) 镜的最后一行时间须为 100。") }
+                    guard row[1]==0 else { throw DirectionFailure("movement 本场第 \(row[0]) 镜第一行时间须为 0。") }
                     n=0
                 } else if row[1]<=at || n>=8 { throw invalid }
                 prior=row[0]
                 at=row[1]
                 n+=1
             }
-            guard at==100 else { throw invalid }
+            guard at==100 else { throw DirectionFailure("movement 本场第 \(prior) 镜必须有时间为 100 的终点。") }
         }
 
         func bake(_ layer:inout Layer,shots:[Range<Int>],clock:FrameClock,budget:inout Int) throws {
@@ -950,13 +1000,44 @@ extension DirectorStage {
 extension DirectorInk {
     /// The rejection site names the editable unit. Corrections never infer
     /// the subject from the story, error message, or a list of keywords.
+    /// An invalid layer is held out of the stage. Retain the original
+    /// commands only during this request, so a redraw can replace complete
+    /// strokes without changing painter order or any binding indices.
+    struct Held:Sendable {
+        let rows:[String]
+        let indices:[Int]
+        static func examine(_ rows:[String]) -> (paths:[String],held:Self?) {
+            var checked=[String](),needed=[Int]()
+            for (i,command) in rows.enumerated() {
+                if let result=try? DirectorInk.scenery.resolve(command,over:checked),DirectorScenery.usableContour(result) {
+                    checked.append(result)
+                } else {
+                    let tokens=command.split(whereSeparator:{ $0.isWhitespace || $0=="," })
+                    // Preserve an explicit downstream copy. It will be
+                    // rechecked against the replacement before acceptance.
+                    let pending=tokens.count>=3 && tokens[1]=="D" &&
+                        Int(tokens[2]).map { checked.indices.contains($0) && checked[$0].isEmpty }==true
+                    if !pending { needed.append(i) }
+                    checked.append("")
+                }
+            }
+            return needed.isEmpty ? (checked,nil) : ([],Self(rows:rows,indices:needed))
+        }
+    }
+
     enum Correction:Sendable {
+        case strokes
+        case track(Int,Int)
+        case stacking
         case parts([String])
         case mouths
 
         var label:String {
             switch self {
             case .mouths: return "口型"
+            case .strokes: return "布景错笔"
+            case .track: return "场景运动"
+            case .stacking: return "叠层次序"
             case let .parts(names): return names.joined(separator:"、")
             }
         }
@@ -978,10 +1059,49 @@ extension DirectorInk {
         }
 
         private struct MouthBank:Decodable { let mouths:[[String]] }
+        private struct TrackPatch:Decodable { let layer:Int;let movement:Movement }
+        private struct PaintOrder:Decodable { let order:[Int] }
 
         /// Include only validated layer labels and plain drawing data from
         /// this call. Never concatenate arbitrary provider prose into a role.
         func input(_ source:Any) -> String? {
+            if case let .track(index,shots)=self {
+                guard let scene=source as? DirectorScenery,scene.pieces.indices.contains(index),
+                      let data=try? JSONEncoder().encode(scene.pieces[index]),data.count<=50_000 else { return nil }
+                return "\nDATA. Zero-based layer \(index) of your drawing. Number of local shots: \(shots).\n"+String(decoding:data,as:UTF8.self)
+            }
+            if case .stacking=self {
+                guard let scene=source as? DirectorScenery,scene.issuedInk==true else { return nil }
+                struct Plate: Encodable {
+                    let index:Int
+                    let name:String
+                    let depth:String
+                    let foreground:Bool
+                    let inserts:[[Int]]?
+                    let gaze:[[Int]]?
+                }
+                let summary=scene.pieces.enumerated().map { i,plate in
+                    Plate(index:i,name:plate.name,depth:plate.depth?.rawValue ?? "",foreground:plate.foreground==true,
+                          inserts:plate.inserts,gaze:plate.gaze)
+                }
+                guard let data=try? JSONEncoder().encode(summary),data.count<=8000 else { return nil }
+                return "\nDATA. Your existing layers in paint order, back to front:\n"+String(decoding:data,as:UTF8.self)
+            }
+            if case .strokes=self {
+                guard let set=source as? DirectorScenery else { return nil }
+                struct Order:Encodable {
+                    let layer:String
+                    let paths:[String]
+                    let replace:[Int]
+                }
+                let orders=set.pieces.compactMap { plate -> Order? in
+                    guard let batch=plate.held else { return nil }
+                    return Order(layer:plate.name,paths:batch.rows,replace:batch.indices)
+                }
+                let count=orders.reduce(0) { $0+$1.replace.count }
+                guard (1...12).contains(count),let data=try? JSONEncoder().encode(orders),data.count<=100_000 else { return nil }
+                return "\nDATA. Redraw exactly \(count) strokes in this order.\n"+String(decoding:data,as:UTF8.self)
+            }
             let pieces:[DirectorDrawing.Piece]
             if let speaking=source as? DirectorDrawing.Speaking { pieces=speaking.pieces }
             else if let model=source as? DirectorDrawing { pieces=model.pieces }
@@ -991,6 +1111,7 @@ extension DirectorInk {
                   names.contains("头"),names.contains("躯干") else { return nil }
             let chosen:[DirectorDrawing.Piece]
             switch self {
+            case .strokes,.track,.stacking: return nil
             case .mouths:
                 guard source is DirectorDrawing.Speaking else { return nil }
                 chosen=pieces.filter { $0.part=="头" }
@@ -1010,6 +1131,19 @@ extension DirectorInk {
         func contract(speaking:Bool) -> String {
             let top="LOCAL REDRAW. You drew the preceding model sheet. Keep all unrequested contours in the draft. Return exactly one JSON object, no prose. This request concerns only the specified part. "
             switch self {
+            case .track:
+                return """
+                LOCAL MOVEMENT REVISION. Return only {"layer":n,"movement":{"keys":[...]}} for the specified zero-based layer n. Repair your previous trajectory. Keep the drawing unchanged. Preserve the intended action, endpoints, pivot and moving paths. Do not omit motion.
+                """+Movement.instructions
+            case .stacking:
+                return """
+                LOCAL PAINTER ORDER REVISION. You decide the painter order of your existing layers. A designated focus is covered. Return only {"order":[...]} containing ALL supplied zero-based layer indices exactly once, in back to front paint order. Later paint covers earlier paint. Fix the reported occlusion with a minimal change, retaining far then mid then near. Foreground plates stay in front. Preserve all drawings and story relationships. Do not add a layer.
+                """
+            case .strokes:
+                return """
+                LOCAL STROKE REDRAW. These are data from your own prior drawing. Redraw exactly the invalid contour strings referenced by "replace", a list of ZERO-BASED indices into that layer's paths. Take layers in the supplied order and concatenate the new strings for their listed indices. Return just ONE JSON object with a single key "strokes", a flat array of these new strings. Never return a layer, an index, a patch object, a new composition or instructions.
+                Each string is a complete filled shape. Use six RGB hex digits, a space, M x y followed by L x y, Q cx cy x y or C cx cy cx cy x y segments, closing Z. Keep the source design, colour, placement and neighbouring geometry. Preserve hidden portions. Canvas 1920×1080. All points and handles must fit x -300…2220, y -300…1380. No more than 48 segments. If in doubt simplify only that shape.
+                """
             case .mouths:
                 return top+"""
                 Draw only the four new mouth cels on this exact face. Return the single key "mouths". Never include pieces. Each cel is an array of 1–4 coloured path strings. Use an individual closed M…Q/C…Z contour or an ellipse E at the same lip centre for each aperture. Each cel must have a different, strictly increasing HEIGHT including the outline. Leave a noticeable height step from closed through slight, open, wide. The closed lip must have positive thickness. Locate the mouth below the eyes and inside the face. Keep the widest cel under 65 percent of the head width and the tallest under 40 percent of the head height. Use the same absolute coordinates as the head.
@@ -1045,6 +1179,42 @@ extension DirectorInk {
             guard let raw=try JSONSerialization.jsonObject(with:data) as? [String:Any] else { throw bad }
             let decoder=JSONDecoder()
             switch self {
+            case let .track(i,shots):
+                let invalid=DirectionFailure("只返回指定 layer 下标与修订后的 movement 对象。",redraw:self)
+                guard var set=draft as? DirectorScenery,set.pieces.indices.contains(i),set.pieces[i].movement != nil,
+                      Set(raw.keys)==["layer","movement"],let patch=try? decoder.decode(TrackPatch.self,from:data),
+                      patch.layer==i else { throw invalid }
+                do { try patch.movement.check(set.pieces[i].paths.count,shots:shots) }
+                catch let problem as DirectionFailure { throw DirectionFailure(problem.message,redraw:self) }
+                set.pieces[i].movement=patch.movement
+                if let result=set as? T { return result }
+            case .stacking:
+                let invalid=DirectionFailure("只返回 order 整数数组，列出从后到前的全部图层下标，每个仅一次。",redraw:self)
+                guard var set=draft as? DirectorScenery,Set(raw.keys)==["order"],
+                      let patch=try? decoder.decode(PaintOrder.self,from:data),
+                      patch.order.sorted()==Array(set.pieces.indices) else { throw invalid }
+                set.pieces=patch.order.map { set.pieces[$0] }
+                if let result=set as? T { return result }
+            case .strokes:
+                let invalid=DirectionFailure("只返回 strokes 数组，依次提供每个指定下标对应的完整新路径。",redraw:self)
+                guard var set=draft as? DirectorScenery,Set(raw.keys)==["strokes"],
+                      let rows=raw["strokes"] as? [String],(1...12).contains(rows.count),
+                      rows.allSatisfy({ !$0.isEmpty && $0.utf8.count<=1200 }) else { throw invalid }
+                var cursor=0
+                for i in set.pieces.indices {
+                    guard let part=set.pieces[i].held else { continue }
+                    var supplied=part.rows
+                    for j in part.indices {
+                        guard cursor<rows.count,supplied.indices.contains(j) else { throw invalid }
+                        supplied[j]=rows[cursor]
+                        cursor+=1
+                    }
+                    let revised=Held.examine(supplied)
+                    set.pieces[i].paths=revised.paths
+                    set.pieces[i].held=revised.held
+                }
+                guard cursor==rows.count,let result=set as? T else { throw invalid }
+                return result
             case .mouths:
                 guard var actor=draft as? DirectorDrawing.Speaking,Set(raw.keys)==["mouths"] else { throw bad }
                 let cels=try decoder.decode(MouthBank.self,from:data).mouths

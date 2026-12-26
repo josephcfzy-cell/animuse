@@ -2009,7 +2009,7 @@ extension AppModel {
                 filmAgent.steps.append("小说改编 · \(adaptation.source.count) 个分镜事件 · 保留原文对应关系")
             }
             let shotTiming = try FilmAgentStory.ShotTiming.parse(raw)
-            var voicePlan = try FilmAgentStory.VoicePlan.parse(raw)
+            var voicePlan = try FilmAgentStory.VoicePlan.parse(raw,fromNovel:FilmAgentStory.isNovelEntry(originalBrief))
             guard !FilmAgentStory.unparsedSpeech(voicePlan.story) else {
                 throw DirectionFailure("对白格式不明确，未发送。请用「剧情成片：小兔说：“出发！”。」或在故事末尾写「旁白：“出发！”」。")
             }
@@ -2163,6 +2163,9 @@ extension AppModel {
                 func reviewStoryboard() async throws -> DirectorBoard {
                     var instruction = DirectorBoard.instructions + DirectorBoard.lightInstructions(brief) + DirectorBoard.continuousWalkInstruction(brief)
                     if refinedArt { instruction += "\n" + DirectorBoard.OriginalLook.instructions }
+                    if assets.actorIDs.isEmpty && !controls.turnaround && refinedArt {
+                        instruction += DirectorBoard.inkViewPrompt
+                    }
                     if controls.turnaround {
                         instruction += """
 
@@ -2201,6 +2204,9 @@ extension AppModel {
                         instruction += FilmShotTable.instruction(beats:beats,
                                                                  seconds:seconds,frames:shotTiming?.frames,
                                                                  speaking:voicePlan.speakingBeats)
+                        if voicePlan.novelSpeakers && !voicePlan.speakingBeats.isEmpty {
+                            instruction += "\nFor each marked speaking shot include speaker, the zero-based integer index in cast of the character who speaks. Resolve 开口 from the action, pronouns and context. Do not cast delivery words as names. No lines of dialogue, audio changes or additional speakers."
+                        }
                     }
                     if FilmDialogueOverlap.hasRequest(brief) {
                         instruction += "\n对白提前 (J cut) places a listener's close-up BEFORE the speaking shot. 对白延续 (L cut) places it AFTER. Keep the named listener in close-up with the speaker off screen, and show the speaker in the speaking shot. The app moves the audio, never the picture cuts. No extra timing fields or dialogue."
@@ -2281,6 +2287,9 @@ extension AppModel {
                             }
                         }
                         let schedule = try voicePlan.scheduled(for:paced,seconds:seconds).slots(seconds:seconds)
+                        for slot in schedule {
+                            if let name=slot.actor { _=try FilmAgentStory.VoicePlan.actorIndex(name,in:paced.cast) }
+                        }
                         guard !wantsTurn || paced.shots.contains(where:{ $0.turnIntoView == true }) else {
                             throw DirectionFailure("分镜遗漏原文要求的连续转身。请从同场地的静候镜头接续，或在单人行走接切的最后一镜安排前行转身。")
                         }
@@ -2312,10 +2321,15 @@ extension AppModel {
                                 }
                             }
                         }
-                        let expected = Set(FilmAgentStory.cast(brief))
-                        let described = board.cast.map { $0.name + " " + $0.design }.joined(separator:" ")
-                        guard expected.isSubset(of:Set(FilmAgentStory.cast(described))) else {
-                            throw DirectionFailure("分镜漏掉了你指定的角色。请在故事里明确角色名称。")
+                        // A word in a novel may describe a pattern, a memory
+                        // or a sign. Only the adapter's credited cast and the
+                        // reviewed board decide who is physically present.
+                        if !FilmAgentStory.isNovelEntry(originalBrief) {
+                            let expected=Set(FilmAgentStory.cast(brief))
+                            let described=board.cast.map { $0.name+" "+$0.design }.joined(separator:" ")
+                            guard expected.isSubset(of:Set(FilmAgentStory.cast(described))) else {
+                                throw DirectionFailure("分镜漏掉了你指定的角色。请在故事里明确角色名称。")
+                            }
                         }
                         guard board.cast.count >= assets.actorIDs.count else {
                             throw DirectionFailure("分镜漏掉了你上传的演员。")
@@ -2710,7 +2724,7 @@ extension AppModel {
                             }
                         } else {
                             phase = "绘制角色 \(i+1)/\(count)"
-                            let direction = i == 0 ? "right" : "left"
+                            let direction = board.inkDirection(i)
                             let needArm = board.needsTimedArm(i)
                             let groundFeet = board.needsPerformanceSupport(i) || trial.pairedWalk || board.shots.contains { shot in
                                 guard shot.moves.indices.contains(i) else { return false }

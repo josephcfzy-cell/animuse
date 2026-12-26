@@ -113,7 +113,8 @@ struct DirectorFinish:Decodable,Sendable,Equatable {
             let finishedHead=ink == .character && layers.contains { $0.name=="头" && $0.limit==$0.paths.count }
             let protect=finishedHead ? "The entire 头 layer was already redrawn for close-up and is now locked. Leave it out. Finish the rest of the character." : ""
             let glazing=ink == .scenery ? """
-            Model the changing light with translucent paint. On a run you can specify "wash" for the drawn silhouettes. Give "alpha" (0–100 percent opacity at the start), "end" (0–100 percent opacity at the end), optional "to" (second RGB), and a direction "angle" (degrees clockwise from right, 90 down) OR "radial":[cx,cy,radius] in percent of each contour's box, from the centre you specify. Optional third colour "via" occurs at "peak" (1–99 percent). Omit end for constant opacity. Use falling opacity for diffused light, depth or subtle reflected colour where it belongs. Reserve opaque edges for deliberate accents. Shape the direction, colour and reach of the light yourself.
+            Paint the form first. Most strokes should be visible opaque details, varying line weights, clear angular planes, broken contact shadows and highlights emerging from the design. Use curves to break boxy silhouettes. Paint in the coordinates of the focal surfaces. A small number of glazes can integrate them. Avoid repeating the same fade on an entire drawing. Test how a stroke will contrast with the paint beneath it. The engine measures actual visible changes through the layers.
+            Optional "wash" on one run gives translucent or graduated paint inside its drawn silhouettes. Give "alpha" (0–100 percent opacity at the start), "end" (0–100 percent opacity at the end), optional "to" (second RGB), and a direction "angle" (degrees clockwise from right, 90 down) OR "radial":[cx,cy,radius] in percent of each contour's box, from the centre you specify. Optional third colour "via" occurs at "peak" (1–99 percent). Omit end for constant opacity. Use falling opacity for diffused light, depth or subtle reflected colour where it belongs. Reserve opaque edges for deliberate accents. Shape the direction, colour and reach of the light yourself.
             """ : ""
             let target=min(ink == .scenery ? 82 : finishedHead ? 32 : 54,allowance)
             return """
@@ -400,7 +401,7 @@ struct DirectorGestures:Decodable,Equatable {
                           start[j]==shot.end[j],["静候","表情"].contains(shot.moves[j]) else { continue }
                     let role=board.cast[j]
                     candidates.append(.init(shot:i+1,actor:j,frames:cuts[i].count,name:role.name,
-                                            design:role.design,beat:shot.beat,faces:j==0 ? "right" : "left"))
+                                            design:role.design,beat:shot.beat,faces:board.inkDirection(j)))
                 }
             }
             guard !candidates.isEmpty else { return nil }
@@ -582,15 +583,19 @@ extension DirectorDetail.Window {
         throw DirectionFailure("虹膜移动会露出眼白。请缩小虹膜组或扩大眼白，让虹膜、瞳孔和高光都留有余量。")
     }
 
-    private func convert(_ rows:[String]) throws -> [String] {
-        let local=try DirectorInk.character.layer(rows)
+    private func convert(_ rows:[String],_ location:String="paths") throws -> [String] {
+        let local:[String]
+        do { local=try DirectorInk.character.layer(rows) }
+        catch let failure as DirectionFailure {
+            throw DirectionFailure("特写 \(location) · "+failure.message+"。用六位 RGB、M 起点、完整 L/Q/C 和 Z 闭合，控制点也须落在画板内。")
+        }
         for (i,row) in local.enumerated() {
             guard let xy=DirectorInk.character.coordinates(row,withinCanvas:false),
                   xy.enumerated().allSatisfy({ pair in
                       pair.offset%2==0 ? (0.0...960.0).contains(pair.element) :
                           (Double(upper)...960).contains(pair.element)
                   }) else {
-                throw DirectionFailure("精绘第 \(i+1) 笔需在局部画板内，x 0…960，y \(upper)…960，含控制柄。")
+                throw DirectionFailure("精绘 \(location) 第 \(i+1) 笔需在局部画板内，x 0…960，y \(upper)…960，含控制柄。")
             }
         }
         return local.map(toStage.path)
@@ -606,17 +611,17 @@ extension DirectorDetail.Window {
         let former=source.pieces[index]
         var paths=try convert(issue.paths)
         var eyes=[[Int]]()
-        for group in issue.eyes {
+        for (eye,group) in issue.eyes.enumerated() {
             let n=group.fixed.count+group.iris.count
             guard !group.fixed.isEmpty,(1...3).contains(group.iris.count),(2...5).contains(n),
                   (1...2).contains(group.brow.count) else {
                 throw DirectionFailure("每组眼睛的 fixed 和 iris 共 2–5 笔，iris 占 1–3 笔。眉毛另画 1–2 笔。")
             }
-            let fixed=try convert(group.fixed)
-            let iris=try Self.seating(fixed,convert(group.iris))
+            let fixed=try convert(group.fixed,"eyes[\(eye)].fixed")
+            let iris=try Self.seating(fixed,convert(group.iris,"eyes[\(eye)].iris"))
             eyes.append([paths.count,n,group.brow.count,iris.count])
             paths+=fixed+iris
-            paths+=try convert(group.brow)
+            paths+=try convert(group.brow,"eyes[\(eye)].brow")
         }
         let before=source.pieces.flatMap(\.paths)
         let head=DirectorPart("",0,0,paths.joined(separator:"\n")).art
@@ -645,9 +650,9 @@ extension DirectorDetail.Window {
             }
             piece.hair=mapped
         }
-        let accents=try issue.expressionInk?.mapValues { row -> String in try convert([row])[0] }
+        let accents=try issue.expressionInk?.mapValues { row -> String in try convert([row],"expressionInk")[0] }
         var revised=source
-        revised.replaceHead(at:index,with:piece,eyes:eyes,lips:try issue.mouths.map(convert),
+        revised.replaceHead(at:index,with:piece,eyes:eyes,lips:try issue.mouths.enumerated().map { try convert($0.element,"mouths[\($0.offset)]") },
                             jaw:issue.jawInk,expression:accents)
         try DirectorInk.check(revised.pieces)
         guard DirectorDrawing.stageOffset(before)==DirectorDrawing.stageOffset(revised.pieces.flatMap(\.paths)) else {
@@ -791,5 +796,18 @@ extension DirectorFinish {
             }
         }
         return output+last
+    }
+}
+
+
+extension DirectorFinish {
+    struct Exposure:Sendable {
+        var total=0,visible=0,strong=0
+        func requestContrast() throws {
+            guard total>=12 else { return }
+            if 3*visible<total || 10*strong<total {
+                throw DirectionFailure("合成精描后，\(total) 笔中只有 \(visible) 笔的取样色差达到 10/255，\(strong) 笔达到 24/255。请用实色和清晰的明暗边界画出主体结构与材质，检查遮挡和与底色的差异。仅把 wash 用在局部光色过渡，避免每笔都渐隐。")
+            }
+        }
     }
 }

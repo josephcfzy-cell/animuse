@@ -407,6 +407,7 @@ enum FilmAgentStory {
         // Only the user's paragraph can supply dialogue. Remove the words before
         // duration, permission, cast, cloud planning and task-history decisions.
         var speakingBeats: [Int] = []
+        var novelSpeakers = false
         var beatCount = 0
         /// Keep acting directions in the visual beat, never in the actor ID.
         /// Match complete stock aliases, not arbitrary names containing 猫/兔.
@@ -493,7 +494,7 @@ enum FilmAgentStory {
             }
         }
 
-        static func paragraph(_ rawBody:String) throws -> Self {
+        static func paragraph(_ rawBody:String,fromNovel:Bool=false) throws -> Self {
             let (story, cloud) = try multiProvider(rawBody,paragraph:true)
             var body = "", previous = story.startIndex
             for end in try quoteStops(story) {
@@ -512,7 +513,12 @@ enum FilmAgentStory {
                 guard let full = Range(match.range,in:body), let who = Range(match.range(at:2),in:body),
                       let words = Range(match.range(at:3),in:body) else { throw cueExample }
                 let speaker = String(body[who])
-                let role = try paragraphSpeaker(speaker,previous:visual+String(body[cursor..<who.lowerBound]))
+                let previous=visual+String(body[cursor..<who.lowerBound])
+                let role:String
+                // In a novel the reviewed cast has not been selected yet.
+                // Preserve the clause until the board attributes the line.
+                if fromNovel { role=speaker }
+                else { role=try paragraphSpeaker(speaker,previous:previous) }
                 let line = body[words].dropFirst().dropLast().trimmingCharacters(in:.whitespacesAndNewlines)
                 try checkLine(line)
                 visual += body[cursor..<who.upperBound] + "开口"
@@ -588,7 +594,21 @@ enum FilmAgentStory {
                 let shot = FilmAgentStory.authoredShotIndex(index,count:beatCount)
                 guard cuts.indices.contains(shot) else { throw Self.cueExample }
                 let cue = cues[i]
-                let mark = try Self.delivery(cue,cast:board.cast)
+                var mark = try Self.delivery(cue,cast:board.cast)
+                // A clause preceding a quote can be a manner of speaking,
+                // an action or a pronoun, not a cast name. Only unresolved
+                // inline novel credits may use the reviewed shot's index.
+                // Explicit names, timed cues and narration stay authoritative.
+                if novelSpeakers,let who=mark.actor,cue.subject != nil,
+                   Self.normalized(who) != "主角",
+                   !board.cast.contains(where:{ Self.normalized($0.name)==Self.normalized(who) }) {
+                    guard board.shots.indices.contains(shot),let index=board.shots[shot].speaker,
+                          board.cast.indices.contains(index),
+                          (try? Self.actorIndex(board.cast[index].name,in:board.cast))==index else {
+                        throw DirectionFailure("第 \(shot+1) 镜需要 speaker 整数。请根据前文确定开口的演员并填写 cast 中从 0 数的序号，不能把动作或语气当作角色名。")
+                    }
+                    mark.actor=board.cast[index].name
+                }
                 if let edit = edits[i] {
                     guard let actor = mark.actor, try Self.actorIndex(actor,in:board.cast) != edit.listener else {
                         throw DirectionFailure("跨镜对白需要具名说话者，相邻镜头的听者不能是同一个角色。")
@@ -613,7 +633,7 @@ enum FilmAgentStory {
                                                    withTemplate:"$1$3$4：$2")
         }
 
-        static func parse(_ text: String) throws -> Self {
+        static func parse(_ text: String,fromNovel:Bool=false) throws -> Self {
             let timing = try FilmAgentStory.ShotTiming.parse(text)
             if let body = FilmAgentStory.storyBody(text) {
                 if let header = timedStart(text) {
@@ -631,7 +651,9 @@ enum FilmAgentStory {
                     assigned.beatCount = visual.beatCount
                     return assigned
                 }
-                let plan = try paragraph(FilmAgentStory.isNovelEntry(text) ? novelized(body) : body)
+                let novel=fromNovel || FilmAgentStory.isNovelEntry(text)
+                var plan=try paragraph(novel ? novelized(body) : body,fromNovel:novel)
+                plan.novelSpeakers=novel
                 if let timing, plan.beatCount != timing.frames.count {
                     throw DirectionFailure("逐镜时长必须与剧情句数一一对应（至少三句），不会补镜或调整时长。")
                 }
@@ -3387,7 +3409,8 @@ enum FilmAgentStory {
         let lip = p.layers[owner].bounds, head = ink.bounds
         guard !lip.isEmpty, !head.isEmpty, head.contains(Vec2(lip.minX,lip.minY)),
               head.contains(Vec2(lip.maxX,lip.maxY)) else { throw invalid }
-        let facing:Double = actor == 0 ? 1 : -1
+        let root=p.layers[face].parentID.flatMap { p.layerIndex($0) }
+        let facing=root.map { DirectorStage.inkSide(p.layers[$0],actor:actor) } ?? (actor==0 ? 1.0 : -1.0)
         var space = head
         var eyeEnvelope:Rect?
         var rays=[Int:Vec2]()
@@ -4036,7 +4059,7 @@ struct DirectorNovelAdaptation: Decodable {
 
     static let castInstructions="""
 
-    If the passage shows TWO or THREE distinct named people physically present and acting, also return "players", one entry for each named on-screen person. Each entry has "name" (exact proper name as printed, up to 22 characters) and "event" (the original one-based Event number containing that name). Keep a silent partner who gives a look, nod or smile. Do not turn remembered people, voices off screen, bystanders, titles, pronouns, aliases for the same person or objects into actors. Omit players for a single named character or when uncertain.
+    If the passage shows one to three distinct named characters physically present and acting, also return "players", one entry for each named on-screen character. Each entry has "name" (exact proper name as printed, up to 22 characters) and "event" (the original one-based Event number containing that name). Keep a silent partner who gives a look, nod or smile. Do not turn remembered people, voices off screen, bystanders, titles, pronouns, aliases for the same person or objects into actors. Omit players when uncertain. A drawing on a surface, a printed name or the object of a comparison is not necessarily a character.
     """
 
     // An object close-up hides the owner's face. Ask the adapting
@@ -4338,14 +4361,14 @@ struct DirectorNovelAdaptation: Decodable {
             }
             if let players=plan.players,!players.isEmpty {
                 let input=baseline.rows.filter { $0.beat != nil }
-                guard (2...3).contains(players.count),Set(players.map(\.name)).count==players.count,
+                guard (1...3).contains(players.count),Set(players.map(\.name)).count==players.count,
                       players.allSatisfy({ role in
                           (1...22).contains(role.name.count) && role.event>=1 && role.event<=input.count &&
                           role.name.rangeOfCharacter(from:.controlCharacters)==nil &&
                           role.name==role.name.trimmingCharacters(in:.whitespacesAndNewlines) &&
                           input[role.event-1].text.range(of:role.name,options:.literal) != nil
                       }) else {
-                    throw DirectionFailure("players 仅列两到三名在场表演的人物。每个 name 逐字出自原始 event 指定的那一句。单人、别名或无法确认的情况请省略。")
+                    throw DirectionFailure("players 仅列一至三名在场表演的角色。每个 name 逐字出自原始 event 指定的那一句。别名或无法确认的情况请省略。")
                 }
             }
             return .init(text:text,source:spans,held:plan.held,players:plan.players)

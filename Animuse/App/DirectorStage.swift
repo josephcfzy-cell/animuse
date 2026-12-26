@@ -142,7 +142,23 @@ enum DirectorStage {
         }
         var drawnTrails:[String:Trail] = [:]
         var embraceMarks:[Vec2] = []
-        var authoredFacing:Double? { reference?.facing }
+        var inkYaw:Int? = nil
+        var directInk=false
+        var supportCentre:Vec2? = nil
+        var inkFacing:Double? {
+            guard let yaw=inkYaw,yaw != 0 else { return nil }
+            return yaw<0 ? -1 : 1
+        }
+        var authoredFacing:Double? { reference?.facing ?? inkFacing }
+    }
+
+    static let yawTag="director:ink-yaw:"
+    static func inkSide(_ root:Layer,actor:Int) -> Double {
+        if let tag=root.tags.first(where:{ $0.hasPrefix(yawTag) }),
+           let yaw=Int(tag.dropFirst(yawTag.count)),(-90...90).contains(yaw),yaw != 0 {
+            return yaw<0 ? -1 : 1
+        }
+        return actor==0 ? 1 : -1
     }
     static func vector(_ name:String,_ shapes:[VectorShape],_ order:Int) -> Layer {
         let art = VectorArt(shapes:shapes)
@@ -231,7 +247,8 @@ enum DirectorStage {
                 }
             }
             let exposures=locations.indices.compactMap { locations[$0]==name ? cuts[$0] : nil }
-            try DirectorSetDrawing.animate(drawing,in:&scene.layers,exposures:exposures,clock:p.frameClock,wind:wind)
+            if drawing.issuedInk==true { try drawing.checkSetCues(shots:exposures.count) }
+            else { try DirectorSetDrawing.animate(drawing,in:&scene.layers,exposures:exposures,clock:p.frameClock,wind:wind) }
             try drawing.animateInk(in:&scene.layers,shots:exposures,clock:p.frameClock)
             // The canvas background cannot switch at cuts. Store the sky in
             // each set so gradients also follow the exposure gates.
@@ -2786,6 +2803,7 @@ enum DirectorStage {
         for (i,phrase) in phrases.enumerated() { beats[i]=phrase }
         FilmAgentStory.FacePhrase.join(&beats,root:body)
         let measured=focus != nil || profile != nil
+        let drawingSide=inkSide(body,actor:actor)
         let profileAim=groups.count != 1 || glances.isEmpty ? nil : ProfileFixation(part)
         var holds=measured ? FilmAgentStory.SmileHold.plan(board.shots,cuts:cuts,phrases:beats) : [:]
         if measured,actor==0,board.cast.count==1 {
@@ -2836,7 +2854,7 @@ enum DirectorStage {
                     // expression and blink timing, including the final frames.
                     let expression=smile?.sample(frame) ?? frame
                     let clockFrame=phrase.cue=="垂眼" && phrase.cut.contains(frame) ? frame : expression
-                    let pose=phrase.sample(clockFrame,facing:actor==0 ? 1 : -1,mirrored:reflected,
+                    let pose=phrase.sample(clockFrame,facing:drawingSide,mirrored:reflected,
                                            enterDown:continuing,exitDown:held,expressionFrame:expression)
                     // A smile raises the cheek under the eye. Its iris is
                     // still visible, unlike a blink on the same frame.
@@ -2855,7 +2873,7 @@ enum DirectorStage {
                     if smile != nil,body.tags.contains(DirectorFigure.Wave.tag),
                        let wave=waveBeat(board.shots[i],actor:actor,span:span,frame:frame,release:recovery) {
                         let w=wave.watch
-                        let target=pose.gaze.lerp(Vec2(actor==0 ? 0.76 : -0.76,-0.36),w)
+                        let target=pose.gaze.lerp(Vec2(drawingSide*0.76,-0.36),w)
                         return EyePose(height:height+0.05*w,lift:pose.lift+0.07*w,tilt:pose.tilt+2*w,
                                        gaze:target.x,gazeY:target.y,lids:pose.lids)
                     }
@@ -2871,7 +2889,7 @@ enum DirectorStage {
                     // the camera-facing root already reflects the entire eye.
                     let focus=wave.watch
                     return EyePose(height:1+0.09*focus,lift:0.12*focus,tilt:2.8*focus,
-                                   gaze:(actor==0 ? 0.64 : -0.64)*focus,gazeY:-0.32*focus)
+                                   gaze:drawingSide*0.64*focus,gazeY:-0.32*focus)
                 }
                 return eyePose(board.shots[i],actor:actor,index:i,cut:cut,frame:frame,
                         mirrored:body.anim.scaleX.value(at:clock.seconds(frame)) < 0,gain:gain,refined:board.originalLook != nil)
@@ -3569,7 +3587,7 @@ enum DirectorStage {
         }
     }
 
-    /// The artist draws actor zero facing right and the rest facing left.
+    /// Sprint bindings keep their local travel direction.
     /// Reflect the root only, retaining the same anatomy on an adjacent
     /// quiet mark or until a separately drawn stationary turn takes over.
     static func sprintFacings(_ board:DirectorBoard,staging:[FilmSceneContinuity.Staging],
@@ -7884,6 +7902,21 @@ enum DirectorStage {
     /// The director keys the inclination on the actor group. Its origin is
     /// on the floor, so move the rotation centre to the actual hip midpoint.
     /// Each thigh cancels that rotation in the torso's local coordinates.
+    /// Measure the support from the two *drawn* load-bearing layers.
+    /// Both sockets and both contacts must actually exist on this asset.
+    /// A leg can be rigid or use the artist's articulated chain.
+    private static func supportCentre(_ parts:[DirectorPart]) -> Vec2? {
+        var hips=[Vec2]()
+        for label in ["近腿","远腿"] {
+            guard let part=parts.first(where:{ $0.joint==label }),
+                  part.pivot.y < -32,part.art.bounds.contains(part.pivot) else { return nil }
+            let floor=part.art.shapes.flatMap(LiveCloth.polygon).map(\.y).max()
+            guard let floor,(-5.0...1.0).contains(floor) else { return nil }
+            hips.append(part.pivot)
+        }
+        return hips[0].lerp(hips[1],0.5)
+    }
+
     private struct PlantedBow {
         let hips,offset:Vec2
         let localDegrees,follow:Double
@@ -7893,10 +7926,14 @@ enum DirectorStage {
         init?(_ rig:Rig,in p:Project,degrees:Double,facing:Double,reflection:Double,phase:Double,
               projection:DirectorFigure.Bow.Projection?) {
             self.projection=projection
-            guard p.layers[rig.base].tags.contains(DirectorFigure.Wave.tag),
-                  let near=rig.joints["近腿"],let far=rig.joints["远腿"],
-                  rig.drawnLimbs["近腿"]?.count==3,rig.drawnLimbs["远腿"]?.count==3 else { return nil }
-            hips=p.layers[near].pivot.lerp(p.layers[far].pivot,0.5)
+            guard let near=rig.joints["近腿"],let far=rig.joints["远腿"] else { return nil }
+            if let centre=rig.supportCentre {
+                hips=centre
+            } else {
+                guard p.layers[rig.base].tags.contains(DirectorFigure.Wave.tag),
+                      rig.drawnLimbs["近腿"]?.count==3,rig.drawnLimbs["远腿"]?.count==3 else { return nil }
+                hips=p.layers[near].pivot.lerp(p.layers[far].pivot,0.5)
+            }
             let v=(hips-p.layers[rig.base].pivot)*rig.scale
             let scaled=Vec2(reflection*v.x,v.y)
             let turn=facing*degrees
@@ -7906,9 +7943,13 @@ enum DirectorStage {
             follow=localDegrees*0.32*sin(2*Double.pi*phase)
         }
 
-        func plant(_ upper:inout Bone,at joint:Vec2,time:Double) {
+        func adjustment(at joint:Vec2) -> Vec2 {
             let radius=joint-hips
-            let move=radius.rotated(by:-localDegrees*Angle.deg2rad)-radius
+            return radius.rotated(by:-localDegrees*Angle.deg2rad)-radius
+        }
+
+        func plant(_ upper:inout Bone,at joint:Vec2,time:Double) {
+            let move=adjustment(at:joint)
             upper.anim.x.setKey(time:time,value:move.x,easing:.linear)
             upper.anim.y.setKey(time:time,value:move.y,easing:.linear)
             upper.anim.rotation.setKey(time:time,value:-localDegrees,easing:.linear)
@@ -8185,14 +8226,17 @@ enum DirectorStage {
                             pairedProfile:Bool = false,jumpClock:LeapEnvelope? = nil,
                             sprint:SprintClock.Sample? = nil,sprintFacing:Double? = nil,
                             restArms:DirectorFigure.RestArms? = nil) {
-        let side = actor == 0 ? 1.0 : -1.0
+        let side = rig.inkFacing ?? (actor == 0 ? 1.0 : -1.0)
         let facing = sprintFacing ?? screenFacing ?? rig.authoredFacing ?? side
-        // Original artwork keeps its canonical cast orientation (the first
-        // actor is drawn facing right, the rest facing left), as paired and
-        // sprinting artwork already did. Reflect the root, never the stored
-        // rig or its individual bone channels.
+        // The default orientation of an independent standing drawing
+        // belongs to the artist. Only travel or contact may require a
+        // different basis. Reflect the root, never the local channels.
         let reflection = facing*(rig.authoredFacing ?? side)
-        let pulse = sin(Double.pi*u)
+        // Face cues, authored curves and prop constraints run on top of
+        // this layer. A hold must not move an unrelated arm or tilt the
+        // head. In particular a one-arm curve controls only that chain.
+        let neutral=rig.directInk && (action=="静候" || action=="表情")
+        let pulse = neutral ? 0 : sin(Double.pi*u)
         // Phase is derived from the eased distance travelled, not just wall
         // time. A short shuffle and a long crossing should not take two identical
         // strides. Keep the support foot planted while the other one lifts.
@@ -8298,7 +8342,7 @@ enum DirectorStage {
                 }
                 if let greeting { rotation=side*greeting.nod }
                 if action == "摇头" { p.layers[i].anim.x.setKey(time:t,value:shake*0.8,easing:.linear) }
-            case "尾","飘带","衣带": rotation = (label == "尾" ? 19 : 10)*sin(t*5+u)+13*hit
+            case "尾","飘带","衣带": rotation = neutral ? 0 : (label == "尾" ? 19 : 10)*sin(t*5+u)+13*hit
             case "近臂": rotation = (exchangeSide ?? side)*(waving ? 9*pulse-wave : run ? -21*armSwing : strike ? -89*hit : leap ? -41*hit : 9*pulse-wave)
             case "远臂": rotation = side*(run ? 20*armSwing : leap ? -25*hit : strike ? -12*hit : 15*pulse)
             case "近腿": rotation = run ? stride : leap ? -30*hit : 0
@@ -8321,7 +8365,7 @@ enum DirectorStage {
                 // recovers each target, without doubling the root on the layer.
                 // No previous frame or simulated state is needed at a cut.
                 let gain = Double(trail.flex)/100
-                let amplitude = label == "尾" ? 19.0 : 10.0
+                let amplitude = neutral ? 0 : (label == "尾" ? 19.0 : 10.0)
                 let impact = strike || leap || evade ? 13*hit : 0
                 let driver = t*5+u
                 var previous = 0.0
@@ -8331,6 +8375,19 @@ enum DirectorStage {
                     p.bones[index].anim.rotation.setKey(time:t,value:target-previous,easing:.linear)
                     previous = target
                 }
+                continue
+            }
+            if let planted,leg,rig.supportCentre != nil,rig.drawnLimbs[label]==nil {
+                let joint=p.layers[i].pivot
+                if let id=p.layers[i].boundBoneIDs.first,let n=p.bones.firstIndex(where:{ $0.id==id }) {
+                    planted.plant(&p.bones[n],at:joint,time:t)
+                } else {
+                    let move=planted.adjustment(at:joint)
+                    p.layers[i].anim.x.setKey(time:t,value:move.x,easing:.linear)
+                    p.layers[i].anim.y.setKey(time:t,value:move.y,easing:.linear)
+                    p.layers[i].anim.rotation.setKey(time:t,value:-planted.localDegrees,easing:.linear)
+                }
+                articulatedSupport.append(i)
                 continue
             }
             if let chain = rig.drawnLimbs[label],chain.count >= 2 {
@@ -8430,7 +8487,7 @@ enum DirectorStage {
                     // foreshortening. A raised arch can still clear it.
                     var bottom=box.maxY
                     if layer.tags.contains("director:body:近腿") || layer.tags.contains("director:body:远腿"),
-                       p.layers[rig.base].tags.contains(DirectorFigure.Wave.tag) ||
+                       rig.directInk || p.layers[rig.base].tags.contains(DirectorFigure.Wave.tag) ||
                         p.layers[rig.base].tags.contains(where:{ $0.hasPrefix("director:footwear:") }) {
                         var contact = -Double.infinity
                         for shape in canvas.shapes {
@@ -9987,7 +10044,20 @@ enum DirectorStage {
         var rigs:[Rig] = []
         for i in sources.indices {
             try Task.checkCancellation()
-            rigs.append(try install(sources[i],name:board.cast[i].name,index:i,original:original,into:&p))
+            var rig=try install(sources[i],name:board.cast[i].name,index:i,original:original,into:&p)
+            if case .drawing(let parts)=sources[i],parts.allSatisfy({ $0.portrait==nil }) {
+                rig.directInk=board.originalLook != nil || board.inkYaw(i) != nil
+                if rig.directInk {
+                    p.layers[rig.base].tags.append("director:ink-actor")
+                    rig.supportCentre=supportCentre(parts)
+                    if rig.supportCentre != nil { p.layers[rig.base].tags.append("director:ink-support") }
+                }
+                if let yaw=board.inkYaw(i) {
+                    rig.inkYaw=yaw
+                    p.layers[rig.base].tags.append(yawTag+String(yaw))
+                }
+            }
+            rigs.append(rig)
         }
         var matched: [Int:FilmActionMatch.Pair] = [:]
         for pair in matches {
@@ -10039,7 +10109,7 @@ enum DirectorStage {
         var directions = rigs.map(\.authoredFacing)
         // Establish a single silhouette before the first exposure. Never
         // flip the actor between two cuts to chase a passing glance.
-        if let target=fixtures.values.first,rigs[0].reference==nil,
+        if let target=fixtures.values.first,rigs[0].reference==nil,rigs[0].inkYaw==nil,
            Set(locations).count==1,let mark=blocking.first?.start.first,
            blocking.allSatisfy({ $0.start==[mark] && $0.end==[mark] }),
            board.shots.allSatisfy({ $0.actorView==nil && $0.originalPerformance==nil &&
@@ -10252,7 +10322,8 @@ enum DirectorStage {
             let leapClock = jumpers.isEmpty ? nil : LeapEnvelope(Double(cut.count-1)/24)
             let sprintClocks=shot.moves.map { SprintClock(action:$0,cut:cut) }
             let catchClock=shot.catchClock(cut)
-            let steps = exactProfile || catchClock != nil || leapClock != nil || sprintClocks.contains(where:{ $0 != nil }) ? cut.count-1 : min(cut.count-1,isTravel || gestures ? 96 : 24)
+            let anchoredLean=rigs.indices.contains { rigs[$0].supportCentre != nil && shot.moves[$0]=="鞠躬" }
+            let steps = anchoredLean || exactProfile || catchClock != nil || leapClock != nil || sprintClocks.contains(where:{ $0 != nil }) ? cut.count-1 : min(cut.count-1,isTravel || gestures ? 96 : 24)
             for j in 0...steps {
                 let frame = cut.lowerBound + (cut.count-1)*j/steps
                 let t = Double(frame)/24
@@ -10344,7 +10415,9 @@ enum DirectorStage {
                         throw DirectionFailure("特写角色与演员数量不一致。")
                     }
                     z = 1.83+0.18*eased
-                    cx = positions[who]*19.2 + (shot.lens == "中间角色" ? 0 : 90*(runningDirections[k]?[who] ?? directions[who] ?? (who == 0 ? 1 : -1)))
+                    let side=runningDirections[k]?[who] ?? directions[who] ?? (who == 0 ? 1.0 : -1.0)
+                    let lead=rigs[who].inkYaw.map { sin(Double($0)*Angle.deg2rad) } ?? side
+                    cx = positions[who]*19.2 + (shot.lens == "中间角色" ? 0 : 90*lead)
                     cy = shot.lens == "中间角色" || who == 0 ? 505 : 625
                     if paragraph, rigs[who].reference == nil {
                         // Leave headroom for the ears. At the edge of the set
