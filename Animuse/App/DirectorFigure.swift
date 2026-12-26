@@ -296,12 +296,17 @@ extension DirectorFigure {
 
         struct Accent {
             let nod,lean,breath,open:Double
-            init(_ mood:Mood) {
+            init(_ mood:Mood,smile:DirectorBoard.Shot.FaceBeat.Smile?) {
                 switch mood {
                 case .neutral:   (nod,lean,breath,open) = (0,0,0,0)
                 case .surprised: (nod,lean,breath,open) = (-6.8,-2.8,0.026,2.8)
                 case .worried:   (nod,lean,breath,open) = (6.0,1.7,-0.024,0.5)
-                case .happy:     (nod,lean,breath,open) = (-3.6,1.1,-0.020,1.3)
+                case .happy:
+                    switch smile {
+                    case .laugh: (nod,lean,breath,open) = (-8.6,-1.9,-0.033,3.1)
+                    case .bright: (nod,lean,breath,open) = (-5.3,0.8,-0.026,2.1)
+                    default: (nod,lean,breath,open) = (-3.6,1.1,-0.020,1.3)
+                    }
                 case .angry:     (nod,lean,breath,open) = (3.1,3.2,0.015,2.2)
                 }
             }
@@ -314,7 +319,7 @@ extension DirectorFigure {
             let length=beat.peak-start
             let delay=min(4,max(1,length/4))
             let lead=min(4,max(0,length/3))
-            let a=Accent(beat.first),b=Accent(beat.last)
+            let a=Accent(beat.first,smile:beat.smile),b=Accent(beat.last,smile:beat.smile)
             func ease(_ l:Int,_ r:Int) -> Double {
                 let x=min(1,max(0,Double(f-l)/Double(max(1,r-l))))
                 return x*x*(3-2*x)

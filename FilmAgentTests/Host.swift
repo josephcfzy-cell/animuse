@@ -64,6 +64,9 @@ actor GLM54LiveTest {
                         return String(force)
                     }
                     print("Online shot wind · "+wind.joined(separator:"/"))
+                    if board.shots.contains(where:{ $0.faceBeat?.smile != nil }) {
+                        print("Online smiles · "+board.shots.map { $0.faceBeat?.smile?.rawValue ?? "·" }.joined(separator:"/"))
+                    }
                     let ordinary=DirectorPortrait.Request.supportsFigure(board,actor:0)
                     if board.shots.contains(where:{ $0.handBeat != nil }) {
                         print("Online hand direction · "+board.shots.map { $0.handBeat?.rawValue ?? "·" }.joined(separator:"/"))
@@ -2917,7 +2920,8 @@ actor GLM54LiveTest {
             }
             var spans=[Int](),visible=0,checked=0,contacts=0
             var peakCavity=0.0
-            func inspectBands(_ mouth:[VectorShape]) throws {
+            var grins=[Int:(opening:Double,enamel:Double,gap:Double,span:Double,frame:Int)]()
+            func inspectBands(_ mouth:[VectorShape],shot:Int,tick:Int) throws {
                 guard mouth.count==4,["#D57578","#C66C69"].contains(mouth[2].fillHex.uppercased()) else { return }
                 let bands=mouth.map { shape -> [Vec2] in
                     var row=[Vec2]()
@@ -2944,11 +2948,17 @@ actor GLM54LiveTest {
                     }
                     contacts+=1
                     peakCavity=max(peakCavity,axis.length)
+                    if col==3,tick%2==0,let beat=board.shots[shot].faceBeat,beat.smile != nil,
+                       let marks=DirectorBoard.Shot.FaceBeat.landmarks(cuts[shot],peak:beat.peak),
+                       tick/2==(beat.mood=="开心" ? marks.peak : marks.settle) {
+                        grins[shot]=(axis.length,order[1],order[2]-order[1],bands[1][0].distance(to:bands[1][6]),tick/2)
+                    }
                 }
             }
-            for cut in cuts where !cut.isEmpty {
+            for (i,cut) in cuts.enumerated() where !cut.isEmpty {
                 let last=cut.upperBound-1
-                for tick in stride(from:2*cut.lowerBound,through:2*last,by:5) {
+                let step=board.shots[i].faceBeat?.smile==nil ? 5 : 1
+                for tick in stride(from:2*cut.lowerBound,through:2*last,by:step) {
                     try Task.checkCancellation()
                     let pose=Pose(project:p,time:Double(tick)/(2*p.frameClock.rate))
                     guard pose.isVisible(layer),let face=VectorPointPose(layer:layer,pose:pose)?.canvas,
@@ -2959,7 +2969,7 @@ actor GLM54LiveTest {
                     else if let bank,let cel=pose.activeSwitchChild(bank),pose.isVisible(cel),
                             let drawing=VectorPointPose(layer:cel,pose:pose)?.canvas { mouth=drawing.shapes }
                     else { continue }
-                    try inspectBands(mouth)
+                    try inspectBands(mouth,shot:i,tick:tick)
                     let painted=DirectorDrawing.Retouch.paintCoverage(.init(shapes:[face.shapes[index]]),tolerance:0)
                     let points=mouth.flatMap { LiveCloth.polygon($0) }
                     guard !points.isEmpty,points.allSatisfy(painted) else {
@@ -2974,6 +2984,33 @@ actor GLM54LiveTest {
                        case .cubic(_,_,let d)=face.shapes[index].commands[8],c.distance(to:d)>0 {
                         spans.append(Int((1000*a.distance(to:b)/c.distance(to:d)).rounded()))
                     }
+                }
+            }
+            if board.cast.count==1,bank?.tags.contains("film-drawn-dialogue") != true {
+                for i in grins.keys.sorted() {
+                    guard let art=grins[i],let smile=board.shots[i].faceBeat?.smile,art.span>0 else {
+                        throw FilmRequestError.failed
+                    }
+                    let ratio=art.opening/art.span
+                    print("Online smile drawing · shot \(i+1) · \(smile.rawValue) · F\(art.frame) · opening \(art.opening) · enamel \(art.enamel) · gap \(art.gap) · ratio \(ratio)")
+                    switch smile {
+                    case .small: guard ratio<0.10 else { throw FilmRequestError.failed }
+                    case .bright: guard ratio>0.06,art.enamel>art.gap else { throw FilmRequestError.failed }
+                    case .laugh: guard ratio>0.13,art.gap>0.1 else { throw FilmRequestError.failed }
+                    }
+                    if let path=ProcessInfo.processInfo.environment["ANIMUSE_GLM54_PREVIEWS"],!path.isEmpty {
+                        let folder=URL(fileURLWithPath:path,isDirectory:true).appendingPathComponent("smiles")
+                        try FileManager.default.createDirectory(at:folder,withIntermediateDirectories:true)
+                        for f in [art.frame-1,art.frame,art.frame+1] where cuts[i].contains(f) {
+                            let data=try StandaloneSVG.encode(p,time:p.frameClock.seconds(f))
+                            try data.write(to:folder.appendingPathComponent("frame-\(f)-\(UUID().uuidString).svg"),options:.withoutOverwriting)
+                        }
+                    }
+                }
+                if ProcessInfo.processInfo.environment["ANIMUSE_GLM54_STORY"]=="encore",
+                   !grins.keys.contains(where:{ board.shots[$0].faceBeat?.smile == .laugh }) {
+                    print("Online smile drawing · missing open laugh")
+                    throw FilmRequestError.failed
                 }
             }
             if visible>0,checked==0 {
@@ -3834,7 +3871,7 @@ actor GLM54LiveTest {
         struct Story:Decodable { let brief:String }
         let env=ProcessInfo.processInfo.environment
         let example=env["ANIMUSE_GLM54_STORY"] ?? "returnhome"
-        guard ["summit","recognition","nightwatch","lasttrain","returnhome","seaside","gallery","courtyard","farewell","headwind","pier","breakwater","minutehand","glasslight","ridgeline","clockglass","ferryman","windbreak","clockwork","rewind","heartbeat","resolve","respite","pulse","recovery","stevedore","violinist","courier","alarm","localtrain","outbound","express","landing","railwind","concourse","crossing","tidepool","shorecall","westbank","glassbay","inheritance","otaru","redthread","seaglass","cornflower","losttime"].contains(example) else { throw FilmRequestError.notConfigured }
+        guard ["summit","recognition","nightwatch","lasttrain","returnhome","seaside","gallery","courtyard","farewell","headwind","pier","breakwater","minutehand","glasslight","ridgeline","clockglass","ferryman","windbreak","clockwork","rewind","heartbeat","resolve","respite","pulse","recovery","stevedore","violinist","courier","alarm","localtrain","outbound","express","landing","railwind","concourse","crossing","tidepool","shorecall","westbank","glassbay","inheritance","otaru","redthread","seaglass","cornflower","losttime","encore"].contains(example) else { throw FilmRequestError.notConfigured }
         let url=URL(fileURLWithPath:"FilmAgentTests/sets/glm54-\(example).json")
         let story=try JSONDecoder().decode(Story.self,from:Data(contentsOf:url))
         let brief:String

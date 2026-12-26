@@ -2602,6 +2602,11 @@ enum DirectorStage {
         let moods=Set(phrases.compactMap { $0 }.flatMap { [$0.first,$0.last] })
         let lips=measured ? part.portrait?.restingLips(part,moods:moods) : nil
         let lipSlots=lips.map { bank in points.indices.filter { bank.range.contains(points[$0].ref.shape) } } ?? []
+        let styles=Set(beats.values.compactMap(\.smile))
+        var grins=[DirectorBoard.Shot.FaceBeat.Smile:[Vec2]]()
+        if let lips,let portrait=part.portrait,!styles.isEmpty {
+            grins=portrait.smilingLips(part,range:lips.range,styles:styles)
+        }
         let slots = edits.map { $0.slot }+lipSlots
         if let hair {
             guard hair.keys.allSatisfy({ key in slots.allSatisfy { key.positions[$0] == rest[$0] } }) else { return }
@@ -2777,7 +2782,11 @@ enum DirectorStage {
                     if q.distance(to:rest[edit.slot]) > 0.01 { moved = true }
                 }
             }
-            if let phrase,let a=lips?.poses[phrase.first],let b=lips?.poses[phrase.last],
+            func drawing(_ mood:FilmAgentStory.DrawnMood) -> [Vec2]? {
+                if mood == .happy,let style=phrase?.smile,let grin=grins[style] { return grin }
+                return lips?.poses[mood]
+            }
+            if let phrase,let a=drawing(phrase.first),let b=drawing(phrase.last),
                a.count==lipSlots.count,b.count==lipSlots.count {
                 let (x,y)=phrase.weights(smile?.sample(sample.frame) ?? sample.frame)
                 for (n,slot) in lipSlots.enumerated() {

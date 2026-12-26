@@ -1186,13 +1186,21 @@ private final class PortraitPen {
     /// Draw the near and far halves around the projected centre of the
     /// muzzle. All bands share the same horizontal Bézier handles, so their
     /// vertical order survives both a head turn and a blend between poses.
-    private func lips(_ level:Int,at centre:Int,mood:FilmAgentStory.DrawnMood,silent:Bool,boundary:[Vec2]) {
+    private func lips(_ level:Int,at centre:Int,mood:FilmAgentStory.DrawnMood,silent:Bool,boundary:[Vec2],
+                      joy:DirectorBoard.Shot.FaceBeat.Smile?) {
         let turnAmount=across
+        let happy=silent && level==0 && projectedFeatures && mood == .happy
+        let laugh=happy && joy == .laugh,bright=happy && joy == .bright
         let bias=Double(smile)*0.8
         let stretch:Double,near:Double,far:Double,drop:Double
         switch mood {
         case .neutral: (stretch,near,far,drop)=(1,-bias,-bias,0)
-        case .happy: (stretch,near,far,drop)=(1.18,-10-bias*0.22,-8-bias*0.22,2)
+        case .happy:
+            let corner=laugh ? 14.0 : (bright ? 12 : 10)
+            stretch=laugh ? 1.39 : (bright ? 1.31 : 1.18)
+            near = -corner-bias*0.22
+            far = -corner+2-bias*0.22
+            drop=laugh || bright ? 0 : 2
         case .surprised: (stretch,near,far,drop)=(level==0 && silent ? (projectedFeatures ? 0.59 : 0.46) : 0.74,1,1,3)
         case .worried: (stretch,near,far,drop)=(0.90,7-bias*0.25,5-bias*0.25,-2)
         case .angry: (stretch,near,far,drop)=(1.05,5-bias*0.18,2-bias*0.18,-1)
@@ -1201,10 +1209,11 @@ private final class PortraitPen {
         let a=lipSpan*stretch
         let b=a*(cos(turn)-0.23*turnAmount)
         let gasp=level==0 && silent && mood == .surprised
-        let broad=level==3 || gasp
+        let broad=level==3 || gasp || laugh
         let outer=gasp ? (projectedFeatures ? 0.88 : 1.0) : broad ? 0.93 : comic ? 0.72 : 0.82
         let inner=broad ? 0.55 : 0.40
-        let d=[gasp ? 11.0 : 2.4,13,20,28][level]*(mood == .angry ? 0.86 : 1)
+        let parting:Double=laugh ? 24 : (bright ? 10 : (gasp ? 11 : 2.4))
+        let d=[parting,13,20,28][level]*(mood == .angry ? 0.86 : 1)
         let side=broad ? 0.57 : 0.39
         var axis=[-a,-a*outer,-a*inner,0,b*inner,b*outer,b]
         let seam=[near,near*0.57,drop-0.5,drop,drop-0.5,far*0.57,far]
@@ -1243,6 +1252,21 @@ private final class PortraitPen {
             // Closed consonants retain contact even during surprise. A
             // silent intake of breath can part the same two drawn edges.
             let weight=(comic ? 4.0 : ink ? 3.0 : 1.7)+Double(structure)*0.16
+            if laugh || bright {
+                // The maxilla stays up as the lower lip and chin descend.
+                // All four contours share their end points, columns and
+                // paint order with the resting mouth. Keep a dark interval
+                // beside the tongue and taper the teeth into the corners.
+                let roof=arc(-1.8,-5.8,-5.2)
+                let jaw=arc(laugh ? 8.2 : 3.2,parting-2,parting-2.4)
+                let enamel=arc(-1.7,laugh ? 1.6 : 5.4,laugh ? 2.0 : 6.0)
+                let tongue=arc(laugh ? 8.2 : 3.2,laugh ? 13.5 : 7.6,laugh ? 11.4 : 7.4)
+                band(lip,arc(-3,-7.4,-6.9),arc(laugh ? 9.4 : 3.9,parting,parting))
+                band(comic ? edge : line,roof,jaw)
+                band(ink ? "C66C69" : "D57578",tongue,jaw)
+                band(pearl,roof,enamel)
+                return
+            }
             if projectedFeatures {
                 // All four cels use the same Bézier columns. A tongue
                 // edge and enamel highlight stay between the lip rims
@@ -1290,12 +1314,13 @@ private final class PortraitPen {
         band(ink ? "CA6261" : "D96670",arc(d*(side-0.11),d-w-rise,d-w-rise*0.91),jaw)
     }
 
-    func mouth(_ openness:Int,mood:FilmAgentStory.DrawnMood = .neutral,silent:Bool=false,boundary:[Vec2]?=nil) {
+    func mouth(_ openness:Int,mood:FilmAgentStory.DrawnMood = .neutral,silent:Bool=false,boundary:[Vec2]?=nil,
+               joy:DirectorBoard.Shot.FaceBeat.Smile?=nil) {
         let first=rows.count
         let x=construction != nil ? 200+Int(92*across) : side ? 308 : 200
         defer { width(anatomy?.mouthWidth,around:x,from:first,step:0.022) }
         if construction != nil {
-            lips(openness,at:x,mood:mood,silent:silent,boundary:boundary ?? jawBoundary)
+            lips(openness,at:x,mood:mood,silent:silent,boundary:boundary ?? jawBoundary,joy:joy)
             return
         }
         // Keep the resting arc inside the first open vowel, even at
@@ -4108,7 +4133,12 @@ extension DirectorPortrait {
             var samples=[Int:Vec2]()
             for (i,phrase) in phrases {
                 func pose(_ mood:FilmAgentStory.DrawnMood) -> Vec2 {
-                    if mood == .happy { return Vec2(0,1) }
+                    if mood == .happy {
+                        guard !spoken.contains(i) else { return Vec2(0,1) }
+                        if phrase.smile == .laugh { return Vec2(0.84,1) }
+                        if phrase.smile == .bright { return Vec2(0.20,1) }
+                        return Vec2(0,1)
+                    }
                     if mood == .surprised && !spoken.contains(i) { return Vec2(0.46,0) }
                     return .zero
                 }
@@ -4240,6 +4270,21 @@ extension DirectorPortrait {
     /// A silent front drawing has no switch. Its four lip fills are
     /// immediately before the first eyelid folds. Prove that the original
     /// ink still occupies those slots before merging it into the eye track.
+    func smilingLips(_ head:DirectorPart,range:Range<Int>,styles:Set<DirectorBoard.Shot.FaceBeat.Smile>)
+        -> [DirectorBoard.Shot.FaceBeat.Smile:[Vec2]] {
+        guard threeQuarter != nil,(paintRevision ?? 0)>=2 else { return [:] }
+        let base=VectorArt(shapes:Array(head.art.shapes[range])).pointTopology
+        var bank=[DirectorBoard.Shot.FaceBeat.Smile:[Vec2]]()
+        for style in styles where style != .small {
+            guard let ink=try? speech(at:head.pivot,mood:.happy,silent:true,levels:0...0,joy:style).first
+                else { continue }
+            let art=VectorArt(shapes:ink)
+            guard art.pointTopology==base else { continue }
+            bank[style]=PointEditing.points(in:art).map(\.position)
+        }
+        return bank
+    }
+
     func restingLips(_ head:DirectorPart,moods:Set<FilmAgentStory.DrawnMood>)
         -> (range:Range<Int>,poses:[FilmAgentStory.DrawnMood:[Vec2]])? {
         guard !moods.isEmpty,head.frontMouths==nil,head.portrait==self else { return nil }
@@ -4283,7 +4328,8 @@ extension DirectorPortrait {
         try speech(at:pivot,mood:.neutral,silent:false)
     }
 
-    func speech(at pivot:Vec2,mood:FilmAgentStory.DrawnMood,silent:Bool,levels:ClosedRange<Int> = 0...3) throws -> [[VectorShape]] {
+    func speech(at pivot:Vec2,mood:FilmAgentStory.DrawnMood,silent:Bool,levels:ClosedRange<Int> = 0...3,
+                joy:DirectorBoard.Shot.FaceBeat.Smile?=nil) throws -> [[VectorShape]] {
         try check()
         guard view != .back,view != nil,levels.lowerBound>=0,levels.upperBound<=3 else { throw Self.invalid }
         let guide=PortraitPen(self)
@@ -4291,7 +4337,7 @@ extension DirectorPortrait {
         let boundary=guide.jawBoundary
         return try levels.map { level in
             let pen=PortraitPen(self)
-            pen.mouth(level,mood:mood,silent:silent,boundary:boundary)
+            pen.mouth(level,mood:mood,silent:silent,boundary:boundary,joy:joy)
             if level==0,threeQuarter==nil { pen.rows=Array(pen.rows.prefix(2)) }
             return try contours(pen,at:pivot).shapes
         }

@@ -2083,6 +2083,7 @@ enum FilmAgentStory {
         let originals:[VectorArt]
         var poses=[DrawnMood:[[Vec2]]]()
         var gasp:[[Vec2]]?
+        var smiles=[DirectorBoard.Shot.FaceBeat.Smile:[[Vec2]]]()
 
         init?(_ part:DirectorPart?,ids:[UUID],in p:Project) {
             guard let part,let model=part.portrait,
@@ -2094,11 +2095,15 @@ enum FilmAgentStory {
             originals=arts
         }
 
-        mutating func drawing(_ mood:DrawnMood,silent:Bool) -> [[Vec2]]? {
+        mutating func drawing(_ mood:DrawnMood,silent:Bool,smile:DirectorBoard.Shot.FaceBeat.Smile?) -> [[Vec2]]? {
             let inhale=silent && mood == .surprised
-            if let found=inhale ? gasp : poses[mood] { return found }
+            let joy=silent && mood == .happy ? smile : nil
+            if let joy {
+                if let found=smiles[joy] { return found }
+            } else if let found=inhale ? gasp : poses[mood] { return found }
             guard let model=head.portrait,
-                  let cels=try? model.speech(at:head.pivot,mood:mood,silent:inhale || model.threeQuarter==nil),
+                  let cels=try? model.speech(at:head.pivot,mood:mood,silent:inhale || joy != nil || model.threeQuarter==nil,
+                                             joy:joy),
                   cels.count==originals.count else { return nil }
             var result=[[Vec2]]()
             for (rest,shapes) in zip(originals,cels) {
@@ -2108,7 +2113,7 @@ enum FilmAgentStory {
                 guard points.allSatisfy(head.art.bounds.contains) else { return nil }
                 result.append(points)
             }
-            if inhale { gasp=result } else { poses[mood]=result }
+            if let joy { smiles[joy]=result } else if inhale { gasp=result } else { poses[mood]=result }
             return result
         }
     }
@@ -2148,8 +2153,8 @@ enum FilmAgentStory {
                 let a=phrase.first.transform(mouth:lip,in:space,facing:facing,curved:true)
                 let b=phrase.last.transform(mouth:lip,in:space,facing:facing,curved:true)
                 var drawings:(from:[[Vec2]],to:[[Vec2]])?
-                if let from=chart?.drawing(phrase.first,silent:!spoken.contains(k)),
-                   let to=chart?.drawing(phrase.last,silent:!spoken.contains(k)) { drawings=(from,to) }
+                if let from=chart?.drawing(phrase.first,silent:!spoken.contains(k),smile:phrase.smile),
+                   let to=chart?.drawing(phrase.last,silent:!spoken.contains(k),smile:phrase.smile) { drawings=(from,to) }
                 for f in hold?.landmarks(cut) ?? phrase.mouthFrames {
                     let (x,y)=phrase.weights(hold?.sample(f) ?? f)
                     frames.append(LipFrame(frame:f,a:a,b:b,x:x,y:y,hold:f==cut.upperBound-1,drawings:drawings))
@@ -2301,6 +2306,7 @@ enum FilmAgentStory {
         let gazeSide:Double?
         let blinkFrame:Int?
         let emphasis:String?
+        let smile:DirectorBoard.Shot.FaceBeat.Smile?
 
         static func eligible(actor:Int,shot:DirectorBoard.Shot,frontDrawing:Bool=false) -> Bool {
             guard shot.handoff==nil,shot.duel==nil,shot.listenerReaction==nil,
@@ -2339,6 +2345,7 @@ enum FilmAgentStory {
             let planned=DrawnMood(beat?.mood ?? "")
             let opening=directed == .neutral ? planned : directed
             first=opening
+            smile=directed == .neutral || directed == planned ? beat?.smile : nil
             emphasis=opening == planned && beat?.lowersGaze != true ? beat?.detail : nil
             // Never let a different generated mood replace an explicit
             // delivery direction half-way through a line.
@@ -2464,6 +2471,11 @@ enum FilmAgentStory {
             let follow=down ? 0 : 0.10*gaze.y
             var height=min(1.35,max(0.08,(base-follow+detail.lid)*(1-0.34*drape)))
             let opens=cue.contains("睁眼"),closes=cue.contains("闭眼")
+            let joy=(first == .happy ? eye : 0)+(last == .happy ? other : 0)
+            // The lower lids rise with the cheeks. Keep explicit blinking
+            // and eye-opening directions on their own clock.
+            let liftCheeks:Double=smile == .laugh ? 0.39 : (smile == .bright ? 0.12 : 0)
+            if !opens && !closes { height *= 1-liftCheeks*joy }
             let shut:Double
             if closes || opens {
                 shut=opens && closes ? eye : (closes ? (frame<peak ? eye : 1) : (frame<peak ? 1-eye : 0))
@@ -2488,8 +2500,8 @@ enum FilmAgentStory {
             // Drive cheek contact from its own expression weight. During
             // a transition, the two lid biases can cancel before the
             // cheek has settled back into its resting position.
-            let smile=(first == .happy ? eye : 0)+(last == .happy ? other : 0)
-            let lids=LidMotion(smile:smile,bias:bias,closure:shut,opening:opening,rise:liftDelta,angle:tiltDelta)
+            let lids=LidMotion(smile:min(1,joy*(1+liftCheeks)),bias:bias,closure:shut,opening:opening,
+                               rise:liftDelta,angle:tiltDelta)
             return FaceSample(height:max(0.08,height),lift:rise,tilt:angle,gaze:gaze,lids:lids)
         }
     }
