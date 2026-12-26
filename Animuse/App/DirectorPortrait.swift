@@ -24,12 +24,37 @@ struct DirectorPortrait: Codable, Equatable {
     var figure:DirectorFigure? = nil
     // Only assign on a new commission. Older mouth banks must still
     // compare exactly to their saved neutral drawing on reopen.
+    static let currentPaint=12
     var paintRevision:Int? = nil
     // The one-eye view has its own silhouette and registration rules.
     var profileRevision:Int? = nil
     // Stable construction measurements. These belong to the actor, never
     // to a particular angle, facial expression, garment or motion track.
+    enum HairEdge:String,Codable {
+        case crop, ear, chin, neck, knot
+
+        /// The named landmark sets the silhouette. The continuous cut
+        /// remains the director's, including a shorter or longer bob.
+        var interval:ClosedRange<Int> {
+            switch self {
+            case .crop: return -10 ... -6
+            case .ear: return -5 ... -2
+            case .chin: return -1 ... 3
+            case .neck: return 4 ... 7
+            case .knot: return 8 ... 10
+            }
+        }
+    }
+    var hairLength:Int {
+        let value=features.count>4 ? features[4] : 0
+        guard let trim=anatomy?.hairEdge,figure?.longHair==nil else { return value }
+        let limits=trim.interval
+        return min(limits.upperBound,max(limits.lowerBound,value))
+    }
+
     struct Anatomy:Codable,Equatable {
+        var hairEdge:HairEdge? = nil
+        var profileWave:Int? = nil
         var faceWidth,eyeWidth,browWeight,mouthWidth:Int?
         var legs,reach,hips,shoulderSlope,fingerLength:Int?
         var profileAge,profileHairline,profileSilver:Int?
@@ -42,7 +67,7 @@ struct DirectorPortrait: Codable, Equatable {
             guard [profileAge,profileHairline,profileSilver].allSatisfy({ (0...10).contains($0 ?? 0) }) else {
                 throw DirectionFailure("正侧脸 anatomy 的 profileAge、profileHairline 和 profileSilver 用 0 到 10 的整数。")
             }
-            guard [faceWidth,eyeWidth,browWeight,mouthWidth,legs,reach,hips,shoulderSlope,fingerLength].allSatisfy({
+            guard [faceWidth,eyeWidth,browWeight,mouthWidth,legs,reach,hips,shoulderSlope,fingerLength,profileWave].allSatisfy({
                 (-10...10).contains($0 ?? 0)
             }) else { throw DirectionFailure("角色比例 anatomy 各项需为 -10 到 10 的整数。") }
         }
@@ -82,7 +107,7 @@ struct DirectorPortrait: Codable, Equatable {
     /// corners. Old sheets and the single visible corner in profile do
     /// not acquire a new move on reopening an existing production.
     var smileLead:Double {
-        guard (10...11).contains(paintRevision ?? 0),let model=threeQuarter,features.count>=7 else { return 0 }
+        guard (10...Self.currentPaint).contains(paintRevision ?? 0),let model=threeQuarter,features.count>=7 else { return 0 }
         let age=Double(model.maturity ?? 0)*0.1
         return 0.135-0.048*age+0.002*Double(features[6])
     }
@@ -120,8 +145,8 @@ struct DirectorPortrait: Codable, Equatable {
                 if let flow=figure?.longHair,flow.shape != .loose {
                     throw DirectionFailure("发簪需要发髻。马尾和辫子使用束发带，请省略 hairpin。")
                 }
-                guard features[4]>=8,pin.utf8.count==6,pin.allSatisfy({ $0.isASCII && $0.isHexDigit }) else {
-                    throw DirectionFailure("发簪只适用于束发。features 第五项取 8 至 10，hairpin 填六位 RGB 或省略。")
+                guard hairLength>=8,pin.utf8.count==6,pin.allSatisfy({ $0.isASCII && $0.isHexDigit }) else {
+                    throw DirectionFailure("发簪只适用于束发。anatomy.hairEdge 选 knot，features 第五项取 8 至 10，hairpin 填六位 RGB 或省略。")
                 }
             }
         }
@@ -144,7 +169,7 @@ struct DirectorPortrait: Codable, Equatable {
                 guard (try? other.check()) != nil else { return nil }
                 let a=other.anatomy,q=other.threeQuarter
                 var face:[Int]=[other.size,other.features[0],a?.faceWidth ?? 0,a?.eyeWidth ?? 0,
-                          a?.browWeight ?? 0,a?.mouthWidth ?? 0,other.features[4],other.irisSize,other.lashWeight]
+                          a?.browWeight ?? 0,a?.mouthWidth ?? 0,other.hairLength,other.irisSize,other.lashWeight]
                 let structure:[Int]=[q?.cheek ?? 0,q?.chin ?? 0,q?.midface ?? 0,q?.bridge ?? 0]
                 face.append(contentsOf:structure)
                 face.append(contentsOf:[other.lidCurve ?? 0,other.lashFan])
@@ -223,7 +248,8 @@ struct DirectorPortrait: Codable, Equatable {
 
         When using threeQuarter, design templeSilver (integer 0..10). Preserve the person's main hair colour in hair. For contrasting grey at the temples use 2 for scattered silver, 5 for salt and pepper, 9 for white temples. Otherwise use 0. Follow the character description, never assign white hair by age alone.
         For cropped hair with threeQuarter also choose hairline (integer 0..10) from the character's grooming. Use 0 for bangs hiding the hairline, 1 for a low combed part, 5 for a swept-back open forehead, 10 for deeply receding corners. Choose independently of age and hair colour.
-        Match the silhouette to the passage before choosing the fifth feature (hair length). Cropped, ears fully exposed: -10 to -6. Ear-length bob / 齐耳短发 covering the ear: -5 to -2. Chin-length bob / 齐下巴: -1 to 3. Neck-length / 齐颈: 4 to 7. Use 8..10 for a high knot only. Omit figure.longHair on cropped cuts and bobs. Curly or wavy ends need a positive hairWave. Keep the cut consistent across views.
+        Choose the actual hair endpoint from the passage and write anatomy.hairEdge as one word. It sets the silhouette. Use the fifth feature for fine length within that cut. crop = 寸头或露出整只耳朵 (-10..-6), ear = 齐耳、垂到耳边、遮住耳朵的短发 (-5..-2), chin = 发梢到下巴 (-1..3), neck = 齐颈 (4..7), knot = 盘起的发髻 (8..10). Decide length independently of curl and part. Short hair may cover the ear. Omit figure.longHair on these five cuts. For flowing hair, ponytails and braids use figure.longHair instead and omit anatomy.hairEdge.
+        For a one-eye profile use anatomy.profileWave in the same range and meaning as hairWave below. Curly or wavy ends need a positive value. Keep the cut consistent across views.
         Choose threeQuarter.hairWave for hair framing the face. Use an integer from -10 (sleek cut curling inward) through 0 (natural fall) to 10 (full S-shaped waves, tousled if cropped). Choose from the story independently of wind, volume, fringe and length. Keep the same texture across angles. This controls the short locks around the face even with figure.longHair.
         """
 
@@ -357,11 +383,14 @@ struct DirectorPortrait: Codable, Equatable {
             spec.style=style
             spec.view=view
             if source==nil {
-                spec.figure?.sleeveRevision=1
+                spec.figure?.sleeveRevision=2
                 if spec.figure != nil {
                     spec.figure?.kneeReserve=nil
-                    let reserve=try kneeFit?.reserve(spec)
-                    spec.figure?.kneeReserve=reserve
+                    spec.figure?.farKneeReserve=nil
+                    if let reserve=try kneeFit?.reserve(spec) {
+                        spec.figure?.kneeReserve=reserve.near
+                        spec.figure?.farKneeReserve=reserve.far
+                    }
                 }
                 if spec.figure?.garment?.closure == .open { spec.figure?.liningRevision=1 }
                 if spec.figure?.garment?.closure == .zip { spec.figure?.zipRevision=3 }
@@ -373,7 +402,7 @@ struct DirectorPortrait: Codable, Equatable {
                 // does not opt them into projected facial animation.
                 spec.profileRevision=spec.threeQuarter==nil && spec.lidCurve != nil ? 1 : nil
                 if spec.threeQuarter==nil { spec.paintRevision=1 }
-                else { spec.paintRevision=spec.lidCurve != nil ? 11 : nil }
+                else { spec.paintRevision=spec.lidCurve != nil ? DirectorPortrait.currentPaint : nil }
             }
             if source != nil && spec.figure==nil {
                 // A view request owns the body projection. It cannot silently
@@ -397,7 +426,7 @@ private final class PortraitPen {
     let smoothLips:Bool
     let combedLocks:Bool
     let cheekLight:Bool
-    let wrappedOrbit,modelledPlanes,personalLips,projectedJaw:Bool
+    let wrappedOrbit,modelledPlanes,personalLips,projectedJaw,roundedRim:Bool
     let jaw,opening,tilt,part,length,curl,smile,brow,spacing,gaze:Int
     let irisSize,lashWeight:Int
     let lidCurve:Int?,lashFan:Int
@@ -471,16 +500,17 @@ private final class PortraitPen {
         let revision=p.paintRevision ?? 0
         profileNape=revision==1 && p.threeQuarter==nil && (p.view == .left || p.view == .right)
         profileInk=profileNape && p.profileRevision==1
-        projectedFeatures=(2...11).contains(revision)
-        turnedLight=(3...11).contains(revision)
-        nearLight=(4...11).contains(revision)
-        smoothLips=(5...11).contains(revision)
-        cheekLight=(7...11).contains(revision)
-        wrappedOrbit=(8...11).contains(revision)
-        modelledPlanes=(9...11).contains(revision)
-        personalLips=(10...11).contains(revision)
-        projectedJaw=revision==11
-        combedLocks=(6...11).contains(revision) && !comic && p.figure?.longHair==nil && (-5...7).contains(p.features[4])
+        projectedFeatures=(2...DirectorPortrait.currentPaint).contains(revision)
+        turnedLight=(3...DirectorPortrait.currentPaint).contains(revision)
+        nearLight=(4...DirectorPortrait.currentPaint).contains(revision)
+        smoothLips=(5...DirectorPortrait.currentPaint).contains(revision)
+        cheekLight=(7...DirectorPortrait.currentPaint).contains(revision)
+        wrappedOrbit=(8...DirectorPortrait.currentPaint).contains(revision)
+        modelledPlanes=(9...DirectorPortrait.currentPaint).contains(revision)
+        personalLips=(10...DirectorPortrait.currentPaint).contains(revision)
+        projectedJaw=(11...DirectorPortrait.currentPaint).contains(revision)
+        roundedRim=(12...DirectorPortrait.currentPaint).contains(revision)
+        combedLocks=(6...DirectorPortrait.currentPaint).contains(revision) && !comic && p.figure?.longHair==nil && (-5...7).contains(p.hairLength)
         mirror=p.view == .left
         side=p.view == .right || p.view == .left
         back=p.view == .back
@@ -513,9 +543,9 @@ private final class PortraitPen {
         } else { opening=max(-7,p.accent(f[1])/2-(ink ? 4 : comic ? 5 : 0)-adult*3/5) }
         tilt=p.accent(f[2])-adult/2
         part=200+f[3]*5
-        if let flow=p.figure?.longHair,flow.shape != .loose || f[4]<8 {
-            length=296+f[4]*2
-        } else { length=311+f[4]*8 }
+        if let flow=p.figure?.longHair,flow.shape != .loose || p.hairLength<8 {
+            length=296+p.hairLength*2
+        } else { length=311+p.hairLength*8 }
         curl=f[5]*3+(ink ? 13 : 0)
         smile=f[6]
         brow=f.count>=10 ? f[7] : (comic ? 6 : -2)
@@ -648,7 +678,10 @@ private final class PortraitPen {
             put(lip,"94 195 L 307 190 Q 279 279 168 334 L 152 296")
         }
         let start=rows.count
-        if hairWave != 0 || combedLocks {
+        // A waved bob in profile still ends behind the cheek.
+        // Draw its visible curl over the near ear only. Projecting
+        // a front-facing pair here fills the nose and mouth cutout.
+        if !profileNape && (hairWave != 0 || combedLocks) {
             shapedNape()
             hairRanges.append(start..<rows.count)
             if !back { neck() }
@@ -1772,11 +1805,18 @@ private final class PortraitPen {
         func rise(_ delta:Int) -> Int { min(delta-1,(delta*(54+2*round)+99)/100) }
         let i = -w+reach(w+apex), j = w-reach(w-apex)
         let a=inner-rise(inner-top), b=tail-rise(tail-top)
-        let c=tail+rise(bottom-tail), d=inner+rise(bottom-inner)
+        // The lower rim crosses the globe with less rise than the
+        // upper lid. Separate its pressure and tangent from the lash.
+        // Keep enough curvature near the temple when the cheek lifts.
+        func lowerRise(_ span:Int) -> Int {
+            guard roundedRim else { return rise(span) }
+            return min(span-1,(span*(53+round)+65)/100)
+        }
+        let c=tail+lowerRise(bottom-tail), d=inner+lowerRise(bottom-inner)
         let h = apex-(w+apex)*(31+round)/100
         let k = apex+(w-apex)*(31+round)/100
-        let l=w-reach(w-low), m=low+(w-low)*2/5
-        let n=low-(w+low)*2/5, o = -w+reach(w+low)
+        let l=w-reach(w-low), m=low+(w-low)*(roundedRim ? 32 : 40)/100
+        let n=low-(w+low)*(roundedRim ? 34 : 40)/100, o = -w+reach(w+low)
         let arch="\(X(-w)) \(inner) C \(X(i)) \(a) \(X(h)) \(top) \(X(apex)) \(top) C \(X(k)) \(top) \(X(j)) \(b) \(X(w)) \(tail) "
         let lower="C \(X(l)) \(c) \(X(m)) \(bottom) \(X(low)) \(bottom) C \(X(n)) \(bottom) \(X(o)) \(d) \(X(-w)) \(inner)"
         let returnEdge=Int((max(0,wrap)*4).rounded())
@@ -1802,7 +1842,8 @@ private final class PortraitPen {
             } else {
                 wing="Q \(X(w+length/2)) \(tail-5) \(X(w+length)) \(tail-lift-2) Q \(X(w+length/2)) \(tail+1) \(X(w+1)) \(tail+3) "
             }
-            let end="C \(X(l+returnEdge)) \(c+2) \(X(m)) \(bottom+1) \(X(low)) \(bottom) Q \(X(m)) \(bottom-2) \(X(w-6)) \(tail-2) Q \(X(apex)) \(top+1) \(X(-w-1)) \(inner+1)"
+            let pen=roundedRim && !ink && lashWeight>=0 ? 3 : 2
+            let end="C \(X(l+returnEdge)) \(c+pen) \(X(m)) \(bottom+pen-1) \(X(low)) \(bottom) Q \(X(m)) \(bottom-2) \(X(w-6)) \(tail-2) Q \(X(apex)) \(top+1) \(X(-w-1)) \(inner+1)"
             put(edge,crown+wing+end)
         }
         sclera(arch+lower,sign:sign)
@@ -1984,12 +2025,13 @@ private final class PortraitPen {
         let span=washStyle ? (side ? 38 : 42) : normalWidth-(projected ? 2 : 0)
         let w=span-maturity*3/5-structure/3,y=212
         let down=12+opening/2+(projected ? 1 : 0)
-        let top=eyeTop,base=y+down
+        let hollow=roundedRim ? (comic || maturity>=6 ? 1 : 2) : 0
+        let top=eyeTop,base=y+down+hollow
         let designed=projected && lidCurve != nil
         let wrap=orbitalTurn(sign)
         let rise=Int((wrap*6).rounded())
-        let inner=designed ? min(base-4,y+4+tilt/4-rise) : y+(washStyle ? 6 : 8)
-        let outer=designed ? max(top+4,min(base-8,y-5-tilt+rise/2)) : y-tilt/2-(ink ? 7 : 5)
+        let inner=designed ? min(base-hollow-4,y+4+tilt/4-rise-hollow/2) : y+(washStyle ? 6 : 8)
+        let outer=designed ? max(top+4,min(base-hollow-8,y-5-tilt+rise/2)) : y-tilt/2-(ink ? 7 : 5)
         let weight=top-(comic ? 6 : 4)-(projected ? 0 : lashWeight*3/10)
         // The stage couples these two skin strokes to the upper and
         // lower lids. Only the lash below them closes with the sclera.
@@ -2577,11 +2619,13 @@ private final class PortraitPen {
             "\(Int(v.x.rounded())) \(Int(v.y.rounded()))"
         }
 
-        func at(_ t:Double,_ depth:Double) -> String {
+        func at(_ t:Double,_ depth:Double) -> String { Self.xy(point(t,depth)) }
+
+        func point(_ t:Double,_ depth:Double) -> Vec2 {
             let a=crest.lerp(peak,depth),b=outerA.lerp(innerA,depth)
             let c=outerB.lerp(innerB,depth),d=ear.lerp(tip,depth)
             let middle=b.lerp(c,t)
-            return Self.xy(a.lerp(b,t).lerp(middle,t).lerp(middle.lerp(c.lerp(d,t),t),t))
+            return a.lerp(b,t).lerp(middle,t).lerp(middle.lerp(c.lerp(d,t),t),t)
         }
 
         func path(inset:Double,bend:Double=0) -> String {
@@ -2678,7 +2722,67 @@ private final class PortraitPen {
                 let fill="\(p(0.02,0.64)) C \(p(0.10,0.89)) \(p(bend,0.86)) \(p(width,reach-0.09))"
                 put(hair,fill+" Q \(p(bend+0.11,0.69)) \(p(0.02,0.64))")
             }
+            if anatomy?.hairEdge == .crop {
+                sidePart(crown,full:full,bright:lit,profile:false)
+            }
             silverLocks(left,point:p)
+        }
+    }
+
+    /// A short cut has a moving edge over the ear. The root sits
+    /// inside the broad crown, with a small contrast change instead
+    /// of an ink line across the scalp. The two cubics separate on
+    /// the way to the temple and meet at a single tapered tip.
+    private func sidePart(_ crown:CombSection,full:Bool,bright:Bool,profile:Bool) {
+        let s=crown.ear.x<crown.crest.x ? -1.0 : 1.0
+        let wave=Double(hairWave),curl=max(0,wave)
+        let parting=Double(length-247)*0.22
+        let p=crown.point,xy=CombSection.xy
+        let fullLift=full ? 5.5 : 0.0
+        let strand=full ? 0.30 : 0.42
+        let a=p(strand,0.24)
+        let rise=p(0.54,-0.015)+Vec2(0,-fullLift-curl*0.75)
+        let turn=p(0.83,-0.12)+Vec2(s*(fullLift+wave*0.8),-curl*0.33)
+        let returnEdge=p(0.82,0.15)+Vec2(-s*(6+curl),0)
+        let shoulder=p(0.58,0.29)
+        let crest=full ? 0.985 : 0.93
+        let tip=p(crest,-0.035)+Vec2(s*(4+wave*0.75),parting-5+fullLift)
+        func ribbon(_ u:Double,_ v:Double) -> String {
+            let b=xy(rise.lerp(shoulder,u)),c=xy(turn.lerp(returnEdge,u))
+            let d=xy(turn.lerp(returnEdge,v)),e=xy(rise.lerp(shoulder,v))
+            return "\(xy(a)) C \(b) \(c) \(xy(tip)) C \(d) \(e) \(xy(a))"
+        }
+        let first=rows.count
+        put(edge,ribbon(0,1))
+        let local=HexColor.mix(root,hair,0.58)
+        lights[first] = .ramp([(0,local+"00"),(0.32,local+"AC"),(0.73,"#"+edge),(1,"#"+edge)])
+        put(hair,ribbon(comic ? 0.20 : 0.11,0.88))
+        let ink=HexColor.mix(hair,bright ? sheen : root,bright ? 0.52 : 0.21)
+        lights[first+1] = .ramp([(0,"#"+hair),(0.29,ink),(0.72,"#"+hair),(1,local)])
+        put(bright ? sheen : hair,ribbon(0.23,0.37))
+        let spill=HexColor.mix(hair,bright ? sky : sheen,bright ? 0.84 : 0.68)
+        lights[first+2] = .ramp([(0,spill+"00"),(0.26,spill+"94"),(0.57,spill),(1,spill+"00")])
+        lock(first,Int(a.x.rounded()),Int(a.y.rounded()),Int(tip.x.rounded()),Int(tip.y.rounded()),
+             max(8,(full ? 22 : 16)+hairWave))
+        locks[locks.count-1].sidePart=true
+        // Smaller breaks belong to the roots. Offset the two feet
+        // instead of repeating little spikes all around the hairline.
+        if !profile {
+            let t=full ? 0.62 : 0.52
+            let foot=p(t+0.12,1.085)
+            let start=xy(p(t-0.16,0.83))
+            let v=xy(foot+Vec2(s*(2+curl),0))
+            let hook="\(start) Q \(xy(p(t+0.05,0.85))) \(v)"
+            put(root,hook+" Q \(xy(p(t,0.96))) \(start)")
+            let base=xy(p(t+0.04,0.84)),toe=xy(p(t+0.24,1.03))
+            put(hair,"\(base) Q \(xy(p(t+0.16,0.95))) \(toe) Q \(xy(p(t+0.19,0.90))) \(base)")
+        }
+        if full,hairWave>1 {
+            let start=xy(p(0.20,0.20)),x=xy(p(0.39,-0.10)+Vec2(0,-curl))
+            let end=xy(p(0.73,-0.03)+Vec2(s*9,-4))
+            let y=xy(p(0.66,-0.20)+Vec2(s*4,0))
+            let arc="\(start) C \(x) \(y) \(end)"
+            put(edge,arc+" C \(xy(p(0.65,-0.17))) \(xy(p(0.42,-0.14))) \(start)")
         }
     }
 
@@ -2802,6 +2906,13 @@ private final class PortraitPen {
             put(hair,"\(carry-5) \(low-37) Q \(end+14) \(low-19) \(end) \(fringe+8) Q \(end-9) \(low-8) \(carry-5) \(low-37)")
             stroke(root,carry+5,low-24,end,low-15,end+1,fringe+5,2)
             stroke(hair,carry-2,low-19,end-8,low-11,end-11,fringe+10,3)
+        }
+        if anatomy?.hairEdge == .crop {
+            let crown=CombSection(crest:Vec2(Double(split-47),Double(high)),
+                outerA:Vec2(82,Double(high+4)),outerB:Vec2(30,87),ear:Vec2(48,185),
+                peak:Vec2(Double(split),Double(low)),innerA:Vec2(190,91),
+                innerB:Vec2(110,147),tip:Vec2(112,198))
+            sidePart(crown,full:true,bright:lamp != .upperRight,profile:true)
         }
         if let grey=anatomy?.profileSilver,grey>0 {
             let salt=String(HexColor.mix("#"+hair,"#D9DEE5",0.46+Double(grey)*0.036).dropFirst())
@@ -3308,6 +3419,10 @@ private final class PortraitPen {
     }
 
     func hairMass() {
+        if length<270,profileNape,anatomy?.hairEdge == .crop || hairWave != 0 {
+            profileCrop()
+            return
+        }
         if length<270 {
             if hairWave>=0 { cropped() }
             if hairWave != 0 { shapedCrop() }
@@ -5166,7 +5281,10 @@ extension DirectorPortrait {
 // centre of the bundle and its half-width. Shared cubic tangents keep
 // the highlight running through the bend of the same piece of hair.
 private extension PortraitPen {
-    var hairWave:Int { construction?.hairWave ?? 0 }
+    var hairWave:Int {
+        if let construction { return construction.hairWave ?? 0 }
+        return profileNape ? (anatomy?.profileWave ?? 0) : 0
+    }
 
     struct Curl {
         let centres,offsets:[Vec2]
@@ -5203,7 +5321,7 @@ private extension PortraitPen {
         let sign=Double(s)
         let full=Double(max(0,hairWave))/10
         let smooth=Double(max(0,-hairWave))/10
-        let yaw=side ? across : 0
+        let yaw=profileNape ? 1.0 : (side ? across : 0)
         let y0=face ? 107.0 : 91.0
         let fall=sign*Double(part-200)*0.22
         let stagger=face ? 5+12*full*sign : (loose ? 5-5*sign : 7+2*sign)
@@ -5423,14 +5541,14 @@ private extension PortraitPen {
             looseLock(1,face:false)
             return
         }
-        let split=min(269,part+Int(across*54))
-        let temple=104+Int(across*63)
+        let split=min(269,part+(profileNape ? 30 : Int(across*54)))
+        let temple=profileNape ? 165 : 104+Int(across*63)
         let lift=max(0,hairWave)
         put(edge,"41 189 C 16 73 87 \(8-lift) 179 \(3-lift) C 301 \(-5-lift) 379 82 348 192 Q 300 141 \(split) 86 Q 124 145 92 202 L 77 178 L 60 200")
         put(hair,"46 185 C 21 71 90 \(14-lift) 178 \(8-lift) C 292 \(1-lift) 373 80 346 177 Q 296 134 \(split) 74 Q 140 127 91 187 L 80 166")
         put(sheen,"49 139 C 43 78 97 13 182 \(8-lift) Q 291 2 333 101 L 301 74 L 310 89 Q 246 34 160 74 L 187 52 Q 111 69 90 127 L 101 91")
         stroke(sheen,136,17,187,-12,260,18,6)
-        if length<=370 {
+        if length<=370 && !profileNape {
             stroke(edge,301,57,380,96,354+lift*3,238,2)
             stroke(hair,356,199,372+lift*2,291,374+lift*3,length-11,2)
         }

@@ -23,6 +23,9 @@ struct DirectorFigure: Codable, Equatable {
     /// Minimum knee bend in drafting units, selected from the approved
     /// planted body motion when commissioning a new standing figure.
     var kneeReserve:Int? = nil
+    /// Omitted on earlier sheets, where both knees shared the
+    /// larger requirement. Zero here means an ordinary far knee.
+    var farKneeReserve:Int? = nil
 
     /// The model sheet separates the shoulder girdle, soft tissue and
     /// distribution of weight from the cut or thickness of the costume.
@@ -140,7 +143,8 @@ struct DirectorFigure: Codable, Equatable {
                 throw DirectionFailure("figure.form 的 turn 为 0 到 60 度，taper、upperArm、lean 取 −10 到 10 的整数。")
             }
         }
-        guard (0...132).contains(kneeReserve ?? 0) else { throw Self.invalid }
+        guard (0...KneeFit.limit).contains(kneeReserve ?? 0),
+              (0...KneeFit.limit).contains(farKneeReserve ?? 0) else { throw Self.invalid }
         guard (-10...10).contains(ease ?? 0) else {
             throw DirectionFailure("上衣的宽松量 ease 取 −10 至 10 的整数。")
         }
@@ -236,40 +240,69 @@ extension DirectorFigure {
             takes=list
         }
 
-        func reserve(_ head:DirectorPortrait) throws -> Int? {
+        // On a 928-unit inseam this is less than one sixth of
+        // its length for the resting forward displacement.
+        static let limit=152
+
+        func reserve(_ head:DirectorPortrait) throws -> (near:Int,far:Int)? {
             guard let figure=head.figure,head.view == .left || head.view == .right else { return nil }
-            func reaches(_ bend:Int) throws -> Bool {
-                try Task.checkCancellation()
+            var drafts=[Int:DirectorPart]()
+            func leg(_ near:Bool,_ bend:Int) throws -> DirectorPart {
+                let index=2*bend+(near ? 0 : 1)
+                if let cached=drafts[index] { return cached }
                 var candidate=figure
-                candidate.kneeReserve=bend>0 ? bend : nil
-                let draft=FigureDraft(candidate,head)
+                candidate.kneeReserve=bend
+                candidate.farKneeReserve=nil
+                let part=try FigureDraft(candidate,head).leg(near)
+                let projected=head.view == .left ? part.lookingLeft() : part
+                drafts[index]=projected
+                return projected
+            }
+            func reaches(_ front:Int,_ rear:Int) throws -> Bool {
+                try Task.checkCancellation()
                 do {
-                    var legs=try [draft.leg(false),draft.leg(true)]
-                    if head.view == .left { legs=legs.map { $0.lookingLeft() } }
+                    let legs=try [leg(false,rear),leg(true,front)]
                     for (index,shot) in takes {
                         try trial.check(shot,index:index,actor:actor,parts:legs)
                     }
                     return true
                 } catch is DirectionFailure { return false }
             }
-            guard try !reaches(0) else { return nil }
-            var low=0,high=132
-            guard try reaches(high) else { return nil }
-            while high-low>1 {
-                let half=(low+high)/2
-                if try reaches(half) { high=half } else { low=half }
+            guard try !reaches(0,0) else { return nil }
+            guard try reaches(Self.limit,Self.limit) else {
+                #if ANIMUSE_FILM_HOST
+                if GLM54LiveTest.enabled { print("Online knee reach · both at limit · \(takes.count) actions") }
+                #endif
+                return nil
             }
-            // Crossing a straight knee at full extension makes the
-            // angular velocity spike. Add less than two stage pixels
-            // of forward knee position, then check both chains again.
-            let safe=min(132,high+6)
-            let chosen=try reaches(safe) ? safe : high
+            // The two legs see the very same authored pelvis path.
+            // A lateral shift may need additional travel in just one
+            // of them. Reduce each independently against both chains,
+            // never moving either toe or choosing separate root fits.
+            func minimum(_ near:Bool,_ other:Int) throws -> Int {
+                func valid(_ bend:Int) throws -> Bool {
+                    try reaches(near ? bend : other,near ? other : bend)
+                }
+                if try valid(0) { return 0 }
+                var low=0,high=Self.limit
+                while high-low>1 {
+                    let half=(low+high)/2
+                    if try valid(half) { high=half } else { low=half }
+                }
+                // Retain a small bend at maximal reach to avoid
+                // approaching a straight-leg angular singularity.
+                let safe=min(Self.limit,high+6)
+                return try valid(safe) ? safe : high
+            }
+            let front=try minimum(true,Self.limit)
+            let rear=try minimum(false,front)
+            guard try reaches(front,rear) else { return nil }
             #if ANIMUSE_FILM_HOST
             if GLM54LiveTest.enabled {
-                print("Online knee reserve · actor \(actor) · \(takes.count) actions · first valid \(high) · approved \(chosen)")
+                print("Online knee reserve · actor \(actor) · \(takes.count) actions · near \(front) · far \(rear) · \(drafts.count) drafts")
             }
             #endif
-            return chosen
+            return (front,rear)
         }
     }
 
@@ -955,7 +988,8 @@ extension DirectorFigure {
             axis=((limb.hinge-piece.pivot).normalized+(limb.tip-limb.hinge).normalized).normalized
             shapeCount=prefix.count
             folds=groups
-            roots=[at(46,360)-limb.hinge,at(-46,385)-limb.hinge]
+            let outward=panel.reverseCloth.isEmpty ? 46 : -46
+            roots=[at(outward,360)-limb.hinge,at(-outward,385)-limb.hinge]
             let slack:Double=spec.cut == .wrap ? 1.25 : spec.cut == .flight ? 1.1 : 1
             fullness=slack*(spec.garment?.compliance ?? 1)
         }
@@ -1297,6 +1331,12 @@ private final class FigurePanel {
     var seam=DirectorFigure.Shoulder.Seam()
     var pullTab:Int?
     var interlock=0..<0
+    /// Draft the outside of each sleeve on the outside of its own
+    /// arm. Fingers use the hand projection and remain opposable.
+    var reverseCloth=0..<0
+    func cloth(_ v:Vec2) -> Vec2 {
+        project(reverseCloth.isEmpty ? v : Vec2(-v.x,v.y))
+    }
     var badgeMap:((Vec2)->Vec2)?
     var stitchMap:((Vec2)->Vec2)?
     var stitches:Range<Int> = 0..<0
@@ -1322,7 +1362,8 @@ private final class FigurePanel {
         guard !rows.isEmpty,art.shapes.count==rows.count else { throw DirectorFigure.invalid }
         let projected=VectorArt(shapes:art.shapes.enumerated().map { i,shape in
             let project:(Vec2)->Vec2
-            if seam.button.contains(i),let buttonMap { project=buttonMap }
+            if reverseCloth.contains(i) { project=self.cloth }
+            else if seam.button.contains(i),let buttonMap { project=buttonMap }
             else if stitches.contains(i),let stitchMap { project=stitchMap }
             else if seam.badge.contains(i),let badgeMap { project=badgeMap }
             else { project=self.project }
@@ -1547,9 +1588,9 @@ private struct FigureDraft {
         let axis=(hip+ankle)*0.5
         let bend=side ? 27+spread*0.55+free*45 : -sign*(13+free*22)
         let relaxed=bend*(1-0.84*carrying)
-        let room=Double(spec.kneeReserve ?? 0)
-        // The two chains share a minimum bend, not a common knee
-        // position. Preserve support asymmetry and the shoe registration.
+        let reserve=near ? spec.kneeReserve : (spec.farKneeReserve ?? spec.kneeReserve)
+        let room=Double(reserve ?? 0)
+        // Preserve the original support asymmetry and shoe registration.
         let flex=side ? max(relaxed,room+min(12,relaxed*0.15)) : relaxed
         let knee=axis+(room>0 ? flex : relaxed)
         let panel=FigurePanel(nib) { v in
@@ -1977,7 +2018,8 @@ private struct FigureDraft {
         // curl back in. The cuff and the wrist joint stay in place.
         let receding=chestTurn != nil && !near
         let narrowing=receding ? 0.10+0.18*sin(chestTurn ?? 0) : 0
-        let gathered=spec.sleeveRevision==1
+        let rounded=spec.sleeveRevision==2
+        let gathered=rounded || spec.sleeveRevision==1
         let lowerSlope=(wrist-elbow)/310
         let hang=receding ? min(0.12,max(-0.09,lowerSlope*0.40)) : (side ? (near ? 0.09 : 0.21) : -sign*0.08)
         let panel=FigurePanel(nib) { v in
@@ -2003,7 +2045,8 @@ private struct FigureDraft {
             // finger fixed, even when the far palm faces the camera.
             let outside=across*(socket<0 ? -1 : 1)
             let crown=gathered ? 1-settle(y,25,203) : 0
-            let roll=outside*0.17*crown
+            let slant=rounded ? 0.11+0.003*Double(spec.form?.upperArm ?? 0) : 0.17
+            let roll=outside*slant*crown
             return stage(center+across+handTilt+room,y+tilt+extensionY-6*curl+roll)
         }
         let wrap=spec.cut == .wrap
@@ -2031,6 +2074,18 @@ private struct FigureDraft {
                 let inside=53-(inset==0 ? 0 : comic ? 3 : 1)
                 let tuck=flight ? 16 : wrap ? 14 : 9
                 let head=top+(inset==0 ? 0 : comic ? 4 : 2)
+                if rounded {
+                    // Follow the upper deltoid into the outside line
+                    // with a continuous tangent. Match the final arc
+                    // to the upper arm just above the first crease.
+                    let y=head+5
+                    let dome=flight ? 4 : wrap ? 1 : 2
+                    let bend=crest+tuck/3
+                    let neck="-\(inside) 137 C -\(inside-1) 82 -49 \(y+dome) -30 \(y)"
+                    let cap=" C -11 \(y-dome) \(bend-16) \(head+tuck-5) \(bend) \(head+tuck+3)"
+                    let side=" C \(bend+16) \(head+tuck+11) \(w-2) 77 \(w) 106 "
+                    return neck+cap+side+sleeve
+                }
                 let neck="-\(inside) 137 C -\(inside-1) 97 -\(inside-4) \(head+16) -29 \(head)"
                 let shoulder=" Q 3 \(head+2) \(crest+3) \(head+tuck) C \(w-3) \(head+tuck+12) \(w-1) 78 \(w) 106 "
                 return neck+shoulder+sleeve
@@ -2041,7 +2096,9 @@ private struct FigureDraft {
         let soft=spec.garment?.matte == true && !wrap
         let inner=gathered ? (comic ? 50 : 52) : 48
         panel.fill(tone,shell(soft && !comic ? 3 : 5)+" Q 58 313 54 343 Q 54 356 54 371 Q 54 386 50 424 Q \(hem+7) 532 \(hem-4) 649 L 29 676 L -26 681 L -\(hem-5) 638 Q -\(hem+9) 525 -48 424 Q -51 386 -51 371 Q -51 356 -51 342 Q -55 311 -\(taper-5) 267 Q -\(inner-3) 199 -\(inner) 137")
-        let underarm=gathered
+        let underarm=rounded
+            ? "-\(inner) 137 C -\(inner-1) 85 -46 \(top+18) -32 \(top+11) Q -41 \(top+35) -29 110 L -26 101 C -27 152 -10 186 5 204 Q -17 191 -32 170 C -20 214 -8 252 -24 276"
+            : gathered
             ? "-\(inner) 137 C -\(inner-2) 85 -44 \(top+21) -30 \(top+5) Q -40 \(top+47) -30 121 L -25 107 C -27 169 1 179 7 207 Q -21 194 -30 179 C -17 216 -7 249 -24 276"
             : "-48 137 C -46 80 -39 \(top+15) -19 \(top+6) Q -31 \(top+46) -23 124 L -13 101 Q -17 168 9 203 L -16 185 Q -1 247 -24 276"
         panel.fill(far ? edge : shade,underarm+" L -13 240 Q -35 301 -3 332 L -26 313 Q -19 341 -9 355 Q -5 368 -7 380 L -19 398 Q -26 433 -17 482 L -3 455 L -30 650 L -\(hem-6) 637 Q -\(hem+7) 538 -48 424 Q -51 386 -51 371 Q -51 356 -51 342 Q -55 311 -\(taper-5) 267 Q -\(inner-3) 199 -\(inner) 137")
@@ -2049,7 +2106,11 @@ private struct FigureDraft {
         if soft {
             // The light rolls over a soft cap then breaks into a dry
             // fold. The sleeve head is turned away from the far light.
-            panel.fill(sun,"-18 \(top+4) Q \(cap-9) \(top+17) \(cap-8) 109 Q \(cap-28) 84 39 152 L 34 136 Q 21 204 1 211 Q 12 188 4 159 L -1 167 C 17 92 -27 81 -18 \(top+4)")
+            if rounded {
+                panel.fill(sun,"-21 \(top+11) C 20 \(top+10) \(cap-10) \(top+33) \(cap-7) 109 Q \(cap-22) 81 37 121 L 36 111 C 25 134 21 175 1 192 Q 12 161 1 125 L -1 136 C -19 105 -8 70 -21 \(top+11)")
+            } else {
+                panel.fill(sun,"-18 \(top+4) Q \(cap-9) \(top+17) \(cap-8) 109 Q \(cap-28) 84 39 152 L 34 136 Q 21 204 1 211 Q 12 188 4 159 L -1 167 C 17 92 -27 81 -18 \(top+4)")
+            }
         } else {
             panel.fill(sun,"-18 \(top+6) Q 2 \(top+12) 23 \(top+(wrap ? 31 : 25)) Q \(cap-7) \(top+52) \(cap-10) 134 L \(cap-19) 112 Q 29 159 37 189 L 16 160 L 4 108 L -8 124 Q 10 \(top+29) -18 \(top+6)")
         }
@@ -2132,6 +2193,7 @@ private struct FigureDraft {
             panel.accent(far ? light : metal,-20,30,7,44,37,46,4)
             panel.accent(far ? shade : glint,25,182,41,198,38,237,3)
         }
+        if rounded,far { panel.reverseCloth=0..<panel.rows.count }
         return (panel,folds)
     }
 
@@ -2144,7 +2206,7 @@ private struct FigureDraft {
         let prefix=near ? "近" : "远"
         let arm=try panel.part(prefix+"臂",0,72,limb:chain).withFingers(fingers)
         guard arm.fingers?.count==5 else { throw DirectionFailure("全身原画 · 指根与掌面未对齐。") }
-        let cuff=FigurePanel(nib,panel.project)
+        let cuff=FigurePanel(nib,panel.cloth)
         let w=hem+5
         cuff.fill(edge,"-\(w) 598 Q 3 612 \(w) 594 L \(w-4) 678 Q -3 707 -\(w-4) 675")
         if spec.garment != nil && !wrap {

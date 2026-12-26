@@ -244,6 +244,9 @@ actor GLM54LiveTest {
                 if let shoe=g?.footwear { print("Online low shoe · \(shoe.kind.rawValue)") }
                 print("Online outfit · \(f.cut.rawValue) · \(g?.fabric.rawValue ?? "legacy") · \(g?.collar?.rawValue ?? "-") · \(g?.closure?.rawValue ?? "-") · wear \(g?.wear ?? 0) · ease \(f.ease ?? 0)")
             }
+            if let edge=model.anatomy?.hairEdge,model.figure?.longHair==nil {
+                print("Online silhouette · \(edge.rawValue) · length \(model.hairLength) · within \(edge.interval.contains(model.features[4]))")
+            }
             if let q=model.threeQuarter {
                 let style=q.fringe ?? .sweep
                 print("Online age design · maturity \(q.maturity ?? 0) · yaw \(q.degrees)")
@@ -254,9 +257,9 @@ actor GLM54LiveTest {
                 if let curve=model.lidCurve {
                     print("Online eye design · opening \(model.features[1]) · tilt \(model.features[2]) · iris \(model.irisSize) · weight \(model.lashWeight) · curve \(curve) · fan \(model.lashFan)")
                 }
-                print("Online haircut · \(style.rawValue) · length \(model.features[4]) · wind \(model.features[5]) · wave \(q.hairWave ?? 0)")
+                print("Online haircut · \(style.rawValue) · length \(model.hairLength) · wind \(model.features[5]) · wave \(q.hairWave ?? 0)")
             } else if let a=model.anatomy {
-                print("Online profile design · maturity \(a.profileAge ?? -1) · hairline \(a.profileHairline ?? -1) · silver \(a.profileSilver ?? -1) · length \(model.features[4])")
+                print("Online profile design · maturity \(a.profileAge ?? -1) · hairline \(a.profileHairline ?? -1) · silver \(a.profileSilver ?? -1) · length \(model.hairLength) · wave \(a.profileWave ?? 0)")
             }
         }
         // Numeric accounting only. Neither text nor reasoning is logged.
@@ -368,6 +371,14 @@ actor GLM54LiveTest {
                 if paired { pairedGlints+=1 }
                 let white=refs.indices.filter { refs[$0].ref.shape==index }
                 let restWhite=VectorArt(shapes:[art.shapes[index]])
+                let path=art.shapes[index].commands
+                if path.count==6,case .cubic(_,_,let a)=path[2],case .cubic(_,_,let b)=path[3],
+                   case .cubic(_,_,let c)=path[4] {
+                    let span=a.distance(to:c)
+                    guard span>0.5 else { throw FilmRequestError.failed }
+                    let sag=b.distanceToSegment(a,c)
+                    print("Online lower rim · span \(span) · rise \(sag) · relative \(sag/span)")
+                }
                 let smooth=(lowerTurn(art.shapes[index]) ?? -1) > -1e-7
                 let open=aperture.opening.bounds.height
                 let base=Rect.bounding(points:LiveCloth.polygon(art.shapes[index+1]))
@@ -2026,6 +2037,7 @@ actor GLM54LiveTest {
             $0.tags.contains("director:body:"+name) } }
         let feet=legs.compactMap { p.bone($0.boundBoneIDs.last) }
         let flex=primary?.figure?.kneeReserve ?? 0
+        let rear=primary?.figure?.farKneeReserve ?? flex
         var shots=0
         for (i,cut) in cuts.enumerated() where board.shots.indices.contains(i) {
             guard let motion=board.shots[i].originalPerformance?.first(where:{ $0.actor==0 }),
@@ -2059,7 +2071,7 @@ actor GLM54LiveTest {
                 }
             }
             shots+=1
-            print("Online planted · shot \(i+1) · reserve \(flex) · \(count) soles · peak F\(peak) · pelvis \(rise) px · locks \(drift) px · ink \(contact) px")
+            print("Online planted · shot \(i+1) · reserve \(flex)/\(rear) · \(count) soles · peak F\(peak) · pelvis \(rise) px · locks \(drift) px · ink \(contact) px")
             guard count>0,drift<0.0002,contact<0.75 else { throw FilmRequestError.failed }
             if let path=ProcessInfo.processInfo.environment["ANIMUSE_GLM54_PREVIEWS"],!path.isEmpty {
                 let folder=URL(fileURLWithPath:path,isDirectory:true).appendingPathComponent("stance")
@@ -2070,7 +2082,7 @@ actor GLM54LiveTest {
                 }
             }
         }
-        if flex>0,shots==0 { print("Online planted · reserve \(flex) · no stationary body keys retained") }
+        if max(flex,rear)>0,shots==0 { print("Online planted · reserve \(flex)/\(rear) · no stationary body keys retained") }
     }
 
     static func inspectBows(_ p:Project,board:DirectorBoard,cuts:[Range<Int>]) throws {
@@ -2666,10 +2678,58 @@ actor GLM54LiveTest {
         guard ratios.count.isMultiple(of:2),ratios.contains(where:{ $0>0 }) else { throw FilmRequestError.failed }
     }
 
+    /// Compare both edges of each painted band to the moving outside
+    /// contour in head space. Camera movement is not hair movement.
+    static func inspectSidePart(_ head:Layer,slot:Int) throws {
+        guard let art=head.art,let track=head.pointAnimation,slot>=0,slot+2<art.shapes.count,
+              art.pointTopology[slot...slot+2].allSatisfy({ $0=="MCCZ" }) else { throw FilmRequestError.failed }
+        let points=PointEditing.points(in:art),base=points.map(\.position)
+        guard let start=points.firstIndex(where:{ $0.ref.shape==slot }),start+20<base.count else { throw FilmRequestError.failed }
+        func cubic(_ v:[Vec2],_ index:Int,_ t:Double,_ inner:Bool) -> Vec2 {
+            let u=1-t
+            let b=v[index+(inner ? 5 : 3)],c=v[index+(inner ? 6 : 2)]
+            let begin=v[index]*(u*u*u)+b*(3*u*u*t)
+            let end=c*(3*u*t*t)+v[index+1]*(t*t*t)
+            return begin+end
+        }
+        var gap=0.0,swing=0.0,bleed=0.0,pairs=0,tip=0.0
+        for key in track.keys {
+            let v=key.positions
+            guard v.count==base.count else { throw FilmRequestError.failed }
+            let root=v[start],end=v[start+1]
+            let delta=end-root-(base[start+1]-base[start])
+            swing=max(swing,delta.length)
+            tip=max(tip,end.distance(to:base[start+1]))
+            for n in [7,14] {
+                gap=max(gap,root.distance(to:v[start+n]),end.distance(to:v[start+1+n]),root.distance(to:v[start+4+n]))
+            }
+            for n in 1..<10 {
+                let t=Double(n)/10
+                let a=cubic(v,start,t,false),b=cubic(v,start,t,true)
+                let axis=b-a
+                if axis.length<0.05 { continue }
+                for pigment in [start+7,start+14] {
+                    for side in [false,true] {
+                        let spot=cubic(v,pigment,t,side)
+                        let h=(spot-a).dot(axis)/axis.length
+                        bleed=max(bleed,-h,h-axis.length)
+                        pairs+=1
+                    }
+                }
+            }
+        }
+        print("Online temple · \(slot) · \(track.keys.count) poses · local tip \(tip) · relative \(swing) · join \(gap) · \(pairs) inlay samples · excess \(bleed)")
+        guard gap<0.001,bleed<0.22,pairs>0 else { throw FilmRequestError.failed }
+    }
+
     static func inspectFringe(_ p:Project,cuts:[Range<Int>]) throws {
         for head in p.layers where head.tags.contains("director:body:头") {
             guard let art=head.art else { continue }
             try inspectParting(art)
+            for tag in head.tags where tag.hasPrefix("director:side-part:") {
+                guard let i=tag.split(separator:":").last.flatMap({ Int($0) }) else { throw FilmRequestError.failed }
+                try inspectSidePart(head,slot:i)
+            }
             let gleams=art.shapes.indices.filter { i in
                 guard let offsets=art.shapes[i].gradient?.stops?.map(\.offset) else { return false }
                 return offsets==[0.0,0.49,0.61,0.73,1.0] || offsets==[0.0,0.29,0.30,0.53,0.54,1]
@@ -4350,6 +4410,23 @@ actor GLM54LiveTest {
             print("Online trousers · base delta \(dye) · fold delta \(fold) / 255")
             guard dye<=32 else { throw FilmRequestError.failed }
             let sockets=abs(near.pivot.x-far.pivot.x)
+            // In the rounded draft, three consecutive cubics take
+            // the cap from the armpit across the shoulder to the
+            // outer edge. Check both silhouettes after mirroring.
+            var outlines=0
+            for (arm,mate) in [(near,far),(far,near)] {
+                guard let path=arm.art?.shapes.first?.commands,path.count>=4,
+                      case .move(let inside)=path[0],case .cubic=path[1],
+                      case .cubic=path[2],case .cubic(_,_,let outside)=path[3] else { continue }
+                let width=(outside.x-inside.x)*(arm.pivot.x-mate.pivot.x)
+                guard width>0 else {
+                    print("Online reversed sleeve · near \(arm.id==near.id)")
+                    throw FilmRequestError.failed
+                }
+                outlines+=1
+            }
+            guard outlines==0 || outlines==2 else { throw FilmRequestError.failed }
+            if outlines>0 { print("Online sleeve heads · \(outlines) outward arcs") }
             // The throat is drafted at x=0. A glance or expression may
             // move the portrait into a nested group, away from the limbs.
             let shift=root.pivot.x-(leg.pivot.x+other.pivot.x)/2
@@ -4888,6 +4965,8 @@ actor GLM54LiveTest {
             throw FilmRequestError.failed
         }
         if board.cast.count>1 {
+            try inspectShoulders(project,cuts:cuts)
+            try inspectFringe(project,cuts:cuts)
             try inspectRestArms(project,cuts:cuts)
             try inspectWind(project,board:board,cuts:cuts,primary:primary)
             try inspectPartners(project,board:board,cuts:cuts)
@@ -5550,7 +5629,17 @@ actor GLM54LiveTest {
         }
         let protected=Set(film.accents.flatMap { $0 })
         let issued=Set(reel.issued.map(\.frame))
-        guard protected.isSubset(of:issued) else { throw FilmRequestError.failed }
+        let actions=Set(reel.issued.filter(\.accent).map(\.frame))
+        let retainedShots=Set(reel.samples.filter(\.accent).map(\.shot))
+        let requestedShots=Set(reel.issued.filter(\.accent).map(\.shot))
+        guard protected==actions,protected.isSubset(of:issued),
+              reel.samples.map(\.frame)==reel.samples.map(\.frame).sorted(),
+              reel.samples.reduce(0,{ $0+$1.image.count })==reel.bytes,
+              reel.bytes<=FilmPreviewReel.limit else { throw FilmRequestError.failed }
+        let wanted=reel.issued.filter { $0.midpoint || $0.accent }
+        if wanted.reduce(0,{ $0+$1.image.count })<=FilmPreviewReel.limit,
+           !Set(wanted.map(\.frame)).isSubset(of:retained) { throw FilmRequestError.failed }
+        print("Online action cache · \(protected.intersection(retained).count)/\(protected.count) accents · \(retainedShots.count)/\(requestedShots.count) takes · \(reel.bytes) bytes")
         // Replaying an issued late timestamp must still visit both
         // sides of every cut and every action mark, even when its
         // poster is no longer present. Check the single-take limit too.
@@ -5635,7 +5724,7 @@ actor GLM54LiveTest {
         struct Story:Decodable { let brief:String }
         let env=ProcessInfo.processInfo.environment
         let example=env["ANIMUSE_GLM54_STORY"] ?? "returnhome"
-        guard ["summit","recognition","nightwatch","lasttrain","returnhome","seaside","gallery","courtyard","farewell","headwind","pier","breakwater","minutehand","glasslight","ridgeline","clockglass","ferryman","windbreak","clockwork","rewind","heartbeat","resolve","respite","pulse","recovery","stevedore","violinist","courier","alarm","localtrain","outbound","express","landing","railwind","concourse","crossing","tidepool","shorecall","westbank","glassbay","inheritance","otaru","redthread","seaglass","cornflower","losttime","encore","reunion","usher","evergreen","afterwork","house","platformnote","gymdoor","shoemaker","shoelace","fasten","lastbutton","sailcloth","homeport","sundays","overtime","relaycoat","rooftops"].contains(example) else { throw FilmRequestError.notConfigured }
+        guard ["summit","recognition","nightwatch","lasttrain","returnhome","seaside","gallery","courtyard","farewell","headwind","pier","breakwater","minutehand","glasslight","ridgeline","clockglass","ferryman","windbreak","clockwork","rewind","heartbeat","resolve","respite","pulse","recovery","stevedore","violinist","courier","alarm","localtrain","outbound","express","landing","railwind","concourse","crossing","tidepool","shorecall","westbank","glassbay","inheritance","otaru","redthread","seaglass","cornflower","losttime","encore","reunion","usher","evergreen","afterwork","house","platformnote","gymdoor","shoemaker","shoelace","fasten","lastbutton","sailcloth","homeport","sundays","overtime","relaycoat","rooftops","coils"].contains(example) else { throw FilmRequestError.notConfigured }
         let url=URL(fileURLWithPath:"FilmAgentTests/sets/glm54-\(example).json")
         let story=try JSONDecoder().decode(Story.self,from:Data(contentsOf:url))
         let brief:String

@@ -186,6 +186,7 @@ struct FilmPreviewReel {
         let beat:String
         let image:Data
         let midpoint:Bool
+        var accent:Bool=false
         var id:Int { frame }
     }
     static let limit=16*1024*1024
@@ -207,15 +208,42 @@ struct FilmPreviewReel {
         #endif
         let size=sample.image.count
         guard size>0,size<=Self.limit else { omitted+=1; return }
-        if sample.midpoint && bytes+size>Self.limit {
-            // Preserve one representative per shot ahead of the extra
-            // acting samples. Never evict a midpoint for a later extra.
-            while bytes+size>Self.limit,let i=samples.lastIndex(where:{ !$0.midpoint }) {
+        if bytes+size>Self.limit {
+            guard sample.midpoint || sample.accent else { omitted+=1; return }
+            // Keep one poster per cut, then spread the checked action
+            // across takes. A new accent may displace a duplicate from
+            // another cut. Never discard anything if the incoming
+            // picture still would not fit after those evictions.
+            var coverage=[Int:Int]()
+            for old in samples where old.accent { coverage[old.shot,default:0]+=1 }
+            if sample.accent { coverage[sample.shot,default:0]+=1 }
+            var available=Self.limit-bytes
+            var remove=Set<Int>()
+            while available<size {
+                var choice:Int?,best=0
+                for (i,old) in samples.enumerated() where !old.midpoint && !remove.contains(i) {
+                    let rank:Int
+                    if !old.accent { rank=10 }
+                    else if coverage[old.shot,default:0]>1 { rank=coverage[old.shot,default:0] }
+                    else { rank=1 }
+                    guard sample.midpoint || !old.accent ||
+                        (old.shot != sample.shot && rank>coverage[sample.shot,default:0]) else { continue }
+                    if rank>best || (rank==best && old.image.count>(choice.map { samples[$0].image.count } ?? 0)) {
+                        choice=i
+                        best=rank
+                    }
+                }
+                guard let i=choice else { omitted+=1;return }
+                let old=samples[i]
+                if old.accent { coverage[old.shot,default:0]-=1 }
+                available+=old.image.count
+                remove.insert(i)
+            }
+            for i in remove.sorted(by:>) {
                 bytes-=samples.remove(at:i).image.count
                 omitted+=1
             }
         }
-        guard bytes+size<=Self.limit else { omitted+=1; return }
         samples.append(sample)
         bytes+=size
     }
@@ -3793,7 +3821,8 @@ extension AppModel {
                         filmAgent.preview = image
                         if assets.previewOnly {
                             reel.keep(.init(shot:i+1,frame:frame,beat:board.shots[i].beat,
-                                            image:image,midpoint:frame==(startFrame+last)/2))
+                                            image:image,midpoint:frame==(startFrame+last)/2,
+                                            accent:samples.contains(frame)))
                             #if ANIMUSE_FILM_HOST
                             if !GLM54LiveTest.enabled { try await Task.sleep(nanoseconds:230_000_000) }
                             else { await Task.yield() }

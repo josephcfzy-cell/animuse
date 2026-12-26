@@ -1418,6 +1418,49 @@ enum DirectorStage {
         }
     }
 
+    /// Ink, colour and reflected light on a short lock share two
+    /// boundary cubics. Transport the original painted controls in
+    /// their cross section. Preserve the exact drafting residuals at
+    /// rest, including integer rounding and non-uniform projection.
+    private struct SidePartPaint {
+        let shape,index:Int
+        private let links:[(slot:Int,outer:Int,inner:Int,ratio:Double)]
+
+        init?(_ lock:DirectorPart.HairLock,art:VectorArt,slots:[Int],rest:[Vec2]) {
+            guard lock.sidePart==true,lock.count==3,slots.count==21,let i=slots.first,slots.last==i+20,
+                  let range=lock.slots(in:art),art.pointTopology[range].allSatisfy({ $0=="MCCZ" })
+            else { return nil }
+            var pins=[(Int,Int,Int,Double)]()
+            for n in [7,14] {
+                guard rest[i+n]==rest[i],rest[i+1+n]==rest[i+1],rest[i+4+n]==rest[i] else { return nil }
+                for (a,b) in [(i+3,i+5),(i+2,i+6)] {
+                    let axis=rest[b]-rest[a]
+                    guard axis.dot(axis)>0.01 else { return nil }
+                    for j in [a+n,b+n] {
+                        let r=(rest[j]-rest[a]).dot(axis)/axis.dot(axis)
+                        pins.append((j,a,b,min(1,max(0,r))))
+                    }
+                }
+            }
+            shape=lock.first
+            index=i
+            links=pins
+        }
+
+        func apply(_ points:inout [Vec2],rest:[Vec2]) {
+            for pin in links {
+                let u=points[pin.outer]-rest[pin.outer]
+                let v=points[pin.inner]-rest[pin.inner]
+                points[pin.slot]=rest[pin.slot]+u.lerp(v,pin.ratio)
+            }
+            for n in [7,14] {
+                points[index+n]=points[index]
+                points[index+n+1]=points[index+1]
+                points[index+n+4]=points[index]
+            }
+        }
+    }
+
     // The painted fringe consists of two cubic rails. Deforming each
     // highlight handle separately introduces an error near a narrow
     // tip. Bind the inset to the two *subcurves* of the moving outline
@@ -1589,6 +1632,9 @@ enum DirectorStage {
             guard let slots = lock.slots(in:art) else { return }
             indices.append(points.indices.filter { slots.contains(points[$0].ref.shape) })
         }
+        let sideParts=locks.indices.compactMap {
+            SidePartPaint(locks[$0],art:art,slots:indices[$0],rest:base)
+        }
         let inset=part.portrait==nil ? [] : locks.indices.compactMap {
             FringePaint(lock:locks[$0],art:art,sites:indices[$0],points:base)
         }
@@ -1688,6 +1734,7 @@ enum DirectorStage {
                 }
             }
             for paint in inset { paint.apply(to:&positions) }
+            for paint in sideParts { paint.apply(&positions,rest:base) }
             if let nape {
                 let bend=motion[j][locks.count]
                 for i in nape.sites {
@@ -1705,6 +1752,7 @@ enum DirectorStage {
         head.bounds = box
         head.tags += [hairTag,"director:locks:\(locks.count)"]
         if !inset.isEmpty { head.tags.append("director:fringe-inset") }
+        for paint in sideParts { head.tags.append("director:side-part:\(paint.shape)") }
         if let nape { head.tags.append(napeTag+"\(nape.range.lowerBound):\(nape.range.upperBound)") }
     }
 

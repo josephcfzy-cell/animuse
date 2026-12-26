@@ -114,8 +114,9 @@ struct DirectorPart: Codable {
         let root:Vec2
         let tip:Vec2
         let flex:Int
+        var sidePart:Bool? = nil
         func transformed(_ m:AffineTransform) -> Self {
-            Self(first:first,count:count,root:m.apply(root),tip:m.apply(tip),flex:flex)
+            Self(first:first,count:count,root:m.apply(root),tip:m.apply(tip),flex:flex,sidePart:sidePart)
         }
         func slots(in art:VectorArt) -> Range<Int>? {
             guard (1...5).contains(count),first >= 0,first <= art.shapes.count-count,
@@ -2462,7 +2463,8 @@ struct DirectorDrawing:Decodable {
         guard seen>=96*scale*scale,maxSilhouette*100 >= seen*72 else {
             throw DirectionFailure("原画精制 · \(part.joint)可见填色过碎或被遮挡。请用连贯大形保留清晰的头部／衣服轮廓，不要以散点、碎边代替。")
         }
-        if scale==1,part.joint=="头",(part.portrait?.paintRevision ?? 0)>=2,!proof.adjoining {
+        let refined=(part.portrait?.paintRevision ?? 0)>=2 || part.portrait?.profileRevision==1
+        if scale==1,part.joint=="头",refined,!proof.adjoining {
             // A cell centre can land on the eyelash or a thin strand,
             // breaking a broad continuous cheek into separate runs.
             // Double both axes together. Keep the same area fraction,
@@ -2739,7 +2741,7 @@ struct DirectorDrawing:Decodable {
                 guard segments<=36_000 else { throw DirectionFailure("角色轮廓过密，超出精制原画测量上限。请保留大色面，减少碎细节。") }
                 painter.append(.init(slot:slot,layer:part.joint,owner:DirectorPartLayout.owners[part.joint] ?? part.joint,
                                      ring:ring,bounds:b,field:TonalField(shape),
-                                     pad:(4...11).contains(part.portrait?.paintRevision ?? 0) ? CheekPad(shape) : nil))
+                                     pad:(4...DirectorPortrait.currentPaint).contains(part.portrait?.paintRevision ?? 0) ? CheekPad(shape) : nil))
             }
         }
         return painter
