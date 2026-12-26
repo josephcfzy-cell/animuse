@@ -641,6 +641,12 @@ enum DirectorSetDrawing {
             deck=paving?.y ?? layout.horizon+114
         } else { deck=nil }
         let pavedOnly=deck != nil && !planes.contains(where:{ $0.paint?.kind == .lake })
+        let proscenium=planes.contains { $0.paint?.kind == .curtain }
+        // A deck and an apron may be two planes of the same stage.
+        // Keep the back edge of the first opaque deck for masonry.
+        let theatreFloor=proscenium && !planes.contains(where:{ $0.paint?.kind == .lake }) &&
+            decks.first?.piece.paths.isEmpty==true && (decks.first?.piece.opacity ?? 100)==100 &&
+            decks.first?.piece.cutouts?.isEmpty != false
         // A distant sea behind the platform does not turn a station
         // into a bridge. Require the near sill to reach the paving and
         // keep water painted over (or cut out of) that surface open.
@@ -908,14 +914,18 @@ enum DirectorSetDrawing {
                 let pine=b.kind == .pine && (b.size ?? 820)>=160 &&
                     (piece.depth == .mid || piece.depth == .near) && piece.foreground != true &&
                     piece.paths.isEmpty && piece.lights?.isEmpty != false
-                if pine,let paving { pen.pavingEdge=paving.y ?? layout.horizon+114 }
+                if pine,let paving {
+                    pen.pavingEdge=paving.y ?? layout.horizon+114
+                    pen.planter=proscenium || paving.boards==true
+                }
                 // A reflected arcade already meets its mirror at the
                 // plinth. Keep that joint and any custom paint intact.
                 if b.kind == .arcade,piece.depth == .mid,pen.brushOnly,let paving,
                    piece.foreground != true,(piece.opacity ?? 100)==100,piece.lights?.isEmpty != false,
                    !planes.contains(where:{ $0.paint?.kind == .reflection && $0.paint?.source==piece.name }) {
                     pen.pavingEdge=paving.y ?? layout.horizon+114
-                    pen.closedBase=piece.name==opposite || rails.contains { $0.wall != nil }
+                    pen.closedBase=theatreFloor || piece.name==opposite || rails.contains { $0.wall != nil }
+                    if theatreFloor { pen.portraitMarks=space?.marks ?? [] }
                     if let deck,piece.cutouts?.isEmpty != false,reachesLand(b,deck) {
                         // Railings meet the first straight edge of the
                         // footing. The bays beyond that edge can stay open.
@@ -1430,6 +1440,7 @@ enum DirectorSetDrawing {
         var canopy:Brush?
         var railing:Rail?
         var closedBase=false
+        var planter=false
         var openQuay=false
         var clearBays=Set<Int>()
         let b:Brush
@@ -2263,11 +2274,16 @@ enum DirectorSetDrawing {
         /// The same 33 slots as the distant silhouette. Six for the
         /// footing and trunk, then a branch, foliage and a broken sunlit
         /// plane for each of eight boughs and the leader.
-        func layeredPine(_ x:Int,_ y:Int,_ scale:Int,_ lean:Int) {
+        func layeredPine(_ x:Int,_ foot:Int,_ height:Int,_ lean:Int) {
             let c=b.tint ?? dark
             let shade=mix(c,dark,42),glaze=mix(air,lit,47)
             let sun=keyX<x ? -1 : 1
-            let paved=pavingEdge.map { y >= $0 } ?? false
+            let paved=pavingEdge.map { foot >= $0 } ?? false
+            // A timber deck cannot have a root cutout like a footpath.
+            // Raise the trunk to the soil while preserving its crown,
+            // projected footprint, wind anchor and four fixed base paths.
+            let tub=paved && planter && (214...790).contains(height) ? min(117,height/5) : 0
+            let scale=height-tub,y=foot-tub
             func offset(_ u:Int) -> Int { u*scale/1000 }
             func ground(_ u:Int,_ v:Int) -> String { point(x+offset(u),y+offset(v)) }
             func spine(_ t:Int) -> Int {
@@ -2281,17 +2297,39 @@ enum DirectorSetDrawing {
             // flush with the paving. On open ground the roots fan out.
             let tail = -sun
             let heel=mix(dark,c,30)
-            path(heel,ground(-tail*118,3)+" Q "+ground(0,-21)+" "+ground(tail*117,2)
-                 + " L "+ground(tail*296,27)+" L "+ground(tail*162,25)+" L "+ground(tail*201,34)
-                 + " Q "+ground(tail*27,31)+" "+ground(-tail*118,3))
-            if lights.count<lightBudget { fade(mix(heel,air,32)) }
-            if paved {
+            if tub>0 {
+                let bottom=tub*4/5,top=tub+9,lip=max(5,tub/8)
+                let body=mix(mix(dark,fire,42),air,17)
+                let stone=mix(body,lit,31),rim=mix(body,lit,54)
+                let cold=mix(dark,body,25)
+                func base(_ u:Int,_ z:Int) -> String { point(x+sun*u,y+z) }
+                let cast=point(x+tail*bottom,foot+lip)
+                path(heel,"\(base(bottom,tub-6)) Q \(base(0,tub-2*lip)) \(base(-bottom,tub-lip)) " +
+                     "L \(base(-top*2,tub+lip)) Q \(cast) \(base(2,tub+lip)) Q \(base(bottom,tub+lip)) \(base(bottom,tub-6))")
+                if lights.count<lightBudget { fade(mix(heel,air,26)) }
+                path(cold,"\(base(-top,-lip)) Q \(base(0,-3*lip)) \(base(top,-lip)) " +
+                     "L \(base(top,lip)) L \(base(top-7,lip+4)) L \(base(bottom,tub-lip)) " +
+                     "Q \(base(bottom-2,tub+lip)) \(base(-bottom,tub-lip)) " +
+                     "L \(base(-top+7,lip+4)) L \(base(-top,lip))")
+                if lights.count<lightBudget { fade(body) }
+                path(stone,"\(base(top-9,lip+4)) L \(base(bottom-3,tub-lip)) " +
+                     "Q \(base(bottom/2,tub)) \(base(0,tub-lip/2)) L \(base(0,lip*3)) " +
+                     "Q \(base(top/2,lip*3)) \(base(top-9,lip+4))")
+                path(rim,"\(base(-top,-lip)) Q \(base(0,lip+4)) \(base(top,-lip)) L \(base(top,lip-2)) " +
+                     "Q \(base(0,lip*3)) \(base(-top,lip-3))")
+            } else {
+                path(heel,ground(-tail*118,3)+" Q "+ground(0,-21)+" "+ground(tail*117,2)
+                     + " L "+ground(tail*296,27)+" L "+ground(tail*162,25)+" L "+ground(tail*201,34)
+                     + " Q "+ground(tail*27,31)+" "+ground(-tail*118,3))
+                if lights.count<lightBudget { fade(mix(heel,air,32)) }
+            }
+            if tub==0 && paved {
                 let w=offset(134),r=offset(24)
                 oval(mix(c,air,48),x,y,w,r)
                 oval(shade,x,y,offset(112),offset(17))
                 path(mix(c,glaze,53),ground(sun*134,0)+" Q "+ground(sun*128,-29)+" "+ground(-sun*55,-21)
                      + " Q "+ground(sun*101,-20)+" "+ground(sun*112,0))
-            } else {
+            } else if tub==0 {
                 path(mix(c,air,16),ground(-141,1)+" L "+ground(-84,-12)+" L "+ground(-47,-10)
                      + " L "+ground(-28,-24)+" L "+ground(90,-12)+" L "+ground(146,4)
                      + " L "+ground(12,15)+" L "+ground(-111,10))

@@ -1915,11 +1915,12 @@ enum DirectorStage {
         var joins=Set<Int>()
         // A change from a small smile to a grin must not pass through
         // neutral at a camera cut. Only carry two stationary, silent,
-        // explicitly directed smiles at the same mark and facing.
+        // happy beats at the same mark and facing, with at least one
+        // directed smile. An intervening eye insert can omit strength.
         for i in beats.keys.sorted() where i>0 {
             guard let before=beats[i-1],let next=beats[i],
-                  before.last == .happy,before.smile != nil,
-                  next.first == .happy,next.smile != nil,
+                  before.last == .happy,next.first == .happy,
+                  before.smile != nil || next.smile != nil || joins.contains(i-1),
                   before.cue.isEmpty,next.cue.isEmpty,places[i-1]==places[i],
                   board.shots[i-1].end==board.shots[i].end,
                   cuts[i-1].upperBound==cuts[i].lowerBound,
@@ -1934,6 +1935,7 @@ enum DirectorStage {
             joins.insert(i)
             p.layers[rig.base].tags.append("director:smile-link:\(i+1)")
         }
+        FilmAgentStory.FacePhrase.join(&beats,root:p.layers[rig.base])
         var entry:DirectorFigure.Reaction.Sample?
         var holds=FilmAgentStory.SmileHold.plan(board.shots,cuts:cuts,phrases:beats)
         FilmAgentStory.SmileHold.finish(&holds,shots:board.shots,cuts:cuts,beats:beats,glances:[:])

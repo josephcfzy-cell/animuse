@@ -2311,7 +2311,7 @@ enum FilmAgentStory {
         let gazeSide:Double?
         let blinkFrame:Int?
         let emphasis:String?
-        let smile:DirectorBoard.Shot.FaceBeat.Smile?
+        var smile:DirectorBoard.Shot.FaceBeat.Smile?
         var incoming:DirectorBoard.Shot.FaceBeat.Smile?
         var incomingStrength:Double = 0
         var continues=false
@@ -2327,8 +2327,13 @@ enum FilmAgentStory {
                 guard root.tags.contains("director:smile-link:\(i+1)"),
                       let earlier=beats[i-1],let next=beats[i],
                       earlier.cue.isEmpty,next.cue.isEmpty,earlier.last == .happy,
-                      next.first == .happy,let style=earlier.smile else { continue }
+                      next.first == .happy else { continue }
+                // An eye insert often directs only the blink or gaze.
+                // Retain the last directed strength in the acting track.
+                // Leave the approved storyboard untouched.
+                let style=earlier.smile ?? .small
                 beats[i-1]?.continues=true
+                beats[i]?.smile=next.smile ?? style
                 beats[i]?.incoming=style
                 beats[i]?.incomingStrength=earlier.settledStrength
             }
@@ -2574,24 +2579,36 @@ enum FilmAgentStory {
                       (reaction.settle ?? reaction.mood)=="开心",source.last == .happy,
                       (source.cue.isEmpty || source.cue=="垂眼"),
                       !blocked.contains(i),!source.cut.isEmpty else { continue }
+                // The last move can widen to a full shot in several
+                // cuts. Carry a settled expression only through a
+                // continuous, quiet ending at the same stage mark.
+                let origin=shots[...i].reversed().compactMap(\.location).first
+                func quietEnding(_ k:Int) -> Bool {
+                    let s=shots[k]
+                    guard s.lens=="拉远" || s.lens=="全景",
+                          s.moves==["静候"] || s.moves==["表情"],
+                          !blocked.contains(k),phrases[k]==nil,!cuts[k].isEmpty,
+                          s.location==nil || s.location==origin,s.end==shots[i].end,
+                          s.prop==nil,s.carry==nil,s.propAction==nil,s.faceBeat==nil,s.handBeat==nil,
+                          s.actorView==nil,s.turnIntoView != true,s.gestureTiming?.isEmpty != false,
+                          s.originalPerformance?.isEmpty != false,s.listenerReaction==nil else { return false }
+                    return s.beat.range(of:#"[“”「」『』\"‘’]|消失|收起|收敛|褪去|不再|强颜|苦笑|冷笑|僵|退去|散去|凝固|止住|泪|恢复|变回|平静|消退|淡去|淡下|淡了|止笑|无表情|合上眼|闭眼|低头|转头|回头|转身|转开|垂下|开口|说话|回答|叫喊|难过|惊讶|担心|生气|哭|沉下|敛去|不笑|没有笑|没了笑|笑[意容声]?.{0,3}(?:落下|停了|停下|收住|停止)|fade[s]?|stop[s]?|neutral|frown|serious"#,
+                                        options:[.regularExpression,.caseInsensitive])==nil
+                }
                 var j=i+1
                 while j<shots.count {
                     let s=shots[j]
-                    // A quiet cut to a wider view can describe only the
-                    // surroundings. Don't require another description
-                    // of the actor's lips in the camera move.
-                    let pullback=j==shots.count-1 && s.lens=="拉远" && s.moves==["静候"] &&
-                        s.prop==nil && s.propAction==nil && s.faceBeat==nil && s.handBeat==nil &&
-                        s.turnIntoView != true && s.gestureTiming?.isEmpty != false &&
-                        s.beat.range(of:#"恢复|变回|平静|消退|淡去|淡下|淡了|落下|止笑|无表情|合上眼|闭眼|低头|转头|回头|转身|转开|垂下|开口|说话|回答|叫喊|难过|惊讶|担心|生气|哭|沉下|敛去|fade[s]?|stop[s]?|neutral|frown|serious"#,
-                                     options:[.regularExpression,.caseInsensitive])==nil
+                    if (j..<shots.count).allSatisfy(quietEnding) {
+                        j=shots.count
+                        break
+                    }
                     guard !blocked.contains(j),phrases[j]==nil,!cuts[j].isEmpty,
                           s.moves==["挥手"] || s.moves==["静候"],s.end==shots[i].end,
                           s.location==nil || s.location==shots[i].location,
                           s.carry==nil,s.actorView==nil,s.originalPerformance?.isEmpty != false,s.listenerReaction==nil,
                           s.beat.range(of:#"[“”「」『』\"‘’]|消失|收起|收敛|褪去|不再|没有|强颜|苦笑|冷笑|僵|退去|散去|凝固|止住|泪"#,
                                        options:.regularExpression)==nil,
-                          pullback || s.beat.range(of:#"笑意(?:仍|未减|不减|还在|温和|犹在)|(?:依旧|仍然|依然|保持|继续|带着|含着)(?:微笑|笑意|笑容|笑着)|笑容(?:依旧|仍在|未变)"#,
+                          s.beat.range(of:#"笑意(?:仍|未减|不减|还在|温和|犹在)|(?:依旧|仍然|依然|保持|继续|带着|含着)(?:微笑|笑意|笑容|笑着)|笑容(?:依旧|仍在|未变)"#,
                                        options:.regularExpression) != nil else { break }
                     j+=1
                 }

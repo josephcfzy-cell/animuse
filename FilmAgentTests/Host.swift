@@ -2907,47 +2907,44 @@ actor GLM54LiveTest {
                 print("Online smile · final lip offset \(lift) · drift after settling \(drift) · F\(phrase.settle)–\(end)")
                 guard lift>0.001,drift<0.001 else { throw FilmRequestError.failed }
             }
-            if !embedded,let bank,!bank.tags.contains("film-drawn-dialogue"),
-               board.cast.count==1,let tail=cuts.indices.last,tail>0,
-               board.shots[tail].lens=="拉远",let end=cuts[tail].last,
-               let closed=bank.childIDs.first,let cel=p.layer(closed),
-               let track=cel.pointAnimation,let base=cel.art {
+            if board.cast.count==1,let tail=cuts.indices.last,tail>0,let end=cuts[tail].last,
+               bank?.tags.contains("film-drawn-dialogue") != true {
+                let root=p.layers.first { $0.kind == .group && $0.tags.contains(DirectorFigure.Wave.tag) }
+                func drawing(_ f:Int) -> [Vec2]? {
+                    let t=p.frameClock.seconds(max(f,0))
+                    if let bank {
+                        guard let id=bank.childIDs.first,let cel=p.layer(id) else { return nil }
+                        if f<0 { return cel.art.map { PointEditing.points(in:$0).map(\.position) } }
+                        return cel.pointAnimation?.positions(at:t)
+                    }
+                    guard let art=f<0 ? layer.art : layer.vectorArt(at:t,samplingPaint:false),embedded else { return nil }
+                    return PointEditing.points(in:VectorArt(shapes:Array(art.shapes[lip..<(lip+4)]))).map(\.position)
+                }
                 let phrases=Dictionary(uniqueKeysWithValues:cuts.indices.compactMap { i -> (Int,FilmAgentStory.FacePhrase)? in
                     guard let phrase=FilmAgentStory.FacePhrase(actor:0,shot:board.shots[i],cut:cuts[i],cue:"") else { return nil }
                     return (i,phrase)
                 })
                 let holds=FilmAgentStory.SmileHold.plan(board.shots,cuts:cuts,phrases:phrases)
                 if let hold=holds[tail],layer.tags.contains("director:eyes:2") {
-                    let rest=PointEditing.points(in:base).map(\.position)
-                    guard let first=track.positions(at:p.frameClock.seconds(hold.source.settle)),
+                    // The shot can have either an embedded or detached lip
+                    // drawing. Check all exposures through the last wide.
+                    let start=hold.source.settle
+                    guard let rest=drawing(-1),let first=drawing(start),
                           first.count==rest.count else { throw FilmRequestError.failed }
                     let lift=zip(rest,first).map { $0.distance(to:$1) }.max() ?? 0
                     var drift=0.0
-                    for frame in hold.source.settle...end {
-                        guard let points=track.positions(at:p.frameClock.seconds(frame)),
-                              points.count==first.count else { throw FilmRequestError.failed }
+                    for frame in start...end {
+                        guard let points=drawing(frame),points.count==first.count else { throw FilmRequestError.failed }
                         drift=max(drift,zip(first,points).map { $0.distance(to:$1) }.max() ?? 0)
                     }
-                    print("Online pullback · F\(hold.source.settle)–\(end) · lip offset \(lift) · max drift \(drift)")
+                    let count=cuts.filter { $0.lowerBound>=hold.source.cut.upperBound }.count
+                    print("Online pullback · F\(start)–\(end) · lip offset \(lift) · max drift \(drift) · \(count) cuts · embedded \(embedded)")
                     guard lift>0.001,drift<0.001 else { throw FilmRequestError.failed }
-                } else if phrases[tail-1]?.last == .happy {
+                } else if board.shots[tail].lens=="拉远",phrases[tail-1]?.last == .happy {
                     print("Online pullback · separate performance")
                 }
-            }
-            if board.cast.count==1,let root=p.layers.first(where:{ $0.tags.contains(DirectorFigure.Wave.tag) }),
-               bank?.tags.contains("film-drawn-dialogue") != true {
-                for i in cuts.indices where i>0 && root.tags.contains("director:smile-link:\(i+1)") {
+                for i in cuts.indices where i>0 && root?.tags.contains("director:smile-link:\(i+1)")==true {
                     let a=cuts[i-1].upperBound-1,b=cuts[i].lowerBound
-                    func drawing(_ f:Int) -> [Vec2]? {
-                        let t=p.frameClock.seconds(max(f,0))
-                        if let bank {
-                            guard let id=bank.childIDs.first,let cel=p.layer(id) else { return nil }
-                            if f<0 { return cel.art.map { PointEditing.points(in:$0).map(\.position) } }
-                            return cel.pointAnimation?.positions(at:t)
-                        }
-                        guard let art=f<0 ? layer.art : layer.vectorArt(at:t,samplingPaint:false),embedded else { return nil }
-                        return PointEditing.points(in:VectorArt(shapes:Array(art.shapes[lip..<(lip+4)]))).map(\.position)
-                    }
                     guard let rest=drawing(-1),let last=drawing(a),let first=drawing(b),
                           rest.count==last.count,last.count==first.count else { throw FilmRequestError.failed }
                     let lift=zip(rest,last).map { $0.distance(to:$1) }.max() ?? 0
