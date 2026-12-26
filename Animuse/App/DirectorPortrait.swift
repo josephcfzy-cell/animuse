@@ -66,6 +66,16 @@ struct DirectorPortrait: Codable, Equatable {
     }
     var threeQuarter:ThreeQuarter? = nil
 
+    // The distance from a neutral model sheet matters most near zero.
+    // Preserve the sign, neutral construction and both anatomical limits.
+    // Do this in the pen only, never in the saved actor or view records.
+    fileprivate func accent(_ value:Int) -> Int {
+        guard threeQuarter != nil,lidCurve != nil else { return value }
+        let magnitude=abs(value)
+        let step=(magnitude*(10-magnitude)*7+50)/100
+        return value+(value<0 ? -step : step)
+    }
+
     static let invalid=DirectionFailure("人像参数无效。size 取 76–132，skin、hair、iris 为六位 RGB，features 为七个、十个、十二个或十四个 -10 至 10 的整数。头部仅填 portrait 或手绘 paths 其中一项。")
     func check() throws {
         guard (76...132).contains(size),[7,10,12,14].contains(features.count),features.allSatisfy({ (-10...10).contains($0) }),
@@ -360,23 +370,31 @@ private final class PortraitPen {
         mirror=p.view == .left
         side=p.view == .right || p.view == .left
         back=p.view == .back
-        anatomy=p.anatomy
-        construction=p.threeQuarter
+        var proportions=p.anatomy,shape=p.threeQuarter
+        proportions?.eyeWidth=p.anatomy?.eyeWidth.map(p.accent)
+        proportions?.browWeight=p.anatomy?.browWeight.map(p.accent)
+        proportions?.mouthWidth=p.anatomy?.mouthWidth.map(p.accent)
+        shape?.cheek=p.threeQuarter?.cheek.map(p.accent)
+        shape?.midface=p.threeQuarter?.midface.map(p.accent)
+        shape?.chin=p.threeQuarter?.chin.map(p.accent)
+        shape?.bridge=p.threeQuarter?.bridge.map(p.accent)
+        anatomy=proportions
+        construction=shape
         turn=side ? Double(p.threeQuarter?.degrees ?? 0)*Angle.deg2rad : 0
         irisSize=p.irisSize
-        lashWeight=p.lashWeight
+        lashWeight=p.accent(p.lashWeight)
         lidCurve=p.lidCurve
-        lashFan=p.lashFan
+        lashFan=p.accent(p.lashFan)
         let f=p.features
-        jaw=f[0]+(comic ? 6 : 0)
+        jaw=p.accent(f[0])+(comic ? 6 : 0)
         let adult=p.threeQuarter?.maturity ?? 0
         // The age transform below already shortens the whole aperture.
         // Applying a second full squeeze to the wash style leaves only
         // a white slit after the lower lid rises into a smile.
         if ink,p.threeQuarter != nil {
-            opening=max(-5,f[1]/2-2-adult/3)
-        } else { opening=max(-7,f[1]/2-(ink ? 4 : comic ? 5 : 0)-adult*3/5) }
-        tilt=f[2]-adult/2
+            opening=max(-5,p.accent(f[1])/2-2-adult/3)
+        } else { opening=max(-7,p.accent(f[1])/2-(ink ? 4 : comic ? 5 : 0)-adult*3/5) }
+        tilt=p.accent(f[2])-adult/2
         part=200+f[3]*5
         if let flow=p.figure?.longHair,flow.shape != .loose || f[4]<8 {
             length=296+f[4]*2
@@ -384,7 +402,7 @@ private final class PortraitPen {
         curl=f[5]*3+(ink ? 13 : 0)
         smile=f[6]
         brow=f.count>=10 ? f[7] : (comic ? 6 : -2)
-        spacing=f.count>=10 ? f[8]*2/3 : 0
+        spacing=f.count>=10 ? p.accent(f[8])*2/3 : 0
         gaze=f.count>=10 ? f[9]/2 : 0
         func tint(_ a:String,_ b:String,_ weight:Int) -> String {
             let x=Int(a,radix:16) ?? 0,y=Int(b,radix:16) ?? 0
@@ -663,7 +681,8 @@ private final class PortraitPen {
         let progress=Double(corner-cheek)/Double(shelf-depth-cheek)
         // Ease into a square jaw. A hard stop flattens the cheek
         // against the ear and makes the broadest faces identical.
-        let cut=(comic ? 67 : 57)-2*jaw-fullness-2*maturity-square
+        let tapering=lidCurve != nil && !comic ? max(0,-jaw)+max(0,-chin)/2 : 0
+        let cut=(comic ? 67 : 57)-2*jaw-fullness-2*maturity-square+tapering
         let taper=(cut>=34 ? Double(cut) : 34-Double(34-cut)*0.36)/100
         func run(_ span:Int) -> Int { max(3,Int((Double(span)*progress*taper).rounded())) }
         let nearAngle=l+run(centre-fillet-l)
@@ -732,9 +751,9 @@ private final class PortraitPen {
         // cheek width, independent of gaze and of the moving mouth.
         let span=centre-l
         let socket=centre+(comic ? (side ? -4 : 19) : -25-Int(across*12))
-        let ridge=l+span*(ink ? 44 : 40)/100
+        let ridge=l+span*(ink ? (lidCurve == nil ? 44 : 61) : 40)/100
         let high=237+fullness/3
-        let hollow=l+span*(ink ? 59 : 61)/100
+        let hollow=l+span*(ink ? (lidCurve == nil ? 59 : 66) : 61)/100
         let low=corner-8+lift/3
         let shadow="\(temple+d) 178 Q 128 81 233 99 Q 302 94 322 166 Q 287 153 \(centre) 134 "
         let planeEdge:String
@@ -769,14 +788,18 @@ private final class PortraitPen {
             let mouth=200+Int(92*across)
             let stretch=1+Double(anatomy?.mouthWidth ?? 0)*0.022
             let cornerX=mouth-Int(ceil(1.18*lipSpan*stretch))-7
+            // Keep a continuous shadow wide enough to survive a
+            // short bob over the temple and the lit cheek pad. Follow
+            // the orbital notch, then turn under the cheekbone.
             let orbit=socket-bridge/2
-            let cheekX=min(orbit-8,l+span*(64+fullness/3)/100)
-            let jawX=min(cornerX,l+span*70/100)
-            let fold=min(jawX-3,cheekX+span/22)
-            planeEdge="Q \(centre-49) 149 \(orbit-27) 155 Q \(orbit+10) 170 \(orbit) 199 " +
-                "C \(orbit-3) 219 \(cheekX+7) \(high-12) \(cheekX) \(high) " +
-                "C \(cheekX-7) \(high+12) \(fold) \(low-8) \(jawX) \(low+4) " +
-                "Q \(a-11) \(z-41) \(a) \(z-depth) "
+            let cheekX=min(orbit-8,l+span*(65+fullness/3)/100)
+            let jawX=min(cornerX,l+span*(71+structure/2)/100)
+            let fold=min(jawX-3,cheekX+span/24)
+            let bend=max(jawX,a-31)
+            planeEdge="Q \(centre-42) 140 \(orbit-21) 157 Q \(orbit+16) 165 \(orbit) 199 " +
+                "C \(orbit-7) 219 \(cheekX+16) \(high-13) \(cheekX) \(high) " +
+                "C \(cheekX-12) \(high+10) \(fold-6) \(low-6) \(jawX) \(low+4) " +
+                "C \(jawX+6) \(low+15) \(bend) \(z-depth-10) \(a) \(z-depth) "
         } else {
             planeEdge="L \(centre-18) 158 L \(centre-15) 136 Q \(socket-12) 175 \(socket-35) 164 " +
                 "Q \(socket+13) 178 \(socket) 204 Q \(socket-8) 221 \(ridge) \(high) " +
@@ -838,8 +861,11 @@ private final class PortraitPen {
                 // actual jaw back to the ear. Leave the lower lip in light.
                 let hard=lamp == .overhead
                 let drop=hard ? 19 : 0,split=centre-24
-                let band=hard ? 36 : 30
-                let extent=lidCurve != nil && !ink ? (hard ? 46 : 35) : (hard ? 33 : 27)
+                // A soft lamp has less value separation. Give the
+                // reflected cheek enough width to read past the temple
+                // locks, especially in a narrow three-quarter view.
+                let band=lidCurve != nil ? (hard ? 38 : 34) : (hard ? 36 : 30)
+                let extent=lidCurve != nil ? (hard ? 57 : 54) : (hard ? 33 : 27)
                 let crest=l+d+span*extent/100
                 let fringe="Q \(centre+53) \(126+drop) \(split+31) \(144+drop) L \(split+13) \(133+drop) " +
                     "L \(split+18) \(152+drop) Q \(centre-55) \(128+drop) \(temple+d+26) 178 "
@@ -1543,7 +1569,8 @@ private final class PortraitPen {
             // Keep the same two strokes, including their closure rig.
             for slot in (socket..<rows.count) {
                 let colour="#"+rows[slot].prefix(6)
-                let alpha=slot==socket ? "A6" : (maturity>=6 ? "C8" : "82")
+                let alpha=slot==socket ? (maturity>=3 && maturity<6 && lidCurve != nil ? "67" : "A6") :
+                    (maturity>=6 ? "C8" : "82")
                 lights[slot] = .ramp([(0,colour+"00"),(0.38,colour+alpha),
                                      (0.68,colour+alpha),(1,colour+"00")],
                                      from:Vec2(0,0.5),to:Vec2(1,0.5))
@@ -1621,6 +1648,148 @@ private final class PortraitPen {
         }
         width(anatomy?.eyeWidth,around:x,from:socket,step:0.014)
         eyes.append(.init(first:start,eye:5,brow:1,pupil:3))
+    }
+
+    // Part the crown in the same drawing space as the fringe. Each
+    // lock has a curved outer and inner edge and tapers to a common
+    // tip. Paint coordinates follow the section through the turn.
+    private struct CrownLock {
+        let root,outer0,outer1,inner0,inner1,tip:Vec2
+
+        func point(_ t:Double,_ depth:Double) -> Vec2 {
+            let a=outer0.lerp(inner0,depth),b=outer1.lerp(inner1,depth)
+            let ab=a.lerp(b,t)
+            return root.lerp(a,t).lerp(ab,t).lerp(ab.lerp(b.lerp(tip,t),t),t)
+        }
+
+        static func xy(_ v:Vec2) -> String {
+            "\((10*v.x).rounded()/10) \((10*v.y).rounded()/10)"
+        }
+
+        func body(_ inset:Double) -> String {
+            let p=Self.xy
+            let a=outer0.lerp(inner0,inset),b=outer1.lerp(inner1,inset)
+            let c=inner1.lerp(outer1,inset),d=inner0.lerp(outer0,inset)
+            // Pull the coloured tip back so the ink remains visible.
+            let start=point(0.28*inset,0.49),end=point(1-0.86*inset,0.5)
+            return "\(p(start)) C \(p(a)) \(p(b)) \(p(end)) C \(p(c)) \(p(d)) \(p(start))"
+        }
+
+        // Two pointed strokes can leave the same section at different
+        // depths. Fit each to the tangent of the actual projected lock.
+        func strand(_ start:Double,_ end:Double,_ from:Double,_ to:Double,_ width:Double) -> String {
+            let a=point(start,from),b=point(end,to)
+            let n=(end-start)/3,step=(to-from)/3
+            let p=Self.xy
+            func rail(_ t:Double,_ u:Double,_ sign:Double,_ side:Double) -> String {
+                let l=outer0.lerp(inner0,u),r=outer1.lerp(inner1,u)
+                let along=(l-root).lerp(r-l,t).lerp((r-l).lerp(tip-r,t),t)*3
+                let cross=(inner0-outer0).lerp(inner1-outer1,t)*(3*t*(1-t))
+                let handle=point(t,u)+(along*n+cross*step)*sign
+                return p(handle+cross*(width*side))
+            }
+            return "\(p(a)) C \(rail(start,from,1,-1)) \(rail(end,to,-1,-1)) \(p(b))" +
+                   " C \(rail(end,to,-1,1)) \(rail(start,from,1,1)) \(p(a))"
+        }
+
+        // A reflected band cuts across the fibres. Adjacent tongues
+        // start at different lengths and leave a notch of local colour.
+        func gleam(_ centre:Double,_ low:Double,_ high:Double,_ width:Double,fall:Double) -> String {
+            func q(_ v:Double,_ u:Double) -> String {
+                let x=centre+v*fall+u*width
+                return Self.xy(point(x,low+(high-low)*v))
+            }
+            return "\(q(0,0)) C \(q(0.19,-0.93)) \(q(0.27,-0.93)) \(q(0.46,-0.62))" +
+                " L \(q(0.41,-0.08)) Q \(q(0.76,-0.64)) \(q(1,0.16))" +
+                " Q \(q(0.77,0.11)) \(q(0.71,0.65)) L \(q(0.65,0.39)) L \(q(0.51,0.95))" +
+                " Q \(q(0.37,0.55)) \(q(0.29,0.68)) L \(q(0.35,0.26)) Q \(q(0.20,0.40)) \(q(0,0))"
+        }
+    }
+
+    private var partedCrown:Bool {
+        !back && !comic && construction != nil && lidCurve != nil && (270...370).contains(length)
+    }
+
+    // Let the part change the breadth, angle and overlap of the two
+    // sides. The undercut stays in shadow while only the convex face
+    // catches the key. No opaque cap goes over the finished bangs.
+    private func drawParting(_ middle:Double) {
+        let volume=Double(construction?.volume ?? 0)
+        let wave=Double(hairWave)
+        let ridge=min(258,max(146,middle))
+        let pitch=(ridge-200)*0.095
+        let lift=3+0.55*volume+max(0,wave)*0.7
+        let loose=construction?.fringe == .wisps
+        let open=construction?.fringe == .curtain
+        let wideLeft=part>=200
+        let pigment="#"+hair
+        let dark="#"+root
+        let room=128-rows.count-((construction?.templeSilver ?? 0)>0 ? 6 : 0)
+        let count=max(0,room/2)
+        func mix(_ a:String,_ b:String,_ weight:Double) -> String {
+            String(HexColor.mix(a,b,weight).dropFirst())
+        }
+        for left in [!wideLeft,wideLeft] {
+            let s:Double=left ? -1 : 1
+            let wide=left==wideLeft
+            let lit=facesLight(left)
+            let beam=lit && lamp != .diffuse
+            let side=left ? 43.0 : 349.0
+            let end=left ? 96+across*40 : 307+across*31
+            let angle=left ? 1.0 : -1.0
+            let p=ridge+s*(wide ? -4.0 : 2.0)
+            let depth=wide ? 1.0 : 0.75
+            let h=lift*depth+s*pitch+(wide ? 1.5 : -2.5)
+            let blade=side-p
+            // The arc lifts away at the part. Keep its outer edge
+            // independent of the lamp so the matte still fits at dusk.
+            let a=CrownLock(root:Vec2(p-s*5,22-h/2),
+                outer0:Vec2(p+0.38*blade,-19-h),
+                outer1:Vec2(side-s*(7+wave),28-h),inner0:Vec2(p+0.29*blade,52),
+                inner1:Vec2(side-s*31,62),tip:Vec2(side+s*4,145+angle*10))
+            let b=CrownLock(root:Vec2(p-s*3,26-h/2),
+                outer0:Vec2(p+0.34*blade,-4-h),
+                outer1:Vec2(side-s*4,52+wave),inner0:Vec2(p+0.19*blade,80),
+                inner1:Vec2(side-s*36,79),tip:Vec2(side-s*15,167-angle*7))
+            let short=end-p
+            let fall=loose ? 130.0 : open ? 144.0 : 137.0
+            let c=CrownLock(root:Vec2(p+s*(wide ? -2 : 12),wide ? 38-h*0.45 : 53-h*0.32),
+                outer0:Vec2(p+short*(wide ? 0.36 : 0.55),wide ? 17-h : 43-h),
+                outer1:Vec2(end+s*(23+wave),67),inner0:Vec2(p+short*0.18,wide ? 94 : 118),
+                inner1:Vec2(end-s*(19-wave),85),tip:Vec2(end-s*4,fall+s*5+(wide ? 9 : -16)))
+            let base=mix(hair,root,lit ? 0.14 : 0.48)
+            let glow=mix(hair,lit ? sky : sheen,lit ? (ink ? 0.66 : 0.54) : 0.28)
+            let key=mix(sky,lustre,beam ? 0.9 : lit ? 0.59 : 0.17)
+            let colour=mix(sheen,sky,lit ? 0.82 : 0.33)
+            let rim=mix(hair,colour,lit ? 0.73 : 0.39)
+            let start=rows.count
+            func paint(_ color:String,_ path:String,_ material:Gradient?=nil) {
+                guard rows.count-start<count else { return }
+                put(color,path)
+                if let material { lights[rows.count-1]=material }
+            }
+            let high="#"+glow,inner="#"+base
+            // Hold two connected masses. Keep the halftone short on
+            // the middle locks, reserving the longer roll for the roots.
+            let ambient=Gradient.ramp([(0,high),(0.32,high),(0.63,inner),(1,dark)])
+            let plane=Gradient.ramp([(0,high),(0.40,high),(0.46,inner),(0.76,inner),(1,dark)])
+            paint(edge,a.body(0))
+            paint(glow,a.body(0.061),ambient)
+            paint(root,b.body(0))
+            paint(glow,b.body(0.075),plane)
+            paint(mix(base,root,0.56),c.body(0))
+            paint(rim,c.body(0.045),.ramp([(0,"#"+rim),(0.36,high),(0.60,pigment),(1,inner)]))
+            let u=0.44+0.022*s+(wide ? -0.048 : 0.064)+(lamp == .overhead ? -0.055 : 0)+0.003*wave
+            let shine="#"+key,edgeLight="#"+colour
+            let bands=[edgeLight+"25",shine+"BD",shine,edgeLight+"DE",edgeLight+"27"]
+            let wash=Gradient.ramp(Array(zip(DirectorPortrait.partingStops,bands)))
+            paint(colour,b.gleam(u,0.15,0.94,ink ? 0.135 : 0.101,fall:0.085),wash)
+            paint(rim,c.gleam(u+0.022,0.16,0.83,0.116,fall:0.10),wash)
+            paint(base,b.strand(0.10,0.88,0.30,0.83,0.038))
+            paint(lit ? sky : rim,a.strand(0.25,0.67,0.23,0.17,0.063))
+            paint(root,c.strand(0.18,0.83,0.60,0.36,0.029))
+            paint(lit ? key : sheen,c.strand(0.37,0.66,0.35,0.23,0.046))
+        }
     }
 
     /// A section runs from the part around the skull towards one temple.
@@ -1748,6 +1917,10 @@ private final class PortraitPen {
         let swept=construction.fringe == .sweep || length<270
         let split=Double(part)+across*43+(swept ? 19 : 0)
         let centre=min(254,max(151,split))
+        if partedCrown {
+            drawParting(centre)
+            return
+        }
         let coil=length>370
         if coil && comic {
             // Tie the graphic fringe shadows into the black at the
@@ -2179,6 +2352,7 @@ private final class PortraitPen {
             put(hair,"\(split+13) 67 Q \(split+11) 160 \(t-3) 173 Q \(split-19) 144 \(split-23) 74")
             stroke(root,split+8,81,split+3,170,t-14,184,3)
         }
+        if partedCrown { return }
         put(hair,"47 134 C 47 80 125 14 186 11 C 313 0 360 105 344 180 Q 321 130 \(split+7) 93 L \(split-38) 121 Q \(split-33) 114 \(split-27) 96 C \(t+19) 133 \(t-13) 127 \(t-23) 175 L \(t-40) 150 Q 76 179 82 226")
         put(sheen,"42 176 Q 39 24 190 10 C 283 7 343 79 343 135 Q 298 95 257 95 L 266 103 Q \(split-28) 69 \(split-80) 114 Q 170 95 183 83 Q 132 103 87 157 L 104 127 Q 63 162 45 218")
         stroke(edge,52,140,55,10,split-9,2,2)
@@ -2270,6 +2444,7 @@ private final class PortraitPen {
     // Broken reflection over the convex side of the skull. The abrupt
     // stops describe lock boundaries, the long runs describe hair flow.
     func reflection() {
+        guard !partedCrown else { return }
         put(hair,"50 164 Q 53 40 184 20 Q 306 13 344 130 Q 286 91 240 86 L 249 98 Q 189 79 157 113 L 167 97 Q 95 135 86 180 L 81 164 L 59 194")
         put(sheen,"46 175 C 40 88 102 13 188 13 Q 265 9 316 81 Q 286 58 245 62 L 269 78 Q 226 58 213 63 Q 167 79 142 114 L 153 90 Q 119 105 90 158 L 101 127 L 67 180 L 68 151 Q 52 165 48 197")
         if construction==nil {
@@ -2698,6 +2873,7 @@ extension DirectorPortrait {
     // The drawing pen and visibility checks recognize the same lid tones.
     static let classicLid=[0.0,0.71,0.73,0.88,0.896,1]
     static let projectedLid=[0.0,0.755,0.775,0.90,0.916,1]
+    static let partingStops=[0.0,0.32,0.54,0.59,1]
     static let templeStops=[0.0,0.32,0.58,0.76,1]
     static let archedLid=[0.0,0.767,0.787,0.89,0.906,1]
     /// When the lids meet, the return edge of the open lash must become
@@ -2877,8 +3053,9 @@ extension DirectorPortrait {
             private let shutter:IrisShutter
             private let root:Vec2
             private let slope,pressure:Double
+            private let diameter:Double
 
-            init?(_ shutter:IrisShutter,white:VectorShape) {
+            init?(_ shutter:IrisShutter,white:VectorShape,portrait:DirectorPortrait,iris:Rect) {
                 let path=white.commands
                 guard path.count==6,case .move(let a)=path[0],
                       case .cubic(_,_,let b)=path[2],case .cubic(_,_,let bottom)=path[3],
@@ -2889,7 +3066,20 @@ extension DirectorPortrait {
                 root=a
                 slope=m
                 self.shutter=shutter
-                pressure=min(0.74,0.23*shutter.opening.bounds.height/depth)
+                let eye=shutter.opening.bounds
+                pressure=min(0.74,0.23*eye.height/depth)
+                // fitGaze builds a small safe core for the binocular
+                // solver. A painted globe sits behind the lids. Do not
+                // make the entire globe fit inside that clearance strip.
+                // Use a single physical diameter for all three moving
+                // colours. The two lids crop it at each exposure below.
+                let mature=Double(portrait.threeQuarter?.maturity ?? 0)
+                let size=Double(portrait.irisSize)
+                let wash=portrait.style == .ink
+                let amount=(wash ? 0.905 : 0.98)+size*0.016-mature*0.009
+                let full=amount*eye.height
+                let limit=min(1.47,0.63*eye.width/max(0.001,iris.width))
+                diameter=portrait.style == .comic ? 1 : max(1,min(limit,full/max(0.001,iris.height)))
             }
 
             // One affine contraction of both lower arcs fixes the corners
@@ -2916,7 +3106,18 @@ extension DirectorPortrait {
                     let centre=iris.center.lerp(shutter.light,0.60)
                     paint=point.lerp(centre,t*t*(3-2*t))
                 }
-                let q=paint+travel
+                var q=paint+travel
+                // Expand from the measured centre after gaze, retaining
+                // room on both sides even at the limit of a saccade.
+                // Stretch by a common amount on both sides so a pupil
+                // never shifts just because a corner got closer.
+                if diameter>1 {
+                    let axis=iris.center.x+travel.x
+                    let edge=min(axis-eye.bounds.minX,eye.bounds.maxX-axis)
+                    let radius=iris.width*0.5
+                    let allowed=(edge-0.06*eye.bounds.width)/max(0.001,radius)
+                    q.x+=(paint.x-iris.center.x)*max(0,min(allowed,diameter)-1)
+                }
                 let h=eye.bounds.height
                 let exposure=max(0.09,scale*(1-fold))
                 let v=paint.y-iris.center.y
@@ -2929,7 +3130,7 @@ extension DirectorPortrait {
                 // diameter the opposing edges can both be cropped, erasing
                 // the direction. Limit expansion on the trailing arc only.
                 // Let the moving lid cover that crescent in a true blink.
-                var gain=1/exposure
+                var gain=diameter/exposure
                 if gain>1,v*travel.y<0 {
                     let radius=iris.height*0.5
                     let room=h*0.46-abs(travel.y)
@@ -3419,7 +3620,7 @@ extension DirectorPortrait {
 
     private func placement(_ pivot:Vec2) -> AffineTransform {
         let s=Double(size)/400
-        let lateral=s*(1+Double(anatomy?.faceWidth ?? 0)*0.011)
+        let lateral=s*(1+Double(accent(anatomy?.faceWidth ?? 0))*0.011)
         let scale=AffineTransform.scale(view == .left ? -lateral : lateral,s)
         return AffineTransform.translation(Vec2(-200,-400)).concatenated(scale)
             .concatenated(.translation(pivot))
@@ -4445,7 +4646,10 @@ private extension PortraitPen {
             stroke(edge,301,57,380,96,354+lift*3,238,2)
             stroke(hair,356,199,372+lift*2,291,374+lift*3,length-11,2)
         }
-        stroke(edge,54,104,71,25,184,-1-lift,2)
+        if partedCrown {
+            // Meet the cap instead of looping out above a low crown.
+            stroke(root,56,118,85,29,187,14-lift,2)
+        } else { stroke(edge,54,104,71,25,184,-1-lift,2) }
         looseLock(-1,face:false)
         looseLock(-1,face:true)
         if !side { looseLock(1,face:true) }

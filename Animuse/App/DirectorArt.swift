@@ -2018,7 +2018,7 @@ struct DirectorDrawing:Decodable {
         case bounce(shadow:Pigment,warm:Pigment,center:Vec2,radius:Double)
         case cheek(base:Pigment,shade:Pigment,center:Vec2,radius:Double)
         case glint(base:Pigment,light:Pigment,center:Vec2,radius:Double)
-        case iris([(offset:Double,paint:Pigment)],linearAxis:Vec2?)
+        case ramp([(offset:Double,paint:Pigment)],linearAxis:Vec2?)
         case lid(white:Pigment,shadow:Pigment,ink:Pigment,center:Vec2,radius:Double,bands:[Double])
         case band(base:Pigment,light:Pigment,start:Vec2,axis:Vec2,range:ClosedRange<Double>)
         case cel(light:Pigment,shadow:Pigment,start:Vec2,axis:Vec2,edge:Double)
@@ -2041,12 +2041,29 @@ struct DirectorDrawing:Decodable {
                 self = .bounce(shadow:paint,warm:warm,center:c,radius:radius)
                 return
             }
+            // An opaque cut of hair is a visible part of the head.
+            // Evaluate the actual gradient in the lock's own path box.
+            // Keep translucent glints, loose strands and unrelated
+            // user gradients out of the connected-plane proof.
+            if !g.isRadial,g.start==Vec2(0.5,0),g.end==Vec2(0.5,1),
+               let stops=g.stops,stops.first?.hex==shape.fillHex,
+               shape.commands.count==4,
+               case .move=shape.commands[0],case .cubic=shape.commands[1],
+               case .cubic=shape.commands[2],case .close=shape.commands[3] {
+                let offsets=stops.map(\.offset)
+                if offsets==[0,0.32,0.63,1] || offsets==[0,0.40,0.46,0.76,1] || offsets==[0,0.36,0.60,1] {
+                    let colors=stops.compactMap { Pigment($0.hex) }
+                    guard colors.count==stops.count else { return nil }
+                    self = .ramp(Array(zip(offsets,colors)),linearAxis:Vec2(0,1))
+                    return
+                }
+            }
             if g.isRadial,g.start==DirectorPortrait.irisCenter,let stops=g.stops,stops.count==8,
                g==DirectorPortrait.irisLight(shape.fillHex,graphic:false) ||
                g==DirectorPortrait.irisLight(shape.fillHex,graphic:true) {
                 let colors=stops.compactMap { Pigment($0.hex) }
                 guard colors.count==stops.count else { return nil }
-                self = .iris(Array(zip(stops.map(\.offset),colors)),linearAxis:nil)
+                self = .ramp(Array(zip(stops.map(\.offset),colors)),linearAxis:nil)
                 return
             }
             // The projected pupil is a linear wash, unlike the radial
@@ -2057,7 +2074,7 @@ struct DirectorDrawing:Decodable {
                VectorArt(shapes:[shape]).pointTopology==["MQQLQQQQQQZ"] {
                 let colors=stops.compactMap { Pigment($0.hex) }
                 guard colors.count==stops.count else { return nil }
-                self = .iris(Array(zip(stops.map(\.offset),colors)),linearAxis:b-a)
+                self = .ramp(Array(zip(stops.map(\.offset),colors)),linearAxis:b-a)
                 return
             }
             if g.isRadial,let c=g.start,c==Vec2(0.5,0.94),g.end==c,
@@ -2118,7 +2135,7 @@ struct DirectorDrawing:Decodable {
                 let up=(t-band.start)/(band.peak-band.start)
                 let down=(band.end-t)/(band.end-band.peak)
                 return shadow.blended(to:warm,amount:min(up,down))
-            case .iris(let stops,let axis):
+            case .ramp(let stops,let axis):
                 let q=Vec2((p.x-box.minX)/box.width,(p.y-box.minY)/box.height)
                 let t:Double
                 if let axis {
@@ -2277,6 +2294,7 @@ struct DirectorDrawing:Decodable {
     /// A remote pair of bright/dark chips cannot provide modelling for
     /// the subject. Count shared edges only on the largest visible island.
     fileprivate static func planeEvidence<Ink:Equatable>(_ grid:[Ink?],side:Int,minimum:Int,
+                                                        samePlane:((Ink,Ink)->Bool)? = nil,
                                                         halftone:((Ink,Ink,Ink)->Bool)? = nil,
                                                         distinct:(Ink,Ink)->Bool) -> PlaneEvidence {
         func adjacent(_ i:Int) -> [Int] {
@@ -2298,7 +2316,10 @@ struct DirectorDrawing:Decodable {
                 ids[i]=id
                 while j<queue.count {
                     for n in adjacent(queue[j]) where ids[n]<0 {
-                        guard let tone=grid[n],!sameTone || tone==shade else { continue }
+                        // Bound the entire patch relative to its seed.
+                        // Comparing neighbouring pixels would allow an
+                        // arbitrarily long ramp to become a single chip.
+                        guard let tone=grid[n],!sameTone || tone==shade || samePlane?(tone,shade)==true else { continue }
                         ids[n]=id;queue.append(n)
                     }
                     j += 1
@@ -2317,7 +2338,9 @@ struct DirectorDrawing:Decodable {
             guard body.slots[i]==largest,a>=0,painted.counts[a]>=minimum else { continue }
             for j in adjacent(i) where j>i {
                 let b=painted.slots[j]
-                if b>=0,a != b,painted.counts[b]>=minimum,distinct(painted.colours[a],painted.colours[b]) {
+                if b>=0,a != b,painted.counts[b]>=minimum,
+                   distinct(painted.colours[a],painted.colours[b]),
+                   let u=grid[i],let v=grid[j],distinct(u,v) {
                     borders[.init(a,b),default:0] += 1
                 } else if let halftone,b>=0,a != b,painted.counts[b]<minimum {
                     // Permit exactly one painted sample between two broad
@@ -2327,7 +2350,8 @@ struct DirectorDrawing:Decodable {
                     let c=painted.slots[next]
                     guard c>=0,c != a,painted.counts[c]>=minimum,
                           distinct(painted.colours[a],painted.colours[c]),
-                          halftone(painted.colours[b],painted.colours[a],painted.colours[c]) else { continue }
+                          let u=grid[i],let v=grid[j],let w=grid[next],
+                          distinct(u,w),halftone(v,u,w) else { continue }
                     borders[.init(a,c),default:0] += 1
                 }
             }
@@ -2369,7 +2393,13 @@ struct DirectorDrawing:Decodable {
         }
         let seen=grid.compactMap { $0 }.count
         let minimum=max(14,(seen*8+99)/100)
+        // For an engine portrait only, permit a small amount of wash
+        // within a plane. Its full range (12) is below the minimum visible
+        // luma step (13) required on the measured boundary. Other drawings
+        // retain exact swatch equality.
+        let isPortrait=part.portrait?.lidCurve != nil
         let proof=planeEvidence(grid,side:side,minimum:minimum,
+                                samePlane:{ isPortrait && $0.distance($1)<=6 },
                                 halftone:{ $0.liesBetween($1,$2) }) { $0.distinguishesPlane($1) }
         #if ANIMUSE_FILM_HOST
         if GLM54LiveTest.enabled {
@@ -5345,15 +5375,16 @@ extension DirectorScenery {
         var iconSamples=0
         var iconContours=Set<Int>()
         var iconSwatches=Set<HexColor.RGBA>()
-        func exposure(_ absent:Set<Int>) throws -> (Int,Int,Int,Int) {
+        func samples(_ absent:Set<Int>,step:Int) throws -> (Int,Int,Int,Int) {
             var cells=[Piece.Depth:Int](),shaded=0
-            for row in 0..<18 {
+            let w=80/Double(step),h=60/Double(step)
+            for row in 0..<(18*step) {
                 try Task.checkCancellation()
-                for col in 0..<24 {
-                    let point=Vec2(40+Double(col)*80,30+Double(row)*60)
+                for col in 0..<(24*step) {
+                    let point=Vec2((Double(col)+0.5)*w,(Double(row)+0.5)*h)
                     let seen=evaluate(point,offstage:absent).filter(readable)
                     for depth in Set(seen.map({ plates[$0.plate].depth })) { cells[depth,default:0]+=1 }
-                    if absent.isEmpty,let icon=seen.first(where:{ plates[$0.plate].name==landmark }) {
+                    if step==1,absent.isEmpty,let icon=seen.first(where:{ plates[$0.plate].name==landmark }) {
                         iconSamples+=1
                         iconContours.insert(icon.contour)
                         iconSwatches.insert(plates[icon.plate].ink[icon.contour].base)
@@ -5364,7 +5395,24 @@ extension DirectorScenery {
                     }) { shaded+=1 }
                 }
             }
-            return (cells[.far,default:0],cells[.mid,default:0],cells[.near,default:0],shaded)
+            let area=step*step
+            return (cells[.far,default:0]/area,cells[.mid,default:0]/area,cells[.near,default:0]/area,shaded/area)
+        }
+        func exposure(_ absent:Set<Int>) throws -> (Int,Int,Int,Int) {
+            let coarse=try samples(absent,step:1)
+            let (f,m,n,s)=coarse
+            // A near silhouette can cross only seven coarse cell centres
+            // while occupying more than eight cells of actual screen area.
+            // Check a near miss at the same subcell spacing used by long
+            // landmarks. Recompute all depths and gradients in one exposure.
+            guard f>=18,m>=18,n>=4,s>=8,(f<24 || m<24 || n<8 || s<12) else { return coarse }
+            let integrated=try samples(absent,step:5)
+            #if ANIMUSE_FILM_HOST
+            if GLM54LiveTest.enabled {
+                print("Online depth area · far mid near shaded · \(coarse) · 5x5 \(integrated)")
+            }
+            #endif
+            return integrated
         }
         // Never pool visible cells from different instants. Require
         // contrast, gradient and all three depths in the same exposure.

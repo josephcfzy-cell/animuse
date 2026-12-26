@@ -2328,9 +2328,10 @@ enum DirectorStage {
             let shutter=cornea ? DirectorPortrait.IrisShutter(art:art,eye:group) : nil
             let margin=part.portrait?.lidCurve == nil ? 0.5 : (shutter?.opening.fittedInset ?? 0.5)
             let lidInk=shutter.flatMap { DirectorPortrait.LidContact(art:art,group:group,shutter:$0) }
-            let section=part.portrait?.lidCurve != nil && lidInk != nil ? shutter.flatMap {
-                DirectorPortrait.IrisShutter.Section($0,white:art.shapes[group.first+1])
-            } : nil
+            let section=shutter.flatMap { shutter -> DirectorPortrait.IrisShutter.Section? in
+                guard let portrait=part.portrait,portrait.lidCurve != nil,lidInk != nil,let iris else { return nil }
+                return .init(shutter,white:art.shapes[group.first+1],portrait:portrait,iris:iris)
+            }
             let clearance=cornea ? browClearance(art.shapes[group.first+group.eye],under:art.shapes[hairStart...]) : nil
             // Tilt both lids around the socket, with the brow leading the
             // turn. Use projected width so the far eye doesn't go flat.

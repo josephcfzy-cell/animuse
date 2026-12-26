@@ -3414,12 +3414,12 @@ struct DirectorService {
         let budget:FilmCloudPlanner.Budget = artwork ? .artwork : .storyboard
         let stage = visual ? "视觉审片" : type == DirectorStoryReview.self ? "剧情语义审查" : scenery ? "原创场景绘制" : prop ? "原创道具绘制" : artwork ? "角色绘制" : "分镜"
         var hint = ""
-        // A storyboard is the longest and most structured answer the route asks
-        // for, and an actor's drawing is the one a rule of the board may send
-        // back once: both get a third attempt.
+        // A GLM scenery reply can spend the first request on the
+        // brush/custom choice or hit the output cutoff. Leave room for
+        // the complete drawing to receive one measured correction too.
         let drawing = type == DirectorDrawing.self || type == DirectorDrawing.Speaking.self
-        let attempts = type == DirectorBoard.self || drawing ? 3 : 2
         let glm=CloudWire.GLM54Messages.matches(wire,url,model)
+        let attempts = type == DirectorBoard.self || drawing || (glm && scenery) ? 3 : 2
         var brushBrief=scenery && glm ? DirectorSetDrawing.brushBrief(system:system,input:input) : nil
         // An original body curve needs tested legs. The native figure
         // already has a knee, ankle and toe on both sides. Try it only
@@ -3516,12 +3516,12 @@ struct DirectorService {
                     trace.step("角色绘制 · 沿用本次已验收量体并逐镜检查动作")
                     return measured
                 }
-                // A truncated board or figure can still use its last
+                // A truncated board, set or figure can still use its last
                 // commissioned correction. Keep the same request budget,
                 // authorization checks and per-response token ceiling.
                 let boardRetry=glm && type==DirectorBoard.self
                 if let failure = error as? FilmRequestError, case .cutOff = failure,
-                   attempt<attempts,attempt==1 || (glm && drawing) || boardRetry {
+                   attempt<attempts,attempt==1 || (glm && (drawing || scenery)) || boardRetry {
                     trace.step("\(stage) · 回答在输出上限处被截断 · 重新求一次完整 JSON",failed:true)
                     let truncated="\nYour previous answer was cut off at the output limit before its JSON was complete. Return the whole JSON and nothing else."
                     if !hint.contains(truncated) {
@@ -3677,6 +3677,9 @@ struct DirectorService {
                     return measured
                 }
                 hint = "\nCorrect this validation error and return the whole JSON again: "+reason
+                if brushBrief != nil,reason.contains("实际可见远/中/近景格数") {
+                    hint += "\n根据上面的远、中、近景实测格数，三层分别至少要 24、24、8。保留原场景与分镜，扩大不足那一层的可见主体，留出前后景的间隙。透明亮点和细线不够支撑一整层。只返回完整的短布景 JSON。"
+                }
                 // A failed drawing check can also be a small measurement
                 // error. Spend the first correction on the same contract.
                 // Preserve the separate custom and motion-support routes.

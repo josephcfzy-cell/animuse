@@ -1466,9 +1466,42 @@ actor GLM54LiveTest {
         }
     }
 
+    // Count the new directional glints after *later* ink in the same
+    // head cel. A strand fully covered by an opaque cap can't be seen.
+    private static func inspectParting(_ art:VectorArt) throws {
+        let marks=art.shapes.indices.filter {
+            art.shapes[$0].gradient?.stops?.map(\.offset)==DirectorPortrait.partingStops
+        }
+        guard !marks.isEmpty else { return }
+        var ratios=[Int]()
+        for slot in marks {
+            let mark=art.shapes[slot]
+            let bounds=Rect.bounding(points:LiveCloth.polygon(mark))
+            guard bounds.width>0,bounds.height>0 else { throw FilmRequestError.failed }
+            let hit=DirectorDrawing.Retouch.paintCoverage(.init(shapes:[mark]),tolerance:0)
+            let over=VectorArt(shapes:Array(art.shapes.dropFirst(slot+1)))
+            let covered=DirectorDrawing.Retouch.paintCoverage(over,tolerance:0)
+            var samples=0,visible=0
+            for y in 0..<17 {
+                for x in 0..<17 {
+                    let p=Vec2(bounds.minX+bounds.width*(Double(x)+0.5)/17,
+                               bounds.minY+bounds.height*(Double(y)+0.5)/17)
+                    if hit(p) {
+                        samples+=1
+                        if !covered(p) { visible+=1 }
+                    }
+                }
+            }
+            ratios.append(visible*1000/max(1,samples))
+        }
+        print("Online parting · \(art.shapes.count) paths · uncovered per 1000 \(ratios)")
+        guard ratios.count.isMultiple(of:2),ratios.contains(where:{ $0>0 }) else { throw FilmRequestError.failed }
+    }
+
     static func inspectFringe(_ p:Project,cuts:[Range<Int>]) throws {
         for head in p.layers where head.tags.contains("director:body:头") {
             guard let art=head.art else { continue }
+            try inspectParting(art)
             let gleams=art.shapes.indices.filter { i in
                 guard let offsets=art.shapes[i].gradient?.stops?.map(\.offset) else { return false }
                 return offsets==[0.0,0.49,0.61,0.73,1.0] || offsets==[0.0,0.29,0.30,0.53,0.54,1]
@@ -1607,6 +1640,7 @@ actor GLM54LiveTest {
             let lamp=watch.flatMap { item in p.layers.first { $0.name==places[i]+" · "+item.name } }
             let field=watch?.lights?.first { $0.field == .dial || $0.field == .lantern || $0.field == .beacon }?.field
             var samples=0,views=0,contained=0,shut=0,expected=false,lit=false
+            var visibleHeights=[Double](),visibleWidths=[Double](),pigmentPoints=0
             var peak=0.0,top=0.0
             var chosen:Int?,first:Int?,angles:[Int]?
             for tick in (2*cut.lowerBound)...(2*(cut.upperBound-1)) {
@@ -1632,6 +1666,25 @@ actor GLM54LiveTest {
                 peak=max(peak,diameter)
                 let closed=sockets.contains { j in
                     Rect.bounding(points:LiveCloth.polygon(drawing.local.shapes[j])).height<1e-6
+                }
+                if close,sockets.count==2 {
+                    for slot in sockets {
+                        let local=drawing.local.shapes
+                        let white=Rect.bounding(points:LiveCloth.polygon(local[slot]))
+                        guard white.height>0.001,white.width>0.001,slot+3<local.count else { continue }
+                        let inside=DirectorDrawing.Retouch.paintCoverage(.init(shapes:[local[slot]]),tolerance:0.002)
+                        let moving=VectorArt(shapes:Array(local[(slot+1)...(slot+3)]))
+                        let points=PointEditing.points(in:moving)
+                        guard points.allSatisfy({ inside($0.position) }) else {
+                            print("Online globe · outside at half frame \(tick) · slot \(slot)")
+                            throw FilmRequestError.failed
+                        }
+                        pigmentPoints+=points.count
+                        guard white.height>white.width*0.25 else { continue }
+                        let disk=Rect.bounding(points:LiveCloth.polygon(local[slot+1]))
+                        visibleHeights.append(disk.height/white.height)
+                        visibleWidths.append(disk.width/white.width)
+                    }
                 }
                 if closed {
                     shut+=1
@@ -1682,6 +1735,10 @@ actor GLM54LiveTest {
             guard samples>0 || close else { continue }
             let label=field?.rawValue ?? "none"
             print("Online cornea · shot \(i+1) · \(label) · \(sockets.count) eyes · \(samples) detail · \(views) reflection · \(contained) inside · \(shut) shut · \(Int(peak)) px · max \(top)")
+            if !visibleHeights.isEmpty {
+                func median(_ a:[Double]) -> Int { Int((1000*a.sorted()[a.count/2]).rounded()) }
+                print("Online globe · shot \(i+1) · median height \(median(visibleHeights)) · width \(median(visibleWidths)) per 1000 · \(pigmentPoints) controls inside")
+            }
             if let angles { print("Online reflected hands · scene then eyes in tenths of a degree \(angles)") }
             guard (!expected || samples>0),(!lit || views>0) else {
                 // Distinguish absent artwork from an opacity/timing problem
