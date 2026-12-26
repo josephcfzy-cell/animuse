@@ -3744,12 +3744,27 @@ struct DirectorNovelAdaptation: Decodable {
         let alreadyHeld:Bool
         let actions:[DirectorBoard.Shot.PropAction]
         var reaction:Mood? = nil
+        // Validate the cited words locally. Only indices and closed
+        // choices enter the director's instructions.
+        struct Response:Codable {
+            enum Look:String,Codable { case down="垂眼",bow="低头" }
+            let after:Int
+            let words:String
+            let mood:Mood
+            var look:Look? = nil
+        }
+        var between:[Response]? = nil
 
         var directions:String {
             let events=actions.map(\.rawValue).joined(separator:" → ")
             var text="\n改编阶段确认的手持物顺序为 \(events)。在操作镜头写 propAction。至少一镜能看清物件。各镜只用同一个 prop 标识。"
             if alreadyHeld {
                 text+="原文人物一开始已持有物品。第一镜就写这个 prop 和 carry:0，保持同一个人的握持。"
+            }
+            text+="首次持有镜写同名 prop、carry:0 和静候，省略 faceBeat。道具细节用手持物特写，表盘特写只适用于场景大钟。人物反应镜省略 prop、carry、propAction，握持会自动延续。"
+            for cue in between ?? [] {
+                text+="第 \(cue.after) 次操作之后、第 \(cue.after+1) 次操作之前，保留独立人物反应镜，faceBeat.mood 为 \(cue.mood.rawValue)。"
+                if let look=cue.look { text+="这一镜 faceBeat.detail 写 \(look.rawValue)。" }
             }
             if let reaction {
                 text+="最后一次操作完成后，原文还有人物反应。请给这次反应留一镜能看清表情的画面，选面部特写、推进或拉远，写 faceBeat 和静候或表情动作，最后的情绪为 \(reaction.rawValue)。表情必须在物件动作之后实际可见，不能只在 beat 中说明。"
@@ -3768,6 +3783,22 @@ struct DirectorNovelAdaptation: Decodable {
             }
             if alreadyHeld,shots.first?.prop != item || shots.first?.carry != 0 {
                 throw DirectionFailure("手持物没有从第一镜开始。"+directions)
+            }
+            let events=shots.indices.filter { shots[$0].propAction != nil }
+            for cue in between ?? [] {
+                guard cue.after>0,cue.after<events.count else { throw DirectionFailure("手持物反应没有对应的操作编号。") }
+                let span=(events[cue.after-1]+1)..<events[cue.after]
+                let found=span.contains { i in
+                    let shot=shots[i]
+                    guard let beat=shot.faceBeat,beat.actor==0,beat.mood==cue.mood.rawValue,
+                          shot.actorView?.angle != .back,shot.propAction==nil else { return false }
+                    if let look=cue.look,beat.detail != look.rawValue { return false }
+                    if let lens=DirectorBoard.DetailLens(rawValue:shot.lens) {
+                        return lens == .face || (lens == .eyes && cue.look != .bow)
+                    }
+                    return DirectorBoard.lenses.contains(shot.lens)
+                }
+                guard found else { throw DirectionFailure("第 \(cue.after) 次操作后的中间反应缺失或顺序不符。"+directions) }
             }
             if let reaction {
                 let visible=shots.indices.contains { i in
@@ -3792,6 +3823,7 @@ struct DirectorNovelAdaptation: Decodable {
 
     Decide the last change the audience must SEE. An object insert cannot also show the actor's expression. When an operation on an object and the actor's subsequent facial reaction share a sentence, split immediately before the reaction at its numbered comma. Preserve the final reaction even when only a few words long. Never merge that reaction into the operation.
     Only for one on-screen actor actually opening or closing a small hinged object in their own hand, add one top-level "held" object beside edits. Its keys are noun (copy the short item name exactly from the text, up to 16 characters), alreadyHeld (boolean, true if possession predates the first operation), actions (chronological array, 1–4 entries, each "open" or "close", no repetitions of the same state), reaction (optional final facial change AFTER the last operation, use 开心/担心/惊讶/生气 as supported by the text). Opening the hand or eyes, folding clothes, doors, windows and stationary objects do not qualify. Omit held entirely for all other stories. Never add an action absent from the text.
+    If a facial response, hesitation or change of gaze happens BETWEEN two such operations, record it under held.between. This is an array with one entry per affected interval. Each entry has after (1-based operation number just completed), words (an exact short substring, 1–16 characters from that event), mood (开心/担心/惊讶/生气), and optional look (低头 for lowering the head, 垂眼 for lowering only the gaze). Keep that actor beat between the operations. Preserve enough distinct beats for setup, operations, intervening reactions and the ending. Do not move that beat onto the closing reaction. Omit between for an interval that shows only the item or for an unexpressed memory.
     """
 
     static let instructions = """
@@ -3967,11 +3999,21 @@ struct DirectorNovelAdaptation: Decodable {
                   baseline.cloudVoice == proposed.cloudVoice, baseline.preview == proposed.preview, baseline.localOnly == proposed.localOnly,
                   baseline.visualReview == proposed.visualReview else { throw Self.invalid }
             if let held=plan.held {
+                let responses=held.between ?? []
+                guard responses.count<held.actions.count,
+                      zip(responses,responses.dropFirst()).allSatisfy({ $0.after<$1.after }),
+                      responses.allSatisfy({ cue in
+                          cue.after>0 && cue.after<held.actions.count && (1...16).contains(cue.words.count) &&
+                          !cue.words.trimmingCharacters(in:.whitespacesAndNewlines).isEmpty &&
+                          baseline.rows.contains(where:{ $0.text.contains(cue.words) })
+                      }) else {
+                    throw DirectionFailure("held.between 要逐字引用两次操作之间的反应，按已发生的操作次数填写 after。没有中间反应时请省略 between。")
+                }
                 guard (1...16).contains(held.noun.count),!held.noun.trimmingCharacters(in:.whitespacesAndNewlines).isEmpty,
                       baseline.rows.contains(where:{ $0.text.contains(held.noun) }),
                       (1...4).contains(held.actions.count),
                       zip(held.actions,held.actions.dropFirst()).allSatisfy({ $0 != $1 }),
-                      spans.count>=held.actions.count+(held.reaction==nil ? 0 : 1) else {
+                      spans.count>=held.actions.count+responses.count+(held.reaction==nil ? 0 : 1) else {
                     throw DirectionFailure("held 只记录原文中明确的手持物名称和依次开合的动作。若有后续反应请保留独立事件。")
                 }
             }

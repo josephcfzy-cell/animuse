@@ -45,6 +45,9 @@ actor GLM54LiveTest {
             print("Online edit · \(plan.edits.count) changes · \(plan.edits.filter { $0.operation == .split }.count) splits")
             if let held=plan.held,held.actions.count<=4 {
                 print("Online held plan · from start \(held.alreadyHeld) · \(held.actions.map(\.rawValue)) · reaction \(held.reaction?.rawValue ?? "-")")
+                for cue in (held.between ?? []).prefix(3) {
+                    print("Online held interval · after \(cue.after) · \(cue.mood.rawValue) · \(cue.look?.rawValue ?? "-")")
+                }
             }
         }
         if stage=="director" {
@@ -845,6 +848,16 @@ actor GLM54LiveTest {
                   skull.tags.contains("director:detail:\(reveal+1):"+DirectorBoard.DetailLens.face.rawValue)
             else { throw FilmRequestError.failed }
             print("Online held ending · first possession \(first+1) · last action \(end+1) · visible smile \(reveal+1)")
+            guard let start=board.shots.firstIndex(where:{ $0.propAction == .open }),
+                  let response=board.shots.indices.first(where:{ i in
+                      guard start<i,i<end,let face=board.shots[i].faceBeat,
+                            face.actor==0 else { return false }
+                      return story=="cornflower" ? face.lowersHead : face.mood=="惊讶"
+                  }) else {
+                print("Online held interval · missing performance between operations")
+                throw FilmRequestError.failed
+            }
+            print("Online held order · open \(start+1) · response \(response+1) · close \(end+1) · smile \(reveal+1)")
         }
         let objects=p.layers.filter { $0.tags.contains("film-prop:"+name) }
         guard objects.count==1,let object=objects.first,let rest=object.art,
