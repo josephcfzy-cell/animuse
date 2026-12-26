@@ -1584,7 +1584,20 @@ actor GLM54LiveTest {
             let label=field?.rawValue ?? "none"
             print("Online cornea · shot \(i+1) · \(label) · \(sockets.count) eyes · \(samples) detail · \(views) reflection · \(contained) inside · \(shut) shut · \(Int(peak)) px · max \(top)")
             if let angles { print("Online reflected hands · scene then eyes in tenths of a degree \(angles)") }
-            guard (!expected || samples>0),(!lit || views>0) else { throw FilmRequestError.failed }
+            guard (!expected || samples>0),(!lit || views>0) else {
+                // Distinguish absent artwork from an opacity/timing problem
+                // without logging the story or any free-form reply text.
+                let supported=sockets.filter { j in
+                    guard rest.shapes.indices.contains(j+1),rest.pointTopology[j+1]=="MQQLQQQQQQZ" else { return false }
+                    let rim=Rect.bounding(points:LiveCloth.polygon(rest.shapes[j+1]))
+                    return rim.width>1 && rim.height>1
+                }.count
+                let rigid=head.bindingMode == .rigid && head.boundBoneIDs.count==1
+                let view=board.shots[i].actorView != nil
+                let plain=board.omitsLinework(0,brief:"")
+                print("Online cornea missing · fibres \(fibres.count) · images \(images.count) · supported \(supported) · rigid \(rigid) · view \(view) · plain \(plain)")
+                throw FilmRequestError.failed
+            }
             if let chosen,let path=ProcessInfo.processInfo.environment["ANIMUSE_GLM54_PREVIEWS"],!path.isEmpty {
                 let folder=URL(fileURLWithPath:path,isDirectory:true).appendingPathComponent("cornea")
                 try FileManager.default.createDirectory(at:folder,withIntermediateDirectories:true)
@@ -1910,6 +1923,67 @@ actor GLM54LiveTest {
         }
     }
 
+    // Read the actual staged districts. Check the return, the dark glazing,
+    // parapets and lit rooms separately against the roof that supports them.
+    // Do not test the transparent retraces between distinct buildings as ink.
+    static func inspectTowers(_ p:Project,sets:[String:DirectorScenery]) throws {
+        for (place,set) in sets {
+            let cities=set.pieces.filter { $0.depth == .far && $0.lights?.first?.field == .towers }
+            guard !cities.isEmpty else { continue }
+            let restored=try JSONDecoder().decode(DirectorScenery.self,from:JSONEncoder().encode(set))
+            let native=try restored.layers()
+            for piece in cities {
+                let name=place+" · "+piece.name
+                guard let staged=p.layers.first(where:{ $0.name==name && $0.tags.contains("film-design-towers") }),
+                      let art=staged.art,art.shapes.count==35,
+                      let copy=native.first(where:{ $0.name==piece.name && $0.tags.contains("film-design-towers") }),
+                      let plate=copy.art,plate.pointTopology==art.pointTopology else { throw FilmRequestError.failed }
+                var counts=[0,0,0,0],samples=0,curtains=0
+                for panel in 0..<7 {
+                    let i=5*panel
+                    let inside=DirectorDrawing.Retouch.paintCoverage(VectorArt(shapes:[art.shapes[i]]),tolerance:0.02)
+                    if (art.shapes[i+2].gradient?.stops?.count ?? 0)>4 { curtains+=1 }
+                    for j in 1...4 {
+                        let ink=LiveCloth.polygon(art.shapes[i+j])
+                        guard !ink.isEmpty,ink==LiveCloth.polygon(plate.shapes[i+j]),
+                              ink.count%6==4 else { throw FilmRequestError.failed }
+                        let n=(ink.count+2)/6
+                        let buildings=panel<3 ? 8 : 7
+                        let valid=j==2 ? (buildings...buildings*12).contains(n) :
+                            j==4 ? (1...8).contains(n) : n==buildings
+                        guard valid else {
+                            print("Online towers · missing plane · \(panel) / \(j) · \(n)")
+                            throw FilmRequestError.failed
+                        }
+                        counts[j-1]+=n
+                        for k in 0..<n {
+                            let start=k*5
+                            let corners=Array(ink[start..<(start+4)])
+                            if k>0 {
+                                let end=(n-1)*5+4+(n-1-k)
+                                guard ink[start]==ink[end],ink[start]==ink[start+4] else {
+                                    print("Online towers · unpaired return · \(panel) / \(j)")
+                                    throw FilmRequestError.failed
+                                }
+                            }
+                            for edge in 0..<4 {
+                                let a=corners[edge],b=corners[(edge+1)%4]
+                                for q in [a,a.lerp(b,0.5)] {
+                                    guard inside(q) else {
+                                        print("Online towers · exterior paint · \(panel) / \(j) / \(k) · \(q)")
+                                        throw FilmRequestError.failed
+                                    }
+                                    samples+=1
+                                }
+                            }
+                        }
+                    }
+                }
+                print("Online towers · returns/glass/trim/rooms \(counts) · \(samples) inside · \(curtains) banded · reopened")
+            }
+        }
+    }
+
     // Measure the painted cornice against posed eyes, independently
     // of the staging corridor. Check outgoing and incoming frames too.
     static func inspectPortraitSet(_ p:Project,board:DirectorBoard,cuts:[Range<Int>],places:[String],
@@ -1921,6 +1995,8 @@ actor GLM54LiveTest {
             guard let metal=layer.art,postCount(metal) != nil else { continue }
             print("Online rail staged · top \(Int(metal.bounds.minY)) · foot \(Int(metal.bounds.maxY)) · focus \(backgrounds.contains { $0.id==layer.id })")
         }
+        let towers=p.layers.filter { $0.tags.contains("film-design-towers") }
+        var towerSharp=0,towerSoft=0,towerPeak=0.0
         var checked=0,peak=0.0,clear=0
         for (i,cut) in cuts.enumerated() where !cut.isEmpty {
             guard let set=sets[places[i]] else { continue }
@@ -1947,6 +2023,12 @@ actor GLM54LiveTest {
                 guard blur<=37,close || blur==0,pose.evaluatedEffects(current).blur==0,handBlur==0 else {
                     print("Online focus mismatch · shot \(i+1) frame \(f) · close \(close) · set \(blur) · hand \(handBlur)")
                     throw FilmRequestError.failed
+                }
+                for city in towers where city.tags.contains("film-set:"+places[i]) {
+                    let amount=pose.evaluatedEffects(city).blur*z
+                    guard amount<=37,close || amount==0 else { throw FilmRequestError.failed }
+                    if amount>0 { towerSoft+=1; towerPeak=max(towerPeak,amount) }
+                    else if !close { towerSharp+=1 }
                 }
                 if blur>0 { checked+=1; peak=max(peak,blur) }
                 else if !close { clear+=1 }
@@ -1995,6 +2077,9 @@ actor GLM54LiveTest {
                 print("Online skyline · shot \(i+1) · vertical gap at head centre \(Int(ridgeGap)) · whole head \(Int(edgeGap))")
             }
             if gap.isFinite { print("Online cornice · shot \(i+1) · span \(Int(extent)) · eye distance \(Int(gap))") }
+        }
+        if !towers.isEmpty {
+            print("Online city focus · \(towerSoft) soft · \(towerSharp) sharp outside portraits · peak \(towerPeak)")
         }
         print("Online portrait focus · \(backgrounds.count) layers · \(checked) soft samples · peak \(peak) · \(clear) sharp samples outside portraits")
     }
@@ -2681,6 +2766,7 @@ actor GLM54LiveTest {
         try inspectHandAct(project,board:board,cuts:cuts)
         if let sets {
             try inspectDialMotion(project,cuts:cuts,places:places,sets:sets)
+            try inspectTowers(project,sets:sets)
             try inspectPortraitSet(project,board:board,cuts:cuts,places:places,sets:sets)
         }
         try inspectGlances(project,board:board,cuts:cuts)
@@ -2921,7 +3007,7 @@ actor GLM54LiveTest {
         struct Story:Decodable { let brief:String }
         let env=ProcessInfo.processInfo.environment
         let example=env["ANIMUSE_GLM54_STORY"] ?? "returnhome"
-        guard ["summit","recognition","nightwatch","lasttrain","returnhome","seaside","gallery","courtyard","farewell","headwind","pier","breakwater","minutehand","glasslight","ridgeline","clockglass","ferryman","windbreak","clockwork","rewind","heartbeat","resolve","respite","pulse","recovery","stevedore","violinist","courier","alarm","localtrain","outbound","express","landing","railwind","concourse","crossing","tidepool","shorecall"].contains(example) else { throw FilmRequestError.notConfigured }
+        guard ["summit","recognition","nightwatch","lasttrain","returnhome","seaside","gallery","courtyard","farewell","headwind","pier","breakwater","minutehand","glasslight","ridgeline","clockglass","ferryman","windbreak","clockwork","rewind","heartbeat","resolve","respite","pulse","recovery","stevedore","violinist","courier","alarm","localtrain","outbound","express","landing","railwind","concourse","crossing","tidepool","shorecall","westbank","glassbay"].contains(example) else { throw FilmRequestError.notConfigured }
         let url=URL(fileURLWithPath:"FilmAgentTests/sets/glm54-\(example).json")
         let story=try JSONDecoder().decode(Story.self,from:Data(contentsOf:url))
         let brief:String

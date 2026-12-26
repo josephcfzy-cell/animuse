@@ -827,6 +827,9 @@ enum DirectorSetDrawing {
                 if b.kind == .town {
                     if piece.depth == .far,let paving { pen.pavingEdge=paving.y ?? layout.horizon+114 }
                     pen.foothills=distantShore
+                    if piece.depth == .far,pen.brushOnly,piece.foreground != true {
+                        pen.portraitMarks=space?.marks ?? []
+                    }
                     pen.lowRise=b.roofs == .gables || (piece.depth == .far && b.roofs==nil && (b.size ?? 100)<=96)
                 }
                 // GLM sometimes puts the translucent brush's opacity next
@@ -1313,7 +1316,7 @@ enum DirectorSetDrawing {
             var field:Piece.Light.Field? = angle==90 ? .vertical : nil
             if brushOnly,lights.isEmpty,angle==90 {
                 if b.kind == .ridge { field = .mountain }
-                if lowRise { field = .terrace }
+                if b.kind == .town { field = lowRise ? .terrace : .towers }
             }
             lights.append(.init(path:paths.count-1,to:c,angle:angle,field:field))
         }
@@ -2343,102 +2346,161 @@ enum DirectorSetDrawing {
             if lights.count<lightBudget { fade(mix(dark,air,55)) }
         }
 
-        /// Each district has a high point, lower neighbours and a shared
-        /// street plane. Ink the roofline first. Facets and lit floors are
-        /// inset from the very same parapets, including on short buildings.
+        /// A city is two overlapping rows of blocks. Each district keeps
+        /// five editable fills, so changing the roof treatment never takes
+        /// contours away from the rest of the set or the model's additions.
         func town(_ y:Int,_ scale:Int) {
             if lowRise {
                 streets(y,min(150,scale))
                 return
             }
-            let walls=b.tint ?? mix(dark,air,32)
-            let glow=mix(fire,lit,32)
-            let height=min(scale,y+220)
-            let bays=height<120 ? 7 : 5
-            // Extend only the underpainting through any opening behind a
-            // railing. Roof and window positions stay at the chosen base.
+            let height=min(scale,y+210)
             let floor=max(y+160,min(1080,pavingEdge ?? 0))
-            for i in 0..<7 {
-                let start = -94+i*305
-                let tower=pick(1...(bays-2))
-                let widths=(0..<bays).map { $0==tower ? pick(46...68) : pick(21...54) }
-                let span=widths.reduce(0,+)
-                let prominence=pick(72...109)
-                var blocks=[(x:Int,roof:Int,width:Int)]()
-                var line=point(start,floor),used=0
-                for j in 0..<bays {
-                    let x=start+used*307/span
-                    used+=widths[j]
-                    let right=start+used*307/span,w=right-x
-                    let peak=j==tower
-                    let percent=peak ? prominence : pick(24...max(34,prominence-9))
-                    let z=y-max(9,height*percent/100)
-                    let step=min(26,max(3,w/5))
-                    blocks.append((x,z,w))
-                    line+=" L "+point(x,z)
-                    switch peak ? pick(1...3) : pick(0...2) {
-                    case 0: break
-                    case 1:
-                        line+=" L "+point(x+w/5,z)+" L "+point(x+w/5,z-step)
-                        line+=" L "+point(x+w/2,z-step)+" L "+point(x+w/2,z)
-                    case 2:
-                        let lip=right-w/4
-                        line+=" L "+point(x,z-step)+" L "+point(lip,z-step)+" L "+point(lip,z)
-                    default:
-                        let mid=x+w/2
-                        line+=" L "+point(x+w/5,z)+" L "+point(x+w/5,z-step)
-                        line+=" L "+point(mid-2,z-step)+" L "+point(mid,z-3*step)
-                        line+=" L "+point(mid+2,z-step)+" L "+point(right-w/5,z-step)
-                        line+=" L "+point(right-w/5,z)
-                    }
-                    line+=" L "+point(right,z)
-                }
-                let wall=mix(walls,air,pick(1...14))
-                path(wall,line+" L "+point(start+307,floor))
-                let haze=floor>y+160 ? mix(air,lit,46) : air
-                if lights.count<lightBudget { fade(mix(walls,haze,76)) }
-
-                let hero=blocks[tower]
-                let sign=hero.x+hero.width/2>keyX ? 1 : -1
-                let edge=sign>0 ? hero.x : hero.x+hero.width
-                let base=hero.roof
-                let facet=max(4,hero.width*pick(18...35)/100)
-                let foot=base+(y-base)*4/5
-                // Break the side plane into a parapet and two vertical
-                // strips. Only the face toward the sky catches this light.
-                poly(mix(wall,glow,height>125 ? 23 : 14),
-                     edge,base,edge+sign*(hero.width-3),base,
-                     edge+sign*(hero.width-3),base+2,edge+sign*facet,base+2,
-                     edge+sign*facet,foot,edge+sign*(facet-3),base+(foot-base)/3,
-                     edge+sign*3,base+(foot-base)/4,edge+sign*2,y,edge,y)
-                for j in [tower,tower-1,tower+1] {
-                    let block=blocks[j]
-                    let available=y-block.roof
-                    let width=min(8,max(2,block.width/9))
-                    let pitch=width+max(3,width/2)
-                    let cols=min(available>=88 ? 3 : 4,max(2,(block.width-5)/pitch))
-                    let rows=available>=88 ? pick(2...3) : 1
-                    let size=min(6,max(2,available/18))
-                    let gap=min(18,max(6,available/10))
-                    let top=block.roof+pick(3...max(3,available-(rows-1)*gap-size-2))
-                    let margin=max(2,(block.width-(cols-1)*pitch-width)/2)
-                    let left=block.x+margin
-                    var windows=point(left,top)
-                    // Retrace the sill between panes so separate windows
-                    // remain one editable fill with a transparent gap.
-                    for row in 0..<rows {
-                        let z=top+row*gap
-                        let omit=pick(0...cols)
-                        windows+=" L "+point(left,z)
-                        for k in 0..<cols where k != omit {
-                            let x=left+k*pitch
-                            windows+=" L "+point(x,z)+" L "+point(x,z+size)
-                            windows+=" L "+point(x+width,z+size)+" L "+point(x+width,z)
+            let wall=b.tint ?? mix(dark,air,28)
+            let mist=mix(air,lit,28)
+            // Repeated high-rise brushes may share a baseline. Use the
+            // chosen height to separate their plots even at the same y.
+            seed &+= UInt64(scale) &* 0x9e3779b97f4a7c15
+            let marks=Set(portraitMarks)
+            let phase=Double(pick(0...628))/100
+            for rank in 0...1 {
+                let panels=3+rank
+                for index in 0..<panels {
+                    let left = -108+index*2136/panels
+                    let right = -108+(index+1)*2136/panels+2
+                    let heat=max(0,100-abs((left+right)/2-keyX)/13)
+                    let cool=mix(wall,air,rank==0 ? 38 : 5)
+                    let tone=mix(cool,rank==0 ? mist : dark,pick(5...18))
+                    let plane=mix(tone,windowLight==nil ? mix(lit,fire,19) : air,
+                                  (rank==0 ? 16 : 23)+(hasSolarKey ? heat/5 : 0))
+                    let glass=mix(tone,dark,rank==0 ? 26 : 47)
+                    let sky=mix(plane,lit,rank==0 ? 18 : 31)
+                    let rooms=mix(tone,windowLight ?? mix(lit,fire,34),pick(53...76))
+                    let count=rank==0 ? 8 : 7
+                    let centre=pick(1...count-2)
+                    let crown=(index+rank*2+Int(phase*10))%5
+                    let widths=(0..<count).map { $0==centre ? pick(37...54) : pick(15...57) }
+                    let total=widths.reduce(0,+)
+                    var start=0,roof=[point(left,floor)]
+                    var sides=[[String]](),panes=[[String]](),rims=[[String]](),sills=[[String]]()
+                    // With eight folded roofs we can spend 21 additional
+                    // vertices on setbacks and antennae within a 48-edge path.
+                    var spare=21
+                    for j in 0..<count {
+                        let x=left+start*(right-left)/total
+                        start+=widths[j]
+                        let r=left+start*(right-left)/total
+                        let w=r-x,mid=(x+r)/2
+                        let wave=sin(phase+Double(mid-v)/234.0)
+                        let local=Int(wave*13)+max(0,3-abs(j-centre))*5
+                        let percent=rank==0 ? (j==centre ? 94 : pick(42...80)) : (j==centre ? 58 : pick(16...47))
+                        let rise=max(9,height*max(12,min(113,percent+local))/100)
+                        var z=max(-225,y-rise)
+                        let gap=marks.map { max(x-$0,$0-r,0) }.min() ?? 1000
+                        // Let the roof step down near a stationary head,
+                        // before tracing any glass, sills or roof equipment.
+                        let quiet=gap<58 && y>340 && z<510
+                        if quiet { z=max(z,min(y-9,510)) }
+                        let depth=y-z
+                        // Both eaves approach the horizon. Narrow the return
+                        // facing the street's vanishing point as it recedes.
+                        let toward=mid<v
+                        let returnWidth=max(5,w*pick(19...41)/100)
+                        let corner=toward ? r-returnWidth : x+returnWidth
+                        func top(_ u:Int) -> Int {
+                            let near=(u<corner) != toward
+                            let d=(near ? 940 : 2400)+abs(corner-v)
+                            let offset=(h-z)*abs(corner-u)/d
+                            let bound=min(depth/5,w/7)
+                            return z+max(-bound,min(bound,offset))
                         }
-                        windows+=" L "+point(left,z)
+                        let a=toward ? x : corner
+                        let b=toward ? corner : r
+                        let span=b-a
+                        roof.append(point(x,top(x)))
+                        if !toward { roof.append(point(corner,z)) }
+                        let lift=max(2,min(30,span/5,depth/6))
+                        let trim=pick(0...4)
+                        if !quiet,span>=14,spare>=4,(j==centre || trim>1 && (j>centre || spare>=12)) {
+                            let l=a+span/(trim==3 ? 3 : 7)
+                            let u=b-span/(trim==2 ? 3 : 7)
+                            let high=min(top(l),top(u))-lift
+                            roof += [point(l,top(l)),point(l,high)]
+                            if j==centre,spare>=8,span>=26 {
+                                let d=max(3,(u-l)/4)
+                                if crown==0 {
+                                    let mast=l+d
+                                    let peak=high-min(34,2*lift)
+                                    roof += [point(mast-2,high),point(mast,peak),
+                                             point(mast+2,high-lift/2),point(u-d,high-lift/2)]
+                                    spare-=4
+                                } else if crown==1 || crown==2 {
+                                    let f=high-(crown==1 ? lift : max(2,lift/3))
+                                    roof += [point(l+d,high),point(l+d,f),point(u-d,f),point(u-d,high)]
+                                    spare-=4
+                                } else if crown==3 {
+                                    roof += [point(l+d,high),point(u,high-lift)]
+                                    spare-=2
+                                }
+                            }
+                            roof += [point(u,high),point(u,top(u))]
+                            spare-=4
+                        }
+                        if toward { roof.append(point(corner,z)) }
+                        roof.append(point(r,top(r)))
+
+                        // One corner is shared by the lit plane and shadow.
+                        // Relighting the set must never move the architecture.
+                        let sun=mid<keyX
+                        let edge=sun ? r-1 : x+1
+                        sides.append([point(edge,top(edge)+1),point(corner,z+1),point(corner,y),point(edge,y)])
+                        let inset=max(2,span/10)
+                        let outer=a+inset,inner=b-inset
+                        let shallow=max(top(x),top(r),z)+max(2,depth/16)
+                        let deep=y-max(1,depth/10)
+                        let pitch=max(1,min(5,depth/22))
+                        // Glazed vertical bays alternate with narrow horizontal
+                        // service floors. Anchor the glass to its own facade.
+                        let glint=pick(0...3)
+                        let cut=glint==0 ? outer+(inner-outer)/3 : inner
+                        let bottom=glint==1 ? shallow+pitch : deep
+                        let slant=min(top(inner)-top(outer),bottom-shallow-1)
+                        panes.append([point(outer,shallow),point(cut,shallow+max(0,slant)),
+                                      point(cut,bottom),point(outer,bottom)])
+                        let e=glint<2 ? x+1 : a+1,f=glint<2 ? r-1 : b-1
+                        let rim=max(top(e),top(f),z)+1
+                        let thick=max(1,min(3,depth/28))
+                        if glint==2 {
+                            rims.append([point(corner-1,rim),point(corner+1,rim),
+                                         point(corner+1,deep-pitch),point(corner-1,deep)])
+                        } else {
+                            rims.append([point(e,rim),point(f,rim),point(f,rim+thick),point(e,rim+thick)])
+                        }
+                        // In a long exposure some floors read as a sliver
+                        // and others as a group of lit rooms. Keep the gaps
+                        // in the ink by retracing each connecting segment.
+                        let cells=min(8-sills.count,pick(1...3))
+                        if cells>0,(j==centre || pick(0...3)>0 || sills.isEmpty) {
+                            let step=max(2,(inner-outer)/max(3,cells+1))
+                            let width=max(1,step*pick(38...75)/100)
+                            let first=outer+pick(0...max(0,inner-outer-step*(cells-1)-width))
+                            let row=pick(shallow...max(shallow,deep-pitch))
+                            for k in 0..<cells {
+                                let l=first+k*step
+                                let end=min(inner,l+width)
+                                if end>l {
+                                    sills.append([point(l,row),point(end,row),point(end,row+pitch),point(l,row+pitch)])
+                                }
+                            }
+                        }
                     }
-                    let lamp=pick(0...3)==0 ? mix(air,lit,51) : mix(fire,windowLight ?? lit,pick(6...80))
-                    path(mix(wall,lamp,pick(44...87)),windows)
+                    roof.append(point(right,floor))
+                    path(tone,roof.joined(separator:" L "))
+                    if lights.count<lightBudget { fade(mix(tone,mist,84)) }
+                    shapes(plane,sides)
+                    shapes(glass,panes)
+                    shapes(sky,rims)
+                    shapes(rooms,sills)
                 }
             }
         }
@@ -4347,11 +4409,125 @@ extension DirectorSetDrawing {
         }
     }
 
+    /// The compact district stores the four corners of each glazed area.
+    /// Divide these into actual banks of windows on expansion. Between
+    /// adjacent panels the wall remains visible as a mullion. Keeping the
+    /// original contour slots makes the authored lights stable on reopen.
+    static func divideTowerGlass(_ shapes:inout [VectorShape]) {
+        guard shapes.count==35 else { return }
+        for panel in 0..<7 {
+            let slot=panel*5+2,count=panel<3 ? 8 : 7
+            let src=LiveCloth.polygon(shapes[slot])
+            guard src.count==count*6-2 else { continue }
+            var first=[Vec2](),commands=[PathCommand]()
+            var fitted=0
+            for j in 0..<count {
+                let i=5*j
+                let a=src[i],b=src[i+1],c=src[i+2],d=src[i+3]
+                let width=b.x-a.x
+                let height=min(d.y-a.y,c.y-b.y)
+                guard width>0,height>0,d.x==a.x,c.x==b.x,d.y==c.y,src[i+4]==a else { break }
+                fitted+=1
+                let pattern=abs(Int(a.x)+3*Int(c.y))%5
+                // Continuous vertical ribbons, grouped floors, or individual
+                // window bays. A short ribbon gets just one row. The cap
+                // also bounds the work of the phone's exposure sampler.
+                let pitch=pattern==1 ? 8 : 14
+                let columns=pattern==0 ? 1 : max(1,min(4,Int(width)/pitch))
+                let floors=pattern==1 ? 2 : 12/columns
+                let rows=max(1,min(floors,Int(height)/(panel<3 ? 12 : 16)))
+                let step=1/Double(columns),rise=1/Double(rows)
+                let gap=min(step*0.21,(panel<3 ? 0.80 : 1.28)/width)
+                let beam=min(rise*0.28,(panel<3 ? 1.1 : 1.65)/height)
+                func project(_ x:Double,_ y:Double)->Vec2 {
+                    a.lerp(b,x).lerp(d.lerp(c,x),y)
+                }
+                for row in 0..<rows {
+                    let top=Double(row)*rise
+                    let base=row==rows-1 ? 1 : top+rise-beam
+                    for col in 0..<columns {
+                        let l=Double(col)*step
+                        let r=col==columns-1 ? 1 : l+step-gap
+                        let p=project(l,top)
+                        commands.append(first.isEmpty ? .move(p) : .line(p))
+                        commands.append(.line(project(r,top)))
+                        commands.append(.line(project(r,base)))
+                        commands.append(.line(project(l,base)))
+                        commands.append(.line(p))
+                        first.append(p)
+                    }
+                }
+            }
+            guard fitted==count else { continue }
+            for p in first.dropLast().reversed() { commands.append(.line(p)) }
+            commands.append(.close)
+            shapes[slot].commands=commands
+        }
+    }
+
+    /// The fronts extend under the quay to avoid a seam. Measure their
+    /// exposed height from the returns, which end at the true waterline.
+    /// Otherwise a short skyline can be almost black above the occluder.
+    private static func finishTowers(_ art:inout VectorArt,look:DirectorBoard.OriginalLook) {
+        guard let style=look.style,art.shapes.count==35 else { return }
+        let air=HexColor.mix(look.air,look.light,0.17)
+        for i in stride(from:0,to:35,by:5) {
+            let far=i<15
+            let bounds=VectorArt.computeBounds([art.shapes[i]])
+            let bottom=VectorArt.computeBounds([art.shapes[i+1]]).maxY
+            let toe=max(0.04,min(0.985,(bottom-bounds.minY)/max(1,bounds.height)))
+            let shade=art.shapes[i].fillHex
+            let haze=art.shapes[i].gradient?.toHex ?? air
+            let plane=art.shapes[i+1].fillHex
+            let glass=art.shapes[i+2].fillHex
+            let trim=art.shapes[i+3].fillHex
+            switch style {
+            case .anime:
+                let top=HexColor.mix(shade,look.shadow,far ? 0.04 : 0.14)
+                let ground=HexColor.mix(haze,air,far ? 0.18 : 0.09)
+                art.shapes[i].gradient = .ramp([(0,top),(toe*0.46,shade),
+                    (toe,HexColor.mix(shade,ground,far ? 0.70 : 0.51)),(1,ground)])
+                art.shapes[i+1].gradient = .ramp([(0,plane),(0.44,plane+"CC"),(1,plane+"19")])
+                // Catch a sloping sky reflection across the divided glass.
+                // Vary its position so unrelated facades do not read as
+                // one horizontal strip running through the city.
+                let cold=HexColor.mix(glass,look.air,0.35)
+                let cut=HexColor.mix(glass,look.shadow,0.32)
+                let flash=HexColor.mix(plane,look.light,0.25)
+                let t=0.21+Double((i/5)%3)*0.13
+                let slope=i%2==0 ? 0.41 : 0.59
+                art.shapes[i+2].gradient = .ramp([
+                    (0,cold+"F2"),(0.12,glass+"E1"),(t,glass+"E6"),
+                    (t+0.008,flash+"9B"),(t+0.061,cold+"C4"),(t+0.083,glass+"D8"),
+                    (0.72,cut+"B2"),(0.91,glass+"66"),(1,glass+"14")
+                ],from:Vec2(slope,0),to:Vec2(1-slope,1))
+                art.shapes[i+3].gradient = .ramp([(0,trim),(1,trim+"38")])
+                art.shapes[i+4].opacity *= far ? 0.68 : 0.89
+            case .comic:
+                art.shapes[i].gradient=nil
+                art.shapes[i].fillHex=HexColor.mix(shade,far ? air : look.shadow,far ? 0.14 : 0.32)
+                art.shapes[i+2].gradient=nil
+                art.shapes[i+2].fillHex=HexColor.mix(glass,look.shadow,0.36)
+                art.shapes[i+3].fillHex=HexColor.mix(trim,look.light,0.32)
+            case .ink:
+                art.shapes[i].gradient = .ramp([(0,shade),(toe,HexColor.mix(haze,air,0.42)),(1,haze)])
+                art.shapes[i+1].gradient = .ramp([(0,plane+"E0"),(1,plane+"00")])
+                art.shapes[i+2].gradient = .ramp([(0,glass+"BF"),(0.63,glass+"50"),(1,glass+"00")])
+                art.shapes[i+3].opacity *= far ? 0.28 : 0.52
+                art.shapes[i+4].opacity *= far ? 0.51 : 0.74
+            }
+        }
+    }
+
     /// Only complete brush planes carry the wash marker. The four base
     /// panels share a vertical colour ramp, including in ink and comics.
     /// Grade corresponding stops identically so the joins stay invisible.
     static func finishLandscape(_ art:inout VectorArt,tags:[String],look:DirectorBoard.OriginalLook,distance:Double) {
         guard let style=look.style else { return }
+        if tags.contains("film-design-towers") {
+            finishTowers(&art,look:look)
+            return
+        }
         let range=tags.contains("film-design-mountain")
         let town=tags.contains("film-design-terrace")
         let n=art.shapes.count

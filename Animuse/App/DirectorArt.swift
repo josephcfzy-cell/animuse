@@ -4345,7 +4345,7 @@ struct DirectorScenery: Codable, Sendable {
             let angle: Int
             enum Field: String, Codable, Sendable {
                 case glow, vertical, pool, glass, reflection, mountain, terrace
-                case burnished, dial, skyMirror, lantern, beacon
+                case burnished, dial, skyMirror, lantern, beacon, towers
             }
             var field: Field? = nil
         }
@@ -4778,7 +4778,7 @@ struct DirectorScenery: Codable, Sendable {
                     let centre=Vec2(0.5,0.5)
                     shapes[light.path].gradient=Gradient(stops:[.init(offset:0,hex:source),
                         .init(offset:1,hex:"#"+light.to+"00")],start:centre,end:centre,radial:true,radius:0.5)
-                } else if light.field == .vertical || light.field == .mountain || light.field == .terrace {
+                } else if light.field == .vertical || light.field == .mountain || light.field == .terrace || light.field == .towers {
                     // A free-angle gradient spans the diagonal. These bands
                     // must meet exactly even on an extremely wide canvas.
                     shapes[light.path].gradient=Gradient(stops:[.init(offset:0,hex:source),
@@ -4812,6 +4812,8 @@ struct DirectorScenery: Codable, Sendable {
                     throw invalid("\(which)标了 foreground，但前景只能窄贴画面一侧，或压在 y 不小于 900 的底部")
                 }
             }
+            let towers=lights.first?.field == .towers && piece.depth == .far && piece.paths.count==35
+            if towers { DirectorSetDrawing.divideTowerGlass(&shapes) }
             var layer = DirectorStage.vector(piece.name,shapes,foreground ? 400+index : -899+index)
             layer.tags.append("film-original-set")
             if let depth=piece.depth { layer.tags.append("film-design-depth:"+depth.rawValue) }
@@ -4820,13 +4822,16 @@ struct DirectorScenery: Codable, Sendable {
                 layer.tags.append("film-transit:"+transit.kind.rawValue)
             }
             if let patch=piece.surface { layer.tags.append("film-design-surface:"+patch.kind.rawValue) }
-            // The two washes identify brush planes after the compact
+            // Wash fields identify brush planes after the compact
             // layout has been expanded. Freehand plates need no inference
             // from a location name, colour or number of contours.
             if lights.first?.field == .lantern { layer.tags.append("film-design-lantern") }
             if lights.first?.field == .beacon { layer.tags.append("film-design-beacon") }
             if lights.first?.field == .mountain { layer.tags.append("film-design-mountain") }
             if lights.first?.field == .terrace { layer.tags.append("film-design-terrace") }
+            if towers {
+                layer.tags.append("film-design-towers")
+            }
             if let opacity = piece.opacity {
                 guard (10...100).contains(opacity) else { throw invalid("\(which)的 opacity 须是 10–100 的整数百分比") }
                 if opacity < 100 {

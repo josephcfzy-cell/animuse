@@ -6260,7 +6260,8 @@ enum DirectorStage {
                   !layer.tags.contains("film-original-foreground"),
                   let place=places.first(where:{ layer.tags.contains("film-set:"+$0) }),
                   let item=sets[place]?.pieces.first(where:{ layer.name==place+" · "+$0.name }) else { continue }
-            let far=layer.tags.contains("film-design-mountain") || layer.tags.contains("film-design-terrace")
+            let far=layer.tags.contains("film-design-mountain") || layer.tags.contains("film-design-terrace") ||
+                layer.tags.contains("film-design-towers")
             let arcade=item.depth == .mid && item.paths.count>=36 &&
                 item.lights?.filter({ $0.field == .glass }).count==4
             guard let art=layer.art else { continue }
