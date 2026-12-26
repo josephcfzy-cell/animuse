@@ -454,6 +454,12 @@ enum DirectorStage {
                     continue
                 }
                 // Window emission follows the wall even under parallax.
+                if let link=draft.layers[k].tags.first(where:{ $0.hasPrefix("film-quay:") }),
+                   let facade=distant.first(where:{ link=="film-quay:"+draft.layers[$0].id.uuidString }),
+                   let distance=draft.layers[facade].planeDistance {
+                    draft.layers[k].planeDistance=distance
+                    continue
+                }
                 let pane=draft.layers[k].tags.contains("film-window-light")
                 let level=layersAtDepth[depth,default:0]
                 let offset=Double(pane ? max(0,level-1) : level)*0.045
@@ -2035,7 +2041,8 @@ enum DirectorStage {
     /// travel with the jacket even while the shoulders drop. The near
     /// forearm recedes in depth; restore the palm's model-sheet scale
     /// at the wrist. Root facing is applied once by the actor group.
-    private static func placeHand(_ rig:Rig,board:DirectorBoard,cuts:[Range<Int>],in p:inout Project) throws {
+    private static func placeHand(_ rig:Rig,board:DirectorBoard,cuts:[Range<Int>],
+                                  fastener:DirectorFigure.Fastening?,in p:inout Project) throws {
         var plan=DirectorFigure.HandAct.plan(board,cuts)
         var held=Set<Int>()
         if let name=board.heldInsert,let first=board.shots.firstIndex(where:{ $0.prop==name && $0.carry==0 }) {
@@ -2093,11 +2100,22 @@ enum DirectorStage {
                 let key=gesture.sample(frame)
                 let origin=socket+Vec2(a.anim.x.value(at:t),a.anim.y.value(at:t))
                 let tilt=coat.anim.rotation.value(at:t)*Angle.deg2rad
-                let palmTarget=carrying ? neck.lerp(coat.pivot,0.60)+Vec2(side*27,0) : target
+                let palmTarget:Vec2
+                let localGrip:Vec2
+                if let slide=key.fastened,let fastener {
+                    palmTarget=fastener.lower.lerp(fastener.upper,slide)
+                    localGrip=fastener.grip
+                } else {
+                    palmTarget=carrying ? neck.lerp(coat.pivot,0.60)+Vec2(side*27,0) : target
+                    localGrip=Vec2(c.length,0)
+                }
                 let v=palmTarget-coat.pivot
                 let hit=coat.pivot+Vec2(v.x,v.y*coat.anim.scaleY.value(at:t)).rotated(by:tilt)
-                let yaw=(side>0 ? -39.0 : -141.0)*Angle.deg2rad+tilt
-                let wrist=hit-Vec2(c.length,0).rotated(by:yaw)
+                // As the slider rises the wrist turns towards the collar.
+                // Use the pinched pads rather than the end of the palm bone.
+                let flex=key.fastened.map { 24+36*$0 } ?? 39
+                let yaw=(side>0 ? -flex : flex-180)*Angle.deg2rad+tilt
+                let wrist=hit-localGrip.rotated(by:yaw)
                 // Keep enough projected reach for a wide chest or a
                 // sloping shoulder. Limit folding before the elbow pinches.
                 let r=(wrist-origin).length
@@ -2114,7 +2132,7 @@ enum DirectorStage {
                 // trail the elbow, then flatten the fingers on contact.
                 let angles=[shoulder+side*(7*key.follow-8*key.lead),
                             elbow-side*(32*key.follow+13*key.lead),
-                            palm+side*(9*key.lead-6*key.clench)]
+                            palm+side*(9*key.lead-(key.fastened==nil ? 6*key.clench : 0))]
                 for (bone,value) in zip(bones,angles) {
                     p.bones[bone].anim.rotation.setKey(time:t,value:value,easing:ease)
                 }
@@ -6656,9 +6674,11 @@ enum DirectorStage {
             var effects=LayerEffects()
             try effects.replaceKeys(keys)
             draft.layers[j].effects=effects
-            if item.building?.ignite != nil {
-                for k in draft.layers.indices where draft.layers[k].tags.contains("film-window-light") &&
-                    draft.layers[k].tags.contains("film-set:"+place) {
+            if item.building != nil {
+                let link="film-quay:"+layer.id.uuidString
+                for k in draft.layers.indices where draft.layers[k].tags.contains(link) ||
+                    (item.building?.ignite != nil && draft.layers[k].tags.contains("film-window-light") &&
+                     draft.layers[k].tags.contains("film-set:"+place)) {
                     draft.layers[k].effects=effects
                 }
             }
@@ -10180,6 +10200,7 @@ enum DirectorStage {
             }
             p.layers[rigs[walk.actor].base].tags.append("director:continuous-drawn-walk:\(walk.shots.lowerBound+1):\(walk.shots.upperBound+1)")
         }
+        var fastener:DirectorFigure.Fastening?
         for (actor,rig) in rigs.enumerated() {
             if case .drawing(let parts) = sources[actor] {
                 try lowerHeads(rig,actor:actor,portrait:parts.first(where:{ $0.joint=="头" })?.portrait,
@@ -10188,7 +10209,16 @@ enum DirectorStage {
                     try raiseHead(rig,part:head,board:board,cuts:cuts,places:locations,targets:fixtures,in:&p)
                     try react(rig,actor:actor,portrait:head.portrait,board:board,cuts:cuts,places:locations,in:&p)
                 }
-                try placeHand(rig,board:board,cuts:cuts,in:&p)
+                if actor==0,let n=board.shots.firstIndex(where:{ $0.handBeat == .zipUp }) {
+                    guard let torso=rig.joints["躯干"],let arm=rig.joints["近臂"],
+                          let act=DirectorFigure.HandAct.plan(board,cuts)[n],
+                          p.layers[rig.base].tags.contains("director:rest-arms:\(n+1)") else {
+                        throw DirectorFigure.Fastening.failure
+                    }
+                    fastener=try DirectorFigure.Fastening(parts:parts,coat:p.layers[torso],arm:p.layers[arm],
+                                                        clock:p.frameClock,act:act)
+                }
+                try placeHand(rig,board:board,cuts:cuts,fastener:fastener,in:&p)
                 try syncDetails(rig,in:&p)
             }
         }
@@ -10344,6 +10374,10 @@ enum DirectorStage {
                 }
                 try bakeBowHem(rig,cuts:bows,in:&p,wind:wind,visible:visible,joins:continuous,
                                flight:figure.cut == .flight,garment:figure.garment)
+                if actor==0,let fastener,let torso=rig.joints["躯干"] {
+                    let clock=p.frameClock
+                    try fastener.bake(&p.layers[torso],clock:clock)
+                }
             }
             finishStageLap("costume")
             try applyHair(parts,rig:rig,cuts:visible.filter { !$0.isEmpty },continuingAt:continuous,wind:wind,in:&p)

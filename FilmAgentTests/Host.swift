@@ -20,6 +20,7 @@ actor GLM54LiveTest {
     static func stage(_ prompt:String) -> String {
         if prompt.contains("Adapt these ordered events") { return "adaptation" }
         if prompt.contains("continuity editor") { return "review" }
+        if prompt.contains("LOCAL SHOT REVISION") { return "revision" }
         // The long-form commission lists the brushes in the user
         // message. Its system prompt only contains the set instructions.
         if prompt.hasPrefix(DirectorScenery.instructions) || prompt.hasPrefix(DirectorSetDrawing.brushCommission) {
@@ -51,6 +52,19 @@ actor GLM54LiveTest {
                 for cue in (held.between ?? []).prefix(3) {
                     print("Online held interval · after \(cue.after) · \(cue.mood.rawValue) · \(cue.look?.rawValue ?? "-")")
                 }
+            }
+        }
+        if stage=="review" || stage=="revision",
+           let text=try? CloudWire.extractText(provider:.anthropic,data:data),
+           let a=text.firstIndex(of:"{"),let b=text.lastIndex(of:"}"),a<b {
+            let doc=Data(text[a...b].utf8)
+            if stage=="review",let review=try? JSONDecoder().decode(DirectorStoryReview.self,from:doc),
+               review.issues.count<=8 {
+                print("Online review · \(review.issues.map(\.rawValue)) · local \(review.localizedOnly)")
+            } else if stage=="revision",
+                      let patch=try? JSONDecoder().decode(DirectorStoryReview.LocalRevision.Reply.self,from:doc),
+                      patch.changes.count<=24 {
+                print("Online revision · \(patch.changes.map(\.shot))")
             }
         }
         if stage=="director" {
@@ -274,7 +288,7 @@ actor GLM54LiveTest {
                 print("Online \(kind) field · \(field)")
             }
         }
-        let known=["timeout","auth","request-cancelled","configuration","connection","tls","response-limit",
+        let known=["拉上拉链","衣物拉片","局部返修","返修必须","首镜 location","手持物","propDesigns","timeout","auth","request-cancelled","configuration","connection","tls","response-limit",
                    "HTTP 400","HTTP 404","HTTP 408","HTTP 413","HTTP 429","HTTP 500","HTTP 502","HTTP 503","HTTP 504",
                    "HTTP 4","HTTP 5","剧情成片的总片长","模型输出参数缺失",
                    "response-format","output-limit","transport","输出上限","合法的 JSON","完整 JSON",
@@ -549,6 +563,59 @@ actor GLM54LiveTest {
     /// entrance. Evaluate half frames as well as the hold on the last cut.
     /// Verify the split against the exact, persisted wall and compare
     /// the exposure ramps on both sides of every rendered frame.
+    static func inspectQuay(_ p:Project,facade:Layer,wall:DirectorScenery.Piece.Building,
+                            place:String,exposures:[Range<Int>]) throws {
+        guard let line=wall.shore else { return }
+        let layers=p.layers.filter { $0.tags.contains("film-quay:"+facade.id.uuidString) }
+        guard layers.count==5,let stone=layers.first(where:{ $0.tags.contains("film-quay-stone") }),
+              let body=facade.art,let ledge=stone.art?.shapes.first,
+              let contact=stone.art?.shapes.dropFirst(4).first,
+              let water=p.layers.first(where:{ $0.name==place+" · "+line.water }),
+              stone.order>max(facade.order,water.order),
+              let top=LiveCloth.polygon(ledge).map(\.y).min(),
+              let edge=LiveCloth.polygon(contact).map(\.y).max(),
+              top<Double(line.horizon),edge>Double(line.horizon),edge<Double(line.edge),
+              layers.allSatisfy({ $0.planeDistance==facade.planeDistance }) else {
+            print("Online quay mismatch · missing footing, depth or water")
+            throw FilmRequestError.failed
+        }
+        var total=0,drift=0.0,minY=Double.infinity,maxY=0.0,delta=0.0
+        for k in wall.panes {
+            guard let ribbon=layers.first(where:{ $0.tags.contains("film-quay-ray:\(k)") }),
+                  let ink=ribbon.art,ribbon.order>stone.order,
+                  let keys=ribbon.pointAnimation?.keys,!keys.isEmpty else {
+                print("Online quay mismatch · missing ripple \(k)")
+                throw FilmRequestError.failed
+            }
+            let box=Rect.bounding(points:LiveCloth.polygon(body.shapes[k]))
+            let source=p.layers.first { $0.tags.contains("film-set:"+place) && $0.tags.contains("film-window-path:\(k)") }
+            guard wall.ignite==nil || source != nil else { throw FilmRequestError.failed }
+            for cut in exposures {
+                for f in 2*cut.lowerBound...2*(cut.upperBound-1) {
+                    let t=Double(f)/(2*p.frameClock.rate)
+                    let lit=source?.anim.opacity.value(at:t) ?? 1
+                    delta=max(delta,abs(lit-ribbon.anim.opacity.value(at:t)))
+                    total+=1
+                }
+            }
+            let rest=PointEditing.points(in:ink).map(\.position)
+            for key in keys {
+                let frame=Rect.bounding(points:key.positions)
+                minY=min(minY,frame.minY)
+                maxY=max(maxY,frame.maxY)
+                guard frame.minX>box.minX-0.18*box.width,frame.maxX<box.maxX+0.18*box.width else {
+                    print("Online quay mismatch · outside bay \(k)")
+                    throw FilmRequestError.failed
+                }
+                for (r,x) in zip(rest,key.positions) { drift=max(drift,r.distance(to:x)) }
+            }
+        }
+        print("Online quay · 4 reflected bays · \(Int(edge)) < \(Int(minY))–\(Int(maxY)) < \(line.edge) · ripple \(drift) · \(total) exposures · light error \(delta)")
+        guard minY>=edge,maxY<Double(line.edge),delta<0.00001,drift>0.15,drift<15 else {
+            throw FilmRequestError.failed
+        }
+    }
+
     static func inspectWindows(_ p:Project,sets:[String:DirectorScenery],places:[String],cuts:[Range<Int>]) throws {
         for (place,set) in sets where set.pieces.contains(where:{ $0.building != nil }) {
             let records=try JSONDecoder().decode(DirectorScenery.self,from:JSONEncoder().encode(set))
@@ -570,6 +637,7 @@ actor GLM54LiveTest {
                     throw FilmRequestError.failed
                 }
                 print("Online glazing · \(wall.kind.rawValue) · 4 bays · centres \(corners.map { Int($0.center.x) })")
+                try inspectQuay(p,facade:sheet,wall:wall,place:place,exposures:exposures)
                 guard let number=wall.ignite else { continue }
                 let lit=p.layers.filter { $0.tags.contains("film-set:"+place) && $0.tags.contains("film-window-light") }
                     .sorted { $0.order<$1.order }
@@ -1470,9 +1538,16 @@ actor GLM54LiveTest {
     // in a fist and an open palm. Cut boundaries include the release.
     static func inspectHandAct(_ p:Project,board:DirectorBoard,cuts:[Range<Int>]) throws {
         let plan=DirectorFigure.HandAct.plan(board,cuts)
+        let story=ProcessInfo.processInfo.environment["ANIMUSE_GLM54_STORY"] ?? ""
+        let jacket=["fasten","platformnote","sailcloth"].contains(story)
+        if jacket,plan.values.filter({ $0.end == .zipUp }).count != 1 {
+            print("Online zip mismatch · novel's jacket action missing")
+            throw FilmRequestError.failed
+        }
         guard !plan.isEmpty else { return }
         guard let root=p.layers.first(where:{ $0.tags.contains(DirectorFigure.Wave.tag) && $0.kind == .group }) else {
             print("Online hand acting · custom figure")
+            if jacket { throw FilmRequestError.failed }
             return
         }
         let parts=p.layers.filter { $0.parentID==root.id }
@@ -1494,7 +1569,11 @@ actor GLM54LiveTest {
             var origin:Vec2?,seat:Vec2?,travel=0.0,drift=0.0,reach=[Double](),locked=0,clipped=0
             var castGap=0.0,freeGap=0.0
             var lengths=[[Double]]()
-            let samples=act.pace == nil ? Set((0...18).map { first+($0*(end-first)+9)/18 }).sorted() : Array(cut)
+            let fastening=act.end == .zipUp
+            let locator=coat.tags.first(where:{ $0.hasPrefix(DirectorFigure.Fastening.tag) })
+            let slots=locator?.split(separator:":").compactMap { Int($0) } ?? []
+            var slide=[(frame:Int,pos:Vec2)](),gap=0.0,width=Double.greatestFiniteMagnitude
+            let samples=act.pace == nil && !fastening ? Set((0...18).map { first+($0*(end-first)+9)/18 }).sorted() : Array(cut)
             for f in samples {
                 try Task.checkCancellation()
                 let t=p.frameClock.seconds(f),pose=Pose(project:p,time:t)
@@ -1541,7 +1620,29 @@ actor GLM54LiveTest {
                         if pressure==0 { freeGap=max(freeGap,offset.length) }
                     }
                 }
-                if pressure>=0.999999 {
+                if fastening {
+                    guard slots.count==3,chest.shapes.indices.contains(slots[0]),
+                          ink.shapes.count>=15,let motion=coat.pointAnimation,!motion.keys.isEmpty else {
+                        print("Online zip mismatch · missing tab or track")
+                        throw FilmRequestError.failed
+                    }
+                    let inverse=jacket.inverted
+                    let tab=LiveCloth.polygon(chest.shapes[slots[0]]).map { inverse.apply($0) }
+                    let pin=Rect.bounding(points:tab)
+                    guard !pin.isEmpty else { throw FilmRequestError.failed }
+                    slide.append((f,pin.center))
+                    if pressure>=0.999999 {
+                        let finger=ink.shapes.count-15
+                        func centre(_ j:Int) -> Vec2 {
+                            let shape=ink.shapes[finger+j*3+1]
+                            return Rect.bounding(points:LiveCloth.polygon(shape).map { inverse.apply($0) }).center
+                        }
+                        let pinch=centre(0).lerp(centre(1),0.60)
+                        gap=max(gap,pinch.distance(to:pin.center))
+                        width=min(width,pin.width)
+                        locked+=1
+                    }
+                } else if pressure>=0.999999 {
                     guard DirectorDrawing.Retouch.paintCoverage(chest,tolerance:0)(palm) else {
                         print("Online palm missed jacket · shot \(i+1) frame \(f)")
                         throw FilmRequestError.failed
@@ -1563,6 +1664,35 @@ actor GLM54LiveTest {
             // The thumb crosses that axis, so its apparent length isn't
             // monotonic. Compare finger order independently of arm motion.
             var detailFrames=[Int]()
+            if fastening {
+                guard let drop=slide.first,let collar=slide.last,slots.count==3,
+                      let rest=coat.art,rest.shapes.indices.contains(slots[0]),
+                      let track=coat.pointAnimation else { throw FilmRequestError.failed }
+                let target=Rect.bounding(points:LiveCloth.polygon(rest.shapes[slots[0]])).center
+                let dy=drop.pos.y-collar.pos.y
+                var moved=0,backtrack=0.0,loose=0
+                for (a,b) in zip(slide,slide.dropFirst()) {
+                    let rise=a.pos.y-b.pos.y
+                    backtrack=max(backtrack,-rise)
+                    if rise>0.01 {
+                        moved+=1
+                        if act.sample(a.frame).press<0.98 || act.sample(b.frame).press<0.98 { loose+=1 }
+                    }
+                }
+                // Read the saved keys outside the gesture as well. A
+                // delayed wind or a walk must not reopen the jacket.
+                for t in [0,p.frameClock.seconds((cuts.last?.upperBound ?? cut.upperBound)-1)] {
+                    guard let points=track.positions(at:t),let posed=rest.replacingPositions(points) else {
+                        throw FilmRequestError.failed
+                    }
+                    let at=Rect.bounding(points:LiveCloth.polygon(posed.shapes[slots[0]])).center
+                    drift=max(drift,at.distance(to:t==0 ? drop.pos : collar.pos))
+                }
+                print("Online zip · shot \(i+1) · frames \(slots[1])…\(slots[2]) · travel \(dy) · moving \(moved) · locked \(locked) · missed \(loose) · pinch gap \(gap) / width \(width) · backtrack \(backtrack) · drift \(drift) · stop \(target.distance(to:collar.pos))")
+                guard dy>16,backtrack<0.01,loose==0,moved>=6,locked>=moved,
+                      gap<width*0.5,drift<0.1,target.distance(to:collar.pos)<0.1 else { throw FilmRequestError.failed }
+                detailFrames=[slots[1],(slots[1]+slots[2])/2,slots[2],min(end,slots[2]+5)]
+            }
             if let pace=act.pace,let a=lengths.first,let b=lengths.last {
                 var crossings=[Int]()
                 var progress=Array(repeating:0.0,count:lengths.count)
@@ -2164,8 +2294,9 @@ actor GLM54LiveTest {
         guard motion.allSatisfy({ $0>0 }),drift<1e-6,rms>0,strain<0.08 else { throw FilmRequestError.failed }
     }
 
-    static func inspectWind(_ p:Project,board:DirectorBoard,cuts:[Range<Int>]) throws {
-        guard board.shots.contains(where:{ $0.wind != nil }) ||
+    static func inspectWind(_ p:Project,board:DirectorBoard,cuts:[Range<Int>],primary:DirectorPortrait?) throws {
+        let closing=DirectorFigure.HandAct.plan(board,cuts).values.first { $0.end == .zipUp }
+        guard closing != nil || board.shots.contains(where:{ $0.wind != nil }) ||
               p.layers.contains(where:{ $0.tags.contains("film-transit:train") }) else { return }
         for layer in p.layers {
             let hem=layer.tags.contains(DirectorStage.windHemTag)
@@ -2174,7 +2305,8 @@ actor GLM54LiveTest {
             let pine=layer.tags.contains("film-weather:wind-pine")
             let cords=layer.tags.contains(DirectorStage.windCordTag)
             let cloth=layer.tags.contains(DirectorStage.windNeckTag)
-            guard hem || pine || water || hair || cords || cloth else { continue }
+            let taped=layer.tags.contains { $0.hasPrefix(DirectorFigure.Fastening.tag) }
+            guard taped || hem || pine || water || hair || cords || cloth else { continue }
             guard let art=layer.art,let track=layer.pointAnimation else { throw FilmRequestError.failed }
             try track.validate(for:art)
             let points=PointEditing.points(in:art)
@@ -2220,15 +2352,31 @@ actor GLM54LiveTest {
                 print("Online drawstrings · travel \(travel) · length change \(stretch) · shadow \(shadow != nil)")
                 guard travel>0,stretch<1e-6 else { throw FilmRequestError.failed }
             }
-            var signed=[String](),slip=0.0,tail=0.0
+            // A deliberate jacket pull shares the torso track with
+            // flutter. Subtract only the registered slider and tape
+            // displacements from the original drawing. The same drift
+            // threshold applies to every point, including the tape.
+            var opening=[Int:Vec2]()
+            if taped {
+                guard let primary,closing != nil else { throw FilmRequestError.failed }
+                let seam=try DirectorFigure.Fastening.register(primary,rest:art)
+                for (i,d) in seam.offsets { opening[i]=d }
+            }
+            var signed=[String](),slip=0.0,tail=0.0,samples=0
             if pine { print("Online canopy · separated \(layer.tags.contains("film-design-pine-haze"))") }
             for cut in cuts {
                 var peak=0.0
                 for key in track.keys where cut.contains(Int((key.time*p.frameClock.rate).rounded())) {
                     tail=0
                     let sign=(root?.anim.scaleX.value(at:key.time) ?? 1)<0 ? -1.0 : 1.0
+                    let f=Int((key.time*p.frameClock.rate).rounded())
+                    let remaining=taped ? 1-(closing?.sample(f).fastened ?? 0) : 0
                     for j in points.indices {
-                        let d=key.positions[j]-points[j].position
+                        var d=key.positions[j]-points[j].position
+                        if taped,let shift=opening[j] {
+                            d=d-shift*remaining
+                            samples+=1
+                        }
                         tail=max(tail,d.length)
                         if abs(d.x)>abs(peak) { peak=d.x*sign }
                         let slot=points[j].ref.shape
@@ -2236,12 +2384,16 @@ actor GLM54LiveTest {
                         let tip=cords && ((endOfCollar-3)..<endOfCollar).contains(slot)
                         if ((cloth || cords) && !string && !tip && !ends.contains(slot))
                             || (water && points[j].ref.shape==0) || (pine && points[j].ref.shape<4)
-                            || (hem && points[j].position.y<art.bounds.minY+art.bounds.height*0.32) {
+                            || ((taped || hem) && points[j].position.y<art.bounds.minY+art.bounds.height*0.32) {
                             slip=max(slip,d.length)
                         }
                     }
                 }
                 signed.append(String(format:"%.3f",peak))
+            }
+            if taped {
+                print("Online zip residual · \(samples) measurements · \(slip) anchor drift · wind \(hem)")
+                guard samples>0 else { throw FilmRequestError.failed }
             }
             // Eyes and lips can share the hair track. Only inspectFringe
             // below isolates one lock and checks the root of that lock.
@@ -4374,7 +4526,7 @@ actor GLM54LiveTest {
     }
 
     static func inspectActing(_ project:Project,board:DirectorBoard,cuts:[Range<Int>],places:[String],
-                              sets:[String:DirectorScenery]?) throws {
+                              sets:[String:DirectorScenery]?,primary:DirectorPortrait?) throws {
         try inspectAccessories(project)
         try inspectBounds(project,cuts:cuts)
         try inspectShoes(project,cuts:cuts)
@@ -4391,7 +4543,7 @@ actor GLM54LiveTest {
         }
         if board.cast.count>1 {
             try inspectRestArms(project,cuts:cuts)
-            try inspectWind(project,board:board,cuts:cuts)
+            try inspectWind(project,board:board,cuts:cuts,primary:primary)
             try inspectPartners(project,board:board,cuts:cuts)
             try inspectReactions(project,cuts:cuts,board:board)
             return
@@ -4468,7 +4620,7 @@ actor GLM54LiveTest {
         }
         try inspectGlances(project,board:board,cuts:cuts)
         try inspectDraft(project,board:board,cuts:cuts,places:places)
-        try inspectWind(project,board:board,cuts:cuts)
+        try inspectWind(project,board:board,cuts:cuts,primary:primary)
         try inspectFringe(project,cuts:cuts)
         try inspectWetRim(project,board:board,cuts:cuts)
         try inspectCornea(project,board:board,cuts:cuts,places:places,sets:sets)
@@ -4485,7 +4637,7 @@ actor GLM54LiveTest {
         try inspectHeadTurns(project,board:board,cuts:cuts)
         try inspectDetails(project,board:board,cuts:cuts,places:places,sets:sets)
         if let story=ProcessInfo.processInfo.environment["ANIMUSE_GLM54_STORY"],
-           ["inheritance","redthread","seaglass"].contains(story),
+           ["inheritance","redthread","seaglass","lastbutton"].contains(story),
            !board.shots.contains(where:{ $0.lens==DirectorBoard.DetailLens.button.rawValue }) {
             print("Online detail · button not selected")
             throw FilmRequestError.failed
@@ -5084,7 +5236,7 @@ actor GLM54LiveTest {
         struct Story:Decodable { let brief:String }
         let env=ProcessInfo.processInfo.environment
         let example=env["ANIMUSE_GLM54_STORY"] ?? "returnhome"
-        guard ["summit","recognition","nightwatch","lasttrain","returnhome","seaside","gallery","courtyard","farewell","headwind","pier","breakwater","minutehand","glasslight","ridgeline","clockglass","ferryman","windbreak","clockwork","rewind","heartbeat","resolve","respite","pulse","recovery","stevedore","violinist","courier","alarm","localtrain","outbound","express","landing","railwind","concourse","crossing","tidepool","shorecall","westbank","glassbay","inheritance","otaru","redthread","seaglass","cornflower","losttime","encore","reunion","usher","evergreen","afterwork","house","platformnote","gymdoor","shoemaker","shoelace"].contains(example) else { throw FilmRequestError.notConfigured }
+        guard ["summit","recognition","nightwatch","lasttrain","returnhome","seaside","gallery","courtyard","farewell","headwind","pier","breakwater","minutehand","glasslight","ridgeline","clockglass","ferryman","windbreak","clockwork","rewind","heartbeat","resolve","respite","pulse","recovery","stevedore","violinist","courier","alarm","localtrain","outbound","express","landing","railwind","concourse","crossing","tidepool","shorecall","westbank","glassbay","inheritance","otaru","redthread","seaglass","cornflower","losttime","encore","reunion","usher","evergreen","afterwork","house","platformnote","gymdoor","shoemaker","shoelace","fasten","lastbutton","sailcloth"].contains(example) else { throw FilmRequestError.notConfigured }
         let url=URL(fileURLWithPath:"FilmAgentTests/sets/glm54-\(example).json")
         let story=try JSONDecoder().decode(Story.self,from:Data(contentsOf:url))
         let brief:String

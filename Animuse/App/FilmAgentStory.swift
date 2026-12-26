@@ -3977,6 +3977,18 @@ struct DirectorNovelAdaptation: Decodable {
         }
         var between:[Response]? = nil
 
+        // The adaptation can correctly quote a noun yet attach the
+        // mechanism of a hinged case to clothing hardware. Reject that
+        // commission while the adapting model can still correct it.
+        static func checkHinge(_ noun:String) throws {
+            let name=noun.trimmingCharacters(in:.whitespacesAndNewlines).lowercased()
+            let trim=["拉片","拉头","拉链头","拉锁头","拉链","拉锁","拉鍊","拉鍊頭",
+                      "拉襻","夹克","衣襟","纽扣","衣扣","zipper","zipper pull","zip pull"]
+            if trim.contains(where:{ name.hasSuffix($0) }) {
+                throw DirectionFailure("衣物拉片和拉链没有翻盖，不能用 held、propAction 或独立盒子代替。保留穿衣动作，在改编结果中省略 held。")
+            }
+        }
+
         var directions:String {
             let events=actions.map(\.rawValue).joined(separator:" → ")
             var text="\n改编阶段确认的手持物顺序为 \(events)。在操作镜头写 propAction。至少一镜能看清物件。各镜只用同一个 prop 标识。"
@@ -4045,6 +4057,7 @@ struct DirectorNovelAdaptation: Decodable {
 
     Decide the last change the audience must SEE. An object insert cannot also show the actor's expression. When an operation on an object and the actor's subsequent facial reaction share a sentence, split immediately before the reaction at its numbered comma. Preserve the final reaction even when only a few words long. Never merge that reaction into the operation.
     Only for one on-screen actor actually opening or closing a small hinged object in their own hand, add one top-level "held" object beside edits. Its keys are noun (copy the short item name exactly from the text, up to 16 characters), alreadyHeld (boolean, true if possession predates the first operation), actions (chronological array, 1–4 entries, each "open" or "close", no repetitions of the same state), reaction (optional final facial change AFTER the last operation, use 开心/担心/惊讶/生气 as supported by the text). Opening the hand or eyes, folding clothes, doors, windows and stationary objects do not qualify. Omit held entirely for all other stories. Never add an action absent from the text.
+    A zipper, slider or pull tab attached to a jacket has no hinged lid. Zipping a jacket is a clothing action. Keep it in the wearer's own action beat. Omit held for clothing fasteners even when the prose names the metal pull or says it is held between the fingers.
     If a facial response, hesitation or change of gaze happens BETWEEN two such operations, record it under held.between. This is an array with one entry per affected interval. Each entry has after (1-based operation number just completed), words (an exact short substring, 1–16 characters from that event), mood (开心/担心/惊讶/生气), and optional look (低头 for lowering the head, 垂眼 for lowering only the gaze). Keep that actor beat between the operations. Preserve enough distinct beats for setup, operations, intervening reactions and the ending. Do not move that beat onto the closing reaction. Omit between for an interval that shows only the item or for an unexpressed memory.
     """
 
@@ -4222,6 +4235,7 @@ struct DirectorNovelAdaptation: Decodable {
                   baseline.cloudVoice == proposed.cloudVoice, baseline.preview == proposed.preview, baseline.localOnly == proposed.localOnly,
                   baseline.visualReview == proposed.visualReview else { throw Self.invalid }
             if let held=plan.held {
+                try HeldSequence.checkHinge(held.noun)
                 let responses=held.between ?? []
                 guard responses.count<held.actions.count,
                       zip(responses,responses.dropFirst()).allSatisfy({ $0.after<$1.after }),

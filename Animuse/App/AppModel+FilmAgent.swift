@@ -3729,7 +3729,12 @@ extension AppModel {
             func renderPreview() async throws {
                 #if ANIMUSE_FILM_HOST
                 if GLM54LiveTest.enabled {
-                    try GLM54LiveTest.inspectActing(film,board:board,cuts:proofCuts,places:locations,sets:script.originalSets)
+                    var actor:DirectorPortrait?
+                    if case let .drawing(parts)?=script.sources.first {
+                        actor=parts.first(where:{ $0.joint=="头" })?.portrait
+                    }
+                    try GLM54LiveTest.inspectActing(film,board:board,cuts:proofCuts,places:locations,
+                                                    sets:script.originalSets,primary:actor)
                 }
                 #endif
                 try await worker.prepare(film)

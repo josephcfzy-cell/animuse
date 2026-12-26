@@ -1920,7 +1920,7 @@ struct DirectorDrawing:Decodable {
             // Low shoes replace the tall shaft with a folded trouser
             // cuff and a laced instep on each of the two original legs.
             let footwear=figure.garment?.footwear.map { (1...2).contains($0.laceRevision ?? 0) ? 80 : 24 } ?? 0
-            return 352 + accessory + footwear + (figure.garment?.button == nil ? 0 : 72)
+            return 352 + accessory + footwear + (figure.zipRevision == 1 ? 14 : 0) + (figure.garment?.button == nil ? 0 : 72)
         }
         let count=parts.first(where:{ $0.joint=="头" && $0.portrait != nil })?.art.shapes.count ?? 0
         return mostContours+min(48,max(0,count-80))
@@ -4524,6 +4524,13 @@ struct DirectorScenery: Codable, Sendable {
             let panes:[Int]
             let ignite:Int?
             let reverse:Bool
+            // A waterfront is registered only from the paired native
+            // brushes. An old set or a freehand building has no partner.
+            struct Shore:Codable,Sendable,Equatable {
+                let water:String
+                let horizon,edge:Int
+            }
+            var shore:Shore? = nil
         }
         var building:Building? = nil
         // Local cuts where the solo actor actually watches this fixture.

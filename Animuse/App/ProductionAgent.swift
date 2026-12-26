@@ -1153,6 +1153,13 @@ struct DirectorBoard: Codable, Equatable {
            !parts.contains(where:{ $0.joint=="头" && $0.portrait?.figure?.garment?.footwear != nil }) {
             throw DirectionFailure("鞋子特写需要角色本人脚上的低帮鞋。请随 figure.garment 提供 footwear 及其 kind、upper、sole，按原文选择 trim。")
         }
+        if checkTurn,cast.count==1,shots.contains(where:{ $0.handBeat == .zipUp }) {
+            guard let spec=parts.first(where:{ $0.joint=="头" })?.portrait?.figure,
+                  spec.cut != .wrap,let coat=spec.garment,coat.closure == .zip,
+                  coat.collar != .lapel,coat.neckwear==nil else {
+                throw DirectionFailure("拉上拉链需要完整的 portrait.figure，外套用 flight 或 tailored，garment 的 closure 填 zip。用露出拉链的领口，省略 lapel 和 neckwear。")
+            }
+        }
         if checkTurn,cast.count==1,shots.contains(where:{ $0.lens==DetailLens.button.rawValue }),
            !parts.contains(where:{ $0.joint=="头" && $0.portrait?.figure?.garment?.button != nil }) {
             throw DirectionFailure("衣扣特写缺少对应的原画。用 figure.garment 的 closure=buttons，button 写 position 和扣面 face、缝线 thread 的六位 RGB。")
@@ -1759,7 +1766,9 @@ struct DirectorBoard: Codable, Equatable {
 
         // The gesture is an event. Hold the result through subsequent
         // quiet cuts, including off-screen inserts, until a release.
-        enum HandBeat:String,Codable { case chest="抚胸", fist="握拳", release="松开" }
+        enum HandBeat:String,Codable {
+            case chest="抚胸", fist="握拳", release="松开", zipUp="拉上拉链"
+        }
         var handBeat:HandBeat? = nil
         // Pace belongs to the transition, never to the held pose.
         enum HandPace:String,Codable {
@@ -2137,6 +2146,8 @@ struct DirectorBoard: Codable, Equatable {
         let close=portraitShots(actor)
         let active=relevant.filter { shots[$0].moves[actor] != "静候" }
         var selected=Set<Int>()
+        let zipShot=relevant.first { shots[$0].handBeat == .zipUp }
+        if let zipShot { selected.insert(zipShot) }
         let fastening=relevant.first { shots[$0].lens==DetailLens.button.rawValue }
         if let fastening { selected.insert(fastening) }
         let footwear=relevant.first { shots[$0].lens==DetailLens.shoes.rawValue }
@@ -2153,6 +2164,9 @@ struct DirectorBoard: Codable, Equatable {
             }
             if footwear != nil {
                 brief+="\nThe audience sees the actor's own shoes. Include footwear inside garment, with the exact style, upper, sole and trim (laces or piping) from the text. Keep the complete body record."
+            }
+            if zipShot != nil {
+                brief+="\nThe actor pulls their own jacket zip up. Include the complete figure and garment, closure \"zip\", collar stand, rib, spread or hood. Leave the placket clear of neckwear. Keep the measured arm at rest. The engine will pose the fingers and fasten the jacket."
             }
             if fastening != nil {
                 brief+="""
@@ -2215,7 +2229,8 @@ struct DirectorBoard: Codable, Equatable {
             guard shot.freeHandHold else { active = .release;continue }
             let next=shot.handBeat ?? active
             if active != .release || next != .release { result[i]=(active,next) }
-            active=next
+            // Fastening leaves the jacket closed and the hand free.
+            active=next == .zipUp ? .release : next
         }
         return result
     }
@@ -2296,6 +2311,9 @@ struct DirectorBoard: Codable, Equatable {
         guard shots.contains(where:{ $0.propAction != nil || $0.lens==DetailLens.held.rawValue }) else { return }
         guard let item=heldInsert,shots.contains(where:{ DetailLens(rawValue:$0.lens)?.isInsert != true }) else {
             throw DirectionFailure("手持物的开合与特写需要单人原画、同一道具 prop 和至少一镜可见演员。")
+        }
+        if shots.contains(where:{ $0.propAction != nil }) {
+            try DirectorNovelAdaptation.HeldSequence.checkHinge(item)
         }
         var previous:Shot.PropAction?
         for (i,s) in shots.enumerated() {
@@ -2756,6 +2774,14 @@ struct DirectorBoard: Codable, Equatable {
             if s.handBeat != nil {
                 guard originalLook?.style != nil,cast.count==1,s.freeHandHold else {
                     throw DirectionFailure("\(shot) 的 handBeat 仅用于单人原画静候、表情、点头或摇头。已有其他肢体动作、持物、视角切换时请省略。")
+                }
+                if s.handBeat == .zipUp {
+                    guard gestures[i]?.start == .release,
+                          shots.filter({ $0.handBeat == .zipUp }).count==1,
+                          !shots.contains(where:{ $0.actorView != nil || $0.lens==DetailLens.button.rawValue }),
+                          heldInsert==nil else {
+                        throw DirectionFailure("\(shot) 拉上拉链是单人空手的一次完整动作，放下手以后再拉。全段保留同一视角，省略 actorView、衣扣特写和持物。")
+                    }
                 }
                 if s.handBeat == .release,gestures[i]==nil {
                     throw DirectionFailure("\(shot) 的松开缺少之前的手势。若原文写手一直攥紧，请在同一地点前面的静候镜头写 handBeat 握拳，保持到松开。若没有需要放下的手，请省略松开和相关手部特写。")
@@ -3276,6 +3302,9 @@ struct DirectorBoard: Codable, Equatable {
         let ranges=cuts(seconds)
         guard ranges.count==shots.count else { throw DirectionFailure("原创动作镜头时钟不完整。") }
         for (shot,cut) in zip(shots,ranges) {
+            if shot.handBeat == .zipUp,cut.count<24 {
+                throw DirectionFailure("拉上拉链需要伸手、捏住、拉合和垂手四段，至少留 24 帧，请增加本镜权重。")
+            }
             if let face=shot.faceBeat,Shot.FaceBeat.landmarks(cut,peak:face.peak)==nil {
                 throw DirectionFailure("faceBeat 需要至少 12 帧及 20–50 的峰值百分比，请调整镜头时长或删除表情安排。")
             }
@@ -3592,6 +3621,7 @@ struct DirectorService {
                          groundFeet:Bool = false,
                          fixtureSpace:DirectorSetDrawing.FixtureSpace? = nil,
                          portrait:DirectorPortrait.Request? = nil,
+                         revision:DirectorStoryReview.LocalRevision? = nil,
                          amend: (@MainActor (DirectorBoard) -> (board:DirectorBoard, omitted:[Int]))? = nil,
                          validate:@MainActor (T)throws -> Void,
                          allButLastAttempt: (@MainActor (T)throws -> Void)? = nil) async throws -> T {
@@ -3643,6 +3673,7 @@ struct DirectorService {
             "wind" means WEATHER only. Ask whether the trees would still move without the vehicle. 列车带起的风、衣角翻动及车尾离开后的发梢余动都由引擎从列车的位置计算。若只有车风而无自然风，每一镜都写 "wind":0，包括过车和余动的镜头。 For independent wind in the story, put a signed integer "wind" (-10...10) on the affected SHOT. Positive blows toward screen right (从左吹来), negative toward screen left (从右吹来). Choose strength from the story. Repeat on consecutive shots for a continuing breeze, use 0 when it dies down. Omit for unrelated stories. Keep the hair design independent of the gust.
             Match the acting controls to the visible change. A silent look, a smile or a pause can be played with faceBeat alone. Reserve originalPerformance.body and steps for a weight shift or footwork the audience needs to see. Keep the feet planted when only the expression changes.
             For a solo standing adult with a free hand, use the optional SHOT field "handBeat" for physical gestures explicitly present in the story. Use "抚胸" when a hand comes to rest against their own chest, "握拳" when they clench a fist at their side, "松开" when they unclench or lower the hand. Put the event on the matching source beat. The pose persists across quiet cuts until changed. For an already clenched hand, establish 握拳 on an earlier quiet shot at this location, even if only the later release is emphasized. Never start with 松开. Only with moves 静候, 表情, 点头 or 摇头, no prop, gestureTiming, actorView or originalPerformance. It may accompany faceBeat. When the fingers closing, opening or resting against cloth carry a silent beat, choose lens 手部特写 to isolate that gesture. Pair it with handBeat or cut to the held gesture in the same scene. Use 推进 when the face and hand need to be seen together. Omit for ordinary emotion, touching someone else, holding an object, or actions that require two hands.
+            When a solo actor explicitly zips up their own jacket, preserve that action on a separate quiet shot with handBeat 拉上拉链. The empty hand reaches, pulls, then drops in this one shot. No extra 松开. Keep the jacket with a visible front zipper and no neckwear. Use it once, without props or actorView in the sequence. A zip pull or slider is part of this jacket and never gets prop, propAction or 手持物特写. Mention the fastener material in the costume design when specified. Do not use for an unzip, a bag, buttons or a static costume detail.
             Only on the shot where a handBeat changes the hand pose, use optional "handPace" for a specific quality of motion in the prose. 试探 starts, checks back and tries again when the character hesitates or tests a painful movement. 迅速 for sudden action, 缓慢 for an unbroken slow gesture. 逐指 is for expressly curling or opening the fingers one by one, only into or out of a fist. Read repeated actions separately and reflect any change in effort or speed. Omit for ordinary movement or a pose already held.
             Distinguish wet eyes from a tear that actually rolls down the cheek. When the prose explicitly describes either, use faceBeat mood 担心 and choose detail 含泪 for pooling or 落泪 for release. Both can be performed with a three-quarter face. For a tear leaving the eye, include the cheek in the shot. Use blink only if supported. Never add tears just because a character is sad. Leave settle absent when the expression persists. If the emotion changes within the same beat, put the resulting mood in settle. A smile is 开心, an explicit return to calm is 平静. Preserve the final expression in the story instead of inventing a release.
             When the story explicitly describes one of one or two stationary actors looking down, distinguish the action. For the eyes alone choose faceBeat.detail "垂眼". For lowering the head (e.g. 低下头, 垂首, 低头看) choose faceBeat.detail "低头" with move 静候 or 表情 for that actor, no originalPerformance or gestureTiming. The gaze leads a single downward head turn followed by the shoulders. Keep enough of the actor visible to read the change. Neither is a repeated nod or a greeting bow. Omit toward and actorView. Never infer downward gaze from worry or a stare alone.
@@ -3652,6 +3683,7 @@ struct DirectorService {
             Keep the stated age group, distinctive facial traits (including eye shape and lashes when given), exact garment type, trousers and footwear in cast.design using the story's words. Separate permanent traits from momentary expressions. Describe only visible features there. Do not list absent items or infer facial hair, headwear or equipment from an occupation. Leave architecture, fixtures, rails, full-size trains and ferries in the location design and shot beats. The scenery engine animates vehicles. Describe direction, arrival, stop or departure in the relevant beats. Establish motion in a wide shot and leave space behind the actor where appropriate. For a vehicle already gone at the opening, show only its aftermath. Never duplicate a scenic vehicle as a prop or cast member. Only use prop for a separately staged object. Preserve explicit object actions and close-ups.
             """
         }
+        if let revision { instructions+=revision.contract }
         for attempt in 1...attempts {
             try Task.checkCancellation()
             let label=type==DirectorNovelAdaptation.self ? "改编小说" : stage
@@ -3728,7 +3760,8 @@ struct DirectorService {
                     let truncated="\nYour previous answer was cut off at the output limit before its JSON was complete. Return the whole JSON and nothing else."
                     if !hint.contains(truncated) {
                         hint += truncated
-                        if boardRetry {
+                        if let revision { hint+=revision.contract }
+                        else if boardRetry {
                             hint += "\n分镜请直接给出紧凑 JSON。按原文顺序保留所有指定镜头、必填字段、对白和动作。共用设计只在顶层写一次，beat 只写本镜可见的变化。省略无关的可选字段、分析和备选方案。"
                         } else if brushBrief != nil {
                             hint += "\n上次布景超出长度。直接提交一份紧凑布景 JSON。共用 layout，只写有用的 paint 参数。保留剧情物件、动作、指定特写、三层景深和一件中景地标，删掉额外装饰。现场放样、轮廓、阴影、动画和验收都由本机处理，无需枚举镜头或计算路径。"
@@ -3792,7 +3825,9 @@ struct DirectorService {
                     decoder.userInfo[DirectorSetDrawing.FixtureSpace.key]=fixtureSpace
                 }
                 do {
-                    value = try decoder.decode(T.self,from:document)
+                    if let revision, type==DirectorBoard.self,let board=try revision.board(from:document) as? T {
+                        value=board
+                    } else { value = try decoder.decode(T.self,from:document) }
                 } catch DecodingError.dataCorrupted(let context) where drawing && context.codingPath.isEmpty {
                     guard let repaired=DirectorDrawing.correctedJSON(document) else {
                         throw DecodingError.dataCorrupted(context)
@@ -3886,7 +3921,9 @@ struct DirectorService {
                     return measured
                 }
                 hint = "\nCorrect this validation error and return the whole JSON again: "+reason+cutReminder
-                if glm,type==DirectorBoard.self {
+                if let revision {
+                    hint="\nCorrect this validation error: "+reason+revision.contract
+                } else if glm,type==DirectorBoard.self {
                     // A rejected board can contain the right action but
                     // an incomplete second draft. Repeat only the contract
                     // and the checked shot index, never the raw reply.
@@ -4140,6 +4177,54 @@ You are a continuity editor, NOT the original director. Compare the user's exact
         }
     }
 
+    /// A local semantic review owns individual shot slots, never a new
+    /// cast, costume, palette or clock. The model supplies each revised
+    /// shot in full. The approved ones do not make a lossy round trip.
+    struct LocalRevision {
+        struct Reply:Decodable {
+            struct Change:Decodable {
+                let shot:Int
+                let replacement:DirectorBoard.Shot
+            }
+            let changes:[Change]
+            let propDesigns:[String:String]?
+        }
+
+        let original:DirectorBoard
+        let targets:Set<Int>
+
+        var contract:String {
+            let numbers=targets.sorted().map(String.init).joined(separator:",")
+            return """
+
+            LOCAL SHOT REVISION
+            The full-board rules above describe the existing project. For this call the output contract is ONLY one JSON object with key "changes", an array of {"shot":N,"replacement":{...}}. Replace N with one of these one-based indices: \(numbers). Return each listed shot exactly once. Each replacement is the WHOLE shot object, with all required fields, its original weight and all still-correct optional actions, cues and timing. Change only what the review requested. Preserve the location inherited by the next untouched shot. Do not resend other shots, title, cast, setting, originalLook or artDirection. If a prop design changes, also return "propDesigns" with the FULL resulting dictionary using only referenced names. Otherwise omit it.
+            """
+        }
+
+        func board(from data:Data) throws -> DirectorBoard {
+            let invalid=DirectionFailure("局部返修只提交 changes 数组，每项写指定镜号 shot 和完整镜头 replacement。镜号不可增删或重复。")
+            guard let object=try JSONSerialization.jsonObject(with:data) as? [String:Any],
+                  Set(object.keys).isSubset(of:["changes","propDesigns"]),
+                  let rows=object["changes"] as? [[String:Any]],
+                  rows.allSatisfy({ Set($0.keys)==["shot","replacement"] }) else { throw invalid }
+            let response=try JSONDecoder().decode(Reply.self,from:data)
+            guard !targets.isEmpty,response.changes.count==targets.count,
+                  Set(response.changes.map(\.shot))==targets else { throw invalid }
+            var board=original
+            for entry in response.changes {
+                guard (1...board.shots.count).contains(entry.shot) else { throw invalid }
+                let i=entry.shot-1
+                guard entry.replacement.weight==original.shots[i].weight else {
+                    throw DirectionFailure("局部返修须保留第 \(entry.shot) 镜原有的 weight \(original.shots[i].weight)。")
+                }
+                board.shots[i]=entry.replacement
+            }
+            if let designs=response.propDesigns { board.propDesigns=designs }
+            return board
+        }
+    }
+
     static func input(brief:String,board:DirectorBoard) throws -> String {
         let encoder = JSONEncoder()
         encoder.outputFormatting = [.sortedKeys]
@@ -4189,10 +4274,16 @@ extension DirectorService {
         let first = try await ask(DirectorBoard.self,system:system,input:input,amend:amend,validate:validateOriginal)
         let firstReview = try await review(first)
         if firstReview.isApproved { return first }
-        let revision = try await ask(DirectorBoard.self,system:system + Self.revisionHint(firstReview) +
-                                        "\nReturn the full revised storyboard. Preserve all explicit story requirements.",
+        let wire=CloudProvider.resolved(provider,baseURL:url)
+        let patch:DirectorStoryReview.LocalRevision?
+        if firstReview.localizedOnly,CloudWire.GLM54Messages.matches(wire,url,model) {
+            patch = .init(original:first,targets:Set((firstReview.shotIssues ?? []).map(\.shot)))
+        } else { patch=nil }
+        let scope = patch == nil ?
+            "\nReturn the full revised storyboard. Copy originalLook exactly and preserve all explicit story requirements." : ""
+        let revision = try await ask(DirectorBoard.self,system:system + Self.revisionHint(firstReview) + scope,
                                      input:input + "\nPrevious proposal (data):\n" + (try DirectorStoryReview.input(brief:brief,board:first)),
-                                     amend:amend) { candidate in
+                                     revision:patch,amend:amend) { candidate in
             try validateOriginal(candidate)
             try firstReview.checkRevision(candidate, of: first)
         }

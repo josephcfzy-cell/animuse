@@ -19,6 +19,7 @@ struct DirectorFigure: Codable, Equatable {
     /// A saved costume can be turned without changing its armhole seam.
     var sleeveRevision:Int? = nil
     var liningRevision:Int? = nil
+    var zipRevision:Int? = nil
 
     /// The model sheet separates the shoulder girdle, soft tissue and
     /// distribution of weight from the cut or thickness of the costume.
@@ -323,7 +324,13 @@ extension DirectorFigure {
         struct Sample {
             let lift,fold,press,clench,follow,lead:Double
             let bends:[Double]?
+            var fastened:Double? = nil
             var hand:DirectorStage.HandPose {
+                if fastened != nil {
+                    // Index and thumb meet first. The remaining digits wrap
+                    // around the back of the tab without flattening on cloth.
+                    return .init(curl:clench,spread:0.08*lift,pressure:0.2*press,bends:bends)
+                }
                 let gather=0.22*lead
                 return .init(curl:max(clench,gather),spread:0.42*press+0.15*lift,pressure:0.28*press,bends:bends)
             }
@@ -343,6 +350,33 @@ extension DirectorFigure {
             func smooth(_ at:Double,_ a:Double,_ b:Double) -> Double {
                 let u=min(1,max(0,(at-a)/(b-a)))
                 return u*u*(3-2*u)
+            }
+            if end == .zipUp {
+                // One reversible reach, then a one-way change to the coat.
+                // Pausing at the initial grip must not reopen the teeth.
+                let duration:Double
+                switch pace {
+                case .swift: duration=24
+                case .gradual,.hesitant: duration=67
+                default: duration=43
+                }
+                let elapsed=Double(frame-cut.lowerBound)
+                let span=max(1,min(duration,Double(cut.count-1)))
+                let u=min(1,max(0,elapsed/span))
+                let engage=smooth(u,0.015,0.318),drop=smooth(u,0.796,1)
+                var reach=engage-drop
+                var fold=smooth(u,0.054,0.312)-smooth(u,0.817,0.998)
+                if pace == .hesitant {
+                    let check=smooth(u,0.095,0.161)-smooth(u,0.202,0.308)
+                    reach-=0.26*check
+                    fold-=0.18*check
+                }
+                let touch=smooth(u,0.27,0.354)-smooth(u,0.744,0.828)
+                let pinch=smooth(u,0.25,0.362)-smooth(u,0.742,0.84)
+                let travel=smooth(elapsed,ceil(span*0.37),floor(span*0.733))
+                let bends=[0.89,0.82,0.72,0.77,0.83].map { $0*pinch }
+                return Sample(lift:reach,fold:fold,press:touch,clench:0.79*pinch,follow:0,
+                              lead:4*reach*(1-reach),bends:bends,fastened:travel)
             }
             // Put a small recoil between two voluntary pushes. The
             // wrist, elbow, fingers and contact shadow share this clock.
@@ -385,6 +419,117 @@ extension DirectorFigure {
                 }
             }
             return Sample(lift:reach,fold:elbow,press:palm,clench:fist,follow:settle,lead:transient,bends:bends)
+        }
+    }
+
+    /// A fastener belongs to the measured jacket. Register both stops
+    /// against the actual layer before touching a point or a joint.
+    struct Fastening {
+        static let failure=DirectionFailure("拉上拉链需要同一件可见的拉链外套、独立手腕和五指。请保留完整正面或侧前方原画。")
+        static let tag="director:zip-up:"
+        let act:HandAct
+        let tab:Int
+        let lower,upper,grip:Vec2
+        let offsets:[(index:Int,delta:Vec2)]
+
+        /// Measure both stops before any wind, arm or torso key is applied.
+        /// A saved pose can be checked against the same costume drawing.
+        static func register(_ head:DirectorPortrait,rest:VectorArt) throws
+        -> (tab:Int,lower:Vec2,upper:Vec2,offsets:[(index:Int,delta:Vec2)]) {
+            guard let spec=head.figure,spec.garment?.closure == .zip,spec.zipRevision==1
+            else { throw Self.failure }
+            let draft=FigureDraft(spec,head)
+            func panel(_ open:Bool) throws -> (art:VectorArt,tab:Int,seam:Range<Int>) {
+                let panel=draft.jacket(unfastened:open)
+                let torso=try panel.part("躯干",0,402)
+                let art=(head.view == .left ? torso.lookingLeft() : torso).art
+                guard let tab=panel.pullTab,art.shapes.indices.contains(tab),
+                      art.pointTopology==rest.pointTopology else { throw Self.failure }
+                return (art,tab,panel.seam.fastener)
+            }
+            let shut=try panel(false),unzip=try panel(true)
+            guard shut.tab==unzip.tab,shut.seam==unzip.seam,
+                  shut.art.shapes.elementsEqual(rest.shapes,by:{ $0.commands==$1.commands })
+            else { throw Self.failure }
+            let original=PointEditing.points(in:rest),open=PointEditing.points(in:unzip.art)
+            var deltas=[(Int,Vec2)]()
+            for (i,p) in original.enumerated() where p.position != open[i].position {
+                guard shut.seam.contains(p.ref.shape) else { throw Self.failure }
+                deltas.append((i,open[i].position-p.position))
+            }
+            let path=LiveCloth.polygon(shut.art.shapes[shut.tab])
+            let opened=LiveCloth.polygon(unzip.art.shapes[unzip.tab])
+            guard !deltas.isEmpty,!path.isEmpty,!opened.isEmpty else { throw Self.failure }
+            #if ANIMUSE_FILM_HOST
+            if GLM54LiveTest.enabled {
+                print("Online zip binding · \(deltas.count) points on \(shut.seam.count) seam shapes · \(rest.shapes.count-shut.seam.count) fixed")
+            }
+            #endif
+            return (shut.tab,Rect.bounding(points:opened).center,Rect.bounding(points:path).center,deltas)
+        }
+
+        init(parts:[DirectorPart],coat:Layer,arm:Layer,clock:FrameClock,act:HandAct) throws {
+            guard let head=parts.first(where:{ $0.joint=="头" })?.portrait,
+                  let rest=coat.art,let chain=parts.first(where:{ $0.joint=="近臂" })?.limb,
+                  let end=chain.end,let locked=act.cut.first(where:{ (act.sample($0).fastened ?? 0)>=0.35 }),
+                  let fingers=arm.vectorArt(at:clock.seconds(locked)),fingers.shapes.count>=15 else { throw Self.failure }
+            let seam=try Self.register(head,rest:rest)
+            let first=fingers.shapes.count-15
+            let thumb=Rect.bounding(points:LiveCloth.polygon(fingers.shapes[first+1]))
+            let index=Rect.bounding(points:LiveCloth.polygon(fingers.shapes[first+4]))
+            guard !thumb.isEmpty,!index.isEmpty else { throw Self.failure }
+            let pad=thumb.center.lerp(index.center,0.60)
+            let axis=(end-chain.tip).normalized
+            let vector=pad-chain.tip
+            grip=Vec2(vector.dot(axis),vector.dot(Vec2(-axis.y,axis.x)))
+            upper=seam.upper
+            lower=seam.lower
+            guard grip.x>3,lower.y-upper.y>16 else { throw Self.failure }
+            self.act=act
+            tab=seam.tab
+            offsets=seam.offsets
+        }
+
+        /// Only insert keys while the slider is moving. Existing holds on
+        /// the hem and every sampled key of the wind or bow are retained.
+        func bake(_ layer:inout Layer,clock:FrameClock) throws {
+            guard let base=layer.art else { throw Self.failure }
+            let old=layer.pointAnimation,rest=PointEditing.points(in:base).map(\.position)
+            let cut=act.cut
+            guard let first=cut.first(where:{ (act.sample($0).fastened ?? 0)>0 }),
+                  let last=cut.first(where:{ act.sample($0).fastened==1 }),first>cut.lowerBound else { throw Self.failure }
+            var times=Set(old?.keys.map(\.time) ?? [])
+            for f in (first-1)...last { times.insert(clock.seconds(f)) }
+            guard !rest.isEmpty,times.count<=1_000_000/rest.count else { throw Self.failure }
+            var track=VectorPointAnimation(art:base),bounds=layer.bounds
+            var previous=0
+            for t in times.sorted() {
+                try Task.checkCancellation()
+                let frame=Int((t*clock.rate).rounded())
+                var key:VectorPointKey
+                if let old,old.keys.indices.contains(previous),old.keys[previous].time==t {
+                    key=old.keys[previous]
+                    previous+=1
+                } else {
+                    let positions=old?.positions(at:t) ?? rest
+                    let still=previous==0 || old?.keys[previous-1].hold != false
+                    key=VectorPointKey(time:t,positions:positions,easing:.linear,hold:frame>=last && still)
+                }
+                if frame>=first-1 && frame<last { key.hold=false }
+                if frame<last {
+                    guard let z=act.sample(frame).fastened else { throw Self.failure }
+                    for (i,delta) in offsets { key.positions[i]+=delta*(1-z) }
+                    if frame==first-1 {
+                        guard let open=base.replacingPositions(key.positions) else { throw Self.failure }
+                        bounds=bounds.union(open.bounds)
+                    }
+                }
+                track.keys.append(key)
+            }
+            try track.validate(for:base)
+            layer.pointAnimation=track
+            layer.bounds=bounds
+            layer.tags.append(Self.tag+"\(tab):\(first-1):\(last)")
         }
     }
 
@@ -754,6 +899,7 @@ extension DirectorFigure {
         var side:Double { pivot.x<0 ? -1 : 1 }
 
         struct Seam {
+            var fastener:Range<Int> = 0..<0
             var button:Range<Int> = 0..<0
             var buttonPin:Vec2 = .zero
             var badge:Range<Int> = 0..<0
@@ -840,6 +986,9 @@ extension DirectorFigure {
                     let d:Vec2
                     if let waist {
                         let anchor:Vec2
+                        // A travelling slider is attached to both sides of
+                        // the placket. Shoulder ease stops at its taped edges.
+                        if seam.fastener.contains(p.ref.shape) { continue }
                         if seam.button.contains(p.ref.shape) { anchor=seam.buttonPin }
                         else if seam.badge.contains(p.ref.shape) { anchor=seam.pin }
                         else { anchor=p.position }
@@ -1031,6 +1180,7 @@ private final class FigurePanel {
     let project:(Vec2)->Vec2
     var rows=[String]()
     var seam=DirectorFigure.Shoulder.Seam()
+    var pullTab:Int?
     var badgeMap:((Vec2)->Vec2)?
     var stitchMap:((Vec2)->Vec2)?
     var stitches:Range<Int> = 0..<0
@@ -1922,7 +2072,7 @@ private struct FigureDraft {
 
     var waist:Int { (spec.cut == .flight ? 151 : spec.cut == .wrap ? 132 : 123)+build/2 }
 
-    func jacket() -> FigurePanel {
+    func jacket(unfastened:Bool=false) -> FigurePanel {
         let c=FigurePanel(nib,spine)
         let wrap=spec.cut == .wrap,flight=spec.cut == .flight
         let shoulder=189+build,hip=170+build/3
@@ -2049,7 +2199,7 @@ private struct FigureDraft {
             c.line(light,-100,401,25,319,88,238,8)
             badge(c,seam-106,319)
         } else if let garment=spec.garment {
-            front(c,garment,stop:stop)
+            front(c,garment,stop:stop,unfastened:unfastened)
         } else {
             let lapel=flight ? 175 : 291
             c.fill(shade,"-113 13 L \(seam) \(lapel+47) L 158 75 L 96 5")
@@ -2331,8 +2481,9 @@ private extension FigureDraft {
         }
     }
 
-    func front(_ p:FigurePanel,_ g:DirectorFigure.Garment,stop:Int) {
-        let x=frontSeam,top=opening
+    func front(_ p:FigurePanel,_ g:DirectorFigure.Garment,stop:Int,unfastened:Bool) {
+        let x=frontSeam,top=unfastened ? 314 : opening
+        let taped=g.closure == .zip && spec.zipRevision==1
         let bottom=stop-(spec.cut == .flight ? 26 : 86)
         let trim=wear>3 ? scour : light
         if g.closure == .open {
@@ -2361,17 +2512,52 @@ private extension FigureDraft {
             p.line(light,b+4,286,b-3,443,r+6,bottom,6)
             p.fill(shade,"\(a-4) 311 Q \(a+1) 396 \(l-8) \(bottom) L \(l-29) \(bottom-6) Q \(a-9) 421 \(a-4) 311")
         } else {
-            p.fill(edge,"-72 3 Q -33 \(top*2/3) \(x) \(top+8) Q 73 \(top*2/3) 85 4")
-            p.fill(accentDark,"-62 6 Q -26 \(top*2/3) \(x) \(top-4) Q 70 \(top*2/3) 79 6")
-            p.fill(accent,"-25 16 Q -4 \(top*2/3) \(x) \(top-8) L 72 22")
+            // Pull the bias of the tape in toward the chest seam.
+            // Its outside edge must clear the pocket even at full travel.
+            let bend=top/4
+            if taped {
+                p.fill(edge,"-72 3 Q \(x-12) \(bend) \(x) \(top+8) Q \(x+13) \(bend) 85 4")
+                p.fill(accentDark,"-62 6 Q \(x-7) \(bend) \(x) \(top-4) Q \(x+8) \(bend) 79 6")
+                p.fill(accent,"-25 16 Q \(x-5) \(bend) \(x) \(top-8) Q \(x+5) \(bend+7) 72 22")
+            } else {
+                p.fill(edge,"-72 3 Q -33 \(top*2/3) \(x) \(top+8) Q 73 \(top*2/3) 85 4")
+                p.fill(accentDark,"-62 6 Q -26 \(top*2/3) \(x) \(top-4) Q 70 \(top*2/3) 79 6")
+                p.fill(accent,"-25 16 Q -4 \(top*2/3) \(x) \(top-8) L 72 22")
+            }
             if g.closure == .zip {
-                // A dark tape, a narrow line of teeth and a hinged pull.
-                p.fill(edge,"\(x-10) \(top-3) L \(x+10) \(top-3) Q \(x+6) 362 \(x+11) \(bottom) L \(x-9) \(bottom)")
-                p.line(metal,x,top,x-3,365,x+2,bottom,6)
-                p.line(trim,x-14,top+22,x-19,350,x-12,bottom-14,4)
-                p.fill(bronze,"\(x-8) \(top) L \(x+9) \(top) L \(x+6) \(top+19) L \(x-6) \(top+19)")
-                p.fill(metal,"\(x-5) \(top+6) L \(x+4) \(top+8) L \(x-3) \(top+41) L \(x-16) \(top+38)")
-                p.accent(gold,x+2,top+10,x-4,top+27,x-6,top+36,4)
+                if spec.zipRevision==1 {
+                    // The live opening is drafted at both stops on the same
+                    // chest. The shirt, tape, teeth and slider share one V.
+                    let first=p.rows.count-3
+                    p.fill(deep,"-81 6 Q \(x-20) \(bend) \(x-9) \(top+10) L \(x) \(top+3) Q \(x-9) \(bend) -69 7")
+                    p.fill(light,"87 8 Q \(x+21) \(bend) \(x+9) \(top+10) L \(x) \(top+3) Q \(x+10) \(bend) 79 5")
+                    p.line(metal,-73,10,x-15,bend,x-4,top+4,4)
+                    p.line(bronze,81,8,x+16,bend,x+4,top+3,4)
+                    let mid=(top+bottom)/2
+                    p.fill(edge,"\(x-10) \(top) L \(x+10) \(top) Q \(x+6) \(mid) \(x+11) \(bottom) L \(x-9) \(bottom)")
+                    p.fill(bronze,"\(x-4) \(top+3) L \(x+5) \(top+3) Q \(x+2) \(mid) \(x+6) \(bottom) L \(x-2) \(bottom)")
+                    p.line(metal,x,top+4,x-3,mid,x+2,bottom,5)
+                    p.line(trim,x-14,top+22,x-19,mid,x-12,bottom-14,4)
+                    // The rim folds around a dark recessed slot. Keep the
+                    // ring as part of the garment, under the pinching hand.
+                    p.fill(edge,"\(x-13) \(top-3) L \(x+12) \(top-3) L \(x+8) \(top+23) L \(x-9) \(top+22)")
+                    p.fill(metal,"\(x-9) \(top) L \(x+9) \(top) L \(x+6) \(top+18) L \(x-6) \(top+18)")
+                    p.fill(bronze,"\(x-5) \(top+5) L \(x+5) \(top+5) L \(x+4) \(top+12) L \(x-5) \(top+12)")
+                    p.fill(edge,"\(x-6) \(top+9) L \(x+7) \(top+11) L \(x-2) \(top+46) Q \(x-10) \(top+50) \(x-22) \(top+43)")
+                    p.pullTab=p.rows.count
+                    p.fill(metal,"\(x-4) \(top+11) L \(x+4) \(top+13) L \(x-4) \(top+43) Q \(x-11) \(top+46) \(x-18) \(top+41)")
+                    p.fill(deep,"\(x-6) \(top+26) L \(x-3) \(top+27) L \(x-6) \(top+39) L \(x-12) \(top+38)")
+                    p.accent(gold,x+2,top+13,x-2,top+27,x-5,top+36,4)
+                    p.seam.fastener=first..<p.rows.count
+                } else {
+                    // A dark tape, a narrow line of teeth and a hinged pull.
+                    p.fill(edge,"\(x-10) \(top-3) L \(x+10) \(top-3) Q \(x+6) 362 \(x+11) \(bottom) L \(x-9) \(bottom)")
+                    p.line(metal,x,top,x-3,365,x+2,bottom,6)
+                    p.line(trim,x-14,top+22,x-19,350,x-12,bottom-14,4)
+                    p.fill(bronze,"\(x-8) \(top) L \(x+9) \(top) L \(x+6) \(top+19) L \(x-6) \(top+19)")
+                    p.fill(metal,"\(x-5) \(top+6) L \(x+4) \(top+8) L \(x-3) \(top+41) L \(x-16) \(top+38)")
+                    p.accent(gold,x+2,top+10,x-4,top+27,x-6,top+36,4)
+                }
             } else {
                 p.fill(shade,"\(x-8) \(top-5) L \(x+26) \(top-4) L \(x+23) \(bottom-5) L \(x-13) \(bottom)")
                 p.line(edge,x-11,top,x-9,368,x-13,bottom,6)
@@ -2405,8 +2591,10 @@ private extension FigureDraft {
         if g.matte && wear>3 {
             // Tension runs out from the placket across the ribs. Bleach
             // only the fold crests and the outside return of the facing.
-            let a=g.closure == .open ? (side ? -65 : -88) : x-17
-            let y=max(142,top+18)
+            // The wear, breast pocket and pin belong to the cloth.
+            // Register them to the cut neck, never the moving slider.
+            let a=g.closure == .open ? (side ? -65 : -88) : x-(taped ? 46 : 17)
+            let y=max(142,opening+18)
             p.fill(shade,"\(a) \(y) Q \(a-25) \(y+9) \(a-63) \(y-6) Q \(a-36) \(y+20) \(a) \(y+17)")
             p.accent(faded,a-57,y-9,a-29,y+8,a-5,y-4,7)
             p.fill(faded,"\(a-1) \(y+24) L \(a-4) \(y+49) L \(a-6) \(y+41) L \(a-10) \(y+62) L \(a-9) \(y+27)")
@@ -2419,14 +2607,14 @@ private extension FigureDraft {
         // Keep a real breast pocket off the opening and the lapel.
         // A pinned emblem uses the same patch of cloth instead.
         let patch=g.fabric == .denim || g.fabric == .canvas
-        let right=x-(g.closure == .open ? 123 : 34)
+        let right=x-(g.closure == .open ? 123 : (taped ? 49 : 34))
         if spec.emblem != nil {
-            badge(p,x-106,top>180 ? 268 : 195)
+            badge(p,x-106,opening>180 ? 268 : 195)
         } else if patch && side && g.closure != .open {
             // Turn the pocket with the chest. Keep the shirt's light
             // and shadow on its face, with a short flap and stitched
             // return instead of covering the whole panel in flat dye.
-            let y=max(145,top+13),left=right-87
+            let y=max(145,opening+13),left=right-87
             p.fill(shade,"\(left) \(y) L \(right) \(y-7) L \(right-1) \(y+21) L \(left+43) \(y+36) L \(left) \(y+27)")
             p.fill(coat,"\(left) \(y-4) L \(right-3) \(y-10) L \(right-4) \(y+13) L \(left+43) \(y+27) L \(left) \(y+19)")
             p.line(trim,left,y-4,left+40,y-4,right-4,y-10,5)
@@ -2434,7 +2622,7 @@ private extension FigureDraft {
             p.accent(edge,left+9,y+81,left+33,y+106,right-8,y+82,5)
             p.dot(edge,left+44,y+14,6)
         } else if patch && right > -76 {
-            let y=max(164,top+19),left=max(-133,right-96),mid=(left+right)/2
+            let y=max(164,opening+19),left=max(-133,right-96),mid=(left+right)/2
             p.fill(edge,"\(left) \(y) L \(right) \(y+5) L \(right-2) \(y+92) L \(mid) \(y+112) L \(left+2) \(y+90)")
             p.fill(coat,"\(left+5) \(y+6) L \(right-5) \(y+9) L \(right-7) \(y+88) L \(mid) \(y+105) L \(left+6) \(y+87)")
             p.fill(shade,"\(left+4) \(y+12) L \(right-5) \(y+13) L \(right-6) \(y+34) L \(mid+8) \(y+54) L \(left+5) \(y+33)")

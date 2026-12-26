@@ -1221,6 +1221,18 @@ enum DirectorSetDrawing {
                 }
                 if b.kind == .paving { piece.pavingWetness=pen.wetness }
                 piece.building=pen.building
+                if b.kind == .workshop,let road,road>rowIndex,decks.count==1 {
+                    let water=planes[..<road].filter { row in
+                        row.paint?.kind == .lake && row.piece.foreground != true &&
+                            row.piece.paths.isEmpty && (row.piece.opacity ?? 100)==100
+                    }
+                    if water.count==1,let lake=water.first {
+                        let rim=lake.paint?.y ?? layout.horizon+40
+                        if (330...842).contains(rim),edge-rim>=38 {
+                            piece.building?.shore = .init(water:lake.piece.name,horizon:rim,edge:edge)
+                        }
+                    }
+                }
                 if let kind=Piece.Transit.Kind(rawValue:b.kind.rawValue),let contact=b.y {
                     piece.transit = .init(kind:kind,contact:contact,travel:b.travel)
                 }
@@ -5005,6 +5017,10 @@ extension DirectorSetDrawing {
         if let dial { try dial.apply(to:&layers[dial.slot]) }
         try lightLamp(scene,layers:&layers,shots:exposures,clock:clock)
         try lightWindows(scene,layers:&layers,shots:exposures,clock:clock)
+        // The clock mirror can already have spent up to 30,000 points.
+        // Let near water and transit finish before spending the remainder.
+        try windowReflections(scene,layers:&layers,spans:spans,clock:clock,wind:wind,
+                              budget:max(0,budget-30_000))
     }
 
     // A single world-space track survives cuts and retiming. A train
@@ -5392,6 +5408,222 @@ extension DirectorSetDrawing {
             patch(shade,0.35,[(edge,0),(recess,0),(recess,0.91),(edge,1)])
         }
         return rows
+    }
+
+    // The wall and its water are two independently editable pieces.
+    // Construct the joining course from the actual bottom edge of the
+    // wall only after colour grading, so morning and evening can differ.
+    private struct Quay {
+        let left,right,edge,limit:Double
+        let water,shade,stone,glaze:String
+        let l,r:Vec2
+        var length:Double { right-left }
+
+        init?(_ wall:VectorArt,surface:VectorShape,shore:Piece.Building.Shore) {
+            guard wall.shapes.count>=5,wall.pointTopology[1]=="MLLLZ",
+                  (330...842).contains(shore.horizon),(shore.horizon+38...1080).contains(shore.edge)
+            else { return nil }
+            let ends=LiveCloth.polygon(wall.shapes[1]),rim=LiveCloth.polygon(surface)
+            let top=Double(shore.horizon)
+            guard ends.count>=4,let waterline=rim.map(\.y).min(),abs(top-waterline)<1,
+                  ends[2].x-ends[3].x>=340,
+                  abs(ends[2].y-top)<28,abs(ends[3].y-top)<28 else { return nil }
+            l=ends[3]
+            r=ends[2]
+            let shoulder=(r.x-l.x)*0.023
+            left=max(-260,l.x-shoulder)
+            right=min(2180,r.x+shoulder)
+            let depth=Double(shore.edge)-top
+            edge=top+min(depth*0.24,min(21,max(10,(r.x-l.x)*0.017)))
+            limit=min(Double(shore.edge)-5,top+(r.x-l.x)*0.157)
+            guard edge+20<=limit else { return nil }
+            water=surface.fillHex
+            shade=HexColor.mix(wall.shapes[4].fillHex,"#131C33",0.32)
+            stone=HexColor.mix(wall.shapes[3].fillHex,shade,0.32)
+            glaze=HexColor.mix(water,"#FFF4D2",0.45)
+        }
+
+        func footing() -> [VectorShape] {
+            var result=[VectorShape]()
+            let cap=edge-min(6,length*0.005)
+            let a=min(cap-5,min(l.y,edge-12)-4),b=min(cap-5,min(r.y,edge-12)-4)
+            let under=HexColor.mix(shade,water,0.22)
+            let shelf=[Vec2(left,a),Vec2(right,b),Vec2(right,edge),Vec2(left,edge)]
+            result.append(.init(fillHex:stone,commands:Shapes.polygon(shelf),
+                                gradient:Gradient(fromHex:stone,toHex:under)))
+            // A wet toe, a chipped cap and the inclined joints between
+            // unequal lengths of masonry. Avoid a floating straight rule.
+            var joints=[PathCommand](),rim=[PathCommand](),patch=[PathCommand]()
+            let breaks=[0.0,0.094,0.180,0.286,0.39,0.453,0.56,0.637,0.773,0.836,0.921,1]
+            for i in 0..<(breaks.count-1) {
+                let t=breaks[i],u=breaks[i+1]
+                let x=left+length*t,z=left+length*u
+                let y=a+(b-a)*t,w=a+(b-a)*u
+                joints+=Shapes.polygon([Vec2(x,y),Vec2(x+3,y),Vec2(x+6,cap),Vec2(x+4,cap)])
+                rim+=Shapes.polygon([Vec2(x+2,y),Vec2(z-3,w),Vec2(z-5,w+2),Vec2(x+7,y+3)])
+                if i%3 != 0 {
+                    patch+=Shapes.polygon([Vec2(x+7,cap),Vec2(x+8,y+6),Vec2(z-8,cap-1)])
+                }
+            }
+            result += [
+                .init(fillHex:shade,commands:joints,opacity:0.72),
+                .init(fillHex:glaze,commands:rim,opacity:0.65),
+                .init(fillHex:shade,commands:patch,opacity:0.34),
+                .init(fillHex:shade,commands:Shapes.polygon([Vec2(left,cap),Vec2(right,cap),
+                    Vec2(right+8,edge),Vec2(left-7,edge)]))
+            ]
+            // The dark contact is strongest at the waterline and
+            // breaks apart in the direction of the current.
+            let colour=HexColor.mix(shade,water,0.18)
+            // A reflected wall breaks across horizontal wavelets.
+            // Work in fractions of the visible strip even at low tide.
+            func facet(_ x:Double,_ y:Double) -> Vec2 {
+                Vec2(left+length*x,edge+(limit-edge)*y)
+            }
+            let strip=[Vec2(left-14,edge),Vec2(right+13,edge),
+                       facet(1.007,0.12),facet(0.954,0.17),facet(1.016,0.19),
+                       facet(0.965,0.35),facet(0.988,0.37),facet(0.964,0.48),
+                       facet(0.87,0.56),facet(0.95,0.59),facet(0.924,0.64),
+                       facet(0.78,0.72),facet(0.86,0.73),facet(0.76,0.80),
+                       facet(0.69,0.77),facet(0.52,0.92),facet(0.55,0.84),
+                       facet(0.44,0.85),facet(0.37,0.72),facet(0.24,0.76),
+                       facet(0.19,0.69),facet(0.32,0.65),facet(0.08,0.62),
+                       facet(0.16,0.53),facet(0.038,0.48),facet(0.017,0.38),
+                       facet(0.081,0.32),facet(-0.011,0.29),facet(0.024,0.19),
+                       facet(0.14,0.15),facet(0.013,0.12)]
+            result.append(.init(fillHex:colour,commands:Shapes.polygon(strip),opacity:0.58,
+                                gradient:Gradient(fromHex:colour,toHex:water)))
+            var dark=[PathCommand](),foam=[PathCommand]()
+            for i in 0..<16 {
+                let p=Double(i),x=left+length*(0.03+0.92*Double(i*7%16)/16)
+                let f=Double((i*5+3)%17)/18
+                let y=edge+2+f*(limit-edge-5)
+                let w=length*(0.018+0.041*f)
+                let crest=[Vec2(x-w,y),Vec2(x+w,y-0.6),Vec2(x+w*0.42,y+1.7),Vec2(x-w*0.6,y+1)]
+                if cos(p)<0 { foam+=Shapes.polygon(crest) } else { dark+=Shapes.polygon(crest) }
+            }
+            result.append(.init(fillHex:under,commands:dark,opacity:0.52))
+            result.append(.init(fillHex:glaze,commands:foam,opacity:0.48))
+            return result
+        }
+
+        /// Reflect the photographed part of one bay, including the
+        /// central mullion. Break the reflected column into short facets
+        /// progressively farther from the wall. Clip above the near quay.
+        func reflection(_ pane:VectorShape,number:Int,lit:Bool) -> [VectorShape] {
+            let opening=Rect.bounding(points:LiveCloth.polygon(pane))
+            guard opening.width>24,opening.height>16,opening.maxY<edge else { return [] }
+            let span=limit-edge
+            let scale=min(0.77,span*0.9/(edge-opening.minY))
+            let depth=(edge-opening.maxY)*scale
+            let height=opening.height*scale
+            let lamp=pane.gradient?.stops?.dropFirst(2).first?.hex ?? pane.fillHex
+            let warm=HexColor.mix(lamp,water,lit ? 0.16 : 0.43)
+            let bounce=HexColor.mix(warm,glaze,lit ? 0.24 : 0.44)
+            let gain=lit ? 1.0 : 0.52
+            var facets=[VectorShape]()
+            for row in 0..<10 {
+                let angle=Double(number*5+row*3)*1.46
+                let f=[0.01,0.13,0.23,0.34,0.40,0.55,0.67,0.79,0.95,1.17][row]
+                let y=edge+depth+height*f
+                guard y<limit-3 else { continue }
+                let h=min(limit-y-1,max(0.7,height*(row==0 || row==4 ? 0.12 : 0.061)))
+                let mid=opening.center.x+opening.width*sin(angle)*0.056
+                let width=opening.width*(0.37+0.095*cos(angle))*(1-0.22*f)
+                var segments=[PathCommand]()
+                for sign in [-1.0,1.0] {
+                    let skip=row>5 && (sin(angle)*sign)>0.5
+                    if skip { continue }
+                    let split=mid+sign*opening.width*(0.025+0.035*sin(angle))
+                    let x=mid+sign*width*(1+sign*0.18*sin(angle))
+                    let q=[Vec2(split,y),Vec2(x,y+0.21*h),Vec2(x-sign*width*0.29,y+h),Vec2(split,y+0.82*h)]
+                    segments+=Shapes.polygon(q)
+                }
+                facets.append(.init(fillHex:row%3==1 ? bounce : warm,commands:segments,
+                                    opacity:(0.88-0.38*f)*gain))
+            }
+            return facets
+        }
+    }
+
+    /// Tie opacity to the same electrical cue as the corresponding pane.
+    /// Do this after lighting, because the four windows can turn on in
+    /// either order. The current has a separate, continuous clock.
+    private static func windowReflections(_ scene:DirectorScenery,layers:inout [Layer],
+                                          spans:[Range<Int>],clock:FrameClock,
+                                          wind:DirectorStage.Wind?,budget:Int) throws {
+        var remaining=min(56_000,budget)
+        for item in scene.pieces {
+            guard let bank=item.building,bank.kind == .workshop,let shore=bank.shore,
+                  let facade=layers.firstIndex(where:{ $0.name==item.name && $0.tags.contains("film-design-building:workshop") }),
+                  let body=layers[facade].art,
+                  let lake=layers.firstIndex(where:{ $0.name==shore.water && $0.tags.contains("film-original-set") }),
+                  let surface=layers[lake].art?.shapes.first,surface.commands.count==5,
+                  let quay=Quay(body,surface:surface,shore:shore) else { continue }
+            let illuminated=bank.ignite != nil
+            let after=facade+(illuminated ? 4 : 0)
+            let slot=max(after,lake)
+            guard layers.indices.contains(slot),bank.panes.count==4,
+                  !layers.contains(where:{ $0.tags.contains("film-quay:"+layers[facade].id.uuidString) }) else { continue }
+            let tags=["film-quay:"+layers[facade].id.uuidString,"film-design-depth:mid"]
+            let rank=layers[slot].order
+            var base=DirectorStage.vector(item.name+" · 水际",quay.footing(),rank)
+            base.tags+=tags+["film-quay-stone"]
+            var bands=[Layer]()
+            for (i,k) in bank.panes.enumerated() where body.shapes.indices.contains(k) {
+                var glass=body.shapes[k],ramp=Track(defaultValue:1)
+                if illuminated {
+                    guard let on=layers[(facade+1)...after].first(where:{ $0.tags.contains("film-window-path:\(k)") }),
+                          let warm=on.art?.shapes.first else { continue }
+                    glass=warm
+                    ramp=on.anim.opacity
+                }
+                let rays=quay.reflection(glass,number:i,lit:illuminated)
+                guard !rays.isEmpty else { continue }
+                var layer=DirectorStage.vector(item.name+" · 水中窗影 \(i+1)",rays,rank)
+                layer.tags+=tags+["film-quay-ray:\(k)"]
+                layer.anim.opacity=ramp
+                bands.append(layer)
+            }
+            guard bands.count==4 else { continue }
+            let cost=bands.reduce(0) { n,b in n+(b.art.map { PointEditing.points(in:$0).count } ?? 0) }
+            if cost>0,let step=(2...12).first(where:{ sampledKeyCount(spans,step:$0)<=remaining/cost }) {
+                for i in bands.indices {
+                    try quayRipple(&bands[i],edge:quay.edge,spans:spans,clock:clock,step:step,wind:wind)
+                }
+                remaining-=cost*sampledKeyCount(spans,step:step)
+            }
+            layers.insert(contentsOf:[base]+bands,at:slot+1)
+        }
+    }
+
+    private static func quayRipple(_ layer:inout Layer,edge:Double,spans:[Range<Int>],clock:FrameClock,
+                                    step:Int,wind:DirectorStage.Wind?) throws {
+        guard let art=layer.art else { return }
+        let points=PointEditing.points(in:art)
+        let span=min(1,max(0.18,art.bounds.width/120))
+        var curve=VectorPointAnimation(art:art),box=art.bounds
+        for cut in spans {
+            var frames=Array(stride(from:cut.lowerBound,to:cut.upperBound,by:step))
+            if frames.last != cut.upperBound-1 { frames.append(cut.upperBound-1) }
+            for f in frames {
+                try Task.checkCancellation()
+                let t=clock.seconds(f),force=min(1,max(-1,wind?.pressure(f) ?? 0))
+                let shift=(3.6+1.7*abs(force))*span
+                let pose=points.map { control -> Vec2 in
+                    let p=control.position
+                    let u=(p.y-edge)*0.226+p.x*0.023-t*2.51
+                    let v=(p.y-edge)*0.077-p.x*0.014+t*1.81
+                    let dx=shift*(sin(u)+0.57*cos(v)+0.8*force)
+                    return p+Vec2(dx,0.44*cos(u)+0.27*sin(v))
+                }
+                box=box.union(Rect.bounding(points:pose))
+                curve.keys.append(.init(time:t,positions:pose,easing:.linear,hold:f==cut.upperBound-1))
+            }
+        }
+        try curve.validate(for:art)
+        layer.pointAnimation=curve
+        layer.bounds=box
     }
 
     /// Use the painted panes themselves as four exposure layers.
