@@ -78,6 +78,27 @@ struct DirectorFigure: Codable, Equatable {
         }
         var neckwear:Neckwear? = nil
 
+        /// Low shoes share the existing ankle and toe chain. Keep both
+        /// material choices on the model sheet across cuts and views.
+        struct Footwear:Codable,Equatable {
+            enum Kind:String,Codable { case sneaker,canvas,oxford }
+            let kind:Kind
+            let upper,sole:String
+            var trim:String?
+            func rgb(_ swatch:String) -> String {
+                swatch.hasPrefix("#") ? String(swatch.dropFirst()) : swatch
+            }
+            func check() throws {
+                for value in [upper,sole,trim].compactMap({ $0 }) {
+                    let hex=rgb(value)
+                    guard hex.utf8.count==6,hex.allSatisfy({ $0.isASCII && $0.isHexDigit }) else {
+                        throw DirectionFailure("衣着 figure.garment.footwear 的 upper、sole 和可选 trim 需要六位 RGB。")
+                    }
+                }
+            }
+        }
+        var footwear:Footwear? = nil
+
         var matte:Bool { fabric != .nylon && fabric != .leather }
 
         // Relative bend of the painted folds. Also used for the
@@ -97,6 +118,7 @@ struct DirectorFigure: Codable, Equatable {
 
         Design the clothing for this individual. Include a "garment" object INSIDE "figure". Match the stated neckline, visible underlayers, condition and fastening before inventing any details. A worn-open jacket exposes the shirt. A lowered hood belongs on the shoulders. Choose fabric (denim, canvas, wool, leather, nylon, cotton) and wear (0..10 integer, new to heavily abraded edges) from the story, occupation and era. For tailored and flight also choose collar (spread for folded shirt points, rib for knitted bomber trim, stand for an upright band, lapel for a notched coat, hood for a lowered hood) and closure (zip, buttons, open). The accent colour appears in the underlying shirt or trim. A wrap already has a crossed binding, omit collar and closure. Keep all these choices across angles. Do not give every character a uniform, scarf or metal trim.
         For tailored or flight, if the person wears something tied at the neck, add neckwear INSIDE garment. Give it kind (tie for a necktie, kerchief for a knotted silk square, scarf for a folded winter scarf) and tint (its own six-digit RGB, independent of the shirt). Match each character separately. A necktie normally goes with lapel or spread. Omit neckwear on a bare neckline and on wrap.
+        For an adult in low shoes include "footwear" INSIDE garment. Use kind "sneaker" for low sports shoes, "canvas" for low plimsolls, or "oxford" for lace-up dress shoes. Set upper and sole as separate six-digit RGB strings, plus optional trim for the laces and side panels. Use the source's colours. For boots omit footwear. A specific sole or lace colour belongs here, never in trousers.
         Only when a particular sewn button on the closed front of the coat matters, use closure "buttons" and add "button" INSIDE garment. It has position (upper for the chest, middle, or lower near the waist), face (the button's own six hex RGB digits) and thread (sewing thread, six hex RGB digits). Match the prose, including a replacement button that differs from the others. Use a dark cloth-relative colour for ordinary horn if the thread alone is the focus. Omit button for generic rows of buttons, cuffs, pins, zippers or an open coat.
         """
     }
@@ -114,6 +136,7 @@ struct DirectorFigure: Codable, Equatable {
             throw DirectionFailure("上衣的宽松量 ease 取 −10 至 10 的整数。")
         }
         if let garment {
+            try garment.footwear?.check()
             if let accessory=garment.neckwear {
                 guard cut != .wrap,accessory.dye.utf8.count==6,
                       accessory.dye.allSatisfy({ $0.isASCII && $0.isHexDigit }) else {
@@ -147,9 +170,9 @@ struct DirectorFigure: Codable, Equatable {
 
     static let instructions="""
 
-    FULL HUMAN FIGURE. For an upright adult in trousers and boots, prefer this option when the design calls for a tailored uniform or coat, short flight jacket or crossed wrap tunic. In this case the ENTIRE pieces array has just the portrait head. Add "figure" INSIDE portrait. This replaces the manual body/limb, hand, layered garment and mouth instructions. Use x=0 y=-416, head size 76–88. The figure object contains cut, coat, trousers, accent, metal, build, stance, hem, form, garment and ease. The four colours coat, trousers, accent, metal each use six RGB hex digits without #.
+    FULL HUMAN FIGURE. For an upright adult in trousers with boots or low lace-up shoes, prefer this option when the design calls for a tailored uniform or coat, short flight jacket or crossed wrap tunic. In this case the ENTIRE pieces array has just the portrait head. Add "figure" INSIDE portrait. This replaces the manual body/limb, hand, layered garment and mouth instructions. Use x=0 y=-416, head size 76–88. The figure object contains cut, coat, trousers, accent, metal, build, stance, hem, form, garment and ease. The four colours coat, trousers, accent, metal each use six RGB hex digits without #.
     Select the silhouette from the person’s trade, daily life, era and stance in the passage. Clothing and grooming are independent of the painting style.
-    Choose cut ("tailored", "flight", "wrap"), four six-digit RGB colours, build (slender to broad shoulders), stance (-10 braced wide with weight back, 0 balanced, +10 narrow with weight forward) and hem (short to long within that cut). The three measurements are integers from -10 to 10. Optional emblem is star, leaf or crescent, only if appropriate. Choose stance for the resting beat: negative for holding ground, zero for standing at attention, positive for leaning into an approach. The shoulders, belt and supporting leg follow this choice. Use the story, palette, era and occupation. No extra pieces. The engine constructs both fully articulated arms with five independent fingers, legs, boots, cuffs and the whole outfit in every view. For other silhouettes, custom props worn on the body, complex outfits, concealed hands or nonhuman anatomy, omit figure and draw separate pieces as instructed.
+    Choose cut ("tailored", "flight", "wrap"), four six-digit RGB colours, build (slender to broad shoulders), stance (-10 braced wide with weight back, 0 balanced, +10 narrow with weight forward) and hem (short to long within that cut). The three measurements are integers from -10 to 10. Optional emblem is star, leaf or crescent, only if appropriate. Choose stance for the resting beat: negative for holding ground, zero for standing at attention, positive for leaning into an approach. The shoulders, belt and supporting leg follow this choice. Use the story, palette, era and occupation. No extra pieces. The engine constructs both fully articulated arms with five independent fingers, legs, footwear, cuffs and the whole outfit in every view. For other silhouettes, custom props worn on the body, complex outfits, concealed hands or nonhuman anatomy, omit figure and draw separate pieces as instructed.
     """ + easeDirections + Form.directions + Garment.directions + LongHair.directions
 
     func parts(_ portrait:DirectorPortrait,speaking:Bool) throws -> [DirectorPart] {
@@ -1266,6 +1289,12 @@ private struct FigureDraft {
             panel.line(clothLight,-32,1140,-39,1172,-30,1230,5)
         }
         panel.line(trouserFold,-48,1246,-16,1293,40,1304,8)
+        let chain=DirectorPart.Limb(hinge:panel.at(0,1100),tip:panel.at(0,1562),
+                                    end:panel.at(side ? 114 : back ? 19 : 63,1664))
+        if let shoe=spec.garment?.footwear {
+            lowShoe(shoe,on:panel,near:near,fabric:fill)
+            return try panel.part(near ? "近腿" : "远腿",0,634,limb:chain)
+        }
         // A side shoe has a heel, toe and arch. In a rear view the ankle
         // hides the toe, leaving only the heel counter and sole visible.
         if side {
@@ -1311,9 +1340,92 @@ private struct FigureDraft {
             }
             panel.line(metal,-40,1534,-8,1554,38,1526,5)
         }
-        let chain=DirectorPart.Limb(hinge:panel.at(0,1100),tip:panel.at(0,1562),
-                                    end:panel.at(side ? 114 : back ? 19 : 63,1664))
         return try panel.part(near ? "近腿" : "远腿",0,634,limb:chain)
+    }
+
+    /// Low shoes leave the calf to the trouser pattern. The little
+    /// break over the tongue belongs to the cuff. Shoe, outsole and
+    /// stitching all use the same ankle map and planted ball of the foot.
+    private func lowShoe(_ shoe:DirectorFigure.Garment.Footwear,on p:FigurePanel,
+                         near:Bool,fabric:String) {
+        func dye(_ a:String,_ b:String,_ value:Double) -> String {
+            String(HexColor.mix(a,b,value).dropFirst())
+        }
+        let sport=shoe.kind == .sneaker,leather=shoe.kind == .oxford
+        let raw=shoe.rgb(shoe.upper),rubber=shoe.rgb(shoe.sole)
+        let laces=shoe.trim.map(shoe.rgb) ?? (leather ? dye(raw,"EBD9C6",0.3) : rubber)
+        let away=side && !near
+        func local(_ a:String) -> String { away ? dye(a,deep,0.17) : a }
+        let upper=local(raw),sole=local(rubber),trim=local(laces)
+        let fold=dye(upper,deep,comic ? 0.56 : 0.39)
+        let shine=dye(upper,"FFF9E7",leather ? 0.46 : ink ? 0.21 : 0.32)
+        let bevel=dye(sole,deep,leather ? 0.51 : 0.29)
+        let contour=comic ? edge : dye(deep,upper,0.13)
+
+        p.fill(edge,"-55 1251 Q -53 1290 -55 1380 L -47 1473 L -60 1507 L -48 1524 L -51 1560 L 50 1563 L 45 1535 L 60 1516 L 51 1478 L 49 1275 L 21 1298")
+        p.fill(fabric,"-47 1244 Q -51 1367 -41 1485 L -54 1506 L -38 1529 L 42 1539 L 52 1514 L 44 1473 Q 41 1302 47 1221 L 19 1287")
+        p.fill(trouserFold,"-47 1278 Q -41 1436 -42 1486 L 6 1472 L -33 1495 L -47 1506 L 14 1520 L -40 1526 Q -5 1547 42 1525 L 14 1525 L 35 1513 L -27 1507 L -9 1490 L -20 1296")
+        p.fill(away ? cloth : clothLight,"17 1288 L 42 1262 L 37 1472 L 46 1503 L 11 1498 L 29 1486 L 13 1476 Q 31 1403 17 1288")
+
+        if side {
+            // Keep the contact patch under x=114. The toe can turn up
+            // and the inner arch can lift without moving this landmark.
+            p.fill(contour,"-51 1547 L -25 1533 L 21 1556 L 45 1541 Q 61 1576 115 1594 Q 161 1605 157 1645 Q 151 1664 114 1664 L 66 1664 Q 31 1653 12 1664 L -53 1664 L -59 1636 Q -60 1586 -51 1547")
+            p.fill(upper,"-45 1556 Q -1 1579 41 1551 Q 70 1591 112 1601 Q 148 1607 151 1632 Q 84 1648 -52 1634 L -52 1590")
+            p.fill(fold,"-50 1583 L -23 1571 Q -13 1586 18 1592 L 10 1606 Q 39 1595 87 1604 Q 32 1606 37 1637 L -53 1630")
+            if sport {
+                p.fill(trim,"-35 1584 Q -10 1599 12 1597 L 35 1577 L 63 1599 Q 19 1603 0 1624 L -23 1610")
+                p.fill(fold,"-25 1596 L 8 1602 L 2 1610 L -22 1605")
+                p.fill(shine,"23 1628 Q 46 1599 97 1604 L 84 1614 Q 42 1615 23 1628")
+            } else if leather {
+                p.line(shine,-32,1616,-6,1592,13,1589,5)
+                p.line(fold,63,1634,85,1594,109,1598,5)
+            } else {
+                p.fill(trim,"81 1633 Q 95 1604 116 1604 Q 147 1609 150 1632")
+                p.line(fold,64,1629,76,1610,108,1600,5)
+            }
+            p.line(shine,74,1600,114,1599,137,1615,6)
+            p.fill(bevel,"-52 1624 Q 41 1637 152 1623 L 151 1643 Q 143 1660 114 1658 L 66 1659 Q 32 1648 11 1658 L -49 1657")
+            if leather {
+                p.fill(contour,"-52 1645 L 11 1647 L 4 1664 L -50 1664")
+            } else {
+                p.fill(sole,"-52 1627 Q 43 1642 151 1628 Q 149 1644 123 1646 L 74 1648 Q 44 1641 13 1645 L -51 1641")
+                p.line(dye(sole,"FFF8E8",0.48),59,1639,95,1640,140,1634,4)
+            }
+            for i in 0..<4 {
+                let x=34+i*13,y=1566+i*8
+                p.line(trim,x+18,y-4,x+9,y-6,x-2,y+12,leather ? 4 : 7)
+            }
+        } else {
+            // The heel view conceals the tongue. From the front the
+            // centre of the lacing rolls outwards towards the toe.
+            let toe=back ? 58 : 100
+            let contact=back ? 19 : 63
+            let tongue=back ? 49 : 61
+            p.fill(contour,"-49 1551 Q -10 1576 \(tongue-15) 1545 L \(tongue) 1579 Q \(toe+8) 1610 \(toe) 1650 Q \(toe-8) 1664 \(contact) 1664 L -30 1664 Q -67 1656 -58 1613")
+            p.fill(upper,"-43 1561 Q -6 1582 \(tongue-18) 1556 L \(tongue-5) 1582 Q \(toe+1) 1614 \(toe-5) 1643 Q 12 1659 -52 1640 L -50 1617")
+            p.fill(fold,"-45 1576 L -5 1585 Q -24 1619 -17 1648 L -51 1637 L -50 1615")
+            if back {
+                p.fill(leather ? upper : trim,"-44 1592 Q 0 1603 49 1584 L 50 1607 Q 8 1624 -50 1611")
+                p.fill(fold,"-13 1567 L 11 1565 L 17 1608 L -9 1609")
+                p.line(shine,-6,1574,3,1572,5,1598,4)
+            } else {
+                p.fill(fold,"-2 1556 L 45 1554 L 78 1609 L 14 1616")
+                p.fill(leather ? upper : trim,"19 1630 Q 42 1597 71 1605 L 91 1624 Q 68 1610 19 1630")
+                p.line(shine,27,1635,57,1616,85,1632,6)
+                for i in 0..<3 {
+                    let x=5+6*i,y=1573+11*i
+                    p.line(trim,x,y+2,x+14,y,x+45,y+8,leather ? 4 : 6)
+                    p.line(trim,x+3,y+10,x+35,y+1,x+40,y-3,leather ? 4 : 6)
+                }
+            }
+            p.fill(bevel,"-52 1630 Q 12 1650 \(toe-4) 1630 L \(toe-5) 1646 Q \(contact+13) 1659 \(contact) 1659 L -29 1659 Q -52 1652 -52 1630")
+            p.line(sole,-49,1639,18,1660,toe-6,1639,leather ? 6 : 12)
+        }
+        // The break over the instep throws a narrow shadow into the shoe.
+        p.fill(deep,"-51 1536 Q 0 1548 47 1531 L 49 1555 Q 19 1568 -50 1560")
+        p.fill(fabric,"-48 1525 Q -7 1537 43 1521 L 45 1546 Q 5 1558 -46 1551")
+        p.line(trouserRim,-32,1542,10,1547,43,1535,5)
     }
 
     /// Start from a relaxed hand. A common palm lies behind the knuckles.

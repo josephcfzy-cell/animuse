@@ -147,6 +147,7 @@ struct DirectorPortrait: Codable, Equatable {
                     row+=" outfit="+[figure.cut.rawValue,g.fabric.rawValue,g.collar?.rawValue,g.closure?.rawValue,g.neckwear?.kind.rawValue]
                         .compactMap { $0 }.joined(separator:"/")
                 }
+                if let shoe=figure.garment?.footwear { row+=" footwear="+shoe.kind.rawValue }
                 if let flow=figure.longHair {
                     let kind=flow.shape == .loose ? 1 : flow.shape == .ponytail ? 2 : 3
                     row+=" "+String(describing:[kind,flow.length ?? 0,flow.volume ?? 0,flow.wave ?? 0])
@@ -196,9 +197,10 @@ struct DirectorPortrait: Codable, Equatable {
             let clothing=design.replacingOccurrences(of:"连帽",with:"")
                 .replacingOccurrences(of:#"(?:兜帽|帽兜|风帽|帽子)(?:松松地|随意地|自然地?)?(?:垂落|耷拉|落|垂|搭|披|堆|放)(?:在|于)?(?:背后|背上|肩后|肩上|颈后)"#,
                                       with:"",options:.regularExpression)
-            return !clothing.contains("帽") && !has(["未成年","少年","少女","男孩","女孩","孩童","幼儿","teenager","机器人","四足","动物"]) &&
-                !has(["面具","裙","盔","胡须","胡子","斗篷","儿童","赤脚","凉鞋","运动鞋","高跟","披风","翅膀","兽人",
-                      "mask","skirt","dress","helmet","cloak","child","barefoot","sandal","sneaker","heels","wings"])
+            let attire=clothing.replacingOccurrences(of:"dress shoes",with:"")
+            return !attire.contains("帽") && !attire.contains("dress") && !has(["未成年","少年","少女","男孩","女孩","孩童","幼儿","teenager","机器人","四足","动物"]) &&
+                !has(["面具","裙","盔","胡须","胡子","斗篷","儿童","赤脚","凉鞋","高跟","高帮鞋","高帮运动鞋","拖鞋","披风","翅膀","兽人",
+                      "mask","skirt","helmet","cloak","child","barefoot","sandal","heels","high-top","slipper","wings"])
         }
 
         static let hairDirections="""
@@ -216,7 +218,7 @@ struct DirectorPortrait: Codable, Equatable {
         """
 
         static let figureDirections="""
-        FULL HUMAN FIGURE. Use the approved character and scene to decide if this is an adult human suited to a standing bind pose. If the character is a child, a nonhuman, or otherwise incompatible, reply {"custom":true}. Do not change the character to fit the rig. Unspecified clothing details can be designed from the story. Reply with ONE JSON measurement record. The engine draws the complete actor, hands, face and speech. Omit paths, rig, view and style. Shot text is reference only. If visible face, human anatomy, hair, trousers, boots or one of the cuts below conflicts with the design, or special equipment is required, reply {"custom":true}.
+        FULL HUMAN FIGURE. Use the approved character and scene to decide if this is an adult human suited to a standing bind pose. If the character is a child, a nonhuman, or otherwise incompatible, reply {"custom":true}. Do not change the character to fit the rig. Unspecified clothing details can be designed from the story. Reply with ONE JSON measurement record. The engine draws the complete actor, hands, face and speech. Omit paths, rig, view and style. Shot text is reference only. If visible face, human anatomy, hair, trousers, footwear (boots, sneakers, low canvas or dress shoes) or one of the cuts below conflicts with the design, or special equipment is required, reply {"custom":true}.
         Required top-level keys are size (integer), skin, hair, iris (three separate six-digit RGB strings without #), features (array of exactly 14 integers), anatomy (object), figure (object), and threeQuarter (object, omitted on a one-eye profile). Do not enclose the record in portrait or pieces.
         figure must contain cut, coat, trousers, accent, metal, build, stance, hem, ease, form and garment. coat, trousers, accent and metal are individual six-digit RGB strings. Use the named measurements below for anatomy, form and garment. For threeQuarter supply the string field "fringe" using exactly "sweep", "curtain" or "wisps". Use these spellings even for short hair. Supply numeric fields degrees, bridge, noseTip, chin, cheek, midface, volume, hairWave, hairline, templeSilver and maturity separately.
         Ground the design in this one person. Read the role and pronouns, age, era, trade, habitual posture, hair and wardrobe in the original passage. Preserve the specific attributes of this person. Where the text is silent, design a plausible individual whose facial planes, brow weight, eye proportions, hair silhouette and clothing work together. Use the art style for brushwork and colour. Do not infer an era, traditional dress, a uniform, a topknot or long hair from a painting style. A crossed wrap needs a reason in the costume or story. For everyday work choose a practical cut, fastening, material and degree of wear for the occupation. Let the character's age and grooming inform the drawing even in close-up.
@@ -342,7 +344,10 @@ struct DirectorPortrait: Codable, Equatable {
                 if spec.figure?.garment?.neckwear?.kind == .scarf {
                     spec.figure?.garment?.neckwear?.knitRevision=1
                 }
-                spec.paintRevision=spec.threeQuarter != nil && spec.lidCurve != nil ? 7 : nil
+                // Strict profiles have a separate cap. Revision 1
+                // does not opt them into projected facial animation.
+                if spec.threeQuarter==nil { spec.paintRevision=1 }
+                else { spec.paintRevision=spec.lidCurve != nil ? 7 : nil }
             }
             if source != nil && spec.figure==nil {
                 // A view request owns the body projection. It cannot silently
@@ -359,6 +364,7 @@ struct DirectorPortrait: Codable, Equatable {
 /// Every row is a separate opaque Bézier fill, including the pressure lines.
 private final class PortraitPen {
     let comic,ink,side,back,mirror:Bool
+    let profileNape:Bool
     let projectedFeatures:Bool
     let turnedLight:Bool
     let nearLight:Bool
@@ -436,6 +442,7 @@ private final class PortraitPen {
         self.comic=comic
         self.ink=ink
         let revision=p.paintRevision ?? 0
+        profileNape=revision==1 && p.threeQuarter==nil && (p.view == .left || p.view == .right)
         projectedFeatures=(2...7).contains(revision)
         turnedLight=(3...7).contains(revision)
         nearLight=(4...7).contains(revision)
@@ -570,8 +577,16 @@ private final class PortraitPen {
             // draw a false second chin on a tapered face.
             let nape=back ? "C 347 218 310 237 304 257 L 300 241 Q 279 274 256 280 Q 209 265 146 280 Q 124 276 104 244 L 100 259 Q 81 231 60 208" :
                 "Q 341 208 318 230 L 285 251 Q 225 300 163 284 L 125 261 L 95 230 L 81 243 Q 67 219 62 209"
-            put(edge,"53 184 Q 27 29 174 14 Q 345 5 347 150 "+nape)
-            put(root,"59 182 Q 32 40 174 21 Q 338 10 341 150 Q 332 222 269 251 L 208 278 L 120 253 L 94 220 L 81 235 L 65 209")
+            if profileNape {
+                // At the orbit the cranium is behind the face. Roll
+                // the cap under the temple before reaching the nose
+                // bridge at (325,211), even on a narrow short cut.
+                put(edge,"53 184 Q 27 29 174 14 Q 345 5 347 150 Q 328 178 292 194 L 274 246 Q 225 300 163 284 L 125 261 L 95 230 L 81 243 Q 67 219 62 209")
+                put(root,"59 182 Q 32 40 174 21 Q 338 10 341 150 Q 318 178 286 189 L 264 245 L 208 278 L 120 253 L 94 220 L 81 235 L 65 209")
+            } else {
+                put(edge,"53 184 Q 27 29 174 14 Q 345 5 347 150 "+nape)
+                put(root,"59 182 Q 32 40 174 21 Q 338 10 341 150 Q 332 222 269 251 L 208 278 L 120 253 L 94 220 L 81 235 L 65 209")
+            }
             hairRanges.append(start..<rows.count)
             if back {
                 croppedNape()

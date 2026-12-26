@@ -1917,7 +1917,10 @@ struct DirectorDrawing:Decodable {
             // A typed accessory adds up to sixteen native fills to
             // the collar, inaccessible to custom provider contours.
             let accessory=figure.garment?.neckwear == nil ? 0 : 16
-            return 352 + accessory + (figure.garment?.button == nil ? 0 : 72)
+            // Low shoes replace the tall shaft with a folded trouser
+            // cuff and a laced instep on each of the two original legs.
+            let footwear=figure.garment?.footwear == nil ? 0 : 24
+            return 352 + accessory + footwear + (figure.garment?.button == nil ? 0 : 72)
         }
         let count=parts.first(where:{ $0.joint=="头" && $0.portrait != nil })?.art.shapes.count ?? 0
         return mostContours+min(48,max(0,count-80))
@@ -4463,7 +4466,7 @@ struct DirectorScenery: Codable, Sendable {
             let angle: Int
             enum Field: String, Codable, Sendable {
                 case glow, vertical, pool, glass, reflection, mountain, terrace
-                case burnished, dial, skyMirror, lantern, beacon, towers, auditorium, pendant, sconces, inlay
+                case burnished, dial, skyMirror, lantern, beacon, towers, auditorium, pendant, sconces, inlay, stationBeam
             }
             var field: Field? = nil
         }
@@ -4898,7 +4901,7 @@ struct DirectorScenery: Codable, Sendable {
                     shapes[light.path].gradient=Gradient(stops:[.init(offset:0,hex:source),
                         .init(offset:1,hex:"#"+light.to+"00")],start:centre,end:centre,radial:true,radius:0.5)
                 } else if light.field == .vertical || light.field == .mountain || light.field == .terrace || light.field == .towers || light.field == .auditorium || light.field == .pendant ||
-                            light.field == .sconces || light.field == .inlay {
+                            light.field == .sconces || light.field == .inlay || light.field == .stationBeam {
                     // A free-angle gradient spans the diagonal. These bands
                     // must meet exactly even on an extremely wide canvas.
                     shapes[light.path].gradient=Gradient(stops:[.init(offset:0,hex:source),
@@ -4951,6 +4954,9 @@ struct DirectorScenery: Codable, Sendable {
             // layout has been expanded. Freehand plates need no inference
             // from a location name, colour or number of contours.
             if lights.first?.field == .lantern { layer.tags.append("film-design-lantern") }
+            if lights.first?.field == .stationBeam,lights.first?.path==0,(26...38).contains(piece.paths.count) {
+                layer.tags.append("film-design-station-beam")
+            }
             if lights.first?.field == .pendant,lights.first?.path==5,[14,18].contains(piece.paths.count) {
                 layer.tags.append("film-design-pendant")
                 if piece.paths.count==18 { layer.tags.append("film-design-pendant-mounted") }
@@ -5530,12 +5536,20 @@ extension DirectorScenery {
             // Count partial cells on the actual projection, including
             // occlusion, without changing its size or lowering the quota.
             let closeCall=(8...11).contains(iconSamples) && (fixture == .lantern || fixture == .dial)
-            if (box.width>=960 && box.width>=5*box.height) || subject?.kind == .tracks || closeCall {
+            // A large water plane may only be visible in narrow bands
+            // between the rail and the stone deck. The coarse grid can
+            // miss every crest despite passing the area test.
+            let sparse=box.width>=960 && (8...180).contains(iconSamples) &&
+                (iconContours.count<3 || iconSwatches.count<2)
+            if (box.width>=960 && box.width>=5*box.height) || subject?.kind == .tracks || closeCall || sparse {
                 #if ANIMUSE_FILM_HOST
                 let coarse=iconSamples
                 #endif
                 try resample(offstage:[])
                 #if ANIMUSE_FILM_HOST
+                if sparse,GLM54LiveTest.enabled {
+                    print("Online thin landmark · \(coarse) to \(Double(iconSamples)/Double(unit)) cells · \(iconContours.count) contours · \(iconSwatches.count) colours")
+                }
                 if closeCall,GLM54LiveTest.enabled {
                     print("Online fixture area · \(coarse) · integrated \(Double(iconSamples)/Double(unit))")
                 }
@@ -5552,6 +5566,11 @@ extension DirectorScenery {
                 }
             }
         }
+        #if ANIMUSE_FILM_HOST
+        if GLM54LiveTest.enabled {
+            print("Online landmark proof · \(Double(iconSamples)/Double(unit)) cells · \(iconContours.count) contours · \(iconSwatches.count) colours · \(shadedSamples) shaded")
+        }
+        #endif
         guard (12*unit...180*unit).contains(iconSamples),iconContours.count>=3,iconSwatches.count>=2,shadedSamples>=12 else {
             throw fail("中景标志在画面中须占 12–180 个格并露出至少三块、两种明暗原色的画面形体，同时保留可见渐变。当前约 \(iconSamples/unit) 格、\(iconContours.count) 块、\(iconSwatches.count) 色，渐变 \(shadedSamples) 格")
         }

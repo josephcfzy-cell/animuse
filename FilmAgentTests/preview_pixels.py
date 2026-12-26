@@ -6,6 +6,8 @@ compares the issued still and the overscanned raster of the same
 frame, reporting changes near the edge and in the interior. Send only
 the checker, numeric indices and PNG bytes to the named SSH host over
 stdin. Use --local for an offline comparison with NumPy and Pillow.
+Keep raw one-frame peaks, with an independent pan and scale check derived
+from neighbouring colours. Unexplained changes still need visual review.
 No temporary remote files or API calls.
 """
 import argparse
@@ -53,6 +55,99 @@ def worker(local=False):
 
         def max_delta(a, b):
             return (a - b).abs().amax(dim=-1)
+
+    def motion_check(before, middle, after, pulse, hits):
+        """Keep the raw triplet and locate only peaks a broad move explains.
+
+        Estimate one pan and scale from non-flashing neighbourhoods, then
+        test the actual RGB of every suspect pixel on both exposures.
+        Local features such as one eye cannot authorize a camera move.
+        """
+        raw = {"unexplained": hits}
+        if not hits:
+            return raw
+
+        def host(array):
+            return array if local else array.cpu().numpy()
+
+        # 120-pixel tiles. Stay 24 px inside, so the sparse search never
+        # sees wrapped pixels on the edge. Keep the scoring on the device.
+        h, w = middle.shape[:2]
+        gy, gx = np.mgrid[60:h:120, 60:w:120]
+        sy, sx = np.mgrid[-36:37:9, -36:37:9]
+        yy = upload(gy.reshape(-1, 1) + sy.reshape(1, -1))
+        xx = upload(gx.reshape(-1, 1) + sx.reshape(1, -1))
+        keep = as_float(~pulse[yy, xx])
+        traces = [(plane[..., 0] + 2 * plane[..., 1] + plane[..., 2]) / 4
+                  for plane in (before, middle, after)]
+        sample = traces[1][yy, xx]
+        indices = upload(np.arange(gy.size, dtype=np.int64))
+
+        def search(radius, stride, cy=0, cx=0):
+            dy, dx = np.mgrid[-radius:radius+1:stride, -radius:radius+1:stride]
+            uy, ux = upload(dy.reshape(1, -1, 1)), upload(dx.reshape(1, -1, 1))
+            py, px = yy[:, None, :] + cy, xx[:, None, :] + cx
+            future = traces[2][py + uy, px + ux]
+            py, px = yy[:, None, :] - cy, xx[:, None, :] - cx
+            past = traces[0][py - uy, px - ux]
+            error = abs(sample[:, None, :] - future) + abs(sample[:, None, :] - past)
+            # Reduce the influence of animated occlusions and break ties
+            # towards the smaller displacement, especially on flat fields.
+            cost = (error.clip(0, 80) * keep[:, None, :]).sum(-1)
+            cost += as_float((uy * uy + ux * ux).reshape(1, -1)) * 0.01
+            best = cost.argmin(1)
+            return (cy + uy[0, best, :].reshape(-1, 1, 1),
+                    cx + ux[0, best, :].reshape(-1, 1, 1),
+                    cost[:, dx.size // 2], cost[indices, best])
+
+        dy, dx, zero, _ = search(18, 3)
+        dy, dx, _, fit = search(2, 1, dy, dx)
+        good = host((fit < zero * 0.75) & (zero - fit > 100) & (keep.sum(1) >= 56))
+        if good.sum() < 8:
+            return raw
+        origins = np.column_stack((gx.ravel() - w / 2, gy.ravel() - h / 2))[good]
+        moves = np.column_stack((host(dx).ravel(), host(dy).ravel()))[good]
+        scales = np.arange(-24, 25, dtype=float) * 0.001
+        pans = moves - scales[:, None, None] * origins
+        centres = np.median(pans, axis=1)
+        spread = abs(pans - centres[:, None, :]).max(axis=-1)
+        rank = (spread < 1.35).sum(axis=1) - (spread.clip(0, 2).mean(axis=1) / 3)
+        best = rank.argmax()
+        mask = spread[best] < 1.35
+        if (mask.sum() < max(8, len(moves) * 0.4) or
+                np.ptp(origins[mask, 0]) < w * 0.33 or np.ptp(origins[mask, 1]) < h * 0.33):
+            return raw
+        scale = float(scales[best])
+        pan_x, pan_y = map(float, np.median(pans[best, mask], axis=0))
+        # No interpolation of the artwork. Count only pixels for which
+        # BOTH true neighbours have the colour that flashed up. Cropped
+        # support and unmatched colours remain in the inspection list.
+        def integer(values):
+            return values.round().astype(np.int64) if local else values.round().long()
+
+        y0, x0 = np.nonzero(pulse) if local else torch.where(pulse)
+        dx = integer((as_float(x0) - w / 2) * scale + pan_x)
+        dy = integer((as_float(y0) - h / 2) * scale + pan_y)
+        inside = ((x0 >= abs(dx)) & (x0 < w - abs(dx)) &
+                  (y0 >= abs(dy)) & (y0 < h - abs(dy)))
+        x1, y1 = x0[inside], y0[inside]
+        mx, my = dx[inside], dy[inside]
+        probe = middle[y1, x1]
+        confirmed = ((max_delta(probe, before[y1 - my, x1 - mx]) <= 16) &
+                     (max_delta(probe, after[y1 + my, x1 + mx]) <= 16))
+        left = pulse.copy() if local else pulse.clone()
+        left[y1[confirmed], x1[confirmed]] = False
+        clusters = left.reshape(9, 120, 16, 120).sum((1, 3))
+        ty, tx = divmod(int(clusters.argmax()), 16)
+        count = int(clusters.sum())
+        return {
+            "pan_xy": [round(pan_x, 2), round(pan_y, 2)],
+            "scale_step": round(scale, 4),
+            "inlier_tiles": int(mask.sum()),
+            "unexplained": count,
+            "unexplained_peak_xy": [tx * 120, ty * 120] if count else None,
+            "unexplained_peak_pixels": int(clusters.max()),
+        }
 
     stream = sys.stdin.buffer
 
@@ -153,6 +248,7 @@ def worker(local=False):
                     transient = {"transient": {
                         "frames": [history[0], left, right],
                         "pixels": hits,
+                        "motion": motion_check(before, a, b, pulse, hits),
                         "peak_tile_xy": [tx * 120, ty * 120] if hits else None,
                         "peak_tile_pixels": int(cells.max()),
                     }}

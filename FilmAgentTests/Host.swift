@@ -227,6 +227,7 @@ actor GLM54LiveTest {
                     print("Online button design · \(button.position.rawValue) · face \(button.face) · thread \(button.thread)")
                 }
                 if let kind=g?.neckwear?.kind { print("Online neckwear · \(kind.rawValue)") }
+                if let shoe=g?.footwear { print("Online low shoe · \(shoe.kind.rawValue)") }
                 print("Online outfit · \(f.cut.rawValue) · \(g?.fabric.rawValue ?? "legacy") · \(g?.collar?.rawValue ?? "-") · \(g?.closure?.rawValue ?? "-") · wear \(g?.wear ?? 0) · ease \(f.ease ?? 0)")
             }
             if let q=model.threeQuarter {
@@ -263,7 +264,7 @@ actor GLM54LiveTest {
             let fields=["size","skin","iris","features","hair","degrees","coat","trousers","accent","metal",
                         "build","stance","hem","fabric","position","face","thread","shape","length","jaw","noseTip",
                         "cheek","chin","midface","bridge","age","maturity","templeSilver","brows","eyelids",
-                        "garment","emblem","collar","neckwear","kind","tint","boards","form","turn","lean","ease","taper","upperArm","view",
+                        "garment","emblem","collar","neckwear","footwear","upper","sole","kind","tint","boards","form","turn","lean","ease","taper","upperArm","view",
                         "portrait","threeQuarter","bangs","part","fringe","locks","color","figure",
                         "mood","detail","peak","reaction","held","casework","noun","actor","paint","layout"]
             let path=detail[opening.upperBound..<closing]
@@ -1468,9 +1469,46 @@ actor GLM54LiveTest {
         }
     }
 
-    // A valid chain alone does not show whether the wrist is readable.
-    // Sample the actual posed sleeve against the jacket, including the
-    // middle of the gesture where a resting hand used to vanish.
+    /// Compare a real ball-of-foot anchor with the skin on the
+    /// finished shoe. A correct bone tail can still have a detached sole.
+    static func inspectShoes(_ p:Project,cuts:[Range<Int>]) throws {
+        for root in p.layers where root.tags.contains(where:{ $0.hasPrefix("director:footwear:") }) {
+            let legs=p.layers.filter { $0.parentID==root.id &&
+                ($0.tags.contains("director:body:近腿") || $0.tags.contains("director:body:远腿")) }
+            guard legs.count==2 else { throw FilmRequestError.failed }
+            var peak=0.0,samples=0,frames=Set<Int>()
+            for leg in legs {
+                guard let foot=p.bone(leg.boundBoneIDs.last),let rest=leg.art,
+                      foot.tags.contains("director:foot") else { throw FilmRequestError.failed }
+                let original=PointEditing.points(in:rest)
+                guard let bottom=original.map(\.position.y).max() else { throw FilmRequestError.failed }
+                let toe=original.filter { abs($0.position.y-bottom)<1e-6 }
+                guard !toe.isEmpty else { throw FilmRequestError.failed }
+                for cut in cuts where !cut.isEmpty {
+                    let last=cut.upperBound-1
+                    for i in Set([cut.lowerBound,(cut.lowerBound+last)/2,last]) {
+                        try Task.checkCancellation()
+                        let t=p.frameClock.seconds(i)
+                        let pose=Pose(project:p,time:t)
+                        guard pose.isVisible(leg) else { continue }
+                        guard let m=pose.layerTransform[leg.id],let ink=VectorPointPose(layer:leg,pose:pose) else {
+                            throw FilmRequestError.failed
+                        }
+                        let tip=m.apply(pose.boneTail(foot))
+                        let points=PointEditing.points(in:ink.canvas)
+                        let anchors=points.filter { pt in toe.contains { $0.ref==pt.ref } }
+                        guard let gap=anchors.map({ $0.position.distance(to:tip) }).min(),
+                              gap.isFinite,gap<0.75 else { throw FilmRequestError.failed }
+                        peak=max(peak,gap);samples+=1;frames.insert(i)
+                    }
+                }
+            }
+            if samples>0 {
+                print("Online shoes · \(legs.count) soles · \(samples) contacts · \(frames.count) frames · max registration gap \(peak) px")
+            }
+        }
+    }
+
     static func inspectBows(_ p:Project,board:DirectorBoard,cuts:[Range<Int>]) throws {
         for actor in board.cast.indices {
             guard let root=p.layers.first(where:{ $0.parentID==nil && $0.order==30+actor*50 &&
@@ -1574,6 +1612,9 @@ actor GLM54LiveTest {
         }
     }
 
+    // A valid chain alone does not show whether the wrist is readable.
+    // Sample the actual posed sleeve against the jacket, including the
+    // middle of the gesture where a resting hand used to vanish.
     static func inspectRestArms(_ p:Project,cuts:[Range<Int>]) throws {
         let roots=p.layers.filter { $0.tags.contains(where:{ $0.hasPrefix("director:rest-arms:") }) }
         for (actor,root) in roots.enumerated() {
@@ -3060,7 +3101,10 @@ actor GLM54LiveTest {
             let covered=DirectorDrawing.Retouch.paintCoverage(art,tolerance:0)
             for q in [bridge,tip,wing,lip] {
                 if covered(q+offset) {
-                    print("Online profile · blocked silhouette at \(time) near \(q)")
+                    let masks=art.shapes.indices.filter { i in
+                        DirectorDrawing.Retouch.paintCoverage(.init(shapes:[art.shapes[i]]),tolerance:0)(q+offset)
+                    }
+                    print("Online profile · blocked silhouette at \(time) near \(q) by \(masks)")
                     throw FilmRequestError.failed
                 }
                 checks+=1
@@ -3871,6 +3915,7 @@ actor GLM54LiveTest {
             let width:Double
         }
         var shared=0,observed=Set<Int>(),toward=0,samples=0,singles=0
+        var noses=[0,0],inside=0
         var details=0
         var seen=Set<Int>(),minimum=Double.infinity
         for i in cuts.indices {
@@ -3899,7 +3944,7 @@ actor GLM54LiveTest {
             for frame in frames.sorted() {
                 try Task.checkCancellation()
                 let t=project.frameClock.seconds(frame),pose=Pose(project:project,time:t)
-                func face(_ index:Int) -> Face? {
+                func face(_ index:Int) throws -> Face? {
                     guard let head=actors[index].first(where:{ pose.isVisible($0) }),
                           let source=head.art,let art=head.vectorArt(at:t,samplingPaint:false),
                           var matrix=pose.layerTransform[head.id] else { return nil }
@@ -3925,13 +3970,23 @@ actor GLM54LiveTest {
                         let projected=screen(now.center+Vec2(dx,0))-screen(now.center)
                         offsets.append(projected.x)
                     }
+                    if let nose=art.shapes.indices.first(where:{ j in
+                        j>=2 && j+3<art.shapes.count && art.shapes[j].gradient?.stops?.map(\.offset)==[0,0.40,0.92,1] &&
+                        art.shapes[j+1].gradient?.stops?.map(\.offset)==[0,0.52,0.83,1]
+                    }) {
+                        let skin=DirectorDrawing.Retouch.paintCoverage(.init(shapes:[art.shapes[nose-2]]),tolerance:0)
+                        let points=art.shapes[nose...nose+3].flatMap { LiveCloth.polygon($0) }
+                        guard !points.isEmpty,points.allSatisfy(skin) else { throw FilmRequestError.failed }
+                        noses[index]+=1
+                        inside+=points.count
+                    }
                     let position=eyes.isEmpty ? screen(art.bounds.center) : eyes.reduce(Vec2.zero,+)/Double(eyes.count)
                     let shift=offsets.isEmpty ? nil : offsets.reduce(0,+)/Double(offsets.count)
                     let r=art.bounds
                     let span=screen(Vec2(r.minX,r.center.y)).distance(to:screen(Vec2(r.maxX,r.center.y)))
                     return Face(position:position,onScreen:viewport.contains(position),shift:shift,width:span)
                 }
-                let pair=[face(0),face(1)]
+                let pair=try [face(0),face(1)]
                 if let actor=solo.first {
                     guard let subject=pair[actor],let listener=pair[1-actor],subject.onScreen,!listener.onScreen,
                           subject.width>145 else { throw FilmRequestError.failed }
@@ -3969,6 +4024,7 @@ actor GLM54LiveTest {
             }
         }
         let separation=minimum.isFinite ? Int(minimum.rounded()) : 0
+        if inside>0 { print("Online nose pair · \(noses) poses · \(inside) samples inside cheek") }
         print("Online pair · \(seen.count) visible actors · \(observed.count) shots together · \(shared) joint samples · smallest spacing \(separation) px · gaze \(toward)/\(samples) · measured \(details) · singles \(singles)")
         if ProcessInfo.processInfo.environment["ANIMUSE_GLM54_STORY"]=="reunion" {
             guard seen.count==2,shared>0,separation>0 else { throw FilmRequestError.failed }
@@ -4007,6 +4063,7 @@ actor GLM54LiveTest {
                               sets:[String:DirectorScenery]?) throws {
         try inspectAccessories(project)
         try inspectBounds(project,cuts:cuts)
+        try inspectShoes(project,cuts:cuts)
         try inspectBows(project,board:board,cuts:cuts)
         if let sets { try inspectHouse(project,sets:sets) }
         if ProcessInfo.processInfo.environment["ANIMUSE_GLM54_STORY"]=="reunion",board.cast.count != 2 {
@@ -4389,6 +4446,33 @@ actor GLM54LiveTest {
         print("Online rafters · \(count) lines · vanish \(v) \(h) · lateral error \(peak) px")
     }
 
+    static func inspectFascia(_ p:Project,cuts:[Range<Int>]) throws {
+        let beams=p.layers.filter { $0.tags.contains("film-design-station-beam") }
+        guard !beams.isEmpty else { return }
+        let heads=p.layers.filter { $0.tags.contains("director:body:头") }
+        var minimum=Double.infinity,amount=0
+        for cut in cuts where !cut.isEmpty {
+            let last=cut.upperBound-1
+            for frame in Set([cut.lowerBound,(cut.lowerBound+last)/2,last]) {
+                let pose=Pose(project:p,time:p.frameClock.seconds(frame))
+                for beam in beams where pose.isVisible(beam) {
+                    guard let c=VectorPointPose(layer:beam,pose:pose)?.canvas.shapes.first?.commands,
+                          c.count==5,case .line(let a)=c[2],case .line(let b)=c[3],
+                          a.x-b.x>1 else { throw FilmRequestError.failed }
+                    for head in heads where pose.isVisible(head) {
+                        guard let box=VectorPointPose(layer:head,pose:pose)?.canvas.bounds else { throw FilmRequestError.failed }
+                        let x=a.y>b.y ? box.maxX : box.minX
+                        let y=b.y+(a.y-b.y)*(x-b.x)/(a.x-b.x)
+                        guard y.isFinite else { throw FilmRequestError.failed }
+                        minimum=min(minimum,box.minY-y)
+                        amount+=1
+                    }
+                }
+            }
+        }
+        if amount>0 { print("Online fascia clearance · \(amount) heads · minimum \(minimum) px") }
+    }
+
     static func inspectPendants(_ p:Project,cuts:[Range<Int>]) throws {
         let lamps=p.layers.filter { $0.tags.contains("film-design-pendant") }
         guard !lamps.isEmpty else { return }
@@ -4434,6 +4518,8 @@ actor GLM54LiveTest {
         let layers=p.layers.filter { $0.kind == .vector && $0.tags.contains { $0.hasPrefix("director:body:") } }
         let scan=EvaluatedFraming.Scan(p,layers:layers)
         var checks=0,keyed=0,skipped=0,pens=0,present=0
+        var linked=0,linkedKeys=0
+        var windowed:UInt64=0,standard:UInt64=0
         var reasons=Set<String>()
         var swift:UInt64=0,full:UInt64=0
         var lenses=0
@@ -4484,8 +4570,15 @@ actor GLM54LiveTest {
                     }
                     let after=DispatchTime.now().uptimeNanoseconds
                     let b=EvaluatedFraming.bounds(layer.id,pose:pose)
-                    full+=DispatchTime.now().uptimeNanoseconds-after
+                    let finish=DispatchTime.now().uptimeNanoseconds
+                    full+=finish-after
                     swift+=after-begin
+                    if scan.boundInk(layer.id) {
+                        linked+=1
+                        if layer.hasPointKeys { linkedKeys+=1 }
+                        windowed+=after-begin
+                        standard+=finish-after
+                    }
                     guard a==b else {
                         print("Online bounds mismatch · F\(middle) · keyed \(layer.hasPointKeys)")
                         throw FilmRequestError.failed
@@ -4495,6 +4588,9 @@ actor GLM54LiveTest {
                     if ink { pens+=1 }
                 }
             }
+        }
+        if linked>0 {
+            print("Online ink windows · \(linked) matches · \(linkedKeys) keyed · \(Double(standard)/1e6) to \(Double(windowed)/1e6) ms")
         }
         if strokes>0 {
             print("Online solid pen · \(strokes) matched paths · \(commands) commands · \(ribbon) to \(solid) ms")
@@ -4560,6 +4656,7 @@ actor GLM54LiveTest {
             print("Online timeline · invalid cut list")
             throw FilmRequestError.failed
         }
+        try inspectFascia(film.project,cuts:film.cuts)
         try inspectPendants(film.project,cuts:film.cuts)
         try inspectDirectSkin(film.project,cuts:film.cuts)
         let end=film.frames-1
@@ -4639,7 +4736,7 @@ actor GLM54LiveTest {
         struct Story:Decodable { let brief:String }
         let env=ProcessInfo.processInfo.environment
         let example=env["ANIMUSE_GLM54_STORY"] ?? "returnhome"
-        guard ["summit","recognition","nightwatch","lasttrain","returnhome","seaside","gallery","courtyard","farewell","headwind","pier","breakwater","minutehand","glasslight","ridgeline","clockglass","ferryman","windbreak","clockwork","rewind","heartbeat","resolve","respite","pulse","recovery","stevedore","violinist","courier","alarm","localtrain","outbound","express","landing","railwind","concourse","crossing","tidepool","shorecall","westbank","glassbay","inheritance","otaru","redthread","seaglass","cornflower","losttime","encore","reunion","usher","evergreen","afterwork","house"].contains(example) else { throw FilmRequestError.notConfigured }
+        guard ["summit","recognition","nightwatch","lasttrain","returnhome","seaside","gallery","courtyard","farewell","headwind","pier","breakwater","minutehand","glasslight","ridgeline","clockglass","ferryman","windbreak","clockwork","rewind","heartbeat","resolve","respite","pulse","recovery","stevedore","violinist","courier","alarm","localtrain","outbound","express","landing","railwind","concourse","crossing","tidepool","shorecall","westbank","glassbay","inheritance","otaru","redthread","seaglass","cornflower","losttime","encore","reunion","usher","evergreen","afterwork","house","platformnote","gymdoor","shoemaker"].contains(example) else { throw FilmRequestError.notConfigured }
         let url=URL(fileURLWithPath:"FilmAgentTests/sets/glm54-\(example).json")
         let story=try JSONDecoder().decode(Story.self,from:Data(contentsOf:url))
         let brief:String

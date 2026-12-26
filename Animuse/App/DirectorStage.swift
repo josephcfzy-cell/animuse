@@ -3118,6 +3118,9 @@ enum DirectorStage {
             let head=parts.first { $0.joint=="头" }?.portrait
             let measured=angle==nil && bind?.ids["近臂"]?.count==3 && head?.figure != nil
             if measured { group.tags.append(DirectorFigure.Wave.tag) }
+            if let shoe=head?.figure?.garment?.footwear {
+                group.tags.append("director:footwear:"+shoe.kind.rawValue)
+            }
             if measured,let head,let axis=DirectorFigure.Bow.Projection.tag(head) {
                 group.tags.append(axis)
             }

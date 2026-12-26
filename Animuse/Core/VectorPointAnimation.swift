@@ -4122,6 +4122,10 @@ enum EvaluatedFraming {
             let pad:Double
             let solid:[Int:InkRibbon.Solid]
             let width:[Int:Double]
+            // Local controls are contiguous in PointEditing order.
+            // Construct drawable contours only along exposed borders.
+            let windows:[Int:Range<Int>]
+            let direct:Part?
             let art:VectorArt
             init?(_ layer:Layer) {
                 guard layer.kind == .vector,let source=layer.art,source.shapes.count<=512,
@@ -4164,6 +4168,22 @@ enum EvaluatedFraming {
                 }
                 solid=strokes
                 width=weights
+                let plan=Part(layer,ink:true)
+                var spans=[Int:Range<Int>]()
+                if let plan {
+                    var offset=0
+                    for (index,shape) in source.shapes.enumerated() {
+                        let end=offset+PointEditing.points(in:VectorArt(shapes:[shape])).count
+                        if weights[index] != nil {
+                            guard end>offset else { return nil }
+                            spans[index]=offset..<end
+                        }
+                        offset=end
+                    }
+                    guard offset==plan.rest.count else { return nil }
+                }
+                windows=spans
+                direct=plan
                 art=source
                 pad=(source.shapes.map { $0.strokeWidth/2 }.max() ?? 0)+1
             }
@@ -4171,18 +4191,36 @@ enum EvaluatedFraming {
             func bounds(_ id:UUID,pose:Pose) -> Rect? {
                 guard pose.depthPlanes==nil,pose.time.isFinite,pose.switchDrawings[id]==nil,
                       let layer=pose.layerAt(id),let world=pose.layerTransform[id],
-                      world.array.allSatisfy({ $0.isFinite && abs($0)<1e7 }),
-                      let posed=VectorPointPose(layer:layer,pose:pose)?.posed,
-                      posed.shapes.count==art.shapes.count else { return nil }
+                      world.array.allSatisfy({ $0.isFinite && abs($0)<1e7 }) else { return nil }
                 var all=Extent()
                 var pens=[(Int,Extent,Double)]()
-                for (i,shape) in posed.shapes.enumerated() {
-                    if let w=width[i] {
+                let drawing:VectorArt?,points:[Vec2]?
+                if let direct,let linked=direct.boundPoints(in:pose) {
+                    points=linked
+                    drawing=nil
+                    for vertex in linked {
+                        guard VectorPointAnimation.valid(vertex) else { return nil }
+                        all.add(world.apply(vertex))
+                    }
+                    for (i,window) in windows {
+                        guard let w=width[i] else { return nil }
                         var hull=Extent()
-                        guard hull.append(shape,world),hull.x.isFinite else { return nil }
-                        all.add(Vec2(hull.x,hull.y)); all.add(Vec2(hull.r,hull.b))
+                        for vertex in linked[window] { hull.add(world.apply(vertex)) }
                         pens.append((i,hull,w))
-                    } else if !all.append(shape,world) { return nil }
+                    }
+                } else {
+                    guard let posed=VectorPointPose(layer:layer,pose:pose)?.posed,
+                          posed.shapes.count==art.shapes.count else { return nil }
+                    drawing=posed
+                    points=nil
+                    for (i,shape) in posed.shapes.enumerated() {
+                        if let w=width[i] {
+                            var hull=Extent()
+                            guard hull.append(shape,world),hull.x.isFinite else { return nil }
+                            all.add(Vec2(hull.x,hull.y)); all.add(Vec2(hull.r,hull.b))
+                            pens.append((i,hull,w))
+                        } else if !all.append(shape,world) { return nil }
+                    }
                 }
                 let sx=abs(world.a)+abs(world.c),sy=abs(world.b)+abs(world.d)
                 for (index,hull,w) in pens {
@@ -4191,7 +4229,14 @@ enum EvaluatedFraming {
                     // controls <= (1+kappa)*radius. Include rounding margin.
                     let dx=(w+0.001)*(sx+1e-8),dy=(w+0.001)*(sy+1e-8)
                     if hull.x-dx>all.x,hull.r+dx<all.r,hull.y-dy>all.y,hull.b+dy<all.b { continue }
-                    let shape=posed.shapes[index]
+                    let shape:VectorShape
+                    if let drawing { shape=drawing.shapes[index] }
+                    else {
+                        guard let points,let span=windows[index],
+                              let line=VectorArt(shapes:[art.shapes[index]])
+                                .replacingPositions(Array(points[span]))?.shapes.first else { return nil }
+                        shape=line
+                    }
                     guard let p=shape.ink else { return nil }
                     if let commands=solid[index]?.outline(shape) {
                         guard all.append(commands,world) else { return nil }
@@ -4218,11 +4263,11 @@ enum EvaluatedFraming {
             let track:VectorPointAnimation?
             let binding:[Binding]
             let pad:Double
-            init?(_ layer:Layer) {
+            init?(_ layer:Layer,ink:Bool=false) {
                 guard layer.kind == .vector,let art=layer.art,!art.isEmpty,
                       art.shapes.count<=512,art.shapes.reduce(0,{ $0+$1.commands.count })<=8192,
-                      !layer.hasSmartPaint,!layer.hasSmartShapes,!layer.hasCurvers,
-                      !art.hasArtTracks,!art.hasInk,!art.hasBucketRegions,
+                      !layer.hasSmartPaint,!layer.hasSmartShapes,!layer.hasCurvers,!layer.hasPaintKeys,
+                      !art.hasArtTracks,art.hasInk==ink,!art.hasBucketRegions,
                       !art.hasLiquidShapes,layer.pinOverlayCount==nil,layer.jointPatch==nil,
                       !layer.tags.contains(LiveCloth.enabled) || layer.tags.contains(LiveCloth.paused) else { return nil }
                 let bones=Array(layer.skinBaseIDs.prefix(60))
@@ -4248,6 +4293,21 @@ enum EvaluatedFraming {
                     return Binding(bone:bones[slot],offset:layer.bindInverse(slot:slot),slots:indices)
                 }
                 pad=(art.shapes.map { $0.strokeWidth/2 }.max() ?? 0)+1
+            }
+
+            // A pressure nib is constructed after skinning and before
+            // the layer transform. Keep the two spaces distinct even
+            // under nonuniform scale or a reflected actor.
+            func boundPoints(in pose:Pose) -> [Vec2]? {
+                var points=track?.positions(at:pose.time) ?? rest
+                guard points.count==rest.count else { return nil }
+                for group in binding {
+                    guard let bone=group.bone else { continue }
+                    var local=pose.skinMatrix(forBone:bone)
+                    if let offset=group.offset { local=local*offset }
+                    for i in group.slots { points[i]=local.apply(points[i]) }
+                }
+                return points
             }
 
             func bounds(_ id:UUID,pose:Pose) -> Rect? {
@@ -4292,6 +4352,9 @@ enum EvaluatedFraming {
             parts=plans
             ink=pens
         }
+        #if ANIMUSE_FILM_HOST
+        func boundInk(_ id:UUID) -> Bool { ink[id]?.direct != nil }
+        #endif
         func bounds(_ id:UUID,pose:Pose) -> Rect? {
             direct(id,pose:pose) ?? EvaluatedFraming.bounds(id,pose:pose)
         }
