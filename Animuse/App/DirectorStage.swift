@@ -2303,6 +2303,9 @@ enum DirectorStage {
             let shutter=cornea ? DirectorPortrait.IrisShutter(art:art,eye:group) : nil
             let margin=part.portrait?.lidCurve == nil ? 0.5 : (shutter?.opening.fittedInset ?? 0.5)
             let lidInk=shutter.flatMap { DirectorPortrait.LidContact(art:art,group:group,shutter:$0) }
+            let section=part.portrait?.lidCurve != nil && lidInk != nil ? shutter.flatMap {
+                DirectorPortrait.IrisShutter.Section($0,white:art.shapes[group.first+1])
+            } : nil
             let clearance=cornea ? browClearance(art.shapes[group.first+group.eye],under:art.shapes[hairStart...]) : nil
             // Tilt both lids around the socket, with the brow leading the
             // turn. Use projected width so the far eye doesn't go flat.
@@ -2328,7 +2331,8 @@ enum DirectorStage {
                         let edge=(upper ? -0.5 : 0.5)*socket.height*(scale-1)
                         let fold=upper && cornea ? pose.lids.closure : 0
                         let cap=socket.height*(upper ? 0.15+0.32*fold : 0.12)
-                        let cheek=upper ? 0 : (shutter?.cheekLift(point,lids:pose.lids) ?? 0)*scale*0.67
+                        let pressure=section?.cheek(point,pose.lids) ?? shutter?.cheekLift(point,lids:pose.lids) ?? 0
+                        let cheek=upper ? 0 : pressure*scale*0.67
                         let dy=(center+edge)*influence*(1+fold)+0.55*(point.x-socket.center.x)*slope(pose)*scale
                         let foldPoint=point+Vec2(0,max(-cap-cheek,min(cap,dy-cheek)))
                         return stroke?.pose(foldPoint,pose.lids) ?? foldPoint
@@ -2377,6 +2381,16 @@ enum DirectorStage {
                             glance.x -= max(-x,min(x,glance.x*0.37))
                             glance.y -= max(-y,min(y,glance.y*0.37))
                         }
+                        let closure=inkBlink ? pose.lids.closure : 0
+                        let blend=closure*closure*closure
+                        let axis=lidInk?.closureAxis(pose.lids,open:eye.center.y+shift,blend:blend) ?? (eye.center.y+shift)
+                        if let section,let iris,sweep != nil {
+                            let q=section.visible(point,layer:local,iris:iris,travel:glance,
+                                                  lids:pose.lids,scale:scale,fold:blend)
+                            let roll=(q.x-socket.center.x)*slope(pose)
+                            let projected=eye.center.y+shift+scale*(q.y-eye.center.y+roll)
+                            return Vec2(q.x,projected+(axis-projected)*blend)
+                        }
                         // Spend at most 64% of the inset reserved by
                         // PairedGaze to hold the iris round on a squeeze.
                         let v=point.y-centreY
@@ -2392,7 +2406,6 @@ enum DirectorStage {
                             // squeeze, preserve the certified inset.
                             contour=v*min(cap,1-scale)
                         } else { contour=min(0.32*scale,max(-0.32*scale,v*(1-scale))) }
-                        let closure=inkBlink ? pose.lids.closure : 0
                         var lift=contour
                         if closure>0,let shutter,let iris,sweep != nil {
                             let ink=shutter.exposed(point,layer:local,iris:iris,travel:glance,closure:closure,margin:margin)
@@ -2404,10 +2417,9 @@ enum DirectorStage {
                         // Test the travelling iris against the raised lid in
                         // socket space, before applying roll and compression.
                         let contact=Vec2(horizontal,point.y+glance.y+lift/scale)
-                        let cheek=shutter?.cheekLift(contact,lids:pose.lids,pigment:sweep != nil) ?? 0
+                        let cheek=section?.cheek(contact,pose.lids) ??
+                            shutter?.cheekLift(contact,lids:pose.lids,pigment:sweep != nil) ?? 0
                         let openY=y+glance.y*scale+angle+lift-cheek*scale
-                        let blend=closure*closure*closure
-                        let axis=lidInk?.closureAxis(pose.lids,open:eye.center.y+shift,blend:blend) ?? (eye.center.y+shift)
                         if let stroke {
                             return stroke.pose(Vec2(horizontal,openY),pose.lids,whiteAxis:axis)
                         }

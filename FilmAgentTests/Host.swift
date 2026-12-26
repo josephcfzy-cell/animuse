@@ -244,6 +244,25 @@ actor GLM54LiveTest {
         print("Online diagnostic · \(code)")
     }
 
+    // The four-arc white has two lower cubics. A smile can make their
+    // common tangent oblique. Compare turns along the contour, independent
+    // of the projected eye's direction and of the head's vertical motion.
+    private static func lowerTurn(_ shape:VectorShape) -> Double? {
+        let path=shape.commands
+        guard path.count==6,case .cubic(_,_,let a)=path[2],
+              case .cubic(let b,let c,let d)=path[3],
+              case .cubic(let e,let f,let g)=path[4] else { return nil }
+        let line=[a,b,c,d,e,f,g]
+        let sign=a.x>g.x ? 1.0 : -1.0
+        var least=1.0
+        for i in 1..<6 {
+            let x=(line[i]-line[i-1]).normalized
+            let y=(line[i+1]-line[i]).normalized
+            least=min(least,sign*(x.x*y.y-x.y*y.x))
+        }
+        return least
+    }
+
     /// Inspect the point keys staged by the app, including in-betweens
     /// that do not happen to be among the director's preview samples.
     /// A shot with no blink is legitimate and supplies no closure evidence.
@@ -251,6 +270,8 @@ actor GLM54LiveTest {
         let clock=project.frameClock
         var eyes=0,closed=0,columns=0,transitions=0,frames=Set<Int>()
         var pairedGlints=0,joins=0
+        var arcs=0,narrowed=0
+        var tightest=1.0,coverage=0.0,advance=0.0
         var narrowest:Double?
         for head in project.layers where head.tags.contains(DirectorStage.eyeTag) {
             guard let art=head.art,let track=head.pointAnimation else { continue }
@@ -265,6 +286,25 @@ actor GLM54LiveTest {
                 let paired=["MCLQQLCCZ","MCLLLQQLCCZ"].contains(glint.pointTopology[0])
                 if paired { pairedGlints+=1 }
                 let white=refs.indices.filter { refs[$0].ref.shape==index }
+                let restWhite=VectorArt(shapes:[art.shapes[index]])
+                let smooth=(lowerTurn(art.shapes[index]) ?? -1) > -1e-7
+                let open=aperture.opening.bounds.height
+                let base=Rect.bounding(points:LiveCloth.polygon(art.shapes[index+1]))
+                if smooth,let first=track.keys.first,let last=track.keys.last {
+                    let start=Int((first.time*clock.rate*2).rounded())
+                    let end=Int((last.time*clock.rate*2).rounded())
+                    for tick in start...end {
+                        guard let row=track.positions(at:Double(tick)/(2*clock.rate)),
+                              let ink=restWhite.replacingPositions(white.map { row[$0] }),
+                              let turn=lowerTurn(ink.shapes[0]) else { throw FilmRequestError.failed }
+                        if turn < -0.0001 {
+                            print("Online lower lid · reversed bend at half frame \(tick) · \(turn)")
+                            throw FilmRequestError.failed
+                        }
+                        tightest=min(tightest,turn)
+                        arcs+=1
+                    }
+                }
                 var neighbors=Set<Int>()
                 for key in track.keys {
                     let bounds=Rect.bounding(points:white.map { key.positions[$0] })
@@ -312,6 +352,22 @@ actor GLM54LiveTest {
                         print("Online eyelids · exposed ink outside eye at half frame \(tick)")
                         throw FilmRequestError.failed
                     }
+                    let height=Rect.bounding(points:LiveCloth.polygon(pose.shapes[index])).height
+                    if height>0.12*open,height<0.62*open {
+                        let rim=Rect.bounding(points:LiveCloth.polygon(pose.shapes[index+1]))
+                        let pigment=LiveCloth.polygon(pose.shapes[index+2])
+                        guard pigment.allSatisfy(disk) else {
+                            print("Online iris · pigment crossed the limbal ring at half frame \(tick)")
+                            throw FilmRequestError.failed
+                        }
+                        // Uniformly squashing both shapes leaves this
+                        // fraction unchanged. A cropped iris fills more
+                        // of the remaining gap at partial closure.
+                        let fraction=rim.height/height
+                        coverage=max(coverage,fraction)
+                        advance=max(advance,fraction-base.height/open)
+                        narrowed+=1
+                    }
                     if paired {
                         // The two patches share a retraced edge. Its
                         // endpoints must coincide even between keys.
@@ -343,6 +399,10 @@ actor GLM54LiveTest {
         }
         guard eyes>0 else { return }
         print("Online eyelids · \(eyes) eyes · \(closed) closed · \(columns) sections · \(transitions) transitions")
+        if arcs>0 { print("Online lower lid · \(arcs) samples · minimum signed turn \(tightest)") }
+        if narrowed>0 {
+            print("Online partial blink · \(narrowed) samples · peak fill \(coverage) · largest increase over rest \(advance)")
+        }
         if pairedGlints>0 { print("Online catchlights · \(pairedGlints) pairs · \(joins) moving joins") }
         if let narrowest {
             print("Online eyelids · minimum rim per 1000 open height · \(Int((1000*narrowest).rounded()))")
@@ -352,7 +412,9 @@ actor GLM54LiveTest {
         if let frame=frames.min(),let path=ProcessInfo.processInfo.environment["ANIMUSE_GLM54_PREVIEWS"],!path.isEmpty {
             let folder=URL(fileURLWithPath:path,isDirectory:true).appendingPathComponent("eyes")
             try FileManager.default.createDirectory(at:folder,withIntermediateDirectories:true)
-            for f in max(0,frame-1)...(frame+1) where clock.seconds(f)<project.duration {
+            // Save both the descent and the first fully reopened frame.
+            let candidates=Set(frames.sorted().prefix(4).flatMap { ($0-2)...($0+3) })
+            for f in candidates.sorted() where f>=max(0,frame-2) && clock.seconds(f)<project.duration {
                 let data=try StandaloneSVG.encode(project,time:clock.seconds(f))
                 let file=folder.appendingPathComponent("frame-\(f)-\(UUID().uuidString).svg")
                 try data.write(to:file,options:.withoutOverwriting)
@@ -2859,7 +2921,7 @@ actor GLM54LiveTest {
         struct Story:Decodable { let brief:String }
         let env=ProcessInfo.processInfo.environment
         let example=env["ANIMUSE_GLM54_STORY"] ?? "returnhome"
-        guard ["summit","recognition","nightwatch","lasttrain","returnhome","seaside","gallery","courtyard","farewell","headwind","pier","breakwater","minutehand","glasslight","ridgeline","clockglass","ferryman","windbreak","clockwork","rewind","heartbeat","resolve","respite","pulse","recovery","stevedore","violinist","courier","alarm","localtrain","outbound","express","landing","railwind","concourse","crossing","tidepool"].contains(example) else { throw FilmRequestError.notConfigured }
+        guard ["summit","recognition","nightwatch","lasttrain","returnhome","seaside","gallery","courtyard","farewell","headwind","pier","breakwater","minutehand","glasslight","ridgeline","clockglass","ferryman","windbreak","clockwork","rewind","heartbeat","resolve","respite","pulse","recovery","stevedore","violinist","courier","alarm","localtrain","outbound","express","landing","railwind","concourse","crossing","tidepool","shorecall"].contains(example) else { throw FilmRequestError.notConfigured }
         let url=URL(fileURLWithPath:"FilmAgentTests/sets/glm54-\(example).json")
         let story=try JSONDecoder().decode(Story.self,from:Data(contentsOf:url))
         let brief:String

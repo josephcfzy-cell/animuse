@@ -2863,6 +2863,89 @@ extension DirectorPortrait {
             light=Rect.bounding(points:PointEditing.points(in:glint).map(\.position)).center
         }
 
+        /// Projection of the four-arc white in the eye's own coordinates.
+        /// The chord through both corners separates the upper and lower
+        /// cubics, even after mirroring and foreshortening.
+        struct Section {
+            private let shutter:IrisShutter
+            private let root:Vec2
+            private let slope,pressure:Double
+
+            init?(_ shutter:IrisShutter,white:VectorShape) {
+                let path=white.commands
+                guard path.count==6,case .move(let a)=path[0],
+                      case .cubic(_,_,let b)=path[2],case .cubic(_,_,let bottom)=path[3],
+                      abs(b.x-a.x)>1 else { return nil }
+                let m=(b.y-a.y)/(b.x-a.x)
+                let depth=bottom.y-a.y-m*(bottom.x-a.x)
+                guard depth>0.01 else { return nil }
+                root=a
+                slope=m
+                self.shutter=shutter
+                pressure=min(0.74,0.23*shutter.opening.bounds.height/depth)
+            }
+
+            // One affine contraction of both lower arcs fixes the corners
+            // and preserves their common tangent. A bell-shaped displacement
+            // applied separately at each handle can buckle a smiling lid.
+            func cheek(_ point:Vec2,_ lids:FilmAgentStory.LidMotion) -> Double {
+                let depth=point.y-root.y-slope*(point.x-root.x)
+                return max(0,depth)*pressure*min(1,max(0,lids.smile))*(1-lids.closure)
+            }
+
+            // A vertical section through the convex hull of the sampled
+            // lid arcs lies inside the actual white. Move its lower end by
+            // exactly the same transform as the ink. The iris changes its
+            // visible footprint, without scaling every colour into an oval.
+            func visible(_ point:Vec2,layer:Int,iris:Rect,travel:Vec2,
+                         lids:FilmAgentStory.LidMotion,scale:Double,fold:Double) -> Vec2 {
+                let eye=shutter.opening
+                let blink=lids.closure
+                var paint=point
+                if layer==4 && blink>0 {
+                    // Retrace the paired glint to the same interior point.
+                    // The bright reflection is covered before the pupil.
+                    let t=min(1,blink/0.57)
+                    let centre=iris.center.lerp(shutter.light,0.60)
+                    paint=point.lerp(centre,t*t*(3-2*t))
+                }
+                let q=paint+travel
+                let h=eye.bounds.height
+                let exposure=max(0.09,scale*(1-fold))
+                let v=paint.y-iris.center.y
+                // Undo the common lid projection before trimming the
+                // globe. The upper edge passes the pupil first. Let the
+                // iris follow a small fraction of a rising cheek.
+                let rise=h*(0.14*blink+0.055*min(1,max(0,lids.smile))*(1-blink))
+                // Looking down exposes a crescent above the iris, even
+                // when the upper lid follows it. With a fixed maximum
+                // diameter the opposing edges can both be cropped, erasing
+                // the direction. Limit expansion on the trailing arc only.
+                // Let the moving lid cover that crescent in a true blink.
+                var gain=1/exposure
+                if gain>1,v*travel.y<0 {
+                    let radius=iris.height*0.5
+                    let room=h*0.46-abs(travel.y)
+                    let stop=max(1,room/max(0.001,radius))
+                    let turn=min(1,abs(travel.y)/(0.055*h))*(1-blink)
+                    gain-=turn*max(0,gain-stop)
+                }
+                let y=q.y+v*(gain-1)-rise
+                var top=eye.bounds.minY,bottom=eye.bounds.maxY
+                for edge in eye.edges where abs(edge.inward.y)>1e-8 {
+                    let dx=(q.x-eye.center.x)*edge.inward.x
+                    let limit=eye.center.y-(edge.reach+edge.room+dx)/edge.inward.y
+                    if edge.inward.y>0 { top=max(top,limit) }
+                    else { bottom=min(bottom,limit) }
+                }
+                bottom-=cheek(Vec2(q.x,bottom),lids)
+                let gap=max(0,bottom-top)
+                let band=layer==2 ? 0.012 : layer==3 ? 0.062 : 0.14
+                let inset=min(gap*band,eye.fittedInset*(layer==2 ? 0.38 : layer==3 ? 1.4 : 2.8))
+                return Vec2(q.x,min(bottom-inset,max(top+inset,y)))
+            }
+        }
+
         // A smile pushes up the lower lid from the cheek. Use the
         // unpadded, foreshortened white for both eyes. Lift the middle
         // of its lower edge, keeping the canthi and upper lid anchored.
