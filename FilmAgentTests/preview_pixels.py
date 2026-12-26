@@ -57,6 +57,7 @@ def worker():
         raise ValueError("Invalid pair count")
     with torch.inference_mode():
         previous = None
+        history = None
         for pair in range(count):
             left, a = previous if previous is not None else read_png()
             right, b = read_png()
@@ -76,9 +77,35 @@ def worker():
             tiles = diff.reshape(9, 120, 16, 120).mean(dim=(1, 3))
             row, col = divmod(int(tiles.argmax()), 16)
             same = not bool(diff.any())
+            # Only compare equally spaced, consecutive exposures. A jump
+            # cut between sparse storyboard samples is not a flash. Keep
+            # the first image on device for the next triplet, never send
+            # it again or save it to the worker's disk.
+            transient = {}
+            if sequence:
+                if history and history[0] + 1 == left and left + 1 == right:
+                    before = history[1]
+                    # One-frame reversals at high contrast. Catch an
+                    # intermittent seam or missing paint even when camera
+                    # error over the whole image is nearly zero. Fast
+                    # acting can produce the same response, so report the
+                    # location rather than rejecting an animation.
+                    steady = (before - b).abs().amax(dim=2) <= 6
+                    pulse = steady & (diff >= 28) & ((before - a).abs().amax(dim=2) >= 28)
+                    cells = pulse.view(9, 120, 16, 120).sum(dim=(1, 3))
+                    ty, tx = divmod(int(cells.argmax()), 16)
+                    hits = int(cells.sum())
+                    transient = {"transient": {
+                        "frames": [history[0], left, right],
+                        "pixels": hits,
+                        "peak_tile_xy": [tx * 120, ty * 120] if hits else None,
+                        "peak_tile_pixels": int(cells.max()),
+                    }}
+                history = left, a
             print(json.dumps({
                 "pair": pair + 1,
                 **({"frames": [left, right]} if sequence else {}),
+                **transient,
                 "identical": same,
                 "peak_tile_xy": None if same else [col * 120, row * 120],
                 "peak_tile_delta": round(float(tiles.max()), 4),

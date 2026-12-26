@@ -142,10 +142,21 @@ sources+=(Animuse/AI/CloudWire.swift)
 sed -n '/^enum OriginalArtAcceptanceFixture {/,/^}/p' NativeTests/OriginalArtAcceptanceFixtures.swift > "$scratch/OriginalFixture.swift"
 sources+=("$scratch/OriginalFixture.swift" FilmAgentTests/KeyArtChecks.swift FilmAgentTests/VectorCharacterFixture.swift)
 "$sw" -frontend -parse -target arm64-apple-ios17.0 Animuse/App/{AppModel+FilmAgent,FilmAgentStory,FilmSceneContinuity,FilmActionMatch,FilmDialogueOverlap,FilmDialogueMix,AppModel,DirectorArt,DirectorPortrait,DirectorFigure,DirectorSetDrawing,DirectorStage,ProductionAgent,AppModel+Chat,ChatAttachmentDraft}.swift Animuse/UI/ChatView.swift NativeTests/FilmAgentAcceptanceTests.swift NativeTests/DrawnVoiceFixture.swift
-  "$sw" -whole-module-optimization -num-threads 8 -DANIMUSE_FILM_HOST -DMIMO_WIRE_TESTS -parse-as-library -swift-version 5 -module-cache-path "$scratch/modules" \
+host_args=(-DANIMUSE_FILM_HOST -DMIMO_WIRE_TESTS -parse-as-library -swift-version 5
       ${sources[@]+"${sources[@]}"} "$scratch/Errors.swift" Animuse/Render/RenderInputs.swift Animuse/Export/StandaloneSVG.swift \
       Animuse/App/{AppModel+FilmPlanner,ProductionAgent,DirectorStage,DirectorArt,DirectorPortrait,DirectorFigure,DirectorSetDrawing,FilmAgentStory,FilmSceneContinuity,FilmActionMatch,FilmDialogueOverlap,FilmDialogueMix,AppModel+FilmAgent,AppModel+MiMoNarration,GenerationBackgroundLease}.swift \
-      Animuse/Audio/{ShortFilmAudio,AudioMixEngine,VoiceSamples,AudioEnvelope,MiMoTTS}.swift NativeTests/DrawnVoiceFixture.swift FilmAgentTests/{Host,StockStory,VoiceChecks,TimedVoiceChecks,DirectorWireChecks,BoardChecks,FullPictureChecks,AudioDeliveryChecks,DrawnVoiceChecks,SceneContinuityChecks,ActionMatchChecks,DialogueOverlapChecks,DialogueMixChecks,WalkMatchChecks,DuetWalkChecks,ReferenceWalkChecks,PropFoleyChecks,FootstepFoleyChecks,AmbienceBridgeChecks,main}.swift -o "$scratch/tests"
+      Animuse/Audio/{ShortFilmAudio,AudioMixEngine,VoiceSamples,AudioEnvelope,MiMoTTS}.swift NativeTests/DrawnVoiceFixture.swift FilmAgentTests/{Host,StockStory,VoiceChecks,TimedVoiceChecks,DirectorWireChecks,BoardChecks,FullPictureChecks,AudioDeliveryChecks,DrawnVoiceChecks,SceneContinuityChecks,ActionMatchChecks,DialogueOverlapChecks,DialogueMixChecks,WalkMatchChecks,DuetWalkChecks,ReferenceWalkChecks,PropFoleyChecks,FootstepFoleyChecks,AmbienceBridgeChecks,main}.swift)
+# Keep Linux live runs in one cache between stories. An explicit
+# empty value selects the original one-off compiler invocation.
+if [[ $# == 1 && $1 == --glm54-live && $(uname -s) == Linux && -z ${ANIMUSE_FILM_BUILD_DIR+x} ]]; then
+  export ANIMUSE_FILM_BUILD_DIR="${XDG_CACHE_HOME:-$HOME/.cache}/animuse/FilmHost"
+fi
+if [[ $# == 1 && $1 == --glm54-live && -n "${ANIMUSE_FILM_BUILD_DIR:-}" ]]; then
+  python3 FilmAgentTests/live_compile.py "$sw" "${host_args[@]}"
+else
+  "$sw" -whole-module-optimization -num-threads 8 -module-cache-path "$scratch/modules" \
+    "${host_args[@]}" -o "$scratch/tests"
+fi
 # Some macOS virtual machines leave an unsigned executable hanging at its
 # first launch; an ad-hoc signature is enough for this host build.
 if [[ $(uname -s) == Darwin ]]; then codesign -f -s - "$scratch/tests" 2>/dev/null; fi

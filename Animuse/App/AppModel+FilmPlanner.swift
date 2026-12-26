@@ -113,10 +113,17 @@ enum FilmCloudPlanner {
             }
             #endif
         }
+        #if ANIMUSE_FILM_HOST
+        let started=ProcessInfo.processInfo.systemUptime
+        #endif
         let data = try await transfer(request)
         #if ANIMUSE_FILM_HOST
         if GLM54LiveTest.enabled {
             let stage=GLM54LiveTest.stage(input.system)
+            let ms=Int((ProcessInfo.processInfo.systemUptime-started)*1000)
+            let json=request.httpBody.flatMap { try? JSONSerialization.jsonObject(with:$0) as? [String:Any] }
+            let low=(json?["output_config"] as? [String:Any])?["effort"] as? String == "low"
+            print("Online transfer · \(stage) · \(ms) ms · low effort requested \(low)")
             try await GLM54LiveTest.shared.record(data,stage:stage)
             if stage=="figure" {
                 let compact=input.system.hasPrefix(DirectorPortrait.Request.figureDirections)

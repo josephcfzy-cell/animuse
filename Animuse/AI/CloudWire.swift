@@ -357,6 +357,13 @@ public enum CloudWire {
                 : [levels[effort.index], "medium", "high", "low", "xhigh", "max"]
             if let level = preferred.first(where: available.contains) {
                 body["output_config"] = ["effort": level]
+            } else if !tools,effort == .fast,info?.efforts==nil,
+                      GLM54Messages.matches(provider,baseURL,model) {
+                // An explicit max_tokens avoids the model lookup. Pass
+                // the user's fast setting on this Messages route too.
+                // Preserve thinking, the response limit, and any actual
+                // provider capability list (even an explicitly empty one).
+                body["output_config"] = ["effort":"low"]
             }
             // Tool continuations replay only structured calls/results.
             if !tools, info?.adaptiveThinking == true {
