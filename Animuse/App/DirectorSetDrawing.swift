@@ -5336,6 +5336,64 @@ extension DirectorSetDrawing {
         }
     }
 
+    /// One bay contains four trapezoids. Paint inside each island
+    /// of glass in its own projected coordinates so no band of light
+    /// can cover a mullion, including in steep off-axis views.
+    private static func litBay(_ material:VectorShape,bay:Int,frame:String,workshop:Bool) -> [VectorShape] {
+        let path=LiveCloth.polygon(material)
+        guard path.count>=20 else { return [material] }
+        let source=material.gradient?.stops?.first?.hex ?? material.fillHex
+        let lower=material.gradient?.stops?.last?.hex ?? material.fillHex
+        let shade=HexColor.mix(frame,lower,0.18)
+        let white=HexColor.mix(source,"#FFF7CF",0.78)
+        let haze=HexColor.mix(lower,shade,0.41)
+        var lamp=material
+        lamp.gradient = .ramp([(0,haze),(0.16,source),(0.36,white),
+                               (0.63,HexColor.mix(white,lower,0.36)),(1,lower)])
+        var rows=[lamp]
+        for n in 0..<4 {
+            let p=Array(path[(n*5)..<(n*5+4)])
+            guard path[n*5]==path[n*5+4],p[1].x>p[0].x,p[3].y>p[0].y else { return [material] }
+            func point(_ u:Double,_ v:Double) -> Vec2 {
+                p[0].lerp(p[1],u).lerp(p[3].lerp(p[2],u),v)
+            }
+            func patch(_ colour:String,_ alpha:Double,_ outline:[(Double,Double)]) {
+                let corners=outline.map { point($0.0,$0.1) }
+                rows.append(.init(fillHex:colour,commands:Shapes.polygon(corners),opacity:alpha))
+            }
+            let window=n%2
+            let away=bay<2
+            let edge=away ? 0.0 : 1.0
+            let recess=away ? 0.087 : 0.913
+            let sill=0.71+0.055*Double((3*bay+window)%4)
+            if n<2 {
+                // The lintel shades part of the ceiling. A narrow
+                // fluorescent tube catches in the two upper lights.
+                patch(shade,0.41,[(0,0),(1,0),(1,0.23),(0,0.30)])
+                patch(white,0.82,[(0.15,0.60),(0.87,0.52),(0.87,0.71),(0.15,0.82)])
+            } else {
+                // Only the workshops have a low bench and a few
+                // staggered silhouettes just visible past the glass.
+                if workshop {
+                    let u=0.12+0.10*Double((window+bay)%3)
+                    let v=sill-0.09-0.055*Double((bay+2*window)%3)
+                    patch(shade,0.53,[(0,sill),(u,sill),(u,v),(u+0.24,v),(u+0.24,sill),
+                                      (0.73,sill),(0.73,sill-0.08),(1,sill-0.08),(1,1),(0,1)])
+                    patch(white,0.57,[(u,v),(u+0.24,v),(u+0.24,v+0.028),(u,v+0.028)])
+                    if window==(bay+1)%2 {
+                        let x=0.46+Double(bay%3)*0.06
+                        patch(shade,0.48,[(x-0.018,0),(x+0.018,0),(x+0.018,0.15),(x+0.16,0.27),
+                                          (x-0.16,0.27),(x-0.018,0.15)])
+                        patch(white,0.94,[(x-0.14,0.27),(x+0.14,0.27),(x+0.09,0.33),(x-0.09,0.33)])
+                    }
+                }
+                patch(white,0.19,[(0,0.60),(1,0.05),(1,0.20),(0,0.68)])
+            }
+            patch(shade,0.35,[(edge,0),(recess,0),(recess,0.91),(edge,1)])
+        }
+        return rows
+    }
+
     /// Use the painted panes themselves as four exposure layers.
     /// The dark glazing stays behind them, with continuous metal
     /// frames. All local shot numbers refer to this location only.
@@ -5369,7 +5427,8 @@ extension DirectorSetDrawing {
             wall.shapes[k].gradient = .init(stops:[.init(offset:0,hex:tint),.init(offset:1,hex:deep)],
                                             start:Vec2(0.5,0),end:Vec2(0.5,1))
             let on=start+(duration-warmup)*j/3
-            var glass=DirectorStage.vector(item.name+" · 窗光 \(j+1)",[material],layers[index].order)
+            let pane=litBay(material,bay:k-first,frame:deep,workshop:bank.kind == .workshop)
+            var glass=DirectorStage.vector(item.name+" · 窗光 \(j+1)",pane,layers[index].order)
             glass.tags += ["film-window-light","film-window-path:\(k)","film-design-depth:mid"]
             var ramp=Track(defaultValue:0)
             ramp.setKey(time:0,value:0,easing:.linear)

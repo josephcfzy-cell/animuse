@@ -342,14 +342,15 @@ struct DirectorPortrait: Codable, Equatable {
             spec.view=view
             if source==nil {
                 spec.figure?.sleeveRevision=1
-                spec.figure?.garment?.footwear?.laceRevision=1
+                if spec.figure?.garment?.closure == .open { spec.figure?.liningRevision=1 }
+                spec.figure?.garment?.footwear?.laceRevision=2
                 if spec.figure?.garment?.neckwear?.kind == .scarf {
                     spec.figure?.garment?.neckwear?.knitRevision=1
                 }
                 // Strict profiles have a separate cap. Revision 1
                 // does not opt them into projected facial animation.
                 if spec.threeQuarter==nil { spec.paintRevision=1 }
-                else { spec.paintRevision=spec.lidCurve != nil ? 8 : nil }
+                else { spec.paintRevision=spec.lidCurve != nil ? 9 : nil }
             }
             if source != nil && spec.figure==nil {
                 // A view request owns the body projection. It cannot silently
@@ -373,7 +374,7 @@ private final class PortraitPen {
     let smoothLips:Bool
     let combedLocks:Bool
     let cheekLight:Bool
-    let wrappedOrbit:Bool
+    let wrappedOrbit,modelledPlanes:Bool
     let jaw,opening,tilt,part,length,curl,smile,brow,spacing,gaze:Int
     let irisSize,lashWeight:Int
     let lidCurve:Int?,lashFan:Int
@@ -446,13 +447,14 @@ private final class PortraitPen {
         self.ink=ink
         let revision=p.paintRevision ?? 0
         profileNape=revision==1 && p.threeQuarter==nil && (p.view == .left || p.view == .right)
-        projectedFeatures=(2...8).contains(revision)
-        turnedLight=(3...8).contains(revision)
-        nearLight=(4...8).contains(revision)
-        smoothLips=(5...8).contains(revision)
-        cheekLight=(7...8).contains(revision)
-        wrappedOrbit=revision==8
-        combedLocks=(6...8).contains(revision) && !comic && p.figure?.longHair==nil && (-5...7).contains(p.features[4])
+        projectedFeatures=(2...9).contains(revision)
+        turnedLight=(3...9).contains(revision)
+        nearLight=(4...9).contains(revision)
+        smoothLips=(5...9).contains(revision)
+        cheekLight=(7...9).contains(revision)
+        wrappedOrbit=(8...9).contains(revision)
+        modelledPlanes=revision==9
+        combedLocks=(6...9).contains(revision) && !comic && p.figure?.longHair==nil && (-5...7).contains(p.features[4])
         mirror=p.view == .left
         side=p.view == .right || p.view == .left
         back=p.view == .back
@@ -853,8 +855,12 @@ private final class PortraitPen {
         // A wider chin needs a flatter underside. Separate its width
         // from the angle below the ear, then foreshorten only the far
         // half. Leave room for the ascending ramus on a steep turn.
+        let settled=modelledPlanes ? max(0,maturity-3) : 0
+        // Broaden the underside separately from the upper orbit.
+        // Preserve a slim or square chin selected for this person.
         let pad=structure*max(0,10+chin)/9
-        let cap=(comic ? 33 : ink ? 21 : 24)+chin+maturity*4/5+pad
+        let shelfWidth=settled*max(6,14+chin)/10
+        let cap=(comic ? 33 : ink ? 21 : 24)+chin+maturity*4/5+pad+shelfWidth
         let fillet=min(cap,centre-l-22,Int(Double(r-centre-14)/(1-0.46*across)))
         // Project the far half of the chin towards the centreline.
         let receding=Int((Double(fillet)*(1-0.46*across)).rounded())
@@ -865,7 +871,7 @@ private final class PortraitPen {
         // Ease into a square jaw. A hard stop flattens the cheek
         // against the ear and makes the broadest faces identical.
         let tapering=lidCurve != nil && !comic ? max(0,-jaw)+max(0,-chin)/2 : 0
-        let cut=(comic ? 67 : 57)-2*jaw-fullness-2*maturity-square+tapering
+        let cut=(comic ? 67 : 57)-2*jaw-fullness-2*maturity-square+tapering-2*settled
         let taper=(cut>=34 ? Double(cut) : 34-Double(34-cut)*0.36)/100
         func run(_ span:Int) -> Int { max(3,Int((Double(span)*progress*taper).rounded())) }
         let nearAngle=l+run(centre-fillet-l)
@@ -1195,7 +1201,8 @@ private final class PortraitPen {
         let mouth=200+Int(92*across)
         let width=1+Double(anatomy?.mouthWidth ?? 0)*0.022
         let smile=lipSpan*1.18*width
-        let weight=max(2,maturity/2)
+        let settled=modelledPlanes ? max(0,maturity-3) : 0
+        let weight=max(2,maturity/2)+settled/2
         let projection=cos(turn)-0.23*across
         for side in [-1,1] {
             let far=side>0
@@ -1206,17 +1213,17 @@ private final class PortraitPen {
             let room=far ? right-end : end-left
             if room>16 {
                 let x=end+side*4
-                let y=min(corner-8,base+6+maturity*3)
+                let y=min(corner-8+min(3,settled),base+6+maturity*3+settled*3)
                 let start=base-1
                 let h=base+7
                 let turn=end-side*weight
-                let fold=maturity>=8 ? castInk : shadowInk
+                let fold=settled>0 ? (settled>=3 ? shade : castInk) : (maturity>=8 ? castInk : shadowInk)
                 put(fold,"\(origin) \(start) C \(turn) \(h+2) \(x) \(y-5) \(x) \(y) Q \(end) \(h) \(origin) \(start)")
                 // Keep the turn of the plane, but let the ends of a
                 // shallow crease dissolve into either lit or shaded skin.
-                if !comic,maturity<7 {
+                if !comic,maturity<7 || settled>0 {
                     let tint="#"+fold
-                    let alpha=String(format:"%02X",58+32*(maturity-3))
+                    let alpha=String(format:"%02X",min(230,58+32*(maturity-3)))
                     lights[rows.count-1] = .ramp([(0,tint+"00"),(0.36,tint+alpha),
                                                   (1,tint+"00")],
                                                   from:Vec2(0.5,0),to:Vec2(0.5,1))
@@ -1247,8 +1254,9 @@ private final class PortraitPen {
             }
             if half>64 {
                 let x=centre+side*min(half-20,75)
-                let y=248+lengthening/3
-                stroke(maturity>=7 ? castInk : shade,x+side*14,y-8,x-side*9,y+7,x-side*29,y-2,weight)
+                let y=248+lengthening/3-min(6,2*settled)
+                let bone=settled>0 ? shade : (maturity>=7 ? castInk : shade)
+                stroke(bone,x+side*14,y-8,x-side*9,y+7+settled,x-side*29,y-2,weight)
                 if !comic,maturity<7 {
                     let color="#"+shade
                     let density=min(146,55+30*(maturity-3))
@@ -1878,8 +1886,9 @@ private final class PortraitPen {
             let dark=lamp == (sign>0 ? .upperLeft : .upperRight)
             let cast=dark || comic || lamp == .overhead ? castInk : shadowInk
             put(cast,"\(X(-w+1)) \(inner-9) Q \(X(-w+8)) \(arch-7) \(X(6)) \(arch) Q \(X(w-8)) \(arch+2) \(X(w+5)) \(outer-8) Q \(X(7)) \(weight-12+structure) \(X(-w+1)) \(inner-9)")
-            let low=base+maturity+5
-            put(shadowInk,"\(X(-w+4)) \(base-4) Q \(X(2)) \(low-9) \(X(w+5)) \(end) Q \(X(6)) \(low+8) \(X(-w+4)) \(base-4)")
+            let settle=modelledPlanes ? max(0,maturity-3) : 0
+            let low=base+maturity+5+settle
+            put(settle>=3 ? castInk : shadowInk,"\(X(-w+4)) \(base-4) Q \(X(2)) \(low-9) \(X(w+5)) \(end) Q \(X(6)) \(low+8) \(X(-w+4)) \(base-4)")
         } else {
             let arch=designed ? (lidCurve ?? 0) : 0
             stroke(lip,X(-w+7),inner-13,X(-4-arch/2),weight-16-arch/2,X(w-5),outer-13,comic ? 3 : 2)
@@ -2562,6 +2571,30 @@ private final class PortraitPen {
         let side=crown.ear.x<crown.crest.x ? -1.0 : 1.0
         let a=crown.crest
         let spring=8+max(0,wave)*0.5
+        if modelledPlanes {
+            // Leave the part along its upward tangent. Keep the
+            // crest round and join the outer sweep without a notch.
+            let wide=min(0.54,0.35+wave*0.012)
+            func roll(_ inset:Double) -> String {
+                let height=spring+1.5-inset
+                let bridge=a+Vec2(side*26,-height)
+                let top=xy(a+Vec2(side*41,-height))
+                let end=p(0.70-inset*0.011,0.085+inset*0.012)
+                let toe=p(0.012+0.005*inset,0.54-0.021*inset)
+                let r=xy(a+Vec2(side*8,-height))
+                let root=xy(a+Vec2(-side*(7-inset),18))
+                let sweep=p(wide,-0.022+inset*0.017)
+                let peak="\(toe) C \(root) \(r) \(xy(bridge)) C \(top) \(sweep) \(end)"
+                return peak+" C \(p(0.43,0.048+inset*0.018)) \(p(0.16,0.06+inset*0.011)) \(toe)"
+            }
+            let body=HexColor.mix(root,hair,0.69)
+            put(edge,roll(0))
+            lights[rows.count-1] = .ramp([(0,"#"+edge),(0.60,body),(1,body+"65")])
+            put(hair,roll(2.4))
+            let light=HexColor.mix(hair,bright ? sky : sheen,bright ? 0.50 : 0.31)
+            lights[rows.count-1] = .ramp([(0,light),(0.29,light),(0.77,"#"+hair),(1,body)])
+            return
+        }
         let turn=a+Vec2(side*17,-spring)
         let lip=a+Vec2(side*(64+wave),-spring-3)
         let end=p(0.64,0.08)

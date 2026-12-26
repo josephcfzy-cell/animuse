@@ -587,6 +587,27 @@ actor GLM54LiveTest {
                         print("Online windows · position or cue mismatch \(j)")
                         throw FilmRequestError.failed
                     }
+                    // Reconstruct the original panes before testing
+                    // the lit interior. Every shape must be inside
+                    // just one of the four islands of glass.
+                    let rim=LiveCloth.polygon(art.shapes[slot])
+                    guard rim.count>=20,let details=light.art?.shapes.dropFirst(),
+                          details.count>=(wall.kind == .workshop ? 16 : 10),
+                          glass.gradient?.stops?.count==5 else { throw FilmRequestError.failed }
+                    let quads=(0..<4).map { m in Array(rim[m*5..<(m*5+4)]) }
+                    for shape in details {
+                        let corners=LiveCloth.polygon(shape)
+                        let valid=quads.filter { polygon in
+                            corners.allSatisfy { q in
+                                (0..<4).allSatisfy { a in
+                                    let u=polygon[(a+1)%4]-polygon[a],v=q-polygon[a]
+                                    return u.x*v.y-u.y*v.x >= -0.001
+                                }
+                            }
+                        }
+                        guard corners.count>=3,valid.count==1 else { throw FilmRequestError.failed }
+                    }
+                    if j==0 { print("Online lit bay · \(details.count) projected shapes per bay") }
                     let a=Int((on*clock.rate).rounded()),b=Int((full*clock.rate).rounded())
                     guard a>last,cut.contains(a),cut.contains(b) else { throw FilmRequestError.failed }
                     rises.append(a)
@@ -1585,8 +1606,6 @@ actor GLM54LiveTest {
         }
     }
 
-    /// Compare a real ball-of-foot anchor with the skin on the
-    /// finished shoe. A correct bone tail can still have a detached sole.
     /// Read back the feet, shoulder rotations and lowest shoe pixels
     /// independently. A visible walk has both a planted and a free foot.
     static func inspectFreeWalk(_ p:Project,cuts:[Range<Int>]) throws {
@@ -1677,6 +1696,8 @@ actor GLM54LiveTest {
         }
     }
 
+    /// Compare a real ball-of-foot anchor with the skin on the
+    /// finished shoe. A correct bone tail can still have a detached sole.
     static func inspectShoes(_ p:Project,cuts:[Range<Int>]) throws {
         for root in p.layers where root.tags.contains(where:{ $0.hasPrefix("director:footwear:") }) {
             let legs=p.layers.filter { $0.parentID==root.id &&
@@ -4318,12 +4339,47 @@ actor GLM54LiveTest {
         }
     }
 
+    /// Check all five contour groups in the final hand. The resting
+    /// pose may curl the pads, never translate a cuff or a sleeve.
+    static func inspectRelaxedHands(_ p:Project) throws {
+        var hands=0,checks=0,retained=0
+        var least=Double.infinity,most=0.0
+        for arm in p.layers where arm.tags.contains("director:relaxed-fingers") {
+            guard let ink=arm.art,arm.boundBoneIDs.count==3,
+                  let track=arm.pointAnimation,let key=track.keys.first,
+                  track.keys.count==1,key.hold,let after=track.positions(at:p.duration),
+                  key.positions==after else { throw FilmRequestError.failed }
+            let slots=ink.shapes.indices.filter { ink.shapes[$0].pointRig != nil }
+            let points=PointEditing.points(in:ink)
+            guard slots.count==15,slots==Array(ink.shapes.indices.suffix(15)),
+                  points.count==after.count else { throw FilmRequestError.failed }
+            var delta=[Double](repeating:0,count:5)
+            for (index,point) in points.enumerated() {
+                let gap=point.position.distance(to:after[index])
+                guard gap.isFinite else { throw FilmRequestError.failed }
+                if let slot=slots.firstIndex(of:point.ref.shape) {
+                    delta[slot/3]=max(delta[slot/3],gap)
+                } else {
+                    guard gap<1e-8 else { throw FilmRequestError.failed }
+                    retained+=1
+                }
+            }
+            guard delta.allSatisfy({ $0>0.09 && $0<16 }) else { throw FilmRequestError.failed }
+            least=min(least,delta.min() ?? 0);most=max(most,delta.max() ?? 0)
+            hands+=1;checks+=delta.count
+        }
+        if hands>0 {
+            print("Online resting hands · \(hands) held · \(checks) curled digits · \(least) to \(most) · \(retained) other points unchanged")
+        }
+    }
+
     static func inspectActing(_ project:Project,board:DirectorBoard,cuts:[Range<Int>],places:[String],
                               sets:[String:DirectorScenery]?) throws {
         try inspectAccessories(project)
         try inspectBounds(project,cuts:cuts)
         try inspectShoes(project,cuts:cuts)
         try inspectFreeWalk(project,cuts:cuts)
+        try inspectRelaxedHands(project)
         try inspectBows(project,board:board,cuts:cuts)
         if let sets {
             try inspectHouse(project,sets:sets)

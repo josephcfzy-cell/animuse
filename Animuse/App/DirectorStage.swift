@@ -810,7 +810,11 @@ enum DirectorStage {
         var spread = 0.0
         var pressure = 0.0
         var bends:[Double]? = nil
+        // A hanging hand has no pressure against a prop. The distal
+        // pads turn towards the thumb before the wrist itself moves.
+        var atRest=false
         static let grip = Self(curl:0.82,pressure:0.75)
+        static let resting=Self(bends:[0.19,0.235,0.304,0.373,0.434],atRest:true)
     }
 
     /// Each hand follows its own wrist clock, including a timing repair.
@@ -1011,12 +1015,21 @@ enum DirectorStage {
         let angles:[Double]
         if authored != nil { angles=thumb ? [0.77,1.22] : [1.12,1.45,1.54] }
         else { angles=thumb ? [0.43,1.04] : [0.54,1.17,1.45] }
+        // Follow the local thumb side, including a mirrored arm or
+        // an edge-on palm. Keep the web and the first knuckle wide,
+        // then hook the last joint and pad into the relaxed contour.
+        let side:Double
+        if pose.atRest && !thumb {
+            let across=(digits[0].base-digits[4].base).dot(v)
+            side=(across<0 ? -1 : 1)*min(1,abs(across)/(0.25*length))
+        } else { side=0 }
         var centre = digit.base,spent = 0.0,heading = 0.0
         for k in lengths.indices {
             let extent = k == lengths.count-1 ? along-spent : min(lengths[k],along-spent)
             guard extent > 0 else { break }
             let t = Double(k+1)/Double(lengths.count)
-            let angle = fan+turn*t
+            let bend = side==0 ? 0 : side*curl*[-0.14,0.47,1.26][k]
+            let angle = fan+turn*t+bend
             let projection = max(authored == nil ? 0.20 : 0.30,cos(angles[k]*curl))
             centre = centre+u.rotated(by:angle)*(extent*length*projection)
             let blend = min(1,extent/lengths[k])
@@ -1192,7 +1205,21 @@ enum DirectorStage {
                 samples.append(Sample(frame:frame,angle:angles[j],freeWave:freeWave,pose:poses[j],hold:end,locked:fixed))
             }
         }
-        guard samples.contains(where:{ $0.pose != HandPose() }) else { return }
+        let resting = !samples.contains(where:{ $0.pose != HandPose() || $0.angle != 0 })
+        if resting {
+            // Leave directed neutral endpoints, staged contact,
+            // release and the original hand model untouched. Bake a
+            // single key only on a completely idle measured hand.
+            guard !samples.isEmpty,head?.figure != nil,!directed,actions.isEmpty,
+                  digits.count==5,!board.fingerJoints(actor).contains(part.joint),
+                  board.shots.allSatisfy({ shot in
+                      let move=shot.moves[actor]
+                      return !DirectorBoard.contactMoves.contains(move) &&
+                          shot.handoff==nil && shot.receivingActor != actor &&
+                          !(near && shot.carry==actor)
+                  }) else { return }
+            samples=[Sample(frame:samples[0].frame,angle:0,freeWave:false,pose:.resting,hold:true,locked:true)]
+        }
         let capacity=240_000/points.count
         let closes=directed || samples.contains { $0.pose.curl>HandPose.grip.curl }
         let folded=closes ? DirectorFigure.foldedHand(part,head:head) : nil
@@ -1304,6 +1331,7 @@ enum DirectorStage {
         layer.art = ink
         layer.pointAnimation = track
         layer.tags.append(fingerTag)
+        if resting { layer.tags.append("director:relaxed-fingers") }
         if turning { layer.tags.append(DirectorFigure.WristTurn.tag) }
     }
 
@@ -10805,15 +10833,25 @@ enum DirectorStage {
                 wash=Gradient.ramp(stops,from:focus,to:focus,radius:0.74)
             } else if let arm=backArm,let ink=arm.art,arm.visible,arm.order<surface.order,
                       arm.tags.contains(DirectorFigure.Shoulder.tag),arm.bindingMode == .smooth,
-                      arm.boundBoneIDs.count==3,arm.weightOverrides != nil,arm.pointAnimation==nil,
-                      arm.maskStencils.isEmpty,!arm.hasVisualEffects,!arm.hasPointRig,!arm.hasCurvers,
+                      arm.boundBoneIDs.count==3,arm.weightOverrides != nil,
+                      (arm.pointAnimation==nil && !arm.hasPointRig) ||
+                        (arm.tags.contains("director:relaxed-fingers") && arm.pointAnimation?.keys.count==1),
+                      arm.maskStencils.isEmpty,!arm.hasVisualEffects,!arm.hasCurvers,
                       ink.shapes.count<=64,ink.shapes.reduce(0,{ $0+$1.commands.count })<=900,
                       ink.shapes.allSatisfy({ $0.opacity==1 && $0.liquidMode == .normal && $0.bucketRole==nil }) {
                 // The jacket and the sleeve behind it form one silhouette.
                 // Mirror the actual skin weights, including shoulder and elbow
                 // corrections. The foreground arm already covers the coat.
-                let white=ink.shapes.map { VectorShape(fillHex:"#FFFFFF",commands:$0.commands) }
+                let white=ink.shapes.map { shape -> VectorShape in
+                    var value=VectorShape(fillHex:"#FFFFFF",commands:shape.commands)
+                    value.pointRig=shape.pointRig
+                    return value
+                }
                 var copy=vector(arm.name+" · 袖山遮片",white,3)
+                if let fingers=arm.pointAnimation,let white=copy.art {
+                    try fingers.validate(for:white)
+                    copy.pointAnimation=fingers
+                }
                 copy.visible=false
                 copy.bindingMode=arm.bindingMode
                 copy.weightOverrides=arm.weightOverrides
