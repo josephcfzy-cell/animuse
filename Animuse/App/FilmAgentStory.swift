@@ -3451,7 +3451,7 @@ enum FilmAgentStory {
                                   fixation:fixation,rays:rays)
                 if fixation != nil { eye.tags.append("director:profile-fixation") }
                 pupilKeys = eye.pointAnimation?.keys.count ?? 0
-                if let profile,!closures.isEmpty {
+                if let profile {
                     try profile.blink(&eye,closures:closures,cuts:cuts,clock:p.frameClock)
                 }
             }

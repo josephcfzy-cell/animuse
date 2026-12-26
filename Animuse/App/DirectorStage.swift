@@ -1811,7 +1811,7 @@ enum DirectorStage {
                 var next=tail+1
                 while samePose(next),board.shots[next].faceBeat==nil,
                       let lens=DirectorBoard.DetailLens(rawValue:board.shots[next].lens),
-                      lens == .button || lens.isInsert {
+                      lens == .button || lens == .shoes || lens.isInsert {
                     next+=1
                 }
                 guard samePose(next),let gaze=board.shots[next].faceBeat,
@@ -2530,7 +2530,7 @@ enum DirectorStage {
                         let shift=pose.lids.offset(scale:scale,height:eye.height)
                         if let profile {
                             let delta=Vec2(pose.gaze,pose.gazeY)*(travel?.radius ?? 0)
-                            let q=profile.point(point,ref:ref,slot:local,glance:delta,closure:pose.lids.closure)
+                            let q=profile.point(point,ref:ref,slot:local,glance:delta,closure:pose.lids.closure,scale:scale)
                             return Vec2(q.x,q.y+(q.y-eye.center.y)*(scale-1)+shift)
                         }
                         // Compress vertical pupil travel with the socket.
@@ -3138,6 +3138,22 @@ enum DirectorStage {
                 layer.parentID = group.id
                 layer.pivot = driver.pivot
                 if measured && piece.name=="近臂" { layer.tags.append(DirectorFigure.Wave.tag) }
+                // Shoe, laces and the turn of the cuff occupy the last
+                // local contours below the calf. Use the pattern's ankle
+                // and foot, so length and drawing scale do not matter.
+                if head?.figure?.garment?.footwear != nil,piece.name==driver.joint,
+                   ["近腿","远腿"].contains(piece.name),let limb=driver.limb,let end=limb.end,
+                   end.y>limb.tip.y+1 {
+                    let line=limb.tip.y-0.62*(end.y-limb.tip.y)
+                    let shapes=piece.art.shapes
+                    var first=shapes.count
+                    while first>0,let low=LiveCloth.polygon(shapes[first-1]).map(\.y).min(),low>=line {
+                        first-=1
+                    }
+                    if first>0,shapes.count-first>=10 {
+                        layer.tags.append("director:shoe-start:"+String(first))
+                    }
+                }
                 if piece.name=="衣领",let head,let accessory=head.figure?.garment?.neckwear {
                     let pattern=DirectorFigure.collarRig(piece.art,portrait:head)
                     if !pattern.accessory.isEmpty {
@@ -6884,6 +6900,52 @@ enum DirectorStage {
         return index
     }
 
+    /// Hold a common axis on both planted feet. Sample the actor's
+    /// skinned dye, sole and cuff, after all posing. The short push
+    /// keeps the tread and any moving reflection below it in frame.
+    private static func shoeLens(_ rig:Rig,cut:Range<Int>,in p:inout Project) throws -> Int? {
+        guard let index=rig.joints["近腿"],let other=rig.joints["远腿"] else { return nil }
+        var legs=[(Layer,Int)]()
+        for i in [index,other] {
+            let layer=p.layers[i]
+            guard let start=layer.tags.first(where:{ $0.hasPrefix("director:shoe-start:") }),
+                  let first=Int(start.dropFirst("director:shoe-start:".count)),first>0,
+                  let art=layer.art,art.shapes.count>=first+10 else { return nil }
+            legs.append((layer,first))
+        }
+        let times=try drawnWalkSampleTimes(cut,in:p,shutter:true)
+        guard !times.isEmpty,p.layers.count+p.bones.count<=180_000/times.count else { return nil }
+        var sweep:Rect?
+        var smallest=Double.infinity
+        for t in times {
+            try Task.checkCancellation()
+            let pose=Pose(project:p,time:t)
+            for (leg,first) in legs {
+                guard pose.isVisible(leg),let art=VectorPointPose(layer:leg,pose:pose)?.canvas,
+                      art.shapes.count>=first+10 else { return nil }
+                let path=art.shapes.dropFirst(first).flatMap { LiveCloth.polygon($0) }
+                let box=Rect.bounding(points:path)
+                guard !box.isEmpty,box.width>6,box.height>6 else { return nil }
+                smallest=min(smallest,box.width)
+                sweep=sweep?.union(box) ?? box
+            }
+        }
+        guard let box=sweep else { return nil }
+        let zoom=min(22,p.canvasWidth*0.79/box.width,p.canvasHeight*0.54/box.height)
+        let axis=box.center-Vec2(0,0.16*box.height)
+        guard zoom.isFinite,zoom>=2,zoom*0.96*smallest>=360,
+              ensembleFits(box,centre:axis,zoom:zoom,width:p.canvasWidth,height:p.canvasHeight,safeFraction:0.90)
+        else { return nil }
+        for frame in cut {
+            let t=p.frameClock.seconds(frame),u=Double(frame-cut.lowerBound)/Double(cut.count-1)
+            let hold:Easing=frame==cut.upperBound-1 ? .segmentStep : .linear
+            p.camera.x.setKey(time:t,value:axis.x,easing:hold)
+            p.camera.y.setKey(time:t,value:axis.y,easing:hold)
+            p.camera.zoom.setKey(time:t,value:zoom*(0.96+0.04*u*u*(3-2*u)),easing:hold)
+        }
+        return index
+    }
+
     // A detail is an optical cut into existing editable artwork. Measure
     // the rest sockets through every posed skull, so a blink cannot pump
     // the lens. A glass pane or dial must belong to this location's plate.
@@ -6892,6 +6954,10 @@ enum DirectorStage {
                                    in p:inout Project) throws -> Int? {
         guard (!lens.isInsert || insertRig != nil),(3...240).contains(cut.count),p.camera.useTrackCenter,
               p.camera.multiplane==nil,p.camera.subjectCues==nil,p.camera.smartChannels==nil else { return nil }
+        if lens == .shoes {
+            guard let insertRig,head.portrait?.figure?.garment?.footwear != nil else { return nil }
+            return try shoeLens(insertRig,cut:cut,in:&p)
+        }
         if lens == .button {
             guard let insertRig else { return nil }
             return try buttonLens(insertRig,head:head,cut:cut,in:&p)
@@ -6994,7 +7060,7 @@ enum DirectorStage {
         guard let box=envelope,!box.isEmpty else { return nil }
         let end:Double,lead:Double,drop:Double
         switch lens {
-        case .hand,.button,.held: return nil // Composed from their own evaluated artwork.
+        case .hand,.button,.held,.shoes: return nil // Composed from their own evaluated artwork.
         case .eyes:
             end=min(64,(profile ? 1030 : 1470)/box.width,530/box.height)
             lead=profile ? 134 : 0
@@ -9617,7 +9683,8 @@ enum DirectorStage {
                 let middle = (positions[0]+positions[positions.count-1])*9.6
                 var z = 1.0, cx = 960.0, cy = 540.0
                 switch shot.lens {
-                case "主角","对手","中间角色",DirectorBoard.DetailLens.eyes.rawValue,DirectorBoard.DetailLens.face.rawValue,DirectorBoard.DetailLens.hand.rawValue,DirectorBoard.DetailLens.button.rawValue:
+                case "主角","对手","中间角色",DirectorBoard.DetailLens.eyes.rawValue,DirectorBoard.DetailLens.face.rawValue,DirectorBoard.DetailLens.hand.rawValue,DirectorBoard.DetailLens.button.rawValue,
+                     DirectorBoard.DetailLens.shoes.rawValue:
                     guard let who = DirectorBoard.focusIndex(shot,count:rigs.count) else {
                         throw DirectionFailure("特写角色与演员数量不一致。")
                     }
@@ -10256,9 +10323,9 @@ enum DirectorStage {
                         continue
                     }
                     // A sentence boundary can split one gesture or one
-                    // sustained look at a button. Measure the complete
+                    // sustained look at a costume detail. Measure the complete
                     // take once, including the shutter across each join.
-                    if lens == .hand || lens == .button {
+                    if lens == .hand || lens == .button || lens == .shoes {
                         var last=i
                         while cuts.indices.contains(last+1) {
                             let next=last+1
@@ -10280,7 +10347,8 @@ enum DirectorStage {
                                 set:nil,insertRig:rigs[0],in:&p) {
                             for j in i...last {
                                 p.layers[target].tags.append("director:detail:\(j+1):"+lens.rawValue)
-                                let take=lens == .hand ? "director:hand-take:" : "director:button-take:"
+                                let take=lens == .hand ? "director:hand-take:" :
+                                    lens == .shoes ? "director:shoe-take:" : "director:button-take:"
                                 p.layers[target].tags.append(take+"\(i+1):\(j+1)")
                                 if skull.portrait != nil { portraits.insert(j) }
                             }

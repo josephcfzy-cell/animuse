@@ -347,7 +347,7 @@ struct DirectorPortrait: Codable, Equatable {
                 // Strict profiles have a separate cap. Revision 1
                 // does not opt them into projected facial animation.
                 if spec.threeQuarter==nil { spec.paintRevision=1 }
-                else { spec.paintRevision=spec.lidCurve != nil ? 7 : nil }
+                else { spec.paintRevision=spec.lidCurve != nil ? 8 : nil }
             }
             if source != nil && spec.figure==nil {
                 // A view request owns the body projection. It cannot silently
@@ -371,6 +371,7 @@ private final class PortraitPen {
     let smoothLips:Bool
     let combedLocks:Bool
     let cheekLight:Bool
+    let wrappedOrbit:Bool
     let jaw,opening,tilt,part,length,curl,smile,brow,spacing,gaze:Int
     let irisSize,lashWeight:Int
     let lidCurve:Int?,lashFan:Int
@@ -443,12 +444,13 @@ private final class PortraitPen {
         self.ink=ink
         let revision=p.paintRevision ?? 0
         profileNape=revision==1 && p.threeQuarter==nil && (p.view == .left || p.view == .right)
-        projectedFeatures=(2...7).contains(revision)
-        turnedLight=(3...7).contains(revision)
-        nearLight=(4...7).contains(revision)
-        smoothLips=(5...7).contains(revision)
-        cheekLight=revision==7
-        combedLocks=(6...7).contains(revision) && !comic && p.figure?.longHair==nil && (-5...7).contains(p.features[4])
+        projectedFeatures=(2...8).contains(revision)
+        turnedLight=(3...8).contains(revision)
+        nearLight=(4...8).contains(revision)
+        smoothLips=(5...8).contains(revision)
+        cheekLight=(7...8).contains(revision)
+        wrappedOrbit=revision==8
+        combedLocks=(6...8).contains(revision) && !comic && p.figure?.longHair==nil && (-5...7).contains(p.features[4])
         mirror=p.view == .left
         side=p.view == .right || p.view == .left
         back=p.view == .back
@@ -1623,8 +1625,19 @@ private final class PortraitPen {
     /// for both the fitted iris and the partial blink.
     private func shapedLid(_ x:Int,_ sign:Int,_ w:Int,inner:Int,tail:Int,top:Int,bottom:Int,curve:Int) {
         func X(_ dx:Int) -> Int { x+sign*dx }
-        let apex=tilt/3-curve/2
-        let low=5+curve/3+tilt/4
+        // Draw the lids around the globe. u runs from the tear duct
+        // towards the temple. On the far side, the temple bends away
+        // from the viewer. Keep the canthi fixed and move both crests
+        // by the projected sagitta, less on the lower, flatter arc.
+        let wrap=orbitalTurn(sign)
+        let crest=tilt/3-curve/2
+        let trough=5+curve/3+tilt/4
+        func shift(_ u:Int,_ depth:Double) -> Int {
+            let t=Double(u)/Double(w)
+            return Int((wrap*depth*Double(w)*(1-t*t)).rounded())
+        }
+        let apex=crest+shift(crest,0.30)
+        let low=trough+shift(trough,0.19)
         let round=curve+10
         func reach(_ span:Int) -> Int { max(1,span*(29-round)/100) }
         func rise(_ delta:Int) -> Int { min(delta-1,(delta*(54+2*round)+99)/100) }
@@ -1637,9 +1650,10 @@ private final class PortraitPen {
         let n=low-(w+low)*2/5, o = -w+reach(w+low)
         let arch="\(X(-w)) \(inner) C \(X(i)) \(a) \(X(h)) \(top) \(X(apex)) \(top) C \(X(k)) \(top) \(X(j)) \(b) \(X(w)) \(tail) "
         let lower="C \(X(l)) \(c) \(X(m)) \(bottom) \(X(low)) \(bottom) C \(X(n)) \(bottom) \(X(o)) \(d) \(X(-w)) \(inner)"
-        let weight=min(top-2,lashTop(top))
-        let length=3+(lashFan+10)*3/4
-        let lift=3+(lashFan+10)*2/3
+        let returnEdge=Int((max(0,wrap)*4).rounded())
+        let weight=min(top-2,lashTop(top))-returnEdge/2
+        let length=max(3,3+(lashFan+10)*3/4-returnEdge)
+        let lift=3+(lashFan+10)*2/3+returnEdge/2
         if comic {
             let point=X(w+length*2/3)
             put(edge,"\(X(-w-2)) \(inner+3) L \(X(i-3)) \(a-5) L \(X(h)) \(weight) Q \(X(apex)) \(weight-4) \(X(k)) \(weight) L \(point) \(tail-lift) L \(X(l)) \(c+3) L \(X(low)) \(bottom+3) L \(X(m)) \(bottom-1) L \(X(w-5)) \(tail-3) L \(X(apex)) \(top+5)")
@@ -1647,8 +1661,9 @@ private final class PortraitPen {
             // The ink follows the white's own control polygon. Its
             // pressure increases towards the temple and tapers to zero
             // under the lower lid. Keep the original blink rig's joins.
+            let temple=j+1+returnEdge
             let crown="\(X(-w-1)) \(inner+1) C \(X(i-1)) \(a-1) \(X(h)) \(weight) \(X(apex)) \(weight) "
-                + "C \(X(k)) \(weight) \(X(j+1)) \(b-4) \(X(w)) \(tail-5) "
+                + "C \(X(k)) \(weight) \(X(temple)) \(b-4-returnEdge) \(X(w)) \(tail-5-returnEdge) "
             let wing:String
             if lashFan>=3 && !ink && maturity<4 {
                 let curl=length*2/3
@@ -1658,7 +1673,7 @@ private final class PortraitPen {
             } else {
                 wing="Q \(X(w+length/2)) \(tail-5) \(X(w+length)) \(tail-lift-2) Q \(X(w+length/2)) \(tail+1) \(X(w+1)) \(tail+3) "
             }
-            let end="C \(X(l)) \(c+2) \(X(m)) \(bottom+1) \(X(low)) \(bottom) Q \(X(m)) \(bottom-2) \(X(w-6)) \(tail-2) Q \(X(apex)) \(top+1) \(X(-w-1)) \(inner+1)"
+            let end="C \(X(l+returnEdge)) \(c+2) \(X(m)) \(bottom+1) \(X(low)) \(bottom) Q \(X(m)) \(bottom-2) \(X(w-6)) \(tail-2) Q \(X(apex)) \(top+1) \(X(-w-1)) \(inner+1)"
             put(edge,crown+wing+end)
         }
         sclera(arch+lower,sign:sign)
@@ -1824,6 +1839,11 @@ private final class PortraitPen {
         }
     }
 
+    private func orbitalTurn(_ sign:Int) -> Double {
+        guard wrappedOrbit,side,construction != nil,lidCurve != nil else { return 0 }
+        return sign>0 ? across : -0.42*across
+    }
+
     // Exactly five eye contours and one brow. Pressure line and sclera
     // blink together. The last three remain a movable iris, arc and glint.
     func eye(_ x:Int,_ sign:Int) {
@@ -1837,8 +1857,10 @@ private final class PortraitPen {
         let down=12+opening/2+(projected ? 1 : 0)
         let top=eyeTop,base=y+down
         let designed=projected && lidCurve != nil
-        let inner=designed ? min(base-4,y+4+tilt/4) : y+(washStyle ? 6 : 8)
-        let outer=designed ? max(top+4,min(base-8,y-5-tilt)) : y-tilt/2-(ink ? 7 : 5)
+        let wrap=orbitalTurn(sign)
+        let rise=Int((wrap*6).rounded())
+        let inner=designed ? min(base-4,y+4+tilt/4-rise) : y+(washStyle ? 6 : 8)
+        let outer=designed ? max(top+4,min(base-8,y-5-tilt+rise/2)) : y-tilt/2-(ink ? 7 : 5)
         let weight=top-(comic ? 6 : 4)-(projected ? 0 : lashWeight*3/10)
         // The stage couples these two skin strokes to the upper and
         // lower lids. Only the lash below them closes with the sclera.
@@ -1927,12 +1949,12 @@ private final class PortraitPen {
             // Keep the medial head soft. A deeply notched resting brow
             // reads as a scowl even after the mouth starts to smile.
             let slope=lidCurve == nil ? 0 : tilt/2
-            let a=by+brow*2/5,b=by-brow/3+2-slope
+            let a=by+brow*2/5-rise/2,b=by-brow/3+2-slope+rise
             let weight=max(2,5+pressure+structure/3)
             let arch=by-(ink ? 9 : 11)+structure/2-(lidCurve ?? 0)*3/4-slope/2
-            let end=(ink ? 51 : 46)+lashFan/2
+            let end=(ink ? 51 : 46)+lashFan/2-rise
             let lead="\(X(-35)) \(a+1) Q \(X(-33)) \(a-weight+1) \(X(-23)) \(a-weight)"
-            let ridge=" C \(X(-6)) \(a-weight-1) \(X(21)) \(arch-weight) \(X(end)) \(b)"
+            let ridge=" C \(X(-6+rise)) \(a-weight-1) \(X(21+rise)) \(arch-weight) \(X(end)) \(b)"
             let underside=" C \(X(24)) \(arch+1) \(X(11)) \(a) \(X(-22)) \(a+2)"
             put(line,lead+ridge+underside+" Q \(X(-31)) \(a+3) \(X(-35)) \(a+1)")
             let shade="#"+line
@@ -2432,13 +2454,19 @@ private final class PortraitPen {
             return Self.xy(a.lerp(b,t).lerp(middle,t).lerp(middle.lerp(c.lerp(d,t),t),t))
         }
 
-        func path(inset:Double) -> String {
+        func path(inset:Double,bend:Double=0) -> String {
             let xy=Self.xy
             let lift=Vec2(0,inset)
             let trim=(tip-ear).normalized*inset
             let outer="\(xy(crest+lift)) C \(xy(outerA+lift)) \(xy(outerB+trim)) \(xy(ear+trim))"
             let cut=" Q \(at(0.94,0.24)) \(at(1,0.49)) L \(at(0.96,0.52)) Q \(at(0.97,0.76)) \(xy(tip-trim-lift))"
-            return outer+cut+" C \(xy(innerB-lift)) \(xy(innerA-lift)) \(xy(peak-lift))"
+            let body=outer+cut+" C \(xy(innerB-lift)) \(xy(innerA-lift)) \(xy(peak-lift))"
+            guard bend != 0 else { return body }
+            // Trace the part up the curvature of the hair. Both sides
+            // turn together and overlap, including under the rim.
+            let lower=peak.lerp(crest,0.35)+Vec2(bend,0)
+            let upper=peak.lerp(crest,0.72)-Vec2(bend*0.52,0)
+            return body+" C \(xy(lower)) \(xy(upper)) \(xy(crest+lift))"
         }
     }
 
@@ -2448,7 +2476,11 @@ private final class PortraitPen {
         let wave=Double(hairWave)
         let high=6.0-0.65*wave
         let brow=112.0-2.3*height
-        for left in [true,false] {
+        let fullLeft=part>=200
+        let sides=wrappedOrbit ? [!fullLeft,fullLeft] : [true,false]
+        let overlap=wrappedOrbit ? 4.0 : 1.0
+        let bend=wrappedOrbit ? (fullLeft ? 1.0 : -1.0)*(16+wave*0.59) : 0
+        for left in sides {
             let s=left ? 1.0 : -1.0
             let lit=facesLight(left)
             let outer=left ? 48.0 : 352.0
@@ -2460,9 +2492,9 @@ private final class PortraitPen {
             let full=left == (part>=200)
             let arch=(full ? 14.0 : 2.0)+wave
             let crown=CombSection(
-                crest:Vec2(split+s,high),outerA:Vec2(split+(outer-split)*0.68,high-arch),
+                crest:Vec2(split+s*overlap,high),outerA:Vec2(split+(outer-split)*0.68,high-arch),
                 outerB:Vec2(outer-16*s,70-arch),ear:Vec2(outer,176),
-                peak:Vec2(split+s,brow),innerA:Vec2(split-span*0.56,116-4.4*height),
+                peak:Vec2(split+s*overlap,brow),innerA:Vec2(split-span*0.56,116-4.4*height),
                 innerB:Vec2(sideburn+s*(21-height),125-1.7*height),tip:Vec2(sideburn,end))
             let p=crown.at
             // The cast follows the receding corner and fades out
@@ -2472,8 +2504,8 @@ private final class PortraitPen {
             put(castInk,shade+" Q \(p(0.61,0.79)) \(start)")
             let tone="#"+castInk
             lights[rows.count-1] = .ramp([(0,tone+"24"),(0.42,tone+(lit ? "89" : "AD")),(1,tone+"00")])
-            put(edge,crown.path(inset:0))
-            put(hair,crown.path(inset:comic ? 5 : 3))
+            put(edge,crown.path(inset:0,bend:bend))
+            put(hair,crown.path(inset:comic ? 5 : 3,bend:bend))
             // Broad return, a cut just above the ear and a thin loose
             // edge at the part. Keep the darker half in local colour.
             let valley="\(p(0,0.80)) C \(p(0.36,0.32)) \(p(0.72,0.53)) \(p(0.98,0.91))"
@@ -2490,7 +2522,9 @@ private final class PortraitPen {
             let tooth=" Q \(p(0.77,0.26)) \(p(0.81,0.34)) L \(p(0.58,0.27)) L \(p(0.64,0.33))"
             put(key,band+tooth+" Q \(p(0.4,0.19)) \(p(lo,0.34))")
             cel(lit ? sky : hair,comic ? 0.56 : 0.31)
-            if full {
+            if wrappedOrbit && full {
+                sweptPart(crown,bright:lit,wave:wave)
+            } else if full {
                 // Break the silhouette where the long lock springs
                 // out of the part, and let its tapered end turn back.
                 let y=high-arch-Double(max(0,hairWave))
@@ -2516,6 +2550,33 @@ private final class PortraitPen {
             }
             silverLocks(left,point:p)
         }
+    }
+
+    // The raised lock starts inside the smaller half and rolls
+    // over the broad half. A thick, closed wedge at the root reads
+    // as a bald patch on silver hair, so return along the same flow.
+    private func sweptPart(_ crown:CombSection,bright:Bool,wave:Double) {
+        let p=crown.at,xy=CombSection.xy
+        let side=crown.ear.x<crown.crest.x ? -1.0 : 1.0
+        let a=crown.crest
+        let spring=8+max(0,wave)*0.5
+        let turn=a+Vec2(side*17,-spring)
+        let lip=a+Vec2(side*(64+wave),-spring-3)
+        let end=p(0.64,0.08)
+        let start=p(0.015,0.53)
+        let tip=xy(a+Vec2(-side*8,26))
+        let ink="\(start) C \(tip) \(xy(turn)) \(xy(lip))"
+        let rim=" Q \(p(0.45,0.015)) \(end) Q \(p(0.42,0.065)) \(p(0.24,0.115))"
+        let crest=xy(a+Vec2(side*12,5))
+        let arc=" Q \(crest) \(start)"
+        put(edge,ink+rim+arc)
+        let clr=HexColor.mix(root,hair,comic ? 0.34 : 0.68)
+        let rimLight=HexColor.mix(hair,bright ? sky : sheen,bright ? 0.55 : 0.34)
+        lights[rows.count-1] = .ramp([(0,"#"+edge),(0.21,clr),(0.56,clr),(1,clr+"34")])
+        let tab=p(0.02,0.48)
+        let flow="\(tab) Q \(xy(a+Vec2(side*4,-spring))) \(xy(lip))"
+        put(hair,flow+" Q \(p(0.45,0.02)) \(p(0.56,0.08)) Q \(p(0.19,-0.03)) \(tab)")
+        lights[rows.count-1] = .ramp([(0,rimLight),(0.27,rimLight),(0.71,"#"+hair),(1,clr)])
     }
 
     // The colour belongs to the follicle. The light changes its tint
@@ -3577,6 +3638,7 @@ extension DirectorPortrait {
         let span:Double
         let height:Double
         let iris:Vec2
+        let opening:DirectorDrawing.Speaking.PupilTravel.Aperture
         let graphic:Bool
 
         init?(_ head:DirectorPart?) {
@@ -3598,6 +3660,7 @@ extension DirectorPortrait {
             span=tip.x-tail.x
             height=eye.height-2
             graphic=outline[0]=="MQQLLLQQQZ"
+            opening=aperture
             iris=aperture.center
         }
 
@@ -3641,7 +3704,38 @@ extension DirectorPortrait {
             }
         }
 
-        func point(_ position:Vec2,ref:PointRef,slot:Int,glance:Vec2,closure:Double) -> Vec2 {
+        /// In profile the iris projects as a tall ellipse near the
+        /// nose. Compensate for the common vertical lid scale, then
+        /// trim each arc against the convex white before projecting.
+        /// Keep part of the trailing edge visible during a downcast
+        /// gaze, so that narrowing the lid does not erase the look.
+        private func exposed(_ paint:Vec2,slot:Int,glance:Vec2,scale:Double,closure:Double) -> Vec2 {
+            let q=paint+glance
+            guard scale<0.999,closure<1 else { return q }
+            let v=paint-iris
+            let openingGain=min(2.75,1/max(0.08,scale))
+            let depth=(openingGain-1)*(1-closure*closure)
+            let toward=glance.y*v.y>=0
+            let trail=min(1,abs(glance.y)/max(0.001,0.072*opening.bounds.height))
+            let gain=depth*(toward ? 1 : 1-0.85*trail)
+            // The corneal reflection follows the iris for a fraction
+            // of its travel and is covered by the descending lash first.
+            let lift=slot==4 ? min(gain,0.22) : gain
+            let squeeze=min(1,depth*0.9)
+            let x=q.x-v.x*(slot==4 ? 0.29 : 0.11)*squeeze
+            let y=q.y+v.y*lift
+            var low=opening.bounds.minY,high=opening.bounds.maxY
+            let safe=opening.fittedInset
+            for edge in opening.edges where abs(edge.inward.y)>1e-8 {
+                let dx=(x-iris.x)*edge.inward.x
+                let stop=iris.y+(safe-edge.reach-edge.room-dx)/edge.inward.y
+                if edge.inward.y>0 { low=max(low,stop) }
+                else { high=min(high,stop) }
+            }
+            return low<high ? Vec2(x,max(low,min(high,y))) : q
+        }
+
+        func point(_ position:Vec2,ref:PointRef,slot:Int,glance:Vec2,closure:Double,scale:Double) -> Vec2 {
             let t=min(1,max(0,closure))
             let fold=t*t*t
             if slot==0 {
@@ -3653,7 +3747,7 @@ extension DirectorPortrait {
                 let f=min(1,t/0.64)
                 q=q.lerp(iris,f*f*(3-2*f))
             }
-            if slot>=2 { q=q+glance }
+            if slot>=2 { q=exposed(q,slot:slot,glance:glance,scale:scale,closure:t) }
             // One common squeeze keeps the iris and highlight inside the
             // sclera even on the interpolated frames next to full closure.
             if fold>0 { q.y += (centre.y-q.y)*fold }
@@ -3679,13 +3773,19 @@ extension DirectorPortrait {
                     // rest key on the far side of a held eye closure.
                     let boundary=f==cut.lowerBound || f==cut.upperBound-1
                     let time=clock.seconds(f)
-                    if !boundary && prev==t && t==next && (t==0 || keys[time]==nil) { continue }
+                    let aperture=layer.anim.scaleY.value(at:time)
+                    // Preserve the transition back to the uncovered eye.
+                    if !boundary && prev==t && t==next && t==0 && aperture>=0.999 &&
+                       layer.anim.scaleY.value(at:clock.seconds(f-1))>=0.999 &&
+                       layer.anim.scaleY.value(at:clock.seconds(f+1))>=0.999 { continue }
                     try Task.checkCancellation()
                     var key=keys[time] ?? VectorPointKey(time:time,positions:source.positions(at:time) ?? rest,
                                                         easing:.linear,hold:f==cut.upperBound-1)
-                    if t>0 {
+                    if t>0 || aperture<0.999 {
                         let delta=key.positions[first]-rest[first]
-                        key.positions=points.map { point($0.position,ref:$0.ref,slot:$0.ref.shape,glance:delta,closure:t) }
+                        key.positions=points.map {
+                            point($0.position,ref:$0.ref,slot:$0.ref.shape,glance:delta,closure:t,scale:aperture)
+                        }
                     }
                     keys[time]=key
                 }

@@ -4127,7 +4127,7 @@ enum EvaluatedFraming {
             let windows:[Int:Range<Int>]
             let direct:Part?
             let art:VectorArt
-            init?(_ layer:Layer) {
+            init?(_ layer:Layer,bind:BindPose?) {
                 guard layer.kind == .vector,let source=layer.art,source.shapes.count<=512,
                       source.hasInk,!layer.hasSmartPaint,!layer.hasCurvers,layer.jointPatch==nil,
                       !source.hasLiquidShapes,!source.hasBucketRegions,!source.hasArtTracks,
@@ -4168,7 +4168,7 @@ enum EvaluatedFraming {
                 }
                 solid=strokes
                 width=weights
-                let plan=Part(layer,ink:true)
+                let plan=Part(layer,ink:true,bind:bind)
                 var spans=[Int:Range<Int>]()
                 if let plan {
                     var offset=0
@@ -4253,6 +4253,93 @@ enum EvaluatedFraming {
             }
         }
 
+        /// The film actor's binding grid is fixed even while a cuff
+        /// changes shape. Build it once per scan, using Pose's rest
+        /// transforms and the same painted vertex weights as the editor.
+        private struct BindPose {
+            let rest:[UUID:AffineTransform]
+            let lengths:[UUID:Double]
+            init?(_ p:Project,layers:[Layer]) {
+                guard layers.contains(where:{ $0.boundBoneIDs.count>1 && $0.art?.hasInk==true }),
+                      p.actionInstanceList.isEmpty,!p.linkedSceneList.contains(where:{ $0.actionPlayback != nil }) else {
+                    return nil
+                }
+                rest=Pose.unprojected(project:p,time:0).boneRest
+                lengths=Dictionary(p.bones.map { ($0.id,$0.length) },uniquingKeysWith:{ first,_ in first })
+            }
+        }
+
+        private struct Flexible {
+            struct Tap {
+                let slot:Int
+                let weight,factor:Double
+            }
+            struct Span {
+                let point:Int
+                let taps:Range<Int>
+            }
+            let taps:[Tap]
+            let spans:[Span]
+            let bones:[UUID]
+            let offsets:[AffineTransform?]
+
+            init?(_ layer:Layer,bind:BindPose,bones:[UUID],count:Int,points:[Vec2],indices:[Int]) {
+                let grid=layer.meshSpec()
+                guard (1...256).contains(grid.columns),(1...256).contains(grid.rows),
+                      (grid.columns+1)*(grid.rows+1)<=4096,
+                      [grid.bounds.minX,grid.bounds.minY,grid.bounds.width,grid.bounds.height]
+                        .allSatisfy({ $0.isFinite && abs($0)<1e8 }) else { return nil }
+                let mesh=MeshBuilder.build(bounds:grid.bounds,columns:grid.columns,rows:grid.rows,
+                    bones:Array(bones.prefix(count)),mode:layer.bindingMode,rest:bind.rest,
+                    lengths:bind.lengths,overrides:layer.weightOverrides)
+                var taps=[Tap](),spans=[Span]()
+                taps.reserveCapacity(indices.count*5)
+                spans.reserveCapacity(indices.count)
+                for point in indices {
+                    let q=points[point],first=taps.count
+                    guard VectorPointAnimation.valid(q) else { return nil }
+                    let triangle=MeshBuilder.triangle(at:q,bounds:grid.bounds,columns:grid.columns,rows:grid.rows)
+                    for (vertex,factor) in triangle where factor>0 {
+                        guard mesh.vertices.indices.contains(vertex) else { return nil }
+                        let v=mesh.vertices[vertex]
+                        var total=0.0
+                        for (slot,w) in zip(v.boneIndex,v.boneWeight) where w>0 && bones.indices.contains(slot) {
+                            taps.append(Tap(slot:slot,weight:w,factor:factor))
+                            total+=w
+                        }
+                        if total<0.001 { taps.append(Tap(slot:-1,weight:1,factor:factor)) }
+                    }
+                    spans.append(Span(point:point,taps:first..<taps.count))
+                }
+                self.bones=bones
+                self.offsets=bones.indices.map { layer.bindInverse(slot:$0) }
+                self.spans=spans
+                self.taps=taps
+            }
+
+            func apply(_ points:inout [Vec2],in pose:Pose) {
+                let palette=bones.indices.map { index -> AffineTransform in
+                    let m=pose.skinMatrix(forBone:bones[index])
+                    return offsets[index].map { m * $0 } ?? m
+                }
+                // Preserve vertex order and both multiplies. Combining
+                // weights first changes the last bit of camera bounds.
+                for span in spans {
+                    var a=0.0,b=0.0,c=0.0,d=0.0,x=0.0,y=0.0
+                    for j in span.taps {
+                        let tap=taps[j],f=tap.factor,w=tap.weight
+                        if tap.slot<0 { a+=f; d+=f; continue }
+                        let m=palette[tap.slot]
+                        a+=m.a*w*f; b+=m.b*w*f
+                        c+=m.c*w*f; d+=m.d*w*f
+                        x+=m.tx*w*f; y+=m.ty*w*f
+                    }
+                    let m=AffineTransform(a:a,b:b,c:c,d:d,tx:x,ty:y)
+                    points[span.point]=m.apply(points[span.point])
+                }
+            }
+        }
+
         private struct Binding {
             let bone:UUID?
             let offset:AffineTransform?
@@ -4262,12 +4349,14 @@ enum EvaluatedFraming {
             let rest:[Vec2]
             let track:VectorPointAnimation?
             let binding:[Binding]
+            let flexible:Flexible?
+            let corrections:[SmartShapeTrack]
             let pad:Double
-            init?(_ layer:Layer,ink:Bool=false) {
+            init?(_ layer:Layer,ink:Bool=false,bind:BindPose?=nil) {
                 guard layer.kind == .vector,let art=layer.art,!art.isEmpty,
                       art.shapes.count<=512,art.shapes.reduce(0,{ $0+$1.commands.count })<=8192,
-                      !layer.hasSmartPaint,!layer.hasSmartShapes,!layer.hasCurvers,!layer.hasPaintKeys,
-                      !art.hasArtTracks,art.hasInk==ink,!art.hasBucketRegions,
+                      !layer.hasSmartPaint,ink || !layer.hasSmartShapes,!layer.hasCurvers,!layer.hasPaintKeys,
+                      !art.hasArtTracks,!art.hasRadiusKeys,art.hasInk==ink,!art.hasBucketRegions,
                       !art.hasLiquidShapes,layer.pinOverlayCount==nil,layer.jointPatch==nil,
                       !layer.tags.contains(LiveCloth.enabled) || layer.tags.contains(LiveCloth.paused) else { return nil }
                 let bones=Array(layer.skinBaseIDs.prefix(60))
@@ -4275,6 +4364,7 @@ enum EvaluatedFraming {
                 let guide=PointEditing.points(in:art)
                 guard !guide.isEmpty else { return nil }
                 var groups=[Int:[Int]]()
+                var elastic=[Int]()
                 for (i,point) in guide.enumerated() {
                     let shape=art.shapes[point.ref.shape]
                     let owner=point.ref.command-(point.ref.role == .controlOut ? 1 : 0)
@@ -4283,11 +4373,19 @@ enum EvaluatedFraming {
                        rig.indices.contains(owner),rig[owner] != -2 {
                         slot=bones.indices.contains(rig[owner]) ? rig[owner] : -1
                     } else if flexible<2 { slot=flexible-1 }
-                    else { return nil }
+                    else { elastic.append(i); continue }
                     groups[slot,default:[]].append(i)
                 }
                 rest=guide.map(\.position)
-                track=layer.hasPointKeys && layer.pointAnimation?.topology==art.pointTopology ? layer.pointAnimation : nil
+                if elastic.isEmpty { self.flexible=nil }
+                else {
+                    guard ink,let bind,let mesh=Flexible(layer,bind:bind,bones:bones,count:flexible,
+                                                         points:rest,indices:elastic) else { return nil }
+                    self.flexible=mesh
+                }
+                let topology=art.pointTopology
+                corrections=(layer.smartShapes ?? []).filter { $0.topology==topology }
+                track=layer.hasPointKeys && layer.pointAnimation?.topology==topology ? layer.pointAnimation : nil
                 binding=groups.map { slot,indices in
                     guard slot>=0 else { return Binding(bone:nil,offset:nil,slots:indices) }
                     return Binding(bone:bones[slot],offset:layer.bindInverse(slot:slot),slots:indices)
@@ -4301,6 +4399,23 @@ enum EvaluatedFraming {
             func boundPoints(in pose:Pose) -> [Vec2]? {
                 var points=track?.positions(at:pose.time) ?? rest
                 guard points.count==rest.count else { return nil }
+                if !corrections.isEmpty {
+                    // Smart Shapes are sampled in animated local space.
+                    // Accumulate all dials first, then add to the key
+                    // once as VectorPointPose does for an edited limb.
+                    var delta=Array(repeating:Vec2.zero,count:points.count)
+                    let rotations=pose.dialRotations
+                    for track in corrections {
+                        guard let angle=rotations[track.driver] else { continue }
+                        track.stops.sampleDial(at:angle) { stop,weight in
+                            for (i,d) in zip(stop.indices,stop.deltas) where points.indices.contains(i) {
+                                delta[i]+=d*(weight*stop.strength)
+                            }
+                        }
+                    }
+                    for i in points.indices { points[i]+=delta[i] }
+                }
+                flexible?.apply(&points,in:pose)
                 for group in binding {
                     guard let bone=group.bone else { continue }
                     var local=pose.skinMatrix(forBone:bone)
@@ -4337,13 +4452,15 @@ enum EvaluatedFraming {
         init(_ project:Project,layers:[Layer]) {
             let ids=Set(layers.map(\.id))
             var plans=[UUID:Part](),pens=[UUID:Outlined]()
+            let bind=BindPose(project,layers:layers)
             var remaining=200_000
             for layer in project.layers where remaining>0 && ids.contains(layer.id) {
                 if let part=Part(layer),part.rest.count<=remaining {
                     plans[layer.id]=part
                     remaining-=part.rest.count
-                } else if let pen=Outlined(layer) {
-                    let cost=pen.art.shapes.reduce(0) { $0+3*$1.commands.count }
+                } else if let pen=Outlined(layer,bind:bind) {
+                    let taps=pen.direct?.flexible?.taps.count ?? 0
+                    let cost=pen.art.shapes.reduce(taps) { $0+3*$1.commands.count }
                     guard cost<=remaining else { continue }
                     pens[layer.id]=pen
                     remaining-=cost
@@ -4354,6 +4471,10 @@ enum EvaluatedFraming {
         }
         #if ANIMUSE_FILM_HOST
         func boundInk(_ id:UUID) -> Bool { ink[id]?.direct != nil }
+        func boundMesh(_ id:UUID) -> Bool { ink[id]?.direct?.flexible != nil }
+        func linkedPositions(_ id:UUID,in pose:Pose) -> [Vec2]? {
+            ink[id]?.direct?.boundPoints(in:pose)
+        }
         #endif
         func bounds(_ id:UUID,pose:Pose) -> Rect? {
             direct(id,pose:pose) ?? EvaluatedFraming.bounds(id,pose:pose)

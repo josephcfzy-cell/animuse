@@ -1045,7 +1045,7 @@ actor GLM54LiveTest {
             guard let layer=alternate ?? p.layers.first(where:{ $0.tags.contains(where:{ $0.hasPrefix(prefix) }) }),
                   let lens=DirectorBoard.DetailLens.allCases.first(where:{ layer.tags.contains(prefix+$0.rawValue) }) else {
                 print("Online detail · shot \(i+1) · \(request.rawValue) · ordinary framing")
-                if request == .button || request == .held { throw FilmRequestError.failed }
+                if request == .button || request == .held || request == .shoes { throw FilmRequestError.failed }
                 continue
             }
             let target:Layer,paths:[Int]
@@ -1071,6 +1071,13 @@ actor GLM54LiveTest {
                 target=layer
                 paths=[first]
                 print("Online sewn button · \(last-first) contours · four eyelets · \(art.shapes[first+2].fillHex) · \(art.shapes[last-3].fillHex)")
+            case .shoes:
+                guard request==lens,layer.tags.contains("director:body:近腿"),let art=layer.art,
+                      let mark=layer.tags.first(where:{ $0.hasPrefix("director:shoe-start:") }),
+                      let first=Int(mark.dropFirst("director:shoe-start:".count)),first>0,
+                      art.shapes.count>=first+10 else { throw FilmRequestError.failed }
+                target=layer
+                paths=Array(first..<art.shapes.count)
             case .hand:
                 guard request==lens,layer.tags.contains("director:body:近臂"),
                       let art=layer.art,art.shapes.count>=20 else { throw FilmRequestError.failed }
@@ -1169,6 +1176,11 @@ actor GLM54LiveTest {
             var width=0.0,height=0.0,start:CameraState?
             let opposite=lens == .hand ? p.layers.first { $0.tags.contains("director:body:远臂") } : nil
             var margin=Double.infinity
+            let shoePair=lens == .shoes ? p.layers.filter { candidate in
+                candidate.parentID==target.parentID && (candidate.tags.contains("director:body:近腿") ||
+                    candidate.tags.contains("director:body:远腿"))
+            } : []
+            var soleWidth=Double.infinity,footRoom=Double.infinity,shoeSamples=0
             var edge=Double.infinity,checks=0
             for tick in (2*cut.lowerBound)...(2*(cut.upperBound-1)) {
                 try Task.checkCancellation()
@@ -1181,6 +1193,30 @@ actor GLM54LiveTest {
                       let art=VectorPointPose(layer:target,pose:pose)?.canvas,
                       paths.allSatisfy(art.shapes.indices.contains) else { throw FilmRequestError.failed }
                 let box=paths.isEmpty ? art.bounds : Rect.bounding(points:paths.flatMap { LiveCloth.polygon(art.shapes[$0]) })
+                if lens == .shoes {
+                    guard shoePair.count==2 else { throw FilmRequestError.failed }
+                    // Derive the shoe from the sole on the leg drawing
+                    // without reading the camera's selected path range.
+                    for leg in shoePair {
+                        guard let foot=p.bone(leg.boundBoneIDs.last),pose.isVisible(leg),
+                              let m=pose.layerTransform[leg.id],let rest=leg.art,
+                              let ink=VectorPointPose.reference(leg,in:pose)?.canvas else { throw FilmRequestError.failed }
+                        let sole=m.apply(pose.boneTail(foot))
+                        let feet=rest.shapes.indices.filter { j in
+                            let bound=Rect.bounding(points:LiveCloth.polygon(rest.shapes[j]))
+                            return bound.minY>rest.bounds.maxY-0.17*rest.bounds.height
+                        }
+                        guard feet.count>=10 else { throw FilmRequestError.failed }
+                        let points=feet.flatMap { LiveCloth.polygon(ink.shapes[$0]) }
+                        let area=Rect.bounding(points:points)
+                        guard points.contains(where:{ $0.distance(to:sole)<0.75 }),
+                              DirectorStage.ensembleFits(area,centre:camera.center,zoom:camera.zoom,
+                                width:p.canvasWidth,height:p.canvasHeight,safeFraction:0.94) else { throw FilmRequestError.failed }
+                        soleWidth=min(soleWidth,area.width*camera.zoom)
+                        footRoom=min(footRoom,p.canvasHeight/2-(area.maxY-camera.center.y)*camera.zoom)
+                        shoeSamples+=1
+                    }
+                }
                 if lens == .button {
                     guard eyelets.allSatisfy(art.shapes.indices.contains) else { throw FilmRequestError.failed }
                     let centres=eyelets.map { Rect.bounding(points:LiveCloth.polygon(art.shapes[$0])).center }
@@ -1256,6 +1292,10 @@ actor GLM54LiveTest {
                 guard drift<0.01,half.zoom>=before.zoom-1e-6,half.zoom<=start.zoom+1e-6,
                       abs(half.zoom-(before.zoom+start.zoom)/2)<1e-5 else { throw FilmRequestError.failed }
             }
+            if lens == .shoes {
+                guard shoeSamples>=2,soleWidth>=360,footRoom>=55 else { throw FilmRequestError.failed }
+                print("Online shoe insert · \(shoeSamples) feet · minimum \(Int(soleWidth)) px · floor margin \(Int(footRoom)) px")
+            }
             if buttonSamples>0 {
                 print("Online closure · \(buttonSamples) samples · min height \(Int(low)) · min spacing \(Int(spacing))")
             }
@@ -1267,7 +1307,7 @@ actor GLM54LiveTest {
             }
             // Judge a narrow seam by its length across the screen.
             // Its thickness comes from the material, not the framing.
-            let span = lens == .hand || lens == .held ? max(width,height) : (lens == .eyes || lens.mark != nil ? width : height)
+            let span = lens == .hand || lens == .held || lens == .shoes ? max(width,height) : (lens == .eyes || lens.mark != nil ? width : height)
             guard span>=360 else { throw FilmRequestError.failed }
         }
     }
@@ -2580,7 +2620,7 @@ actor GLM54LiveTest {
             let continuing=root.tags.contains("director:head-hold:\(i+1)")
             if continuing {
                 let detail=DirectorBoard.DetailLens(rawValue:board.shots[i].lens)
-                let offscreen=board.shots[i].faceBeat==nil && (detail == .button || detail?.isInsert==true)
+                let offscreen=board.shots[i].faceBeat==nil && (detail == .button || detail == .shoes || detail?.isInsert==true)
                 if offscreen {
                     guard cuts.indices.contains(i+1),root.tags.contains("director:head-hold:\(i+2)") else {
                         throw FilmRequestError.failed
@@ -2976,8 +3016,12 @@ actor GLM54LiveTest {
                 $0.tags.contains("director:body:躯干") &&
                     $0.tags.contains("director:detail:\(i+1):"+DirectorBoard.DetailLens.button.rawValue)
             }
+            let shoes=p.layers.first {
+                $0.tags.contains("director:body:近腿") &&
+                    $0.tags.contains("director:detail:\(i+1):"+DirectorBoard.DetailLens.shoes.rawValue)
+            }
             let pull=head.tags.contains("director:portrait-pull:\(i+1)")
-            let close=board.shots[i].lens=="推进" || pull || nearHand != nil || fastening != nil || [DirectorBoard.DetailLens.eyes,.face].contains {
+            let close=board.shots[i].lens=="推进" || pull || shoes != nil || nearHand != nil || fastening != nil || [DirectorBoard.DetailLens.eyes,.face].contains {
                 head.tags.contains("director:detail:\(i+1):"+$0.rawValue)
             }
             let shot=board.shots[i]
@@ -3019,7 +3063,7 @@ actor GLM54LiveTest {
                 let blur=backgrounds.map { pose.evaluatedEffects($0).blur*z }.max() ?? 0
                 let handBlur=nearHand.map { pose.evaluatedEffects($0).blur } ?? 0
                 let coatBlur=fastening.map { pose.evaluatedEffects($0).blur } ?? 0
-                guard blur<=37,close || blur==0,pose.evaluatedEffects(current).blur==0,handBlur==0,coatBlur==0 else {
+                guard blur<=37,close || blur==0,pose.evaluatedEffects(current).blur==0,handBlur==0,coatBlur==0,shoes.map({ pose.evaluatedEffects($0).blur==0 }) ?? true else {
                     print("Online focus mismatch · shot \(i+1) frame \(f) · close \(close) · set \(blur) · hand \(handBlur) · coat \(coatBlur)")
                     throw FilmRequestError.failed
                 }
@@ -4245,7 +4289,7 @@ actor GLM54LiveTest {
                   let marks=DirectorBoard.Shot.FaceBeat.landmarks(cut,peak:beat.peak) else {
                 throw FilmRequestError.failed
             }
-            typealias Level=(offset:Double,white:Rect,scale:Double)
+            typealias Level=(offset:Double,white:Rect,scale:Double,aspect:Double)
             let clock=project.frameClock
             func levels(_ tick:Int) throws -> [Level] {
                 let time=Double(tick)/(clock.rate*2)
@@ -4265,7 +4309,7 @@ actor GLM54LiveTest {
                         print("Online lowered gaze · exposed ink at half frame \(tick)")
                         throw FilmRequestError.failed
                     }
-                    return ((iris.center.y-white.center.y)/white.height,white,scale)
+                    return ((iris.center.y-white.center.y)/white.height,white,scale,iris.height*scale/iris.width)
                 }
             }
             let ticks=2*cut.lowerBound...2*marks.peak
@@ -4278,6 +4322,9 @@ actor GLM54LiveTest {
                 permille(zip(before,end).map { ($1.white.height*$1.scale)/($0.white.height*$0.scale) })
             }
             let shifts=delta(after)
+            if after.count==1,let start=before.first,let last=after.first {
+                print("Online profile lid · iris h/w \(start.aspect) to \(last.aspect) · exposed height ‰ \(height(after))")
+            }
             // A sustained look must not repeat the acquisition on the
             // second shot. Compare the last exposed frame across the cut
             // and require the same descent from the original neutral pose.
@@ -4519,6 +4566,8 @@ actor GLM54LiveTest {
         let scan=EvaluatedFraming.Scan(p,layers:layers)
         var checks=0,keyed=0,skipped=0,pens=0,present=0
         var linked=0,linkedKeys=0
+        var mesh=0,controls=0,keys=0,adjusted=0
+        var baked:UInt64=0,flexible:UInt64=0
         var windowed:UInt64=0,standard:UInt64=0
         var reasons=Set<String>()
         var swift:UInt64=0,full:UInt64=0
@@ -4578,6 +4627,27 @@ actor GLM54LiveTest {
                         if layer.hasPointKeys { linkedKeys+=1 }
                         windowed+=after-begin
                         standard+=finish-after
+                        if scan.boundMesh(layer.id) {
+                            mesh+=1
+                            if layer.hasPointKeys { keys+=1 }
+                            baked+=after-begin
+                            flexible+=finish-after
+                        }
+                        // Compare every handle, including covered detail
+                        // inside the outline. The alternate pose always
+                        // uses the reference mesh and PointRef lookup.
+                        guard let positions=scan.linkedPositions(layer.id,in:pose),
+                              let reference=VectorPointPose.reference(layer,in:pose) else { throw FilmRequestError.failed }
+                        let check=PointEditing.points(in:reference.posed)
+                        guard check.count==positions.count else { throw FilmRequestError.failed }
+                        for j in positions.indices where positions[j] != check[j].position {
+                            print("Online skin mismatch · F\(middle) · sample \(t) · point \(j) · mesh \(scan.boundMesh(layer.id))")
+                            throw FilmRequestError.failed
+                        }
+                        controls+=positions.count
+                        if layer.hasSmartShapes,!layer.smartOffsets(in:reference.local,rotations:pose.dialRotations).isEmpty {
+                            adjusted+=1
+                        }
                     }
                     guard a==b else {
                         print("Online bounds mismatch · F\(middle) · keyed \(layer.hasPointKeys)")
@@ -4590,6 +4660,8 @@ actor GLM54LiveTest {
             }
         }
         if linked>0 {
+            print("Online mesh windows · \(mesh) passes · \(keys) keyed · \(Double(flexible)/1e6) to \(Double(baked)/1e6) ms")
+            print("Online skin points · \(controls) exact · \(adjusted) active shape corrections")
             print("Online ink windows · \(linked) matches · \(linkedKeys) keyed · \(Double(standard)/1e6) to \(Double(windowed)/1e6) ms")
         }
         if strokes>0 {
@@ -4736,7 +4808,7 @@ actor GLM54LiveTest {
         struct Story:Decodable { let brief:String }
         let env=ProcessInfo.processInfo.environment
         let example=env["ANIMUSE_GLM54_STORY"] ?? "returnhome"
-        guard ["summit","recognition","nightwatch","lasttrain","returnhome","seaside","gallery","courtyard","farewell","headwind","pier","breakwater","minutehand","glasslight","ridgeline","clockglass","ferryman","windbreak","clockwork","rewind","heartbeat","resolve","respite","pulse","recovery","stevedore","violinist","courier","alarm","localtrain","outbound","express","landing","railwind","concourse","crossing","tidepool","shorecall","westbank","glassbay","inheritance","otaru","redthread","seaglass","cornflower","losttime","encore","reunion","usher","evergreen","afterwork","house","platformnote","gymdoor","shoemaker"].contains(example) else { throw FilmRequestError.notConfigured }
+        guard ["summit","recognition","nightwatch","lasttrain","returnhome","seaside","gallery","courtyard","farewell","headwind","pier","breakwater","minutehand","glasslight","ridgeline","clockglass","ferryman","windbreak","clockwork","rewind","heartbeat","resolve","respite","pulse","recovery","stevedore","violinist","courier","alarm","localtrain","outbound","express","landing","railwind","concourse","crossing","tidepool","shorecall","westbank","glassbay","inheritance","otaru","redthread","seaglass","cornflower","losttime","encore","reunion","usher","evergreen","afterwork","house","platformnote","gymdoor","shoemaker","shoelace"].contains(example) else { throw FilmRequestError.notConfigured }
         let url=URL(fileURLWithPath:"FilmAgentTests/sets/glm54-\(example).json")
         let story=try JSONDecoder().decode(Story.self,from:Data(contentsOf:url))
         let brief:String

@@ -9,6 +9,7 @@ import os
 from pathlib import Path
 import subprocess
 import sys
+import time
 
 
 def update(path, data):
@@ -29,7 +30,11 @@ def build(compiler, arguments):
     # Concurrent stories can share objects. Serialise compilation and
     # linking, then release the lock before any provider request.
     with (cache / "compile.lock").open("a") as lock:
-        fcntl.flock(lock, fcntl.LOCK_EX)
+        try:
+            fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except BlockingIOError:
+            print("Waiting for the current Swift build to release the shared cache", file=sys.stderr, flush=True)
+            fcntl.flock(lock, fcntl.LOCK_EX)
         generated = cache / "generated"
         generated.mkdir(exist_ok=True)
         options, sources, objects = [], [], []
@@ -64,14 +69,37 @@ def build(compiler, arguments):
         # A single Swift frontend compiling the film agent can need over
         # 2 GiB. Limit both concurrent frontends and primaries per batch.
         batch = "1" if int(jobs) == 1 else "2"
-        subprocess.run([compiler, "-c", "-module-name", "FilmHost", "-incremental",
-                        "-enable-batch-mode", "-driver-batch-size-limit", batch, "-j", jobs,
-                        "-output-file-map", str(manifest), "-module-cache-path", str(cache / "modules"),
-                        *options, *sorted(sources)], check=True, stdin=subprocess.DEVNULL)
+        command = [compiler, "-c", "-module-name", "FilmHost", "-incremental",
+                   "-enable-batch-mode", "-driver-batch-size-limit", batch, "-j", jobs,
+                   "-output-file-map", str(manifest), "-module-cache-path", str(cache / "modules"),
+                   *options, *sorted(sources)]
+        # A quiet incremental rebuild can take several minutes after a
+        # change to the shared drawing types. Counts are written outputs,
+        # not a percentage. The driver also checks unchanged dependents.
+        start = time.monotonic()
+        # Keep the lock for the driver lifetime even if this wrapper is
+        # interrupted during compilation. Do not pass interactive stdin.
+        with subprocess.Popen(command, stdin=subprocess.DEVNULL, pass_fds=(lock.fileno(),)) as build_job:
+            while True:
+                try:
+                    status = build_job.wait(timeout=30)
+                    break
+                except subprocess.TimeoutExpired:
+                    written = 0
+                    for obj in objects:
+                        try:
+                            written += Path(obj).stat().st_mtime_ns != mtimes.get(obj)
+                        except FileNotFoundError:
+                            pass
+                    elapsed = int(time.monotonic() - start)
+                    print(f"Swift compiling · {elapsed}s · {written} objects updated · jobs {jobs}",
+                          file=sys.stderr, flush=True)
+            if status:
+                raise subprocess.CalledProcessError(status, command)
         unchanged = sum(Path(obj).stat().st_mtime_ns == mtimes.get(obj) for obj in objects)
         print(f"Swift incremental link: {len(objects)} current compilation units, {unchanged} objects unchanged", flush=True)
         subprocess.run([compiler, *sorted(objects), "-o", str(scratch / "tests")],
-                       check=True, stdin=subprocess.DEVNULL)
+                       check=True, stdin=subprocess.DEVNULL, pass_fds=(lock.fileno(),))
 
 
 if __name__ == "__main__":
