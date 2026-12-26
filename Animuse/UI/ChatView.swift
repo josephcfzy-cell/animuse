@@ -1310,17 +1310,248 @@ private struct FilmTurnaroundGallery: View {
     }
 }
 
-/// Reuse the compressed samples from this window without starting a
-/// generation job, decoding the entire reel or altering canvas playback.
+
+/// Separate renderer and asset window from both production and the
+/// editable canvas. Only the frame currently on screen leaves the actor.
+private actor FilmPreviewReader {
+    private var engine:Renderer?
+
+    func picture(_ timeline:FilmPreviewTimeline,frame:Int,moving:Bool) throws -> CGImage {
+        try Task.checkCancellation()
+        guard let renderer=engine ?? Renderer.make(),renderer.setupError==nil else {
+            throw DirectionFailure("无法启动逐帧预演。")
+        }
+        let project=timeline.project
+        if engine==nil {
+            renderer.prepare(project:project,streamingShotAssets:true)
+            engine=renderer
+        }
+        try Task.checkCancellation()
+        let width=moving ? 640 : 1280
+        let height=moving ? 360 : 720
+        let time=project.frameClock.seconds(frame)
+        return try autoreleasepool {
+            // Playback follows the centre exposure. On pause show the
+            // actual shutter integration at double the display resolution.
+            let bytes=renderer.reviewFrame(project:project,time:time,width:width,height:height,moving:moving)
+            try Task.checkCancellation()
+            let info:CGBitmapInfo=[.byteOrder32Little,CGBitmapInfo(rawValue:CGImageAlphaInfo.premultipliedFirst.rawValue)]
+            guard let bytes,bytes.count==width*height*4,
+                  let provider=CGDataProvider(data:Data(bytes) as CFData),
+                  let space=CGColorSpace(name:CGColorSpace.sRGB),
+                  let image=CGImage(width:width,height:height,bitsPerComponent:8,bitsPerPixel:32,
+                                    bytesPerRow:width*4,space:space,bitmapInfo:info,provider:provider,
+                                    decode:nil,shouldInterpolate:true,intent:.defaultIntent) else {
+                throw DirectionFailure("无法绘制第 \(frame) 帧。")
+            }
+            return image
+        }
+    }
+
+    func release() { engine=nil }
+}
+
+private struct FilmMotionPreview:View {
+    @Environment(\.scenePhase) private var phase
+    let timeline:FilmPreviewTimeline
+    let samples:[FilmPreviewReel.Sample]
+    @Binding var frame:Int
+    let fallback:() -> Void
+    @State private var reader=FilmPreviewReader()
+    @State private var image:CGImage?
+    @State private var presented:Int?
+    @State private var playing=false
+    @State private var loop=false
+    @State private var speed=1.0
+    @State private var revision=0
+
+    private var shot:Int { timeline.shot(frame) }
+    private var end:Int { timeline.frames-1 }
+    private var range:Range<Int> { timeline.cuts[shot] }
+
+    private func seek(_ target:Int,play:Bool=false) {
+        playing=play
+        frame=timeline.clamp(target)
+        revision &+= 1
+    }
+
+    @MainActor private func present(_ job:Int) async {
+        guard phase == .active,revision==job else { return }
+        let animate=playing
+        let take=loop ? range : 0..<timeline.frames
+        let rate=timeline.rate*speed
+        var origin=frame,cursor=frame
+        var start:TimeInterval?
+        do {
+            // Coalesce drag events before a full exposure. An obsolete
+            // job must never replace a more recent seek.
+            if !animate { try await Task.sleep(nanoseconds:32_000_000) }
+            while !Task.isCancelled,revision==job,phase == .active {
+                let still=try await reader.picture(timeline,frame:cursor,moving:animate)
+                try Task.checkCancellation()
+                guard revision==job,phase == .active else { return }
+                image=still
+                presented=cursor
+                frame=cursor
+                guard animate else { return }
+                let now=ProcessInfo.processInfo.systemUptime
+                let zero=start ?? now
+                start=zero
+                let due=zero+Double(cursor-origin+1)/rate
+                if due>now { try await Task.sleep(for:.seconds(due-now)) }
+                try Task.checkCancellation()
+                guard revision==job else { return }
+                if cursor==take.upperBound-1 {
+                    if !loop { seek(cursor);return }
+                    cursor=take.lowerBound
+                    origin=cursor
+                    start=nil
+                } else {
+                    let elapsed=ProcessInfo.processInfo.systemUptime-zero
+                    cursor=max(cursor+1,timeline.next(after:cursor,origin:origin,elapsed:elapsed,
+                                                       speed:speed,stop:take.upperBound-1))
+                }
+            }
+        } catch is CancellationError { return }
+        catch {
+            guard !Task.isCancelled,revision==job,phase == .active else { return }
+            playing=false
+            fallback()
+        }
+    }
+
+    var body:some View {
+        let job=revision
+        VStack(alignment:.leading,spacing:14) {
+            Color.black.aspectRatio(16.0/9,contentMode:.fit)
+                .overlay {
+                    if let image {
+                        Image(decorative:image,scale:1).resizable().scaledToFit()
+                    }
+                    if presented != frame { ProgressView().tint(.white) }
+                }
+                .clipShape(RoundedRectangle(cornerRadius:10))
+                .accessibilityElement(children:.ignore)
+                .accessibilityLabel(presented.map { "第 \(timeline.shot($0)+1) 镜，第 \($0) 帧" } ?? "正在载入画面")
+            transport
+            HStack {
+                Text("镜 \(shot+1) / \(timeline.cuts.count)").font(.headline)
+                Spacer()
+                Text("F\(frame) · "+String(format:"%.2f 秒",Double(frame)/timeline.rate))
+                    .font(.subheadline.monospacedDigit()).foregroundStyle(.secondary)
+            }
+            Text(timeline.beats[shot])
+            HStack(spacing:16) {
+                Picker("播放速度",selection:$speed) {
+                    Text("¼×").tag(0.25)
+                    Text("½×").tag(0.5)
+                    Text("1×").tag(1.0)
+                }.pickerStyle(.segmented).frame(maxWidth:222)
+                Button { loop.toggle() } label: {
+                    Label("单镜循环",systemImage:"repeat.1").font(.subheadline)
+                }.buttonStyle(.bordered).tint(loop ? Color.accentColor : Color.secondary)
+                .accessibilityValue(loop ? "开启" : "关闭")
+            }
+            Divider()
+            strip
+            Text("拖动查看任意一帧，点镜头可跳到开头。播放时按原片时间定位，设备繁忙时会跳帧。暂停后显示更清晰的画面。")
+                .font(.footnote).foregroundStyle(.secondary)
+        }
+        .task(id:job) { await present(job) }
+        .onChange(of:speed) { _,_ in if playing { seek(frame,play:true) } }
+        .onChange(of:loop) { _,_ in if playing { seek(frame,play:true) } }
+        .onChange(of:phase) { _,state in
+            seek(frame)
+            if state != .active { Task { await reader.release() } }
+        }
+        .onDisappear { Task { await reader.release() } }
+    }
+
+    private var transport:some View {
+        HStack(spacing:4) {
+            Button { seek(frame-1) } label: {
+                Image(systemName:"backward.frame.fill").frame(width:44,height:44)
+            }.disabled(frame==0).accessibilityLabel("上一帧")
+            Button {
+                let restart=loop ? range.upperBound-1 : end
+                let first=loop ? range.lowerBound : 0
+                seek(!playing && frame==restart ? first : frame,play:!playing)
+            } label: {
+                Image(systemName:playing ? "pause.fill" : "play.fill").frame(width:44,height:44)
+            }.disabled(end==0).accessibilityLabel(playing ? "暂停" : "播放")
+            Slider(value:Binding(get:{ Double(frame) },set:{ seek(Int($0.rounded())) }),
+                   in:0...Double(max(1,end)),step:1)
+                .disabled(end==0).accessibilityLabel("逐帧预演进度")
+                .accessibilityValue("第 \(frame) 帧").accessibilityIdentifier("chat.preview.scrubber")
+            Button { seek(frame+1) } label: {
+                Image(systemName:"forward.frame.fill").frame(width:44,height:44)
+            }.disabled(frame==end).accessibilityLabel("下一帧")
+        }.buttonStyle(.plain)
+    }
+
+    private var strip:some View {
+        ScrollViewReader { proxy in
+            ScrollView(.horizontal,showsIndicators:false) {
+                LazyHStack(spacing:8) {
+                    ForEach(timeline.cuts.indices,id:\.self) { i in
+                        let take=timeline.cuts[i]
+                        Button { seek(take.lowerBound) } label: {
+                            VStack(alignment:.leading,spacing:4) {
+                                FilmShotPoster(sample:samples.first(where:{ $0.shot==i+1 && $0.midpoint }))
+                                Text("镜 \(i+1) · F\(take.lowerBound)").font(.caption.monospacedDigit())
+                            }.padding(5).background(i==shot ? Theme.cardHighlight : Theme.card,
+                                                      in:RoundedRectangle(cornerRadius:9))
+                        }.buttonStyle(.plain).id(i).accessibilityLabel("跳到第 \(i+1) 镜")
+                    }
+                }
+            }.frame(minHeight:92)
+            .onChange(of:shot) { _,next in proxy.scrollTo(next,anchor:.center) }
+        }
+    }
+}
+
+private struct FilmShotPoster:View {
+    let sample:FilmPreviewReel.Sample?
+    @State private var poster:UIImage?
+
+    var body:some View {
+        Group {
+            if let poster { Image(uiImage:poster).resizable().scaledToFit() }
+            else { Image(systemName:"film") }
+        }
+        .frame(width:100,height:56)
+        .clipShape(RoundedRectangle(cornerRadius:5))
+        .task(id:sample?.frame) {
+            guard let sample,let original=UIImage(data:sample.image) else { poster=nil;return }
+            let thumbnail=await original.byPreparingThumbnail(ofSize:CGSize(width:220,height:124))
+            if !Task.isCancelled { poster=thumbnail ?? original }
+        }
+    }
+}
+
+/// The completed preview remains independent of canvas playback.
 private struct FilmPreviewSheet: View {
     @Environment(\.dismiss) private var dismiss
     @Environment(\.scenePhase) private var phase
     let reel:FilmPreviewReel
+    @State private var position=0
+    @State private var useSamples=false
+    @State private var unavailable=false
     @State private var cursor=0
     @State private var playing=false
 
     private var sample:FilmPreviewReel.Sample { reel.samples[cursor] }
     private var last:Int { reel.samples.count-1 }
+
+    private func selectSample() {
+        let shot=reel.timeline.map { $0.shot(position)+1 }
+        let indices=reel.samples.indices.filter { reel.samples[$0].shot==shot }
+        // Prefer a picture in the same shot, even for a cut where the
+        // nearest frame in the other shot is only a single tick away.
+        let pool=indices.isEmpty ? Array(reel.samples.indices) : indices
+        cursor=pool.min { abs(reel.samples[$0].frame-position)<abs(reel.samples[$1].frame-position) } ?? 0
+        useSamples=true
+    }
 
     private func seek(_ index:Int) {
         playing=false
@@ -1330,34 +1561,40 @@ private struct FilmPreviewSheet: View {
     var body: some View {
         NavigationStack {
             ScrollView {
-                VStack(alignment:.leading,spacing:16) {
-                    if let still=UIImage(data:sample.image) {
-                        Image(uiImage:still).resizable().scaledToFit()
-                            .frame(maxWidth:.infinity)
-                            .background(Color.black)
-                            .clipShape(RoundedRectangle(cornerRadius:10))
-                            .accessibilityLabel("第 \(sample.shot) 镜，第 \(sample.frame) 帧")
+                if let timeline=reel.timeline,!useSamples {
+                    FilmMotionPreview(timeline:timeline,samples:reel.samples,frame:$position) {
+                        unavailable=true
+                        selectSample()
+                    }.id(timeline.id).padding()
+                } else {
+                    if unavailable {
+                        Text("逐帧渲染暂时不可用，已切到抽样预演。").font(.footnote)
+                            .foregroundStyle(.secondary).padding(.horizontal)
                     }
-                    controls
-                    HStack {
-                        Text("第 \(sample.shot) / \(reel.shots) 镜").font(.headline)
-                        Spacer()
-                        Text("F\(sample.frame) · "+String(format:"%.2f 秒",Double(sample.frame)/reel.rate))
-                            .font(.subheadline.monospacedDigit()).foregroundStyle(.secondary)
-                    }
-                    Text(sample.beat).font(.body)
-                    Divider()
-                    Text("抽样预演 · \(reel.samples.count) 帧").font(.subheadline.weight(.semibold))
-                    shotStrip
-                    Text(reel.omitted==0 ? "按原片节奏切换抽样帧。下一次制作或切换任务后清除。" :
-                         "受内存限制，省略了 \(reel.omitted) 个样本。下一次制作或切换任务后清除。")
-                        .font(.footnote).foregroundStyle(.secondary)
-                }.padding()
+                    sampleView
+                }
             }
             .navigationTitle("回看预演").navigationBarTitleDisplayMode(.inline)
-            .toolbar { Button("完成") { dismiss() } }
+            .toolbar {
+                if reel.timeline != nil {
+                    ToolbarItem(placement:.topBarLeading) {
+                        Button(useSamples ? "逐帧回看" : "看抽样图") {
+                            playing=false
+                            unavailable=false
+                            if useSamples {
+                                position=sample.frame
+                                useSamples=false
+                            } else { selectSample() }
+                        }
+                    }
+                }
+                ToolbarItem(placement:.confirmationAction) { Button("完成") { dismiss() } }
+            }
         }
         .onChange(of:phase) { _,p in if p != .active { playing=false } }
+        .onChange(of:reel.timeline?.id) { _,next in
+            if next==nil && !useSamples { selectSample() }
+        }
         .task(id:playing) {
             guard playing else { return }
             while cursor<last {
@@ -1369,6 +1606,32 @@ private struct FilmPreviewSheet: View {
             }
             playing=false
         }
+    }
+
+    private var sampleView:some View {
+        VStack(alignment:.leading,spacing:16) {
+            if let still=UIImage(data:sample.image) {
+                Image(uiImage:still).resizable().scaledToFit()
+                    .frame(maxWidth:.infinity)
+                    .background(Color.black)
+                    .clipShape(RoundedRectangle(cornerRadius:10))
+                    .accessibilityLabel("第 \(sample.shot) 镜，第 \(sample.frame) 帧")
+            }
+            controls
+            HStack {
+                Text("第 \(sample.shot) / \(reel.shots) 镜").font(.headline)
+                Spacer()
+                Text("F\(sample.frame) · "+String(format:"%.2f 秒",Double(sample.frame)/reel.rate))
+                    .font(.subheadline.monospacedDigit()).foregroundStyle(.secondary)
+            }
+            Text(sample.beat).font(.body)
+            Divider()
+            Text("抽样预演 · \(reel.samples.count) 帧").font(.subheadline.weight(.semibold))
+            shotStrip
+            Text(reel.omitted==0 ? "按原片节奏切换抽样帧。下一次制作或切换任务后清除。" :
+                 "受内存限制，省略了 \(reel.omitted) 个样本。下一次制作或切换任务后清除。")
+                .font(.footnote).foregroundStyle(.secondary)
+        }.padding()
     }
 
     private var controls:some View {

@@ -1021,6 +1021,16 @@ final class Renderer: NSObject, MTKViewDelegate {
         }
     }
 
+    /// Use one renderer-local readback allocation. During playback
+    /// evaluate the centre exposure. A paused frame takes the same
+    /// shutter and pupil path as the production preview.
+    func reviewFrame(project:Project,time:Double,width:Int,height:Int,moving:Bool) -> [UInt8]? {
+        if moving,!CompositeMaskGraph.usesSampledPupil(project) {
+            return sampleBGRA(project:project,time:time,width:width,height:height)
+        }
+        return renderBGRA(project:project,time:time,width:width,height:height)
+    }
+
     /// Serial export readback owns its scratch texture. Only copied bytes escape, so the
     /// next frame can reuse the allocation without mutating an earlier caller's texture.
     func renderBGRA(project: Project, time: Double, width: Int, height: Int) -> [UInt8]? {

@@ -115,8 +115,50 @@ struct FilmTurnaround {
     let svg: Data
 }
 
-/// Keep the original compressed preview samples for local scrubbing.
-/// Never render a second time or store a copy in the chat archive.
+/// Window-local, read-only view of the last successful preview. Arrays
+/// in Project stay copy-on-write. Never serialize this into chat history.
+struct FilmPreviewTimeline {
+    let id=UUID()
+    let project:Project
+    let cuts:[Range<Int>]
+    let beats:[String]
+    let frames:Int
+    var rate:Double { project.frameClock.rate }
+
+    init?(_ project:Project,cuts:[Range<Int>],beats:[String]) {
+        guard let count=project.frameClock.count(seconds:project.duration),count>0,
+              !beats.isEmpty,beats.count==cuts.count,cuts.first?.lowerBound==0,
+              cuts.last?.upperBound==count,cuts.allSatisfy({ !$0.isEmpty }),
+              zip(cuts,cuts.dropFirst()).allSatisfy({ $0.upperBound==$1.lowerBound }) else { return nil }
+        self.project=project
+        self.cuts=cuts
+        self.beats=beats
+        self.frames=count
+    }
+
+    func clamp(_ frame:Int) -> Int { min(frames-1,max(0,frame)) }
+    func shot(_ frame:Int) -> Int {
+        let n=clamp(frame)
+        return cuts.firstIndex(where:{ $0.contains(n) }) ?? 0
+    }
+
+    /// Base the next presentation on elapsed time. Slow devices can
+    /// skip intervening display frames, but never step past a cut or
+    /// skip the very last frame of the selected take.
+    func next(after frame:Int,origin:Int,elapsed:TimeInterval,speed:Double,stop:Int) -> Int {
+        let last=clamp(stop),current=min(clamp(frame),last)
+        let range=cuts[shot(current)]
+        let limit=min(last,current==range.upperBound-1 ? range.upperBound : range.upperBound-1)
+        let start=min(current,clamp(origin))
+        let amount=elapsed*rate*speed
+        guard amount.isFinite,amount>=0 else { return current }
+        let ticks=Int(min(Double(frames),amount+1e-7))
+        return min(limit,max(current,start+ticks))
+    }
+}
+
+/// Original compressed pictures remain available independently of the
+/// live timeline, including after a memory warning.
 struct FilmPreviewReel {
     struct Sample:Identifiable {
         let shot:Int
@@ -132,6 +174,7 @@ struct FilmPreviewReel {
     private(set) var samples=[Sample]()
     private(set) var bytes=0
     private(set) var omitted=0
+    var timeline:FilmPreviewTimeline? = nil
 
     mutating func keep(_ sample:Sample) {
         let size=sample.image.count
@@ -3674,7 +3717,10 @@ extension AppModel {
                     try check()
                     filmAgent.steps.append(contentsOf:contacts)
                 }
-                if !reel.samples.isEmpty { filmAgent.reel=reel }
+                if !reel.samples.isEmpty {
+                    reel.timeline=FilmPreviewTimeline(film,cuts:proofCuts,beats:board.shots.map(\.beat))
+                    filmAgent.reel=reel
+                }
                 update("预演完成",1,"已检查 \(previewCount) 个画面样本")
                 rememberTaskRequest(brief,result:.previewed,destination:history)
                 assistantNote("\(origin) · 《\(film.name)》已预演 \(count) 镜，未保存、导出或更改原工程。")

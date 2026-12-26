@@ -3531,6 +3531,64 @@ actor GLM54LiveTest {
         print("Online preview · \(project.layers.count) layers · \(animated) point tracks · \(ranges.count) ranges · \(banks) foothills · \(checked) bank vertices checked · \(extensionHeight) backing extension")
     }
 
+    /// Only inspect the fresh production preview. The host and iOS use
+    /// exactly the same presentation clock and immutable project.
+    static func inspectTimeline(_ reel:FilmPreviewReel) throws {
+        guard let film=reel.timeline,film.rate==reel.rate,film.cuts.count==reel.shots,
+              film.clamp(-1)==0,film.clamp(film.frames)==film.frames-1,
+              film.project.frameClock.count(seconds:film.project.duration)==film.frames else {
+            print("Online timeline · invalid cut list")
+            throw FilmRequestError.failed
+        }
+        let end=film.frames-1
+        for speed in [0.25,0.5,1.0] {
+            for frame in 0...end {
+                let elapsed=Double(frame)/(film.rate*speed)
+                guard film.next(after:max(0,frame-1),origin:0,elapsed:elapsed,speed:speed,stop:end)==frame else {
+                    print("Online timeline · missed frame \(frame) at \(speed)")
+                    throw FilmRequestError.failed
+                }
+            }
+        }
+        var between=Set<Int>()
+        let retained=Set(reel.samples.map(\.frame))
+        for (index,cut) in film.cuts.enumerated() {
+            let first=cut.lowerBound,last=cut.upperBound-1
+            guard film.shot(first)==index,film.shot(last)==index,
+                  film.next(after:first,origin:first,elapsed:3600,speed:1,stop:last)==last,
+                  film.next(after:last,origin:first,elapsed:3600,speed:1,stop:last)==last,
+                  film.next(after:last,origin:first,elapsed:3600,speed:1,stop:end)==min(end,last+1)
+            else { throw FilmRequestError.failed }
+            let mid=(first+last)/2
+            for frame in mid-1...mid+1 where cut.contains(frame) && !retained.contains(frame) {
+                between.insert(frame)
+            }
+        }
+        let clock=film.project.frameClock
+        for sample in reel.samples {
+            let shot=film.shot(sample.frame)
+            guard shot+1==sample.shot,film.beats[shot]==sample.beat,
+                  try StandaloneSVG.encode(film.project,time:clock.seconds(sample.frame))==sample.image else {
+                print("Online timeline · preview mismatch at \(sample.frame)")
+                throw FilmRequestError.failed
+            }
+        }
+        var generated=0
+        if let path=ProcessInfo.processInfo.environment["ANIMUSE_GLM54_PREVIEWS"],!path.isEmpty {
+            let folder=URL(fileURLWithPath:path,isDirectory:true).appendingPathComponent("timeline")
+            try FileManager.default.createDirectory(at:folder,withIntermediateDirectories:true)
+            for cut in film.cuts {
+                let mid=(cut.lowerBound+cut.upperBound-1)/2
+                for f in mid-1...mid+1 where cut.contains(f) {
+                    let data=try StandaloneSVG.encode(film.project,time:clock.seconds(f))
+                    try data.write(to:folder.appendingPathComponent("frame-\(f)-\(UUID().uuidString).svg"),options:.withoutOverwriting)
+                    generated+=1
+                }
+            }
+        }
+        print("Online timeline · \(film.frames) indices × 3 rates · \(reel.samples.count) matched · \(between.count) extra frames · \(generated) saved")
+    }
+
     @MainActor static func run() async throws {
         // Read only the public story. Never install the replay transport.
         struct Story:Decodable { let brief:String }
@@ -3591,6 +3649,7 @@ actor GLM54LiveTest {
         let represented=Set(reel.samples.filter(\.midpoint).map(\.shot)).count
         print("Online scrubber · \(reel.samples.count) samples · \(represented)/\(reel.shots) midpoints · \(reel.omitted) omitted · \(reel.bytes) bytes · \(vm.filmAgent.requestCount) requests")
         guard represented==reel.shots || reel.omitted>0 else { throw FilmRequestError.failed }
+        try inspectTimeline(reel)
         try await vm.inspectLiveDraft()
         guard await shared.complete(),vm.previews.count>6,vm.commits==0,vm.exportTask==nil else {
             print("Online incomplete · \(vm.previews.count) previews · \(vm.commits) commits")

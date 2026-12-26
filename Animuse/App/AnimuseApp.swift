@@ -36,6 +36,7 @@ struct WindowRoot: View {
             .onReceive(NotificationCenter.default.publisher(for: UIApplication.didReceiveMemoryWarningNotification)) { _ in
                 // Do not immediately refill under memory pressure.
                 _ = model.applyPreviewCache(.limit(0))
+                model.filmAgent.reel?.timeline=nil
             }
             .onReceive(NotificationCenter.default.publisher(for: AppModel.miMoSettingsDidChange)) { _ in
                 model.objectWillChange.send()
