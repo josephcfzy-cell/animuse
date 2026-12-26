@@ -20,6 +20,9 @@ struct DirectorFigure: Codable, Equatable {
     var sleeveRevision:Int? = nil
     var liningRevision:Int? = nil
     var zipRevision:Int? = nil
+    /// Minimum knee bend in drafting units, selected from the approved
+    /// planted body motion when commissioning a new standing figure.
+    var kneeReserve:Int? = nil
 
     /// The model sheet separates the shoulder girdle, soft tissue and
     /// distribution of weight from the cut or thickness of the costume.
@@ -137,6 +140,7 @@ struct DirectorFigure: Codable, Equatable {
                 throw DirectionFailure("figure.form 的 turn 为 0 到 60 度，taper、upperArm、lean 取 −10 到 10 的整数。")
             }
         }
+        guard (0...132).contains(kneeReserve ?? 0) else { throw Self.invalid }
         guard (-10...10).contains(ease ?? 0) else {
             throw DirectionFailure("上衣的宽松量 ease 取 −10 至 10 的整数。")
         }
@@ -206,6 +210,69 @@ struct DirectorFigure: Codable, Equatable {
 }
 
 extension DirectorFigure {
+    /// At commission time we already know every half-frame of a
+    /// weight shift. Select the shallowest natural flex that allows
+    /// the whole action, before paying for a second actor drawing.
+    /// Never stretch a bone, move a goal, change a body key, or modify
+    /// an approved actor. Standard post-bind IK checks still apply.
+    struct KneeFit {
+        let trial:DirectorStage.SupportTrial
+        let actor:Int
+        let takes:[(Int,DirectorBoard.Shot)]
+
+        init?(_ board:DirectorBoard,actor:Int,trial:DirectorStage.SupportTrial) {
+            guard trial.allowsFit,!trial.pairedWalk,trial.cuts.count==board.shots.count else { return nil }
+            var list=[(Int,DirectorBoard.Shot)]()
+            for (i,shot) in board.shots.enumerated() {
+                guard let motion=shot.originalPerformance?.first(where:{ $0.actor==actor }),
+                      motion.requiresLegs else { continue }
+                guard !motion.automaticWalk,motion.body != nil,motion.steps?.isEmpty != false,
+                      (motion.travel ?? 0)==0,motion.valid else { return nil }
+                list.append((i,shot))
+            }
+            guard !list.isEmpty else { return nil }
+            self.actor=actor
+            self.trial=trial
+            takes=list
+        }
+
+        func reserve(_ head:DirectorPortrait) throws -> Int? {
+            guard let figure=head.figure,head.view == .left || head.view == .right else { return nil }
+            func reaches(_ bend:Int) throws -> Bool {
+                try Task.checkCancellation()
+                var candidate=figure
+                candidate.kneeReserve=bend>0 ? bend : nil
+                let draft=FigureDraft(candidate,head)
+                do {
+                    var legs=try [draft.leg(false),draft.leg(true)]
+                    if head.view == .left { legs=legs.map { $0.lookingLeft() } }
+                    for (index,shot) in takes {
+                        try trial.check(shot,index:index,actor:actor,parts:legs)
+                    }
+                    return true
+                } catch is DirectionFailure { return false }
+            }
+            guard try !reaches(0) else { return nil }
+            var low=0,high=132
+            guard try reaches(high) else { return nil }
+            while high-low>1 {
+                let half=(low+high)/2
+                if try reaches(half) { high=half } else { low=half }
+            }
+            // Crossing a straight knee at full extension makes the
+            // angular velocity spike. Add less than two stage pixels
+            // of forward knee position, then check both chains again.
+            let safe=min(132,high+6)
+            let chosen=try reaches(safe) ? safe : high
+            #if ANIMUSE_FILM_HOST
+            if GLM54LiveTest.enabled {
+                print("Online knee reserve · actor \(actor) · \(takes.count) actions · first valid \(high) · approved \(chosen)")
+            }
+            #endif
+            return chosen
+        }
+    }
+
     /// A three-quarter bow has a component towards the viewer. Keep
     /// the director's screen lean, shorten the projected hip-to-neck
     /// distance, and use the very same map for the shoulder sockets.
@@ -329,7 +396,7 @@ extension DirectorFigure {
                 if fastened != nil {
                     // Index and thumb meet first. The remaining digits wrap
                     // around the back of the tab without flattening on cloth.
-                    return .init(curl:clench,spread:0.08*lift,pressure:0.2*press,bends:bends)
+                    return .init(curl:clench,spread:0.08*lift,pressure:0.2*press,bends:bends,pinch:press)
                 }
                 let gather=0.22*lead
                 return .init(curl:max(clench,gather),spread:0.42*press+0.15*lift,pressure:0.28*press,bends:bends)
@@ -442,11 +509,23 @@ extension DirectorFigure {
         let lower,upper,grip:Vec2
         let offsets:[(index:Int,delta:Vec2)]
 
+        /// Two facing pad edges. Their endpoints follow the actual
+        /// projected thumb and index, including in a mirrored drawing.
+        static func pads(_ ink:VectorArt) -> (thumb:Vec2,index:Vec2)? {
+            let i=ink.shapes.count-15
+            guard i>=0 else { return nil }
+            let a=ink.shapes[i].commands,b=ink.shapes[i+3].commands
+            guard a.count==10,(12...13).contains(b.count),
+                  case .quad(_,let u)=a[6],case .quad(_,let v)=b[b.count-5],u.distance(to:v)>0.1
+            else { return nil }
+            return (u,v)
+        }
+
         /// Measure both stops before any wind, arm or torso key is applied.
         /// A saved pose can be checked against the same costume drawing.
         static func register(_ head:DirectorPortrait,rest:VectorArt) throws
         -> (tab:Int,lower:Vec2,upper:Vec2,offsets:[(index:Int,delta:Vec2)]) {
-            guard let spec=head.figure,spec.garment?.closure == .zip,spec.zipRevision==1
+            guard let spec=head.figure,spec.garment?.closure == .zip,(1...2).contains(spec.zipRevision ?? 0)
             else { throw Self.failure }
             let draft=FigureDraft(spec,head)
             func panel(_ open:Bool) throws -> (art:VectorArt,tab:Int,seam:Range<Int>) {
@@ -488,7 +567,11 @@ extension DirectorFigure {
             let thumb=Rect.bounding(points:LiveCloth.polygon(fingers.shapes[first+1]))
             let index=Rect.bounding(points:LiveCloth.polygon(fingers.shapes[first+4]))
             guard !thumb.isEmpty,!index.isEmpty else { throw Self.failure }
-            let pad=thumb.center.lerp(index.center,0.60)
+            let pad:Vec2
+            if head.figure?.zipRevision==2 {
+                guard arm.tags.contains("director:pinching"),let pads=Self.pads(fingers) else { throw Self.failure }
+                pad=pads.thumb.lerp(pads.index,0.5)
+            } else { pad=thumb.center.lerp(index.center,0.60) }
             let axis=(end-chain.tip).normalized
             let vector=pad-chain.tip
             grip=Vec2(vector.dot(axis),vector.dot(Vec2(-axis.y,axis.x)))
@@ -715,7 +798,7 @@ extension DirectorFigure {
     /// Return the contact-free fist drawn in the same wrist space as
     /// the open hand. Match both the declared axes and individual brush
     /// paths. A recolour may use the drawing, a retouched finger may not.
-    static func foldedHand(_ arm:DirectorPart,head:DirectorPortrait?) -> [Vec2]? {
+    static func foldedHand(_ arm:DirectorPart,head:DirectorPortrait?,pinch:Bool=false) -> [Vec2]? {
         guard let head,let figure=head.figure,head.style != nil,head.view != nil,
               (try? head.check()) != nil,let digits=arm.fingers,
               arm.joint=="近臂" || arm.joint=="远臂" else { return nil }
@@ -728,7 +811,8 @@ extension DirectorFigure {
         let closed=FigurePanel(draft.nib,project)
         let dorsal=near != draft.back
         let axes=draft.fingers(open,dorsal:dorsal,folded:false)
-        _=draft.fingers(closed,dorsal:dorsal,folded:true)
+        if pinch && (!dorsal || !near || figure.zipRevision != 2) { return nil }
+        _=draft.fingers(closed,dorsal:dorsal,folded:true,pinch:pinch)
         let flip=head.view == .left
         let first=arm.art.shapes.count-open.rows.count
         guard first>=0,open.rows.count==closed.rows.count,
@@ -1439,7 +1523,12 @@ private struct FigureDraft {
         let carrying=max(0,sign*load),free=max(0,-sign*load)
         let axis=(hip+ankle)*0.5
         let bend=side ? 27+spread*0.55+free*45 : -sign*(13+free*22)
-        let knee=axis+bend*(1-0.84*carrying)
+        let relaxed=bend*(1-0.84*carrying)
+        let room=Double(spec.kneeReserve ?? 0)
+        // The two chains share a minimum bend, not a common knee
+        // position. Preserve support asymmetry and the shoe registration.
+        let flex=side ? max(relaxed,room+min(12,relaxed*0.15)) : relaxed
+        let knee=axis+(room>0 ? flex : relaxed)
         let panel=FigurePanel(nib) { v in
             let y=v.y
             let center=y<1100 ? hip+(knee-hip)*max(0,(y-634)/466)
@@ -1698,13 +1787,40 @@ private struct FigureDraft {
         return fingers(panel,dorsal:dorsal,folded:false)
     }
 
+    /// The thumb turns out from its thenar mass. The index hooks
+    /// across from the other side, leaving a narrow gap to see the tab.
+    /// Preserve the rest drawing's control count and order. The final
+    /// return of each distal pad is its point of contact.
+    private func opposablePair(_ panel:FigurePanel) {
+        let t=774+fingerLength/3
+        panel.fill(skinLine,"-18 702 Q -42 705 -51 731 L -56 744 L -56 \(t-17) Q -55 \(t-6) -46 \(t+2) L -43 \(t+3) Q -38 \(t+4) -38 \(t) L -40 \(t-22) Q -36 744 -17 740")
+        panel.fill(skinShade,"-18 706 Q -39 709 -48 731 L -53 745 L -53 \(t-16) Q -50 \(t-5) -45 \(t) L -43 \(t+1) Q -40 \(t+1) -40 \(t-4) L -39 730")
+        panel.fill(skin,"-13 703 Q -38 711 -46 732 L -50 747 L -48 \(t-13) L -43 \(t-16) Q -40 \(t-18) -42 747 L -38 745 L -23 739 Q -10 731 -13 703")
+        let sculpt=spec.form != nil && !comic
+        let outer=sculpt
+            ? "Q -32 \(t+12) -34 \(t+6) Q -36 \(t+3) -34 \(t)"
+            : "Q -29 \(t+13) -31 \(t+10) L -35 \(t+5) Q -36 \(t+3) -34 \(t)"
+        panel.fill(skinLine,"-33 740 Q -24 732 -15 739 L -9 \(t-19) Q -7 \(t-13) -10 \(t-7) L -17 \(t+8) L -24 \(t+11) "+outer+" L -26 \(t-12) L -31 754 L -33 740")
+        let inner=sculpt
+            ? "Q -30 \(t+10) -32 \(t+6) Q -34 \(t+3) -31 \(t)"
+            : "Q -29 \(t+10) -31 \(t+6) L -31 \(t)"
+        panel.fill(skin,"-31 737 Q -23 730 -17 738 L -11 \(t-19) Q -9 \(t-14) -12 \(t-8) L -19 \(t+6) L -24 \(t+9) "+inner+" L -23 \(t-12) L -29 752")
+        if sculpt {
+            panel.fill(skinShade,"-12 \(t-15) L -13 \(t-7) Q -18 \(t+4) -24 \(t+8) Q -30 \(t+10) -32 \(t+4) L -25 \(t+3) L -22 \(t-3) Q -17 \(t-7) -15 \(t-15)")
+        } else {
+            panel.fill(skinLight,"-27 \(t+1) L -24 \(t-5) Q -21 \(t-7) -18 \(t-3) L -22 \(t+3) L -26 \(t+3)")
+        }
+    }
+
     /// Two drawings with matching points. In a fist the dorsal view
     /// exposes the ridge of each knuckle, the palm view its folded pad.
     /// Only the open drawing declares the five rest axes.
-    func fingers(_ panel:FigurePanel,dorsal:Bool,folded:Bool) -> [DirectorPart.Finger] {
+    func fingers(_ panel:FigurePanel,dorsal:Bool,folded:Bool,pinch:Bool=false) -> [DirectorPart.Finger] {
         var digits=[DirectorPart.Finger]()
         let start=panel.rows.count
-        if folded {
+        if pinch {
+            opposablePair(panel)
+        } else if folded {
             if dorsal {
                 panel.fill(skinLine,"-20 710 Q -41 702 -44 724 L -45 735 L -43 742 Q -39 750 -34 751 L -25 754 Q -19 755 -17 748 L -18 735 Q -17 723 -20 710")
                 panel.fill(skinShade,"-20 710 Q -39 707 -41 725 L -42 734 L -40 741 Q -36 747 -33 748 L -25 751 Q -21 751 -19 747 L -20 735")
@@ -1720,18 +1836,18 @@ private struct FigureDraft {
             panel.fill(skin,"-13 701 Q -30 702 -36 722 L -41 736 L -48 745 L -43 743 Q -35 739 -31 743 L -26 746 L -12 736 Q -5 715 -13 701")
             digits.append(.init(first:start,count:3,base:panel.at(-26,713),tip:panel.at(-53,759)))
         }
-        for i in 0..<4 {
+        for i in (pinch ? 1 : 0)..<4 {
             let first=panel.rows.count,x=i*16-24
             let y=[745,749,746,740][i]
             let length=[58,65,59,46][i]+fingerLength*[8,9,8,6][i]/10
-            let z=y+[17,18,16,13][i]+fingerLength/5
+            let z=y+[17,18,16,13][i]+fingerLength/5+(pinch ? [0,10,6,4][i] : 0)
             // Index leads, middle and ring fall together, little finger
             // turns in sooner. The pad flattens at the distal joint.
             let t=folded ? z : y+length
             let u=x+(folded ? [1,0,-2,-4] : [-12,-4,-4,1])[i]
             let m=x+(folded ? 0 : [-3,1,2,3][i])
             let d=x+(folded ? (u-x)/2 : [-7,-1,-1,3][i])
-            let a=folded ? y+2 : y+length*44/100
+            let a=folded ? y+(pinch ? 6 : 2) : y+length*44/100
             let b=folded ? z-7 : y+length*75/100
             let w=i==3 ? 7 : 8
             let h=folded ? w : w-2
@@ -2492,7 +2608,7 @@ private extension FigureDraft {
 
     func front(_ p:FigurePanel,_ g:DirectorFigure.Garment,stop:Int,unfastened:Bool) {
         let x=frontSeam,top=unfastened ? 314 : opening
-        let taped=g.closure == .zip && spec.zipRevision==1
+        let taped=g.closure == .zip && (1...2).contains(spec.zipRevision ?? 0)
         let bottom=stop-(spec.cut == .flight ? 26 : 86)
         let trim=wear>3 ? scour : light
         if g.closure == .open {
@@ -2534,7 +2650,7 @@ private extension FigureDraft {
                 p.fill(accent,"-25 16 Q -4 \(top*2/3) \(x) \(top-8) L 72 22")
             }
             if g.closure == .zip {
-                if spec.zipRevision==1 {
+                if (1...2).contains(spec.zipRevision ?? 0) {
                     // The live opening is drafted at both stops on the same
                     // chest. The shirt, tape, teeth and slider share one V.
                     let first=p.rows.count-3

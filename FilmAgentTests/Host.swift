@@ -1632,6 +1632,7 @@ actor GLM54LiveTest {
             let locator=coat.tags.first(where:{ $0.hasPrefix(DirectorFigure.Fastening.tag) })
             let slots=locator?.split(separator:":").compactMap { Int($0) } ?? []
             var slide=[(frame:Int,pos:Vec2)](),gap=0.0,width=Double.greatestFiniteMagnitude
+            var readable=0,exposed=0,closest=Double.greatestFiniteMagnitude
             let samples=act.pace == nil && !fastening ? Set((0...18).map { first+($0*(end-first)+9)/18 }).sorted() : Array(cut)
             for f in samples {
                 try Task.checkCancellation()
@@ -1696,7 +1697,26 @@ actor GLM54LiveTest {
                             let shape=ink.shapes[finger+j*3+1]
                             return Rect.bounding(points:LiveCloth.polygon(shape).map { inverse.apply($0) }).center
                         }
-                        let pinch=centre(0).lerp(centre(1),0.60)
+                        let pinch:Vec2
+                        if arm.tags.contains("director:pinching") {
+                            guard let pads=DirectorFigure.Fastening.pads(ink) else { throw FilmRequestError.failed }
+                            pinch=inverse.apply(pads.thumb.lerp(pads.index,0.5))
+                            // Measure the opening after skinning. The cuff,
+                            // sleeve and the other three fingers can cover
+                            // the tab even if two mathematical points touch.
+                            let metal=DirectorDrawing.Retouch.paintCoverage(.init(shapes:[chest.shapes[slots[0]]]),tolerance:0)
+                            let blocked=DirectorDrawing.Retouch.paintCoverage(ink,tolerance:0)
+                            let cover=DirectorDrawing.Retouch.paintCoverage(sleeve,tolerance:0)
+                            var clear=0
+                            for t in [0.30,0.50,0.70] {
+                                let mark=pads.thumb.lerp(pads.index,t)
+                                if metal(mark),!blocked(mark),!cover(mark) { clear+=1 }
+                            }
+                            let distance=pads.thumb.distance(to:pads.index)
+                            closest=min(closest,distance*pose.camera.zoom)
+                            if clear>=2 { readable+=1 }
+                            exposed+=clear
+                        } else { pinch=centre(0).lerp(centre(1),0.60) }
                         gap=max(gap,pinch.distance(to:pin.center))
                         width=min(width,pin.width)
                         locked+=1
@@ -1748,6 +1768,10 @@ actor GLM54LiveTest {
                     drift=max(drift,at.distance(to:t==0 ? drop.pos : collar.pos))
                 }
                 print("Online zip · shot \(i+1) · frames \(slots[1])…\(slots[2]) · travel \(dy) · moving \(moved) · locked \(locked) · missed \(loose) · pinch gap \(gap) / width \(width) · backtrack \(backtrack) · drift \(drift) · stop \(target.distance(to:collar.pos))")
+                if arm.tags.contains("director:pinching") {
+                    print("Online pinch · visible \(readable)/\(locked) · metal \(exposed)/\(3*locked) · gap \(closest) px")
+                    guard readable==locked,closest>0.5,gap<0.1 else { throw FilmRequestError.failed }
+                }
                 guard dy>16,backtrack<0.01,loose==0,moved>=6,locked>=moved,
                       gap<width*0.5,drift<0.1,target.distance(to:collar.pos)<0.1 else { throw FilmRequestError.failed }
                 detailFrames=[slots[1],(slots[1]+slots[2])/2,slots[2],min(end,slots[2]+5)]
@@ -1923,6 +1947,64 @@ actor GLM54LiveTest {
                 print("Online shoes · \(legs.count) soles · \(samples) contacts · \(frames.count) frames · max registration gap \(peak) px")
             }
         }
+    }
+
+    /// Work from the *installed* legs. A successful commission-time
+    /// reach trial alone does not demonstrate that the keys survived
+    /// binding, shot changes or face animation. Measure the painted
+    /// soles separately from the bone endpoints, in world coordinates.
+    static func inspectStanding(_ p:Project,board:DirectorBoard,cuts:[Range<Int>],primary:DirectorPortrait?) throws {
+        guard let root=p.layers.first(where:{ $0.parentID==nil && $0.order==30 &&
+            $0.tags.contains("director:drawn-rig") }) else { return }
+        let legs=["近腿","远腿"].compactMap { name in p.layers.first { $0.parentID==root.id &&
+            $0.tags.contains("director:body:"+name) } }
+        let feet=legs.compactMap { p.bone($0.boundBoneIDs.last) }
+        let flex=primary?.figure?.kneeReserve ?? 0
+        var shots=0
+        for (i,cut) in cuts.enumerated() where board.shots.indices.contains(i) {
+            guard let motion=board.shots[i].originalPerformance?.first(where:{ $0.actor==0 }),
+                  motion.body != nil,!motion.automaticWalk,(motion.travel ?? 0)==0,
+                  motion.steps?.isEmpty != false,motion.requiresLegs,
+                  root.tags.contains(where:{ $0.hasPrefix("director:original-body-support:\(i+1):") }) else { continue }
+            guard legs.count==2,feet.count==2 else { throw FilmRequestError.failed }
+            let samples=try DirectorStage.drawnWalkSampleTimes(cut,in:p,shutter:true)
+            var toes=[Vec2](),ankles=[Vec2](),soles=[Double](),drift=0.0,contact=0.0,rise=0.0
+            var pelvis:Vec2?,peak=cut.lowerBound,count=0
+            for (index,t) in samples.enumerated() {
+                try Task.checkCancellation()
+                let pose=Pose(project:p,time:t)
+                guard let base=pose.layerTransform[root.id]?.apply(.zero) else { throw FilmRequestError.failed }
+                let start=pelvis ?? base
+                pelvis=start
+                if start.distance(to:base)>rise { rise=start.distance(to:base);peak=Int((t*p.frameClock.rate).rounded()) }
+                for j in 0..<2 {
+                    let l=legs[j],shoe=feet[j]
+                    guard let m=pose.layerTransform[l.id],pose.boneWorld[shoe.id] != nil,
+                          !pose.inactiveBoneIDs.contains(shoe.id),
+                          let ink=VectorPointPose.reference(l,in:pose)?.canvas,
+                          let floor=ink.shapes.flatMap({ LiveCloth.polygon($0) }).map(\.y).max(),floor.isFinite else {
+                        throw FilmRequestError.failed
+                    }
+                    let toe=m.apply(pose.boneTail(shoe)),ankle=m.apply(pose.boneHead(shoe))
+                    if index==0 { toes.append(toe);ankles.append(ankle);soles.append(floor) }
+                    drift=max(drift,toe.distance(to:toes[j]),ankle.distance(to:ankles[j]))
+                    contact=max(contact,abs(floor-soles[j]))
+                    count+=1
+                }
+            }
+            shots+=1
+            print("Online planted · shot \(i+1) · reserve \(flex) · \(count) soles · peak F\(peak) · pelvis \(rise) px · locks \(drift) px · ink \(contact) px")
+            guard count>0,drift<0.0002,contact<0.75 else { throw FilmRequestError.failed }
+            if let path=ProcessInfo.processInfo.environment["ANIMUSE_GLM54_PREVIEWS"],!path.isEmpty {
+                let folder=URL(fileURLWithPath:path,isDirectory:true).appendingPathComponent("stance")
+                try FileManager.default.createDirectory(at:folder,withIntermediateDirectories:true)
+                for f in Set([cut.lowerBound,peak,cut.upperBound-1]).sorted() where cut.contains(f) {
+                    let data=try StandaloneSVG.encode(p,time:p.frameClock.seconds(f))
+                    try data.write(to:folder.appendingPathComponent("frame-\(f)-\(UUID().uuidString).svg"),options:.withoutOverwriting)
+                }
+            }
+        }
+        if flex>0,shots==0 { print("Online planted · reserve \(flex) · no stationary body keys retained") }
     }
 
     static func inspectBows(_ p:Project,board:DirectorBoard,cuts:[Range<Int>]) throws {
@@ -3651,6 +3733,34 @@ actor GLM54LiveTest {
             let cheek=try point(2).distance(to:point(8))
             let jaw=try point(3).distance(to:point(7))
             let chin=try point(4).distance(to:point(6))
+            // Use each posed drawing's own horizontal direction, also
+            // when it is mirrored. Ordered control columns imply ordered
+            // points throughout each cubic, including between samples.
+            let right=try point(2),left=try point(8),tip=try point(5)
+            let across=(left-right).normalized
+            var under=Vec2(-across.y,across.x)
+            if under.dot(tip-right)<0 { under=under*(-1) }
+            var jawSteps=0
+            for face in art.shapes[(index-1)...index] {
+                guard case .cubic(_,_,let start)=face.commands[2] else { throw FilmRequestError.failed }
+                var previous=start
+                for k in 3...8 {
+                    guard case .cubic(let a,let b,let c)=face.commands[k] else { throw FilmRequestError.failed }
+                    for point in [a,b,c] {
+                        let d=point-previous
+                        let descent=d.dot(under)*(k<6 ? 1 : -1)
+                        guard d.dot(across) >= -0.0001,descent >= -0.0001 else {
+                            print("Online jaw reversal · section \(k) · run \(d.dot(across)) · descent \(descent)")
+                            throw FilmRequestError.failed
+                        }
+                        previous=point
+                        jawSteps+=1
+                    }
+                }
+            }
+            let depth=try (tip-point(4)).dot(under)
+            print("Online jaw sweep · \(jawSteps) ordered steps · depth/width \(depth/chin) · joint \(jaw/cheek) · chin \(chin/cheek)")
+            guard depth>0 else { throw FilmRequestError.failed }
             let inside=DirectorDrawing.Retouch.paintCoverage(.init(shapes:[skin]),tolerance:0)
             let boxes=eyes.map { Rect.bounding(points:LiveCloth.polygon(art.shapes[$0])) }
             // Measure final projected geometry, independent of the prompt.
@@ -4623,6 +4733,7 @@ actor GLM54LiveTest {
         try inspectFreeWalk(project,cuts:cuts)
         try inspectRelaxedHands(project)
         try inspectBows(project,board:board,cuts:cuts)
+        try inspectStanding(project,board:board,cuts:cuts,primary:primary)
         if let sets {
             try inspectHouse(project,sets:sets)
             try inspectWindows(project,sets:sets,places:places,cuts:cuts)

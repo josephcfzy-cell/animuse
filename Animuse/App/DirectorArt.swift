@@ -1920,7 +1920,7 @@ struct DirectorDrawing:Decodable {
             // Low shoes replace the tall shaft with a folded trouser
             // cuff and a laced instep on each of the two original legs.
             let footwear=figure.garment?.footwear.map { (1...2).contains($0.laceRevision ?? 0) ? 80 : 24 } ?? 0
-            return 352 + accessory + footwear + (figure.zipRevision == 1 ? 14 : 0) + (figure.garment?.button == nil ? 0 : 72)
+            return 352 + accessory + footwear + ((1...2).contains(figure.zipRevision ?? 0) ? 14 : 0) + (figure.garment?.button == nil ? 0 : 72)
         }
         let count=parts.first(where:{ $0.joint=="头" && $0.portrait != nil })?.art.shapes.count ?? 0
         return mostContours+min(48,max(0,count-80))
@@ -2736,7 +2736,7 @@ struct DirectorDrawing:Decodable {
                 guard segments<=36_000 else { throw DirectionFailure("角色轮廓过密，超出精制原画测量上限。请保留大色面，减少碎细节。") }
                 painter.append(.init(slot:slot,layer:part.joint,owner:DirectorPartLayout.owners[part.joint] ?? part.joint,
                                      ring:ring,bounds:b,field:TonalField(shape),
-                                     pad:(4...10).contains(part.portrait?.paintRevision ?? 0) ? CheekPad(shape) : nil))
+                                     pad:(4...11).contains(part.portrait?.paintRevision ?? 0) ? CheekPad(shape) : nil))
             }
         }
         return painter

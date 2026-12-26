@@ -2684,6 +2684,9 @@ extension AppModel {
                             }
                             var quality:DirectorDrawing.OriginalArtQuality?
                             var portrait=DirectorPortrait.Request(board,actor:i)
+                            if groundFeet,portrait?.figureTrial==true {
+                                portrait?.kneeFit=DirectorFigure.KneeFit(board,actor:i,trial:trial)
+                            }
                             let guide=portrait==nil ? "" : DirectorPortrait.Request.castGuide(silhouettes)
                             let details=portrait==nil ? "" : DirectorPortrait.Request.sourceDetails(brief,actor:role.name)
                             portrait?.measuredInput?.append(guide+details)

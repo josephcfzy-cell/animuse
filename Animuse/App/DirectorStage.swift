@@ -819,6 +819,7 @@ enum DirectorStage {
         // A hanging hand has no pressure against a prop. The distal
         // pads turn towards the thumb before the wrist itself moves.
         var atRest=false
+        var pinch=0.0
         static let grip = Self(curl:0.82,pressure:0.75)
         static let resting=Self(bends:[0.19,0.235,0.304,0.373,0.434],atRest:true)
     }
@@ -1229,6 +1230,14 @@ enum DirectorStage {
         let capacity=240_000/points.count
         let closes=directed || samples.contains { $0.pose.curl>HandPose.grip.curl }
         let folded=closes ? DirectorFigure.foldedHand(part,head:head) : nil
+        var pinched:[Vec2]?
+        if head?.figure?.zipRevision==2,samples.contains(where:{ $0.pose.pinch>0 }) {
+            guard let shape=DirectorFigure.foldedHand(part,head:head,pinch:true) else {
+                throw DirectorFigure.Fastening.failure
+            }
+            pinched=shape
+            layer.tags.append("director:pinching")
+        }
         let turning=samples.contains { $0.angle != 0 }
         if turning,let roll {
             // The palm remains skinned across the wrist as before. Its
@@ -1249,6 +1258,9 @@ enum DirectorStage {
                 var q=rest[item.slot]
                 if let digit=item.digit {
                     q=fingerPoint(q,index:digit,digits:digits,palm:palm,pose:sample.pose,folded:folded?[item.slot])
+                    if sample.pose.pinch>0,let pinched {
+                        q=q.lerp(pinched[item.slot],sample.pose.pinch)
+                    }
                 }
                 if sample.angle != 0,let roll { q=roll.project(q,digit:item.digit,angle:sample.angle) }
                 return q

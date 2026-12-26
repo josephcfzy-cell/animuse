@@ -82,7 +82,7 @@ struct DirectorPortrait: Codable, Equatable {
     /// corners. Old sheets and the single visible corner in profile do
     /// not acquire a new move on reopening an existing production.
     var smileLead:Double {
-        guard paintRevision==10,let model=threeQuarter,features.count>=7 else { return 0 }
+        guard (10...11).contains(paintRevision ?? 0),let model=threeQuarter,features.count>=7 else { return 0 }
         let age=Double(model.maturity ?? 0)*0.1
         return 0.135-0.048*age+0.002*Double(features[6])
     }
@@ -134,6 +134,7 @@ struct DirectorPortrait: Codable, Equatable {
         let view:View
         let source:DirectorPortrait?
         var measuredInput:String?
+        var kneeFit:DirectorFigure.KneeFit?
         var figureTrial:Bool { measuredInput != nil }
 
         /// Share only silhouette measurements from the current drawing
@@ -357,8 +358,13 @@ struct DirectorPortrait: Codable, Equatable {
             spec.view=view
             if source==nil {
                 spec.figure?.sleeveRevision=1
+                if spec.figure != nil {
+                    spec.figure?.kneeReserve=nil
+                    let reserve=try kneeFit?.reserve(spec)
+                    spec.figure?.kneeReserve=reserve
+                }
                 if spec.figure?.garment?.closure == .open { spec.figure?.liningRevision=1 }
-                if spec.figure?.garment?.closure == .zip { spec.figure?.zipRevision=1 }
+                if spec.figure?.garment?.closure == .zip { spec.figure?.zipRevision=2 }
                 spec.figure?.garment?.footwear?.laceRevision=2
                 if spec.figure?.garment?.neckwear?.kind == .scarf {
                     spec.figure?.garment?.neckwear?.knitRevision=1
@@ -367,7 +373,7 @@ struct DirectorPortrait: Codable, Equatable {
                 // does not opt them into projected facial animation.
                 spec.profileRevision=spec.threeQuarter==nil && spec.lidCurve != nil ? 1 : nil
                 if spec.threeQuarter==nil { spec.paintRevision=1 }
-                else { spec.paintRevision=spec.lidCurve != nil ? 10 : nil }
+                else { spec.paintRevision=spec.lidCurve != nil ? 11 : nil }
             }
             if source != nil && spec.figure==nil {
                 // A view request owns the body projection. It cannot silently
@@ -391,7 +397,7 @@ private final class PortraitPen {
     let smoothLips:Bool
     let combedLocks:Bool
     let cheekLight:Bool
-    let wrappedOrbit,modelledPlanes,personalLips:Bool
+    let wrappedOrbit,modelledPlanes,personalLips,projectedJaw:Bool
     let jaw,opening,tilt,part,length,curl,smile,brow,spacing,gaze:Int
     let irisSize,lashWeight:Int
     let lidCurve:Int?,lashFan:Int
@@ -465,15 +471,16 @@ private final class PortraitPen {
         let revision=p.paintRevision ?? 0
         profileNape=revision==1 && p.threeQuarter==nil && (p.view == .left || p.view == .right)
         profileInk=profileNape && p.profileRevision==1
-        projectedFeatures=(2...10).contains(revision)
-        turnedLight=(3...10).contains(revision)
-        nearLight=(4...10).contains(revision)
-        smoothLips=(5...10).contains(revision)
-        cheekLight=(7...10).contains(revision)
-        wrappedOrbit=(8...10).contains(revision)
-        modelledPlanes=(9...10).contains(revision)
-        personalLips=revision==10
-        combedLocks=(6...10).contains(revision) && !comic && p.figure?.longHair==nil && (-5...7).contains(p.features[4])
+        projectedFeatures=(2...11).contains(revision)
+        turnedLight=(3...11).contains(revision)
+        nearLight=(4...11).contains(revision)
+        smoothLips=(5...11).contains(revision)
+        cheekLight=(7...11).contains(revision)
+        wrappedOrbit=(8...11).contains(revision)
+        modelledPlanes=(9...11).contains(revision)
+        personalLips=(10...11).contains(revision)
+        projectedJaw=revision==11
+        combedLocks=(6...11).contains(revision) && !comic && p.figure?.longHair==nil && (-5...7).contains(p.features[4])
         mirror=p.view == .left
         side=p.view == .right || p.view == .left
         back=p.view == .back
@@ -873,7 +880,11 @@ private final class PortraitPen {
         // Let the soft lower cheek settle below the zygomatic arch,
         // keeping the eye socket and the bony chin as separate axes.
         let square=structure*(10+min(10,jaw))/12
-        let corner=(comic ? 290 : 293)+lift/2+jaw/3+maturity+min(8,square)
+        // Place the masseter independently of the chin pad. Increasing
+        // age used to push down the joint and widen the pad at once,
+        // giving a flat shelf under nearly every older face.
+        let later=projectedJaw ? maturity*2/3+max(0,jaw)/3 : maturity+min(8,square)
+        let corner=(comic ? 290 : 293)+lift/2+jaw/3+later
         // A wider chin needs a flatter underside. Separate its width
         // from the angle below the ear, then foreshorten only the far
         // half. Leave room for the ascending ramus on a steep turn.
@@ -882,11 +893,12 @@ private final class PortraitPen {
         // Preserve a slim or square chin selected for this person.
         let pad=structure*max(0,10+chin)/9
         let shelfWidth=settled*max(6,14+chin)/10
-        let cap=(comic ? 33 : ink ? 21 : 24)+chin+maturity*4/5+pad+shelfWidth
+        let breadth=projectedJaw ? (2*maturity+max(0,jaw)*maturity/4)/7 : maturity*4/5+pad+shelfWidth
+        let cap=(comic ? 33 : ink ? 21 : 24)+chin+breadth
         let fillet=min(cap,centre-l-22,Int(Double(r-centre-14)/(1-0.46*across)))
         // Project the far half of the chin towards the centreline.
         let receding=Int((Double(fillet)*(1-0.46*across)).rounded())
-        let depth=10+max(0,-chin)/4-min(2,pad/4)
+        let depth=projectedJaw ? 10+max(0,fillet-16)/4+max(0,-chin)/5 : 10+max(0,-chin)/4-min(2,pad/4)
         // Locate the jaw angle along the cheek-to-chin slope. An absolute
         // width at mouth height can cut a notch under a high cheekbone.
         let progress=Double(corner-cheek)/Double(shelf-depth-cheek)
@@ -894,11 +906,25 @@ private final class PortraitPen {
         // against the ear and makes the broadest faces identical.
         let tapering=lidCurve != nil && !comic ? max(0,-jaw)+max(0,-chin)/2 : 0
         let cut=(comic ? 67 : 57)-2*jaw-fullness-2*maturity-square+tapering-2*settled
-        let taper=(cut>=34 ? Double(cut) : 34-Double(34-cut)*0.36)/100
-        func run(_ span:Int) -> Int { max(3,Int((Double(span)*progress*taper).rounded())) }
-        let nearAngle=l+run(centre-fillet-l)
-        let farAngle=r-run(r-centre-receding)
-        let reach=min(12+maturity/2,max(6,(shelf-depth-corner)*2/5))
+        let taper:Double
+        if projectedJaw {
+            // The descending cheek changes direction before the chin.
+            // Keep separation even for the broadest jaw. On a turn
+            // the long side sweeps back to the ear and the compressed
+            // side rounds into the front of the face sooner.
+            let breadth=Double(jaw)*0.014+Double(fullness)*0.007
+            let contour=(comic ? 0.70 : 0.62)-breadth-Double(maturity)*0.004
+            taper=max(0.38,min(0.86,contour+Double(tapering)*0.004))
+        } else { taper=(cut>=34 ? Double(cut) : 34-Double(34-cut)*0.36)/100 }
+        func run(_ span:Int,far:Bool) -> Int {
+            if !projectedJaw { return max(3,Int((Double(span)*progress*taper).rounded())) }
+            let pitch=progress*(taper+(far ? 0.11 : -0.032)*across)
+            return min(span-6,max(4,Int((Double(span)*min(0.72,pitch)).rounded())))
+        }
+        let nearAngle=l+run(centre-fillet-l,far:false)
+        let farAngle=r-run(r-centre-receding,far:true)
+        let reach=projectedJaw ? max(4,min(16,(shelf-depth-corner)/3,(corner-cheek)/3)) :
+            min(12+maturity/2,max(6,(shelf-depth-corner)*2/5))
         // The projected jaw runs farther on the near side. Match the
         // cheek and jaw slopes at the angle, then turn onto the chin at
         // a shallower slope. Both cubics meeting there use that tangent.
@@ -908,7 +934,13 @@ private final class PortraitPen {
             let lower=Double(jawRun)/drop
             let joint=Double(reach)*2*upper*lower/(upper+lower)
             let tangent=min(cheekRun*2/3,Int(joint.rounded()))
-            let slope=min(0.68/lower,1.8*Double(depth-4)/Double(cap))
+            let slope=min((projectedJaw ? 0.80 : 0.68)/lower,1.8*Double(depth-4)/Double(cap))
+            if projectedJaw {
+                // Do not let the two handles exchange places when the
+                // turn leaves only a sliver of the far lower jaw.
+                let sweep=max(2,jawRun/3)
+                return (min(tangent,jawRun-sweep-1),sweep,slope)
+            }
             return (tangent,jawRun/3,slope)
         }
         let left=profile(nearAngle-l,centre-fillet-nearAngle,fillet)
@@ -918,18 +950,20 @@ private final class PortraitPen {
         }
         // Draw the two sides with opposite winding. The light terminator
         // reuses these paths verbatim, including their curve handles.
+        let nearSlope=projectedJaw ? min(6,max(1,(nearAngle-l-left.tangent)*2/5)) : 5
+        let farSlope=projectedJaw ? min(6,max(1,(r-farAngle-right.tangent)*2/5)) : 5
         func nearJaw(_ inset:Int) -> String {
             let a=centre-fillet+inset,z=shelf-inset,near=l+inset
             let angle=nearAngle+inset,x=temple+inset
-            let cheekArc="C \(near-5) \(cheek-14) \(x) 222 \(x) 178"
+            let cheekArc="C \(near-nearSlope) \(cheek-14) \(x) 222 \(x) 178"
             if comic { return "L \(angle) \(corner) L \(near) \(cheek) "+cheekArc }
             let (tangent,sweep,slope)=left
             return "C \(a-sweep) \(ordinate(z-depth,-sweep,slope)) \(angle+tangent) \(corner+reach) \(angle) \(corner) " +
-                "C \(angle-tangent) \(corner-reach) \(near+5) \(cheek+14) \(near) \(cheek) "+cheekArc
+                "C \(angle-tangent) \(corner-reach) \(near+nearSlope) \(cheek+14) \(near) \(cheek) "+cheekArc
         }
         func farCheek(_ inset:Int) -> String {
             let far=r-inset
-            return "C \(farTemple-inset) 222 \(far+5) \(cheek-14) \(far) \(cheek) "
+            return "C \(farTemple-inset) 222 \(far+farSlope) \(cheek-14) \(far) \(cheek) "
         }
         func graphicChin(_ inset:Int) -> String {
             let a=centre-fillet+inset,b=centre+receding-inset,z=shelf-inset
@@ -939,7 +973,7 @@ private final class PortraitPen {
             let b=centre+receding-inset,z=shelf-inset,far=r-inset,angle=farAngle-inset
             if comic { return "L \(angle) \(corner) " }
             let (tangent,sweep,slope)=right
-            return "C \(far-5) \(cheek+14) \(angle+tangent) \(corner-reach) \(angle) \(corner) " +
+            return "C \(far-farSlope) \(cheek+14) \(angle+tangent) \(corner-reach) \(angle) \(corner) " +
                 "C \(angle-tangent) \(corner+reach) \(b+sweep) \(ordinate(z-depth,-sweep,slope)) \(b) \(z-depth) "
         }
         func chinArc(_ inset:Int) -> String {
