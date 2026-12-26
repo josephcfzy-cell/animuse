@@ -4463,7 +4463,7 @@ struct DirectorScenery: Codable, Sendable {
             let angle: Int
             enum Field: String, Codable, Sendable {
                 case glow, vertical, pool, glass, reflection, mountain, terrace
-                case burnished, dial, skyMirror, lantern, beacon, towers, auditorium, pendant
+                case burnished, dial, skyMirror, lantern, beacon, towers, auditorium, pendant, sconces, inlay
             }
             var field: Field? = nil
         }
@@ -4897,7 +4897,8 @@ struct DirectorScenery: Codable, Sendable {
                     let centre=Vec2(0.5,0.5)
                     shapes[light.path].gradient=Gradient(stops:[.init(offset:0,hex:source),
                         .init(offset:1,hex:"#"+light.to+"00")],start:centre,end:centre,radial:true,radius:0.5)
-                } else if light.field == .vertical || light.field == .mountain || light.field == .terrace || light.field == .towers || light.field == .auditorium || light.field == .pendant {
+                } else if light.field == .vertical || light.field == .mountain || light.field == .terrace || light.field == .towers || light.field == .auditorium || light.field == .pendant ||
+                            light.field == .sconces || light.field == .inlay {
                     // A free-angle gradient spans the diagonal. These bands
                     // must meet exactly even on an extremely wide canvas.
                     shapes[light.path].gradient=Gradient(stops:[.init(offset:0,hex:source),
@@ -4933,6 +4934,11 @@ struct DirectorScenery: Codable, Sendable {
             }
             let towers=lights.first?.field == .towers && piece.depth == .far && piece.paths.count==35
             if towers { DirectorSetDrawing.divideTowerGlass(&shapes) }
+            let inlay=lights.first { $0.path==19 && ($0.field == .sconces || $0.field == .inlay) }
+            var house=false
+            if lights.first?.field == .auditorium,let inlay,piece.depth == .far,piece.paths.count==40 {
+                house=DirectorSetDrawing.finishHouse(&shapes,light:"#"+inlay.to,lit:inlay.field == .sconces)
+            }
             var layer = DirectorStage.vector(piece.name,shapes,foreground ? 400+index : -899+index)
             layer.tags.append("film-original-set")
             if let depth=piece.depth { layer.tags.append("film-design-depth:"+depth.rawValue) }
@@ -4952,6 +4958,10 @@ struct DirectorScenery: Codable, Sendable {
             if lights.first?.field == .mountain { layer.tags.append("film-design-mountain") }
             if lights.first?.field == .auditorium,piece.depth == .far,piece.paths.count==40 {
                 layer.tags.append("film-design-auditorium")
+                if house {
+                    layer.tags.append("film-design-velvet")
+                    if inlay?.field == .sconces { layer.tags.append("film-design-sconces") }
+                }
             }
             if lights.first?.field == .terrace { layer.tags.append("film-design-terrace") }
             if towers {
@@ -5043,6 +5053,8 @@ extension DirectorScenery {
         }
         var result=layers
         for i in result.indices where result[i].tags.contains("film-design-depth:far") {
+            // An interior has its own wall bounce and velvet self-shadow.
+            if result[i].tags.contains("film-design-velvet") { continue }
             guard var art=result[i].art else { continue }
             for j in art.shapes.indices {
                 var shape=art.shapes[j]

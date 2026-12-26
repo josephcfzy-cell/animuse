@@ -1,13 +1,15 @@
-"""Read-only comparison of original Animuse preview PNGs on a CUDA worker.
+"""Read-only comparison of Animuse previews on a CUDA worker or a local CPU.
 
 Give pairs in chronological order, or use --sequence with frame-N.png
 samples, or --live to read a Linux GLM preview folder. --optics
 compares the issued still and the overscanned raster of the same
 frame, reporting changes near the edge and in the interior. Send only
-the checker, numeric indices and PNG bytes to the
-named SSH host over stdin. No temporary remote files or API calls.
+the checker, numeric indices and PNG bytes to the named SSH host over
+stdin. Use --local for an offline comparison with NumPy and Pillow.
+No temporary remote files or API calls.
 """
 import argparse
+from contextlib import nullcontext
 import io
 import json
 from pathlib import Path
@@ -21,14 +23,37 @@ LIMIT = 12 * 1024 * 1024
 SIZE = (1920, 1080)
 
 
-def worker():
+def worker(local=False):
     import numpy as np
     from PIL import Image
-    import torch
 
-    if not torch.cuda.is_available():
-        raise SystemExit("CUDA unavailable on the selected machine")
-    device = torch.device("cuda")
+    if local:
+        name = "CPU (NumPy)"
+        inference = nullcontext()
+        join = np.concatenate
+        upload = np.asarray
+        as_float = np.float32
+
+        def max_delta(a, b):
+            return np.abs(a - b).max(axis=-1)
+    else:
+        import torch
+        if not torch.cuda.is_available():
+            raise SystemExit("CUDA unavailable on the selected machine")
+        device = torch.device("cuda")
+        name = torch.cuda.get_device_name(device)
+        inference = torch.inference_mode()
+        join = torch.cat
+
+        def upload(array):
+            return torch.from_numpy(array).to(device=device)
+
+        def as_float(array):
+            return array.float()
+
+        def max_delta(a, b):
+            return (a - b).abs().amax(dim=-1)
+
     stream = sys.stdin.buffer
 
     def read_png():
@@ -39,19 +64,19 @@ def worker():
             if image.size != SIZE:
                 raise ValueError("Expected a full HD Animuse preview")
             pixels = np.array(image.convert("RGB"))
-        return index, torch.from_numpy(pixels).to(device=device, dtype=torch.float32)
+        return index, as_float(upload(pixels))
 
-    print(json.dumps({"device": torch.cuda.get_device_name(device)}), flush=True)
+    print(json.dumps({"device": name}), flush=True)
     # Compare actual pixels at symmetric points about the optical axis.
     # This estimates scale for a centred, static subject. A different
     # subject, an off-axis move or acting can invalidate that estimate.
-    ratios = torch.arange(940, 1061, device=device, dtype=torch.float32) / 1000
+    ratios = np.arange(940, 1061, dtype=np.float32) / 1000
 
     def indices(size):
         centre = (size - 1) / 2
-        offset = torch.arange(0, size // 3, 4, device=device) + 0.5
-        points = torch.cat((-offset.flip(0), offset))
-        return (points * ratios[:, None] + centre).round().long()
+        offset = np.arange(0, size // 3, 4, dtype=np.float32) + 0.5
+        points = np.concatenate((-offset[::-1], offset))
+        return upload((points * ratios[:, None] + centre).round().astype(np.int64))
 
     x, y = map(indices, SIZE)
     mode, count = struct.unpack(">BI", stream.read(5))
@@ -60,7 +85,7 @@ def worker():
     sequence = mode == 1
     if not 1 <= count <= 255 or (not sequence and count > 128):
         raise ValueError("Invalid pair count")
-    with torch.inference_mode():
+    with inference:
         previous = None
         history = None
         for pair in range(count):
@@ -68,7 +93,7 @@ def worker():
             right, b = read_png()
             if sequence:
                 previous = right, b
-            diff = (a - b).abs().amax(dim=2)
+            diff = max_delta(a, b)
             if mode == 2:
                 if left != right:
                     raise ValueError("Compare the same frame on both sides")
@@ -77,33 +102,34 @@ def worker():
                 # is filled. Report absolute differences even under 10.
                 def band(plane, offset):
                     c = plane if offset == 0 else plane[offset:-offset, offset:-offset]
-                    return torch.cat((c[0], c[-1], c[1:-1, 0], c[1:-1, -1]), dim=0)
+                    return join((c[0], c[-1], c[1:-1, 0], c[1:-1, -1]))
 
                 def edge_step(colour):
-                    return torch.cat([(colour[0] - colour[6]).abs(),
-                                      (colour[-1] - colour[-7]).abs(),
-                                      (colour[:, 0] - colour[:, 6]).abs(),
-                                      (colour[:, -1] - colour[:, -7]).abs()]).amax(dim=1).mean()
+                    return join([max_delta(colour[0], colour[6]),
+                                 max_delta(colour[-1], colour[-7]),
+                                 max_delta(colour[:, 0], colour[:, 6]),
+                                 max_delta(colour[:, -1], colour[:, -7])]).mean()
 
                 print(json.dumps({
                     "frame": left,
                     "edge_change": [round(float(band(diff, d).mean()), 3) for d in (0, 6, 18, 72)],
                     "edge_step": [round(float(edge_step(im)), 3) for im in (a, b)],
                     "interior_peak": int(diff[96:-96, 96:-96].max()),
-                    "interior_changed_pct": round(float((diff[96:-96, 96:-96] >= 10).float().mean()) * 100, 5),
+                    "interior_changed_pct": round(float(as_float(diff[96:-96, 96:-96] >= 10).mean()) * 100, 5),
                 }), flush=True)
                 continue
             reference = a[y[60, :, None], x[60]]
             error = []
-            for rows, cols in zip(y.split(12), x.split(12)):
+            for start in range(0, len(ratios), 12):
+                rows, cols = y[start:start+12], x[start:start+12]
                 probe = b[rows[:, :, None], cols[:, None, :]]
-                error.append((probe - reference).abs().mean(dim=(1, 2, 3)))
-            errors = torch.cat(error)
+                error.append(abs(probe - reference).mean((1, 2, 3)))
+            errors = join(error)
             best = int(errors.argmin())
             baseline = float(errors[60])
             # Local acting can occupy a fraction of one percent of
             # the screen. Locate the 120 x 120 tile changing the most.
-            tiles = diff.reshape(9, 120, 16, 120).mean(dim=(1, 3))
+            tiles = diff.reshape(9, 120, 16, 120).mean((1, 3))
             row, col = divmod(int(tiles.argmax()), 16)
             same = not bool(diff.any())
             # Only compare equally spaced, consecutive exposures. A jump
@@ -119,9 +145,9 @@ def worker():
                     # error over the whole image is nearly zero. Fast
                     # acting can produce the same response, so report the
                     # location rather than rejecting an animation.
-                    steady = (before - b).abs().amax(dim=2) <= 6
-                    pulse = steady & (diff >= 28) & ((before - a).abs().amax(dim=2) >= 28)
-                    cells = pulse.view(9, 120, 16, 120).sum(dim=(1, 3))
+                    steady = max_delta(before, b) <= 6
+                    pulse = steady & (diff >= 28) & (max_delta(before, a) >= 28)
+                    cells = pulse.reshape(9, 120, 16, 120).sum((1, 3))
                     ty, tx = divmod(int(cells.argmax()), 16)
                     hits = int(cells.sum())
                     transient = {"transient": {
@@ -139,7 +165,7 @@ def worker():
                 "peak_tile_xy": None if same else [col * 120, row * 120],
                 "peak_tile_delta": round(float(tiles.max()), 4),
                 "mean_max_delta": round(float(diff.mean()), 4),
-                "changed_at_10_pct": round(float((diff >= 10).float().mean()) * 100, 3),
+                "changed_at_10_pct": round(float(as_float(diff >= 10).mean()) * 100, 3),
                 "center_scale": round(float(ratios[best]), 3) if baseline else None,
                 "fit_improvement_pct": round(100 * (1 - float(errors[best]) / baseline), 2) if baseline else 0,
             }), flush=True)
@@ -175,7 +201,9 @@ def live_frames(parser, folder, minimum=2):
 
 def submit():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--ssh", required=True, help="Configured SSH host alias")
+    target = parser.add_mutually_exclusive_group(required=True)
+    target.add_argument("--ssh", help="Configured SSH host alias for CUDA")
+    target.add_argument("--local", action="store_true", help="Run on this CPU, sending no data")
     parser.add_argument("--python", choices=["python", "python3", "python.exe"], default="python")
     mode = parser.add_mutually_exclusive_group()
     mode.add_argument("--live", action="store_true",
@@ -186,7 +214,7 @@ def submit():
                       help="Sort by final frame number and compare neighbours, transmitting each PNG once")
     parser.add_argument("frames", type=Path, nargs="+")
     args = parser.parse_args()
-    if not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9_.-]{0,127}", args.ssh):
+    if not args.local and not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9_.-]{0,127}", args.ssh):
         parser.error("Use an SSH host alias")
     if args.live or args.optics:
         if len(args.frames) != 1 or not sys.platform.startswith("linux"):
@@ -236,30 +264,40 @@ def submit():
 
 def send(args, numbered, renderer=None):
     sequence = args.live or args.sequence
-    script = Path(__file__).read_bytes()
-    command = args.python + ' -B -c "import sys;exec(sys.stdin.buffer.read(%d))" --worker' % len(script)
-    with subprocess.Popen(["ssh", "-T", "-o", "BatchMode=yes", "-o", "StrictHostKeyChecking=yes",
-                           "-o", "ClearAllForwardings=yes", "-o", "ConnectTimeout=10", args.ssh, command],
-                          stdin=subprocess.PIPE) as process:
-        with process.stdin as sink:
-            sink.write(script)
-            count = len(numbered) - 1 if sequence else len(numbered) // 2
-            sink.write(struct.pack(">BI", 2 if args.optics else int(sequence), count))
-            for index, path in numbered:
-                if renderer:
-                    with path.open("rb") as svg:
-                        data = subprocess.run([str(renderer)], stdin=svg, stdout=subprocess.PIPE, check=True).stdout
-                else:
-                    data = path.read_bytes()
-                if not 0 < len(data) <= LIMIT:
-                    raise ValueError("Invalid PNG length")
-                sink.write(struct.pack(">II", index, len(data)))
-                sink.write(data)
+    if args.local:
+        script = b""
+        launch = [sys.executable, "-B", str(Path(__file__).resolve()), "--cpu-worker"]
+    else:
+        script = Path(__file__).read_bytes()
+        command = args.python + ' -B -c "import sys;exec(sys.stdin.buffer.read(%d))" --worker' % len(script)
+        launch = ["ssh", "-T", "-o", "BatchMode=yes", "-o", "StrictHostKeyChecking=yes",
+                  "-o", "ClearAllForwardings=yes", "-o", "ConnectTimeout=10", args.ssh, command]
+    with subprocess.Popen(launch, stdin=subprocess.PIPE) as process:
+        try:
+            with process.stdin as sink:
+                sink.write(script)
+                count = len(numbered) - 1 if sequence else len(numbered) // 2
+                sink.write(struct.pack(">BI", 2 if args.optics else int(sequence), count))
+                for index, path in numbered:
+                    if renderer:
+                        with path.open("rb") as svg:
+                            data = subprocess.run([str(renderer)], stdin=svg, stdout=subprocess.PIPE, check=True).stdout
+                    else:
+                        data = path.read_bytes()
+                    if not 0 < len(data) <= LIMIT:
+                        raise ValueError("Invalid PNG length")
+                    sink.write(struct.pack(">II", index, len(data)))
+                    sink.write(data)
+        except BrokenPipeError:
+            status = process.wait()
+            raise SystemExit(f"Comparison worker stopped before receiving all previews (exit {status})") from None
         raise SystemExit(process.wait())
 
 
 if __name__ == "__main__":
     if sys.argv[1:] == ["--worker"]:
         worker()
+    elif sys.argv[1:] == ["--cpu-worker"]:
+        worker(local=True)
     else:
         submit()

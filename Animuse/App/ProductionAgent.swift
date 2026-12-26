@@ -1887,20 +1887,42 @@ struct DirectorBoard: Codable, Equatable {
         }
 
         func checked() throws {
-            let palette=[shadow,mid,light,accent,air].compactMap(Self.swatch)
-            guard palette.count==5,Set(palette).count==5,
-                  motif == motif.trimmingCharacters(in:.whitespacesAndNewlines),
+            let names=["shadow","mid","light","accent","air"]
+            var palette=[[Int]]()
+            for (name,color) in zip(names,[shadow,mid,light,accent,air]) {
+                guard let ink=Self.swatch(color) else {
+                    throw DirectionFailure("originalLook.\(name) 必须使用一个 # 和六位十六进制数字。")
+                }
+                if let n=palette.firstIndex(of:ink) {
+                    throw DirectionFailure("originalLook 的 \(names[n]) 与 \(name) 完全相同。五个色样各用一种不同的颜色。")
+                }
+                palette.append(ink)
+            }
+            guard motif == motif.trimmingCharacters(in:.whitespacesAndNewlines),
                   (4...100).contains(motif.count),motif.utf8.count<=360,
                   motif.rangeOfCharacter(from:.controlCharacters)==nil else {
-                throw DirectionFailure("originalLook 需要五个互不重复的 #RRGGBB 色样和 4–100 字的故事专属形状母题。")
+                throw DirectionFailure("originalLook.motif 需要 4–100 字的故事专属形状母题，首尾不要留空格或换行。")
             }
-            // Integer comparison for identical decisions on every device.
+            // Keep exact integer thresholds. A rounded-down observed gap
+            // and the corresponding exact threshold tell the director which
+            // pair failed without copying any provider strings into logs.
             func value(_ c:[Int]) -> Int { 2126*c[0]+7152*c[1]+722*c[2] }
             let tones=palette.prefix(3).map(value)
+            var changes=[String]()
+            for (a,b,minimum) in [(0,1,357_000),(1,2,357_000),(0,2,1_020_000)] {
+                let gap=tones[b]-tones[a]
+                if gap<minimum {
+                    let observed=String(format:"%.1f",floor(Double(gap)/1000)/10)
+                    let required=String(format:"%.1f",Double(minimum)/10_000)
+                    changes.append("\(names[b]) 比 \(names[a]) 的亮度差为 \(observed)（向下保留一位小数），至少需要 \(required)")
+                }
+            }
             let separation=zip(palette[3],palette[4]).reduce(0) { $0+abs($1.0-$1.1) }
-            guard tones[1]-tones[0]>=357_000,tones[2]-tones[1]>=357_000,
-                  tones[2]-tones[0]>=1_020_000,separation>=90 else {
-                throw DirectionFailure("originalLook 的影色、中间色、亮色应逐级拉开，主体点色和远景空气色不能混在一起。")
+            if separation<90 {
+                changes.append("accent 和 air 的 RGB 三通道绝对差之和仅 \(separation)，需要至少 90")
+            }
+            if !changes.isEmpty {
+                throw DirectionFailure("originalLook 配色需修改。"+changes.joined(separator:"。")+"。亮度按 0.2126R + 0.7152G + 0.0722B 计算，范围 0–255。")
             }
         }
 
@@ -1910,7 +1932,7 @@ struct DirectorBoard: Codable, Equatable {
         }
 
         static let instructions = """
-        This is the original artwork production path. In the same storyboard JSON, provide top-level originalLook: { "key":"upperLeft", "shadow":"#RRGGBB", "mid":"#RRGGBB", "light":"#RRGGBB", "accent":"#RRGGBB", "air":"#RRGGBB", "motif":"4–100 characters tied to this exact story" }. The example swatches are placeholders: choose five different real opaque hex colors. Key must be upperLeft, upperRight, overhead or diffuse. Use a clear read from shadow to midtone to light; the light-to-shadow luma span must be at least 40% of an 8-bit scale and each intermediate gap at least 14%. Accent is for a limited foreground or actor focal region, air for distant forms; make those two colors clearly different. Motif is a concrete original silhouette/material echo across the character and sets, not a rating, genre label, template or text to draw. Retain any user-specified colors. Keep the originalLook object unchanged in storyboard revisions, before commissioning any assets.
+        This is the original artwork production path. In the same storyboard JSON, provide top-level originalLook: { "key":"upperLeft", "shadow":"#RRGGBB", "mid":"#RRGGBB", "light":"#RRGGBB", "accent":"#RRGGBB", "air":"#RRGGBB", "motif":"4–100 characters tied to this exact story" }. The example swatches are placeholders: choose five different real opaque hex colors. Key must be upperLeft, upperRight, overhead or diffuse. Use a clear read from shadow to midtone to light; the light-to-shadow luma span must be at least 40% of an 8-bit scale and each intermediate gap at least 14%. Accent is for a limited foreground or actor focal region. Air is for distant forms. The absolute differences between their 8-bit red, green and blue channels must sum to at least 90. Motif is a concrete original silhouette/material echo across the character and sets, not a rating, genre label, template or text to draw. Retain any user-specified colors. Keep a validated originalLook unchanged in storyboard revisions. Correct rejected fields before commissioning any assets.
         Choose the main light from the story in screen space. For example, a high lantern at screen right gives upperRight, noon sun directly above gives overhead, and a broad overcast sky gives diffuse. Keep the same source on faces and scenery. Turning a character does not move the lamp. Preserve the character's actual skin and hair colors in the design. The engine adds facial shadows and catchlights from originalLook.
         Each cast[].design is sent to a separate artist without the novel. In at most 180 characters retain the story's specific face, body proportions, posture, hair and costume details including footwear. For humans give one stable facial cue and one body silhouette cue. Keep the person’s occupation, stated age and identity clear. Choose a plausible silhouette, fit and grooming from the story. Preserve the period. An ink painting can show contemporary work clothes. Do not add robes, armour, long hair or uniforms on style alone. Carry explicit age cues into the design, including a stated age or an older version of a character. Keep the stated hair colour independent of age. If the story explicitly specifies a strict side profile for the actor's main view, retain that one-eye profile in the design. Do not infer it from a glance or a head turn. Retain explicit clothing fit separately from body build, even for people in matching uniforms. Preserve intentional resemblance or disguise. Keep passing expressions in the shots.
         For an important emotional change in a quiet shot, optionally add shot "faceBeat":{"actor":0,"mood":"惊讶","settle":"开心","peak":32}. Choose one visible actor in focus, with move 表情, 静候, 点头 or 摇头. Use only when supported by the story. mood must be 惊讶, 担心, 开心 or 生气. Optional settle is a DIFFERENT one of those or 平静. Required peak is an integer percentage 20–50 of the shot. When the character looks at a specific partner, optionally set "toward" to that OTHER actor's zero-based index. The partner must be at a different end position and stationary (静候, 表情, 点头 or 摇头). For a deliberate single blink after the peak, optionally set "blink":true on a shot of at least 24 frames. Omit both when unsupported. Allow at least 12 frames. Omit on listenerReaction, propAction, handoff, duel, turns, rear views and interactions. For a stationary facial reaction while holding an established prop, omit prop and carry on this shot. The grip persists. An explicitly requested static front view can carry a faceBeat for the same silent actor. Never add a view just to get a facial beat. For explicitly described acting only, optional faceBeat.detail may be 含泪 (wet eyes), 落泪 (a tear explicitly rolls down a cheek, allow at least 24 frames) or 强忍 (holding back tears) with mood 担心, or 爆发 (an outburst) with mood 生气. Leave detail out for ordinary worry or anger. Do not put dialogue or voice settings here.
@@ -3573,6 +3595,7 @@ struct DirectorService {
         let glm=CloudWire.GLM54Messages.matches(wire,url,model)
         let attempts = type == DirectorBoard.self || drawing || (glm && scenery) ? 3 : 2
         var brushBrief=scenery && glm ? DirectorSetDrawing.brushBrief(system:system,input:input) : nil
+        var brushCorrections=DirectorSetDrawing.BrushCorrections()
         // An original body curve needs tested legs. The native figure
         // already has a knee, ankle and toe on both sides. Try it only
         // when the caller can test reach against the actual shot clock
@@ -3852,9 +3875,15 @@ struct DirectorService {
                     }
                     hint += "\n保留原文情节与先后次序。顶层含 title、setting、artDirection、cast、shots。每位演员写 name 与 design。每镜先写 beat、lens、moves、end、weight，按剧情需要补充可选字段。moves 与 end 都是按演员顺序排列的数组。每个 beat 只描述这一镜的变化。"
                     if system.contains(DirectorBoard.OriginalLook.instructions) {
-                        hint += "\n顶层保留 originalLook 与其风格、光源及五色。faceBeat 仅随表情、静候、点头或摇头。全身动作与面部特写分镜处理。物件特写保留演员站位，省略 faceBeat。"
+                        if reason.contains("originalLook") {
+                            hint += "\n补齐顶层 originalLook，只修改校验失败的字段。保留已选风格与光源，按原文重新选择不合格的色样。"
+                        } else {
+                            hint += "\n顶层保留 originalLook 与其风格、光源及五色。"
+                        }
+                        hint += "faceBeat 仅随表情、静候、点头或摇头。全身动作与面部特写分镜处理。物件特写保留演员站位，省略 faceBeat。"
                     }
                 }
+                if glm,scenery { hint += brushCorrections.note(reason) }
                 if brushBrief != nil,reason.contains("实际可见远/中/近景格数") {
                     hint += "\n根据上面的远、中、近景实测格数，三层分别至少要 24、24、8。保留原场景与分镜，扩大不足那一层的可见主体，留出前后景的间隙。透明亮点和细线不够支撑一整层。若中景有水面，保留 lake 和主景为 mid，将脚下的铺地 paving 作为 near，放在最后一件 mid 后面。近景用完整的面，不能只放栏杆和碎光。只返回完整的短布景 JSON。"
                 }

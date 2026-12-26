@@ -279,7 +279,8 @@ actor GLM54LiveTest {
                    "必需的字段","字段","可见填色过碎","指根落在掌面","手指的外轮廓","无法够到指定脚踝位置","骨盆无法平顺补偿","角色图形不完整","角色轮廓过密","新增服饰和发型层","角色比例","全身绘制","全身原画","量体 features","量体颜色","人像眼眶","人像参数","眼眉范围","虹膜超出","人像超出","斜侧人像","threeQuarter.maturity","threeQuarter.templeSilver","上衣的宽松量","地标","近臂","手指",
                    "演员站位","景深缺失","layout.vanish","layout.horizon","layout.lightX","layout.wetness",
                    "layout.shadow","layout.air","layout.light","layout.accent","paint.x","paint.y","paint.size","paint.rise",
-                   "paint.ticks","paint.minute","paint.tiers","paint.tint","paint.trim","paint.roofs","paint.watch","须引用前面",
+                   "paint.ticks","paint.minute","paint.tiers","paint.tint","paint.trim","paint.roofs","paint.watch",
+                   "paint.kind","paint.clouds","paint.stone","paint.boards","paint.overhead","paint.sconces","paint.source","paint.opacity","须引用前面",
                    "仰视的悬挂物","岸边缺少","主景缺少","只画在","景层顺序","分镜遗漏了","转身","灯的光晕",
                    "演员动作","镜头的移动","拍摄时长","总帧数","不应改动","需要带","叙事顺序","必须使用原文",
                    "倒影需引用","分层过密","透视布景超过","铺装的远端","拱廊近端","绑定","轮廓","景层名称","中景标志","三种景层","中景 landmark",
@@ -2768,9 +2769,12 @@ actor GLM54LiveTest {
             for item in set.pieces where item.lights?.first?.field == .auditorium {
                 let copy=try JSONDecoder().decode(DirectorScenery.self,from:JSONEncoder().encode(set))
                 let mark="film-design-auditorium"
+                let light=item.lights?.first { $0.path==19 && ($0.field == .sconces || $0.field == .inlay) }
+                let lit=light?.field == .sconces
+                let expected=light==nil ? 40 : (lit ? 70 : 46)
                 guard item.depth == .far,item.paths.count==40,
                       let house=p.layers.first(where:{ $0.name==place+" · "+item.name && $0.tags.contains(mark) }),
-                      let art=house.art,art.shapes.count==40,
+                      let art=house.art,art.shapes.count==expected,
                       let saved=try copy.layers().first(where:{ $0.tags.contains(mark) && $0.name==item.name })?.art,
                       saved.pointTopology==art.pointTopology,
                       PointEditing.points(in:saved).map(\.position)==PointEditing.points(in:art).map(\.position)
@@ -2793,6 +2797,32 @@ actor GLM54LiveTest {
                               art.pointTopology[part]==art.pointTopology[part+1] else { throw FilmRequestError.failed }
                         seats+=arches/2
                     }
+                }
+                if light != nil {
+                    guard house.tags.contains("film-design-velvet"),
+                          house.tags.contains("film-design-sconces")==lit,
+                          (24..<40).allSatisfy({ (art.shapes[$0].gradient?.stops?.count ?? 0)>=3 }),
+                          (40...43).allSatisfy({ !art.shapes[$0].commands.isEmpty }) else { throw FilmRequestError.failed }
+                    let anchors=art.shapes[19].commands.compactMap(\.endPoint)
+                    var bulbs=0
+                    if lit {
+                        guard anchors.count==31 else { throw FilmRequestError.failed }
+                        for k in 0..<4 {
+                            let i=46+6*k,insert=art.shapes[i+2]
+                            let shade=Rect.bounding(points:LiveCloth.polygon(insert))
+                            let axis=anchors[k*7].x
+                            let wall=art.shapes[i]
+                            let halo=Rect.bounding(points:LiveCloth.polygon(wall))
+                            guard abs(shade.center.x-axis)<1,abs(halo.center.x-axis)<1,
+                                  shade.width<=42,shade.height<63,halo.width>=shade.width*4,
+                                  wall.gradient?.isRadial==true,let stops=wall.gradient?.stops,stops.count==5,
+                                  stops.last.map({ HexColor.parse($0.hex).a==0 })==true,
+                                  zip(stops,stops.dropFirst()).allSatisfy({ HexColor.parse($0.hex).a>HexColor.parse($1.hex).a })
+                            else { throw FilmRequestError.failed }
+                            bulbs+=1
+                        }
+                    }
+                    print("Online balcony · \(art.shapes.count) paths · \(bulbs) frosted sconces · 16 cloth ramps · 4 stitched banks")
                 }
                 let soft=house.effects?.keys?.count ?? 0
                 print("Online auditorium · \(seats) seats · aisle widths \(aisles) · \(soft) focus keys · reopened")

@@ -15,9 +15,9 @@ enum DirectorSetDrawing {
     Choose paint.clouds on sky for the story, e.g. "paint":{"kind":"sky","clouds":"veil","rise":24}. Use "cumulus" for sunlit billows, "storm" for a dark ceiling, "veil" for high thin streaks or "clear" for open sky. Omit clouds to infer storm with rain or cumulus otherwise. Use layout.accent for the horizon hue. Optional size controls cloud height, rise for wind shear (negative drifts left, positive right, 0 holds still, omit to follow rain).
     Landscape brushes for any depth: pine (33, x,y root, size height, rise signed sideways lean), pagoda (up to 39, x,y base, size height, tiers 2..7), lake (35, y waterline, reflects the last ridge by default or name a previous ridge in source). Mid and near pines of size 160+ sway with rain drift or, in dry weather, cloud drift. Set rise on the pine for its resting lean. A wash, sun or other custom shape can be its own paths piece. Set field:"vertical" on a light to span the exact contour height.
     mid: paving (37, horizon<y<840), arcade (36, x,y near outside foot, y>horizon, x at least 320 from vanish on either side, size height), rail (y base, size height, metal by default, use stone:true for a stone balustrade, size 48..240), eave (26, y lower edge at left, rise signed change at right), clock (22, x,y centre, size radius, minute 0..719 since twelve), lamp (14, x,y lit centre, size half-width), beacon (5, distant light point near horizon, x,y centre, size 8..24 diameter, independent of landmark, optional watch and ignite), glow (1, x,y centre, size radius, own layer opacity 20–65).
-    For a view into an indoor theatre use a single far auditorium (40 paths, x aisle, tint seat upholstery, trim brass details, no sky or town). For actual stages, halls and prosceniums use curtain (mid or near, 38 paths, two gathered wings and a valance, x opening centre, y hem height, size 420–840 half opening, tint the cloth, trim the cord). Open-air stages can show distant scenery between the wings. For a wooden deck use boards:true on paving and tint the wood. Use neither for ordinary stone.
+    For a view into an indoor theatre use a single far auditorium (40 paths, x aisle, tint seat upholstery, trim brass details, no sky or town). Its balcony already includes a curved brass rail. For lit wall sconces set "sconces":true inside auditorium.paint. Keep this rail above the seats. A separate rail crosses the stalls. A lamp hangs from a long overhead cord, use it only for a real pendant. For actual stages, halls and prosceniums use curtain (mid or near, 38 paths, two gathered wings and a valance, x opening centre, y hem height, size 420–840 half opening, tint the cloth, trim the cord). Open-air stages can show distant scenery between the wings. For a wooden deck use boards:true on paving and tint the wood. Use neither for ordinary stone.
     For railway platforms, place mid tracks (rails and overhead line, optional x for first pole) before paving. Only for an actual visible car add mid train after tracks and before paving. For a visible ferry add mid ferry after lake and before paving. train and ferry take x (centre at rest), size (560..1100, half the length of a train car or full length of a ferry), tint (body colour), optional trim (train stripe or ferry funnel colour), optional travel with action arrive, depart or pass, direction left or right, first and optional last (one-based local shot numbers). Omit travel if stationary.
-    near: shimmer (20, moving glints, x aligned to light, y start on paving or water, size width), rain (32, one animated curtain, opacity 25–50, rise horizontal drift per 100 down, optional y first wet ground for splashes), or custom framing paths. For wet surfaces add {"name":"wet stone","depth":"mid","opacity":45,"paint":{"kind":"reflection","source":"exact earlier arcade name"}} (13 paths) after the arcade. Rain breaks the window reflections into moving ripples. glow and shimmer can take source naming an earlier lamp to align automatically. Integers x -100..2020, y 0..1080, size 8..1100, rise -500..500. Optional paint.tint overrides local colour. Omit layout for fully freehand sets.
+    near: shimmer (20, moving glints, x aligned to light, y start on paving or water, size width), rain (32, one animated curtain, opacity 25–50, rise horizontal drift per 100 down, optional y first wet ground for splashes), or custom framing paths. For wet surfaces add {"name":"wet stone","depth":"mid","opacity":45,"paint":{"kind":"reflection","source":"exact earlier arcade name"}} (13 paths) after the arcade. Rain breaks the window reflections into moving ripples. glow and shimmer can take source naming an earlier lamp to align automatically. Integers x -100..2020, y 0..1080, size 8..1100, rise -500..500. Optional paint.tint overrides local colour. Only train, ferry, curtain and auditorium use trim. Omit it on all other brushes. Only town takes roofs ("gables" or "towers"). Omit layout for fully freehand sets.
     """
 
     // A brush commission gives the model one composition task. Sending
@@ -27,10 +27,10 @@ enum DirectorSetDrawing {
     PERSPECTIVE PAINT. 为当前地点设计原创动画背景。只返回一个短 JSON，用画笔参数交给本机作画。无需计算轮廓、节点数、采样格或阴影，勿输出 paths、人物、文字或解释。只设计地点，角色、表演和镜头由别的步骤负责。优先组合下列笔刷。仅当必需的主要物件外形无法用笔刷表达时，才回 {"custom":true} 申请自由绘制。
     从此地点的剧情和镜头决定构图。角色注视、认出、等待的固定景物优先当主景，放在角色视线前方的留白里。其余形体退后，降低反差，给表情近景留干净背景。不要照搬笔刷清单，不添加与事件无关的醒目物件。本机按 paint 参数绘制山体与雾、风、玻璃反光、灯光和投影。
     顶层只填 background（底色）、layout、pieces。颜色均为六位十六进制，沿用分镜色板时可保留开头的 #。layout 含 vanish（消失点 x 0–1920）、horizon（地平线 y 380–680）、shadow、air、light、accent（天际色）、lightX（远光 x，-100–2020）、可选 wetness（地面湿度 0–100，雨后可用 65–90）、seed（整数）。已经入夜时在 layout 写 "night":true，air 取夜空环境色，light 只给灯火与窗光。日落、晚霞或黄昏省略 night。
-    pieces 按远中近顺序，三种深度都要清楚可见，宜用 6–9 件。展开后总计最多 320 条轮廓，town、pine、arcade、paving、rail、train、rain 每件按 40 条预留。画面合成后远、中景各至少占画幅约 6%，近景约 2% 以上。透明碎光、雨丝或小光点单独作为一层景深常常太弱。水边有大块中景 lake 时，优先把演员脚下的 paving 放在 near，排在 lake、水上交通及 mid 栏杆之后，地面上缘和水线之间留出能看清的水域。薄栏杆、雨丝、shimmer 或 glow 都不能单独构成 near。广场或廊下同一层石地只用一次 paving，放在有足够面积的 mid 建筑之后，可作 near。已有一整片地面时不要再叠第二块，也不要为补足面积添加屋檐。每件格式 {"name":"独立名称","depth":"far","paint":{"kind":"笔刷名"}}。从中景中选一件有辨识度的地标，只在该件上加 "landmark":true，与 name、depth 和 paint 并列，depth 必须是 "mid"。每件都有 depth，名称不可重复。画面 1920×1080，向下为正，用整数。地标在合成后应露出多块明暗面，避开演员头脸和近景遮挡。地面要覆盖所给站位的 y=880。按剧情选笔刷，省略无关参数。paint 中 x 为 -100 至 2020，y 为 0 至 1080，size 为 8 至 1100，rise 为 -500 至 500。可用 paint.tint 指定局部色。
+    pieces 按远中近顺序，三种深度都要清楚可见，宜用 6–9 件。展开后总计最多 320 条轮廓，town、pine、arcade、paving、rail、train、rain 每件按 40 条预留。画面合成后远、中景各至少占画幅约 6%，近景约 2% 以上。透明碎光、雨丝或小光点单独作为一层景深常常太弱。水边有大块中景 lake 时，优先把演员脚下的 paving 放在 near，排在 lake、水上交通及 mid 栏杆之后，地面上缘和水线之间留出能看清的水域。薄栏杆、雨丝、shimmer 或 glow 都不能单独构成 near。广场或廊下同一层石地只用一次 paving，放在有足够面积的 mid 建筑之后，可作 near。已有一整片地面时不要再叠第二块，也不要为补足面积添加屋檐。每件格式 {"name":"独立名称","depth":"far","paint":{"kind":"笔刷名"}}。从中景中选一件有辨识度的地标，只在该件上加 "landmark":true，与 name、depth 和 paint 并列，depth 必须是 "mid"。每件都有 depth，名称不可重复。画面 1920×1080，向下为正，用整数。地标在合成后应露出多块明暗面，避开演员头脸和近景遮挡。地面要覆盖所给站位的 y=880。按剧情选笔刷，省略无关参数。paint 中 x 为 -100 至 2020，y 为 0 至 1080，size 为 8 至 1100，rise 为 -500 至 500。可用 paint.tint 指定局部色。trim 只给 train、ferry、curtain、auditorium，其余笔刷一律省略 trim。可选参数不适用就省略。
     far 远景 sky（paint.clouds 选 cumulus 积云、storm 雨云、veil 薄云、clear 无云，rise 正数右漂负数左漂，size 云高 16–150），ridge 山脉（y 山脚，size 山高）、town 城镇（y 底线，size 高度，只有 town 的 roofs 可选 gables 坡屋顶或 towers 楼群）。
     mid 中景 paving 地面（y 在地平线和 840 之间）、arcade 拱廊（x 靠边，距消失点至少 320，y 为近端地面，size 高）、rail 栏杆（y 底杆，size 高，设在站台远端时 y 取 paving.y 减 14。石栏、石栏杆在 paint 内选 \"stone\":true，size 48–240。金属栏杆省略 stone，焊痕和刻痕只用金属栏杆）、clock 钟（仅剧情涉及时使用，x,y 中心，主景半径 size 96–140，minute 为从上一个十二点起算的分钟数 0–719）、lamp 吊灯（x,y 发光中心，size 半宽，做主景时用 62–84，灯身避开屋檐，paint.tint 指灯光颜色，默认用 layout.light，自带散光，无需另加 glow）、lake 水面（y 水线）。
-    室内剧场可选独立 far 远景 auditorium 观众厅（40 条，楼座、壁灯、空座椅和过道，不画观众，x 过道中心，tint 座椅，trim 饰带）。远景跟随剧情，室内不要叠 sky、town 或 ridge。在室内剧院看向观众席时按远景 auditorium、中景台口和近景舞台地板构图。剧场、戏台等演出空间可选 curtain 台口帷幕（mid 或 near，x 为台口中心，y 下摆，size 开口半宽 420–840，tint 布色，trim 绳色，左右侧幕和顶幔共用一层）。露天演出场地的远景可从台口看出去。地面按材质设计，木舞台或木栈道用 paving 并在 paint 内写 boards:true、tint 木色，石地省略 boards。地点特有的形状优先。
+    室内剧场可选独立 far 远景 auditorium 观众厅（40 条，楼座、壁灯、空座椅和过道，不画观众，x 过道中心，tint 座椅，trim 饰带）。楼座自带黄铜栏板。若壁灯亮着，在观众厅的 paint 里写 "sconces":true，照明贴着墙柱。另画 rail 会拦在观众席前，lamp 代表有长吊线的悬灯，仅在确有该物件时用。远景跟随剧情，室内不要叠 sky、town 或 ridge。在室内剧院看向观众席时按远景 auditorium、中景台口和近景舞台地板构图。剧场、戏台等演出空间可选 curtain 台口帷幕（mid 或 near，x 为台口中心，y 下摆，size 开口半宽 420–840，tint 布色，trim 绳色，左右侧幕和顶幔共用一层）。露天演出场地的远景可从台口看出去。地面按材质设计，木舞台或木栈道用 paving 并在 paint 内写 boards:true、tint 木色，石地省略 boards。地点特有的形状优先。
     先从原文判断地点。铁路站台在中景单独画 tracks（铁轨、接触网，x 可定第一根电杆），听到火车但看不见时保留空轨道。只有看得见列车才另画 train。按 tracks、可选 train、paving 的顺序，paving.y 选 740–836，作为安全线边缘。rail 只代表栏杆。站台边缘有安全线，除非原文明确有栏杆，不要再放 rail 挡住上下车的位置。码头、渡口若看得见船，依次画 lake、ferry 渡轮、paving。水面和地面之间留至少 100 像素。交通工具和轨道各占一个 mid 层。停靠的车船或 tracks 可当主景。运动的车船另配固定地标。别用灯、拱窗代替剧情物件。
     train 和 ferry 的 paint 用 x 指定停靠时的车船中心，size 取 560–1100（train 表示建议的半节车长，近站台按车门高度放大，ferry 表示整船长度），tint 是车身或船壳的主色，trim 是车身色带或船上烟囱的颜色，都用六位十六进制。按原文分别保留主色与局部颜色。y 自动对准铁轨或水面。若本场看得到运动，再在 paint 内写 travel 对象。action 选 arrive 进站或靠岸、depart 驶离、pass 从画外驶过全幅。direction 选 left 或 right 表示行驶方向。first、last 两个整数分别写运动开始、结束的本场镜号，从 1 起，可相同，横跨切镜也只写一次。判断运动从哪一句开始。若开篇已经是车船离开后的情景，即使分镜提到刚走的末班车，也只画空的轨道或水面。回忆里或只有声音的车船不画。静止停靠省略 travel。
     watch 只用于原文明写人物在看主钟、吊灯或远处的光点。其余注视直接画出原文对象，省略 watch。不要用额外的灯暗示声源、方向或车船。看不清灯具的遥远光点用 beacon，能看清悬吊灯具才用 lamp。beacon 用单独一层 far 或 mid，在绘制列表中排在远山之后，x,y 是光心，靠近地平线且避开遮挡，水面远灯要在水线上方留出光心的半径，size 为亮芯直径 8–24，tint 为灯色。光点很小，不能当 landmark，请另选有大块明暗面的中景地标，例如 lake 水面。人物注视远灯时可在 beacon 内写 watch。
@@ -110,7 +110,7 @@ enum DirectorSetDrawing {
         let branches:[[Int]]?
     }
     private struct Brush:Decodable {
-        enum Kind:String,Decodable { case sky,ridge,pine,pagoda,lake,town,paving,arcade,reflection,rail,eave,curtain,auditorium,clock,lamp,beacon,glow,shimmer,rain,tracks,train,ferry }
+        enum Kind:String,Decodable,CaseIterable { case sky,ridge,pine,pagoda,lake,town,paving,arcade,reflection,rail,eave,curtain,auditorium,clock,lamp,beacon,glow,shimmer,rain,tracks,train,ferry }
         let kind:Kind
         var x,y,size,rise,minute,tiers,opacity,ignite:Int?
         var watch:[Int]?
@@ -118,21 +118,78 @@ enum DirectorSetDrawing {
         var overhead:Bool?
         var mark:Mark?
         var tint,trim,source:String?
-        var stone,boards:Bool?
+        var stone,boards,sconces:Bool?
         var travel:Piece.Transit.Travel?
         var clouds:Clouds?
         enum Roofs:String,Decodable { case gables,towers }
         var roofs:Roofs?
     }
+    /// Keep only constraints for the rejected field. Never quote the
+    /// previous reply, the name of the piece or its old array position
+    /// in a later correction. The artist may reorder or replace planes.
+    struct BrushCorrections {
+        private var rules=[String]()
+        private static let trim="paint.trim 只用于 train、ferry、curtain 或 auditorium，其余笔刷省略 trim，局部颜色用 tint。"
+
+        fileprivate static func rule(_ field:String) -> String? {
+            switch field {
+            case "kind": return "paint.kind 只用 "+Brush.Kind.allCases.map(\.rawValue).joined(separator:"、")+"。"
+            case "clouds": return "只有 sky 使用 paint.clouds，取字符串 cumulus、storm、veil 或 clear。"
+            case "roofs": return "只有 town 使用 paint.roofs，取字符串 gables 或 towers。"
+            case "trim": return trim
+            case "tint": return "paint.tint 只填六位十六进制色值，可带一个前缀 #。"
+            case "watch": return "paint.watch 只用于角色看主钟、吊灯或远光点，填镜号整数数组，其余注视省略。"
+            case "ticks": return "只有主钟使用 paint.ticks，填由 shot、minutes 及可选 peak 整数组成的对象数组。"
+            case "mark": return "paint.mark 是对象，kind 仅选 crack、weld 或 scratch，含 x 和 trace 整数数组。"
+            case "source": return "paint.source 填前面一件景物的完整名称。"
+            case "travel": return "paint.travel 用对象，action 取 arrive、depart 或 pass，direction 取 left 或 right，first 和可选 last 是正整数。"
+            case "boards","stone","overhead","sconces": return "paint."+field+" 是布尔值，使用 true 或省略。"
+            case "x","y","size","rise","minute","tiers","opacity","ignite": return "paint."+field+" 只用整数。"
+            default: return nil
+            }
+        }
+
+        fileprivate static func field(_ error:DecodingError) -> String? {
+            let path:[CodingKey]
+            switch error {
+            case .typeMismatch(_,let c),.valueNotFound(_,let c),.dataCorrupted(let c): path=c.codingPath
+            case .keyNotFound(let key,let c): path=c.codingPath+[key]
+            @unknown default: return nil
+            }
+            guard let i=path.firstIndex(where:{ $0.stringValue=="paint" }),i+1<path.count else { return nil }
+            return path[i+1].stringValue
+        }
+
+        mutating func note(_ message:String) -> String {
+            if message.contains("paint.trim"),!rules.contains(Self.trim) { rules.append(Self.trim) }
+            let fields=["kind","clouds","roofs","tint","watch","ticks","mark","source","travel",
+                        "boards","stone","overhead","sconces","x","y","size","rise","minute","tiers","opacity","ignite"]
+            for field in fields where message.contains("paint."+field) {
+                if let advice=Self.rule(field),message.hasSuffix(advice),!rules.contains(advice) {
+                    rules.append(advice)
+                }
+            }
+            let previous=rules.filter { !message.contains($0) }
+            return previous.isEmpty ? "" : "\n保留已校正的笔刷约束。"+previous.joined()
+        }
+    }
     private struct Plane:Decodable {
         let piece:Piece
         var paint:Brush?
         let landmark:Bool
+        private enum BrushName:String,CodingKey { case kind }
         private enum Keys:String,CodingKey { case paint,landmark }
         init(from decoder:Decoder) throws {
             piece=try Piece(from:decoder)
             let box=try decoder.container(keyedBy:Keys.self)
-            var brush=try box.decodeIfPresent(Brush.self,forKey:.paint)
+            var brush:Brush?
+            do { brush=try box.decodeIfPresent(Brush.self,forKey:.paint) }
+            catch let error as DecodingError {
+                guard let name=BrushCorrections.field(error),let rule=BrushCorrections.rule(name) else { throw error }
+                let index=(decoder.codingPath.last?.intValue).map { "第 \($0+1) 件" } ?? ""
+                let kind=(try? box.nestedContainer(keyedBy:BrushName.self,forKey:.paint).decode(Brush.Kind.self,forKey:.kind))
+                throw DirectionFailure("布景\(index) \(kind?.rawValue ?? "") 的 paint.\(name) 格式错误。"+rule)
+            }
             if let tint=brush?.tint { brush?.tint=brushRGB(tint) }
             if let trim=brush?.trim { brush?.trim=brushRGB(trim) }
             paint=brush
@@ -496,6 +553,9 @@ enum DirectorSetDrawing {
                 if let tiers=b.tiers,!(2...7).contains(tiers) { issues.append("paint.tiers 应在 2 至 7") }
                 if let trim=b.trim,(!pigment(trim) || ![Brush.Kind.ferry,.train,.curtain,.auditorium].contains(b.kind)) {
                     issues.append("paint.trim 仅用于列车色带、渡轮烟囱、幕绳或观众厅饰带，使用六位十六进制")
+                }
+                if b.sconces==true && b.kind != .auditorium {
+                    issues.append("sconces:true 仅用于 auditorium 楼座壁灯，放在观众厅的 paint 内")
                 }
                 if b.kind == .auditorium && (plane.piece.depth != .far || plane.piece.foreground==true) {
                     issues.append("观众厅 auditorium 只用于远景 far，不作前景")
@@ -3779,7 +3839,13 @@ enum DirectorSetDrawing {
                 }
             }
             shapes(mix(aged,brass,14),rays)
-            shapes(mix(brass,bulb,70),lamps)
+            let wallLight=b.sconces==true
+            shapes(mix(brass,bulb,wallLight ? 70 : 19),lamps)
+            if brushOnly,lights.count<lightBudget {
+                // Persist the material on the four registered wall mounts.
+                // Older scenery keeps its original flat lamp inlays.
+                lights.append(.init(path:paths.count-1,to:bulb,angle:90,field:wallLight ? .sconces : .inlay))
+            }
             // Keep the fascia below the box openings dark. Break the
             // polished edge into short, directional glints.
             cove(wood,line-4,depth)
@@ -5201,6 +5267,133 @@ extension DirectorSetDrawing {
             art.shapes[i].fillHex=first
             art.shapes[i].gradient = .ramp(stops)
         }
+    }
+
+    // Fan-shaped frosted glass on a brass foot. Its reflected pool
+    // spreads vertically on the wall and falls away before the next box.
+    private static func mountGlass(at center:Vec2,width:Double,rise:Double,light:String,metal:String,shade:String,
+                                   in art:inout [VectorShape]) {
+        func q(_ x:Double,_ y:Double) -> Vec2 { center+Vec2(x*width,y*rise) }
+        let hot=HexColor.mix(light,"#FFFFFF",0.79),core=HexColor.mix(light,hot,0.36)
+        let amber=HexColor.mix(metal,light,0.62),gold=HexColor.mix(metal,light,0.39)
+        let point=Vec2(0.5,0.54)
+        let pool=Gradient.ramp([(0,core+"B0"),(0.18,light+"7C"),(0.51,amber+"36"),(0.82,gold+"0A"),(1,gold+"00")],
+                               from:point,to:point,radius:0.51)
+        let halo=Shapes.ellipse(center:q(0,-0.48),rx:width*6.7,ry:rise*3.0)
+        art.append(.init(fillHex:core,commands:halo,gradient:pool))
+        let foot:[PathCommand]=[.move(q(-0.82,0.20)),.line(q(0.82,0.20)),
+            .cubic(c1:q(0.77,0.67),c2:q(0.21,0.57),to:q(0.14,1.02)),
+            .line(q(0,1.49)),.line(q(-0.14,1.02)),
+            .cubic(c1:q(-0.21,0.57),c2:q(-0.77,0.67),to:q(-0.82,0.20)),.close]
+        let bevel=Gradient.ramp([(0,shade),(0.19,metal),(0.43,amber),(0.49,hot),(0.54,gold),(0.9,metal),(1,shade)],
+                               from:Vec2(0,0.5),to:Vec2(1,0.5))
+        art.append(.init(fillHex:metal,commands:foot,gradient:bevel))
+        let glass:[PathCommand]=[.move(q(-0.57,0.23)),.quad(control:q(-1.31,-0.43),to:q(-1.40,-1.03)),
+            .quad(control:q(-0.4,-1.10),to:q(0,-1.35)),.quad(control:q(0.4,-1.10),to:q(1.40,-1.03)),
+            .quad(control:q(1.31,-0.43),to:q(0.57,0.23)),.close]
+        let frosting=Gradient.ramp([(0,light),(0.23,hot),(0.43,core),(0.79,light),(1,amber)])
+        art.append(.init(fillHex:light,commands:glass,gradient:frosting))
+        var flutes=[PathCommand]()
+        for side in [-1.0,1.0] {
+            flutes += [.move(q(0.32*side,0.22)),.quad(control:q(0.79*side,-0.46),to:q(0.87*side,-1.13)),
+                       .quad(control:q(0.65*side,-0.46),to:q(0.12*side,0.22)),.close]
+        }
+        art.append(.init(fillHex:hot,commands:flutes,opacity:0.80))
+        let rim:[PathCommand]=[.move(q(-0.97,0.12)),.line(q(0.97,0.12)),.line(q(0.76,0.33)),
+            .quad(control:q(0,0.42),to:q(-0.76,0.33)),.close]
+        art.append(.init(fillHex:gold,commands:rim,gradient:bevel))
+        let crown:[PathCommand]=[.move(q(-1.4,-1.02)),.quad(control:q(-0.4,-1.04),to:q(0,-1.29)),
+            .quad(control:q(0.4,-1.04),to:q(1.4,-1.02)),.quad(control:q(0,-0.80),to:q(-1.4,-1.02)),.close]
+        art.append(.init(fillHex:hot,commands:crown))
+    }
+
+    /// Decode only a complete, marked gallery from the model's drawing.
+    /// Keep the 40 original contour slots addressable on every reopen.
+    /// Trim, cloth and the four fixtures remain ordinary vector paths.
+    static func finishHouse(_ shapes:inout [VectorShape],light:String,lit:Bool) -> Bool {
+        guard shapes.count==40,shapes[19].commands.count==32,
+              shapes[20].commands.count==5,
+              case .move(let a)=shapes[20].commands[0],
+              case .quad(let c,let b)=shapes[20].commands[1],
+              case .line(let low)=shapes[20].commands[2],
+              a.x == -100,b.x==2020,c.x==960,(32...100).contains(low.y-b.y) else { return false }
+        let mounts=shapes[19].commands.compactMap(\.endPoint)
+        guard mounts.count==31 else { return false }
+        var anchors=[(Vec2,Double,Double)]()
+        for i in stride(from:0,to:28,by:7) {
+            let tip=mounts[i],r=mounts[i+1],l=mounts[i+5]
+            let x=tip.x,y=r.y+6,w=r.x-x,h=y-tip.y
+            guard tip==mounts[i+6],r.y==l.y,x-l.x==w,(6...15).contains(w),(12...36).contains(h),
+                  (60...1860).contains(x),(12...310).contains(y) else { return false }
+            anchors.append((Vec2(x,y),w,h))
+        }
+        let dark=shapes[2].fillHex,brass=shapes[21].fillHex
+        let gloss=HexColor.mix(brass,light,0.53)
+        let warmth=HexColor.mix(light,"#FFFFFF",0.56)
+        let rear=shapes[20].fillHex
+        var art=shapes
+        var tufts=[VectorShape]()
+        for bank in 0..<8 {
+            let i=24+2*bank,row=bank/2
+            let cover=art[i+1].commands
+            guard (25...49).contains(cover.count),cover.count%4==1 else { return false }
+            let cloth=art[i+1].fillHex,piping=art[i].fillHex
+            let nap=HexColor.mix(cloth,light,0.075+Double(row)*0.012)
+            let fall=HexColor.mix(cloth,dark,0.54)
+            let seam=HexColor.mix(piping,gloss,0.13)
+            let left=bank%2==0
+            art[i].gradient = .ramp([(0,seam),(0.40,piping),(1,fall)])
+            art[i+1].gradient = .ramp([(0,nap),(0.21,cloth),(0.71,HexColor.mix(cloth,dark,0.18)),(1,fall)],
+                                           from:Vec2(left ? 0.33 : 0.67,0),to:Vec2(left ? 0.49 : 0.51,1))
+            // Press the nap into the upper cushion near its piping. Keep
+            // the insert short enough that the row in front hides its foot.
+            guard row>=2 else { continue }
+            var loops=[PathCommand]()
+            for j in stride(from:0,to:cover.count-1,by:4) {
+                guard let base=cover[j].endPoint,case .cubic(_,_,let top)=cover[j+1],
+                      case .cubic(_,_,let end)=cover[j+2],base.y==end.y,end.x>top.x,top.x>base.x,
+                      top.y+8<end.y else { return false }
+                let w=(end.x-base.x)*0.5,y=end.y-top.y
+                func q(_ x:Double,_ d:Double) -> Vec2 { top+Vec2(w*x,(0.08+d)*y) }
+                let start=q(-0.69,0.28)
+                loops += [.move(start),.cubic(c1:q(-0.67,0.01),c2:q(-0.48,0),to:q(0,0)),
+                          .cubic(c1:q(0.48,0),c2:q(0.67,0.01),to:q(0.69,0.28)),
+                          .cubic(c1:q(0.59,0.09),c2:q(0.35,0.035),to:q(0,0.035)),
+                          .cubic(c1:q(-0.35,0.035),c2:q(-0.59,0.09),to:start),.close]
+            }
+            tufts.append(.init(fillHex:fall,commands:loops,opacity:0.39))
+        }
+        guard tufts.count==4 else { return false }
+        art+=tufts
+
+        // The balcony rail follows the same quadratic as the facing
+        // below it. Each panel returns just inside its own moulding.
+        let d=low.y-b.y
+        func fascia(_ t:Double,_ f:Double) -> Vec2 {
+            a.lerp(c,t).lerp(c.lerp(b,t),t)+Vec2(0,d*f)
+        }
+        var recess=[PathCommand](),trim=[PathCommand]()
+        for k in 0..<16 {
+            let l=(Double(k)+0.073)/16.0,r=(Double(k)+0.927)/16.0
+            let m=(l+r)*0.5
+            recess += [.move(fascia(l,0.31)),.quad(control:fascia(m,0.20),to:fascia(r,0.31)),
+                       .line(fascia(r,0.70)),.quad(control:fascia(m,0.64),to:fascia(l,0.70)),.close]
+            trim += [.move(fascia(l,0.63)),.line(fascia(l,0.31)),.quad(control:fascia(m,0.20),to:fascia(r,0.31)),
+                     .quad(control:fascia(m,0.26),to:fascia(l+0.002,0.33)),.close]
+            let w=(r-l)*0.044
+            trim += [.move(fascia(m,0.30)),.line(fascia(m+w,0.45)),.line(fascia(m,0.61)),
+                     .line(fascia(m-w,0.45)),.close]
+        }
+        art.append(.init(fillHex:HexColor.mix(rear,dark,0.54),commands:recess,opacity:0.67))
+        art.append(.init(fillHex:gloss,commands:trim,opacity:0.59))
+        art[19].gradient = .ramp([(0,lit ? warmth : brass),(0.31,lit ? light : gloss),(1,brass)])
+        if lit {
+            for (point,w,h) in anchors {
+                mountGlass(at:point,width:w,rise:h,light:light,metal:brass,shade:dark,in:&art)
+            }
+        }
+        shapes=art
+        return true
     }
 
     /// The compact district stores the four corners of each glazed area.
