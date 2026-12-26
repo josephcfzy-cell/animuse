@@ -2375,8 +2375,8 @@ struct DirectorDrawing:Decodable {
         return proof
     }
 
-    private static func torsoOrHeadProof(_ part:DirectorPart,painter:[ArtProbe]) throws -> Int {
-        let side=24,box=part.art.bounds
+    private static func torsoOrHeadProof(_ part:DirectorPart,painter:[ArtProbe],scale:Int=1) throws -> Int {
+        let side=24*scale,box=part.art.bounds
         guard !box.isEmpty else { throw DirectionFailure("原画的\(part.joint)没有可核对的体积。") }
         var grid=[Pigment?]()
         for y in 0..<side {
@@ -2392,7 +2392,7 @@ struct DirectorDrawing:Decodable {
             }
         }
         let seen=grid.compactMap { $0 }.count
-        let minimum=max(14,(seen*8+99)/100)
+        let minimum=max(14*scale*scale,(seen*8+99)/100)
         // For an engine portrait only, permit a small amount of wash
         // within a plane. Its full range (12) is below the minimum visible
         // luma step (13) required on the measured boundary. Other drawings
@@ -2407,10 +2407,18 @@ struct DirectorDrawing:Decodable {
         }
         #endif
         let maxSilhouette=proof.largest
-        guard seen>=96,maxSilhouette*100 >= seen*72 else {
+        guard seen>=96*scale*scale,maxSilhouette*100 >= seen*72 else {
             throw DirectionFailure("原画精制 · \(part.joint)可见填色过碎或被遮挡。请用连贯大形保留清晰的头部／衣服轮廓，不要以散点、碎边代替。")
         }
-        guard proof.adjoining else {
+        if scale==1,part.joint=="头",part.portrait?.paintRevision==2,!proof.adjoining {
+            // A cell centre can land on the eyelash or a thin strand,
+            // breaking a broad continuous cheek into separate runs.
+            // Double both axes together. Keep the same area fraction,
+            // silhouette and minimum physical length of shared edge.
+            _=try torsoOrHeadProof(part,painter:painter,scale:2)
+            return seen
+        }
+        guard proof.edges>=4*scale else {
             throw DirectionFailure("原画精制 · \(part.joint)缺少相接的宽亮暗面。请画较大、色相连贯的主色面与阴影面，或把双色值放在实际可见的大填色上；不要靠同色重复、小亮点或被遮住的色块。")
         }
         return seen
@@ -5627,6 +5635,10 @@ struct DirectorPropDrawing: Codable, Sendable {
         let hinge:Pin
         let metal,cover,lining,accent:String
         let motif:Motif
+        // A watch face is a separate material from the case lining.
+        // Earlier drafts used the lining for both.
+        var dial:String?
+        var handInk:String?
         var minute:Int?
         var petals:Int?
         var breadth:Int?
@@ -5634,7 +5646,7 @@ struct DirectorPropDrawing: Codable, Sendable {
         static let instructions="""
 
         The approved shots operate a hinged object. Use this compact construction INSTEAD of path drawing. Return exactly one JSON object with paths:[] and a casework object. Choose all dimensions and colours from the story and the object design.
-        casework keys: form ("circle", "oval" or "cushion" for rounded box), hinge ("top", "left" or "right"), metal, cover, lining, accent (each a six-digit RGB string), motif ("plain","leaf","flower","star","moon","heart","wave" on the interior), optional petals (flower only, 4..10), optional breadth (-10..10). For a watch only, include minute as the actual minute of a twelve-hour dial (0..719). Omit minute for a keepsake or compact. No keyframes, hands, extra items or second copy of the cover. Keep the mechanism independent of the actor and the location.
+        casework keys: form ("circle", "oval" or "cushion" for rounded box), hinge ("top", "left" or "right"), metal, cover, lining, accent (each a six-digit RGB string), motif ("plain","leaf","flower","star","moon","heart","wave" on the interior), optional petals (flower only, 4..10), optional breadth (-10..10). For a watch additionally supply dial (the face colour, six hex digits), handInk (the contrasting clock hands, six hex digits), and minute (total minutes on a twelve-hour dial, 0..719). Distinguish the metal rim, cover lacquer, lining, paper or enamel dial and clock hands. Take the dial, hand colours and stopped time from the story, even when the design note abbreviates them. Omit dial, handInk and minute on other objects. No keyframes, human hands, extra items or second copy of the cover. Keep the mechanism independent of the actor and the location.
         """
 
         struct Plates {
@@ -5657,7 +5669,9 @@ struct DirectorPropDrawing: Codable, Sendable {
         }
 
         func plates() throws -> Plates {
-            guard [metal,cover,lining,accent].allSatisfy({ DirectorCelPaint.rgb($0) != nil }),
+            let pigments=[metal,cover,lining,accent]+[dial,handInk].compactMap { $0 }
+            guard pigments.allSatisfy({ DirectorCelPaint.rgb($0) != nil }),
+                  minute != nil || (dial==nil && handInk==nil),
                   (0...719).contains(minute ?? 0),(-10...10).contains(breadth ?? 0),
                   (4...10).contains(petals ?? 6) else {
                 throw DirectionFailure("开合道具需六位 RGB 色、0–719 的表盘分钟数、4–10 瓣及 -10 至 10 的宽度。")
@@ -5665,7 +5679,7 @@ struct DirectorPropDrawing: Codable, Sendable {
             func hex(_ value:String) -> String {
                 value.hasPrefix("#") ? value.uppercased() : "#"+value.uppercased()
             }
-            let alloy=hex(metal),enamel=hex(cover),bed=hex(lining),inlay=hex(accent)
+            let alloy=hex(metal),enamel=hex(cover),bed=hex(dial ?? lining),inlay=hex(accent)
             let mix=HexColor.mix
             let ink=mix(alloy,"#171322",0.86),bronze=mix(alloy,ink,0.54)
             let light=mix(alloy,"#FFF6D8",0.72),flash=mix(light,"#FFFFFF",0.6)
@@ -5758,7 +5772,13 @@ struct DirectorPropDrawing: Codable, Sendable {
                 guard let channels=DirectorCelPaint.rgb(bed) else { throw DirectionFailure("表盘需使用六位 RGB 色。") }
                 let value:Int=channels[0]+channels[1]*2+channels[2]
                 let dark=value<440
-                let lines=dark ? flash : ink
+                let lines=handInk.map(hex) ?? (dark ? flash : ink)
+                if let colour=DirectorCelPaint.rgb(lines),handInk != nil {
+                    let difference=abs(value-(colour[0]+colour[1]*2+colour[2]))
+                    guard difference>=240 else {
+                        throw DirectionFailure("请拉开表针 handInk 与表盘 dial 的明度差，同时保留故事给出的材质。")
+                    }
+                }
                 add(alloy,rim(r*0.82,r*0.82,round:true),polish)
                 add(bed,rim(r*0.79,r*0.79,round:true),paper)
                 // Keep the chosen maker's mark out of the pivot and the
@@ -5801,7 +5821,8 @@ struct DirectorPropDrawing: Codable, Sendable {
             add(alloy,rim(w-2,h-2),polish)
             add(bronze,rim(w-9,h-9))
             add(light,rim(w-12,h-12),polish)
-            add(alloy,rim(w-16,h-16),.ramp([(0,mix(bronze,enamel,0.22)),(0.72,alloy),(1,light)]))
+            let interior=dial==nil ? alloy : hex(lining)
+            add(interior,rim(w-16,h-16),.ramp([(0,mix(bronze,enamel,0.22)),(0.72,interior),(1,light)]))
             let outside=shapes.count
             add(ink,rim(w,h))
             add(alloy,rim(w-2,h-2),polish)
@@ -5829,10 +5850,13 @@ struct DirectorPropDrawing: Codable, Sendable {
         }
     }
 
-    func checkMechanism(name:String,board:DirectorBoard) throws {
+    func checkMechanism(name:String,board:DirectorBoard,fresh:Bool=false) throws {
         if board.caseAction(for:name) {
             guard let casework,paths.isEmpty else {
                 throw DirectionFailure("开合动作需要 paths 空数组与完整 casework 结构。")
+            }
+            if fresh,casework.minute != nil,(casework.dial==nil || casework.handInk==nil) {
+                throw DirectionFailure("怀表需要单独指定表盘 dial 和表针 handInk 的六位 RGB 色，按原文保留时间与配色。")
             }
             _ = try casework.plates()
         } else if casework != nil {

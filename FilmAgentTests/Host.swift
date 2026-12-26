@@ -831,6 +831,15 @@ actor GLM54LiveTest {
                 let ray=ring[0]-ring[2]
                 guard ray.length>2,ray.dot(reference)/ray.length>0.99999 else { throw FilmRequestError.failed }
             }
+            if story=="losttime" {
+                guard rest.shapes.indices.contains(body+8),
+                      let face=DirectorCelPaint.rgb(rest.shapes[body+8].fillHex),
+                      let ink=DirectorCelPaint.rgb(rest.shapes[a[1]].fillHex) else { throw FilmRequestError.failed }
+                print("Online dial paint · face \(face) · hands \(ink)")
+                guard face[0]>=201,face[1]>=195,face[2]>=155,face[0]>=face[2],
+                      (face.max() ?? 255)-(face.min() ?? 0)<=70,(ink.max() ?? 255)<90,
+                      rest.shapes[a[1]].fillHex==rest.shapes[a[2]].fillHex else { throw FilmRequestError.failed }
+            }
             print("Online case · dial · \(a[0]) minutes · two hands aligned")
         } else if story=="losttime" { throw FilmRequestError.failed }
         if story=="cornflower",!object.tags.contains("director:emblem:flower:6") {
@@ -2656,7 +2665,7 @@ actor GLM54LiveTest {
                let phrase=FilmAgentStory.FacePhrase(actor:0,shot:board.shots[i],cut:cuts[i],cue:""),
                phrase.last == .happy,
                (beat.mood=="开心" && DirectorStage.watchedFixtures(board,locations:places,sets:sets,in:p)[i] != nil) ||
-               (board.cast.count==1 && !beat.lowersGaze &&
+               (board.cast.count==1 && board.shots[i].actorView==nil &&
                 (DirectorBoard.lenses.contains(board.shots[i].lens) || board.shots[i].lens==DirectorBoard.DetailLens.face.rawValue)),
                let closed=bank.childIDs.first,let cel=p.layer(closed),
                let track=cel.pointAnimation,let base=cel.art {
@@ -2669,7 +2678,37 @@ actor GLM54LiveTest {
                 print("Online smile · final lip offset \(lift) · drift after settling \(drift) · F\(phrase.settle)–\(end)")
                 guard lift>0.001,drift<0.001 else { throw FilmRequestError.failed }
             }
-            var spans=[Int](),visible=0,checked=0
+            var spans=[Int](),visible=0,checked=0,contacts=0
+            var peakCavity=0.0
+            func inspectBands(_ mouth:[VectorShape]) throws {
+                guard mouth.count==4,["#D57578","#C66C69"].contains(mouth[2].fillHex.uppercased()) else { return }
+                let bands=mouth.map { shape -> [Vec2] in
+                    var row=[Vec2]()
+                    for command in shape.commands {
+                        switch command {
+                        case .move(let point): row.append(point)
+                        case .cubic(let a,let b,let c): row += [a,b,c]
+                        default: break
+                        }
+                    }
+                    return row
+                }
+                guard bands.allSatisfy({ $0.count==13 }) else { throw FilmRequestError.failed }
+                for col in 1...5 {
+                    let a=bands[1][col],z=bands[1][12-col]
+                    let axis=z-a
+                    guard axis.length>1e-6 else { throw FilmRequestError.failed }
+                    let enamel=bands[3][12-col],tongue=bands[2][col]
+                    let registration=max(a.distance(to:bands[3][col]),z.distance(to:bands[2][12-col]))
+                    let order=[a,enamel,tongue,z].map { ($0-a).dot(axis.normalized) }
+                    guard registration<0.0001,zip(order,order.dropFirst()).allSatisfy({ $0.0<=$0.1+0.0001 }) else {
+                        print("Online mouth · crossed interior at column \(col)")
+                        throw FilmRequestError.failed
+                    }
+                    contacts+=1
+                    peakCavity=max(peakCavity,axis.length)
+                }
+            }
             for cut in cuts where !cut.isEmpty {
                 let last=cut.upperBound-1
                 for tick in stride(from:2*cut.lowerBound,through:2*last,by:5) {
@@ -2683,6 +2722,7 @@ actor GLM54LiveTest {
                     else if let bank,let cel=pose.activeSwitchChild(bank),pose.isVisible(cel),
                             let drawing=VectorPointPose(layer:cel,pose:pose)?.canvas { mouth=drawing.shapes }
                     else { continue }
+                    try inspectBands(mouth)
                     let painted=DirectorDrawing.Retouch.paintCoverage(.init(shapes:[face.shapes[index]]),tolerance:0)
                     let points=mouth.flatMap { LiveCloth.polygon($0) }
                     guard !points.isEmpty,points.allSatisfy(painted) else {
@@ -2704,6 +2744,7 @@ actor GLM54LiveTest {
                 throw FilmRequestError.failed
             }
             if let lo=spans.min(),let hi=spans.max() {
+                if contacts>0 { print("Online mouth · \(contacts) matched bands · maximum opening \(peakCavity)") }
                 print("Online lips · \(spans.count) poses inside · span per 1000 cheek \(lo)...\(hi) · embedded \(embedded)")
             }
         }

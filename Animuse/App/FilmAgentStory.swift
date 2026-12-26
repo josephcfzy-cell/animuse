@@ -2422,10 +2422,13 @@ enum FilmAgentStory {
             sample(frame,facing:facing,mirrored:mirrored,enterDown:false,exitDown:false)
         }
 
-        func sample(_ frame:Int,facing:Double,mirrored:Bool,enterDown:Bool,exitDown:Bool) -> FaceSample {
+        func sample(_ frame:Int,facing:Double,mirrored:Bool,enterDown:Bool,exitDown:Bool,
+                    expressionFrame:Int?=nil) -> FaceSample {
+            // The actor may look up as their smile settles. Keep cheek
+            // and brow timing independent of the gaze and blink clock.
             let a=first.eyes,b=last.eyes
-            let (eye,other)=weights(frame)
-            let (brow,next)=weights(frame,lead:1)
+            let (eye,other)=weights(expressionFrame ?? frame)
+            let (brow,next)=weights(expressionFrame ?? frame,lead:1)
             let (look,then)=weights(frame,lead:2)
             let gaze:Vec2
             // A fixed target does not drift back toward the nose just
@@ -2540,8 +2543,9 @@ enum FilmAgentStory {
             let aimed=glances[end] != nil && last.first == .happy && face.mood=="开心"
             let framing=shots[i].lens
             let visible=DirectorBoard.lenses.contains(framing) || framing==DirectorBoard.DetailLens.face.rawValue
-            let reaction=visible && shots[i].moves.count==1 && face.actor==0 && !face.lowersGaze &&
-                (face.settle ?? face.mood)=="开心" && last.cue.isEmpty
+            let silent=last.cue.isEmpty || (face.lowersGaze && last.cue=="垂眼")
+            let reaction=visible && shots[i].moves.count==1 && face.actor==0 && silent &&
+                (face.settle ?? face.mood)=="开心"
             guard aimed || reaction else { return }
             holds[i]=SmileHold(source:last,last:end,fade:0)
         }

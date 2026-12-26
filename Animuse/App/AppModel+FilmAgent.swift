@@ -2472,7 +2472,7 @@ extension AppModel {
                             DirectorPropDrawing.instructions+propArtRule
                         drawing = try await client.ask(DirectorPropDrawing.self,system:commission,
                             input:DirectorPropDrawing.input(name:name,brief:brief,board:board)) {
-                                try $0.checkMechanism(name:name,board:board)
+                                try $0.checkMechanism(name:name,board:board,fresh:true)
                                 _ = try $0.checkedArt(requireVolume:board.originalLook != nil)
                             }
                         filmAgent.steps.append("原创道具 · " + name)

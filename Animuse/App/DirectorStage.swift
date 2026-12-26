@@ -2541,8 +2541,10 @@ enum DirectorStage {
                     let reflected=body.anim.scaleX.value(at:clock.seconds(frame))<0
                     // Carry only the fixation. Give this shot its own
                     // expression and blink timing, including the final frames.
-                    let pose=phrase.sample(smile?.sample(frame) ?? frame,facing:actor==0 ? 1 : -1,
-                                           mirrored:reflected,enterDown:continuing,exitDown:held)
+                    let expression=smile?.sample(frame) ?? frame
+                    let clockFrame=phrase.cue=="垂眼" && phrase.cut.contains(frame) ? frame : expression
+                    let pose=phrase.sample(clockFrame,facing:actor==0 ? 1 : -1,mirrored:reflected,
+                                           enterDown:continuing,exitDown:held,expressionFrame:expression)
                     // A smile raises the cheek under the eye. Its iris is
                     // still visible, unlike a blink on the same frame.
                     var height=pose.height

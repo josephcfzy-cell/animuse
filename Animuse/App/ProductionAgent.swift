@@ -4960,7 +4960,7 @@ extension DirectorService {
                 DirectorPropDrawing.instructions+artRule
             let revised = try await ask(DirectorPropDrawing.self,system:commission+"\nVisual review rejected the prop. Preserve its identity, design, mechanical action, contact point and any time on its dial.",
                                          input:DirectorPropDrawing.input(name:name,brief:brief,board:board)) {
-                                             try $0.checkMechanism(name:name,board:board)
+                                             try $0.checkMechanism(name:name,board:board,fresh:true)
                                              _ = try $0.checkedArt(requireVolume:board.originalLook != nil)
                                          }
             revisedProps[name] = revised

@@ -22,6 +22,9 @@ struct DirectorPortrait: Codable, Equatable {
     var lidCurve:Int? { features.count==14 ? features[12] : nil }
     var lashFan:Int { features.count==14 ? features[13] : 0 }
     var figure:DirectorFigure? = nil
+    // Only assign on a new commission. Older mouth banks must still
+    // compare exactly to their saved neutral drawing on reopen.
+    var paintRevision:Int? = nil
     // Stable construction measurements. These belong to the actor, never
     // to a particular angle, facial expression, garment or motion track.
     struct Anatomy:Codable,Equatable {
@@ -194,7 +197,7 @@ struct DirectorPortrait: Codable, Equatable {
 
         When using threeQuarter, design templeSilver (integer 0..10). Preserve the person's main hair colour in hair. For contrasting grey at the temples use 2 for scattered silver, 5 for salt and pepper, 9 for white temples. Otherwise use 0. Follow the character description, never assign white hair by age alone.
         For cropped hair with threeQuarter also choose hairline (integer 0..10) from the character's grooming. Use 0 for bangs hiding the hairline, 1 for a low combed part, 5 for a swept-back open forehead, 10 for deeply receding corners. Choose independently of age and hair colour.
-        For a short cut exposing the ears, omit figure.longHair and use the fifth feature for length (-10 high nape to -6 low nape). Keep the cut consistent across views.
+        Match the silhouette to the passage before choosing the fifth feature (hair length). Cropped, ears fully exposed: -10 to -6. Ear-length bob / 齐耳短发 covering the ear: -5 to -2. Chin-length bob / 齐下巴: -1 to 3. Neck-length / 齐颈: 4 to 7. Use 8..10 for a high knot only. Omit figure.longHair on cropped cuts and bobs. Curly or wavy ends need a positive hairWave. Keep the cut consistent across views.
         Choose threeQuarter.hairWave for hair framing the face. Use an integer from -10 (sleek cut curling inward) through 0 (natural fall) to 10 (full S-shaped waves, tousled if cropped). Choose from the story independently of wind, volume, fringe and length. Keep the same texture across angles. This controls the short locks around the face even with figure.longHair.
         """
 
@@ -286,6 +289,9 @@ struct DirectorPortrait: Codable, Equatable {
             }
             spec.style=style
             spec.view=view
+            if source==nil {
+                spec.paintRevision=spec.threeQuarter != nil && spec.lidCurve != nil ? 2 : nil
+            }
             if source != nil && spec.figure==nil {
                 // A view request owns the body projection. It cannot silently
                 // change the identity of the approved portrait.
@@ -301,6 +307,7 @@ struct DirectorPortrait: Codable, Equatable {
 /// Every row is a separate opaque Bézier fill, including the pressure lines.
 private final class PortraitPen {
     let comic,ink,side,back,mirror:Bool
+    let projectedFeatures:Bool
     let jaw,opening,tilt,part,length,curl,smile,brow,spacing,gaze:Int
     let irisSize,lashWeight:Int
     let lidCurve:Int?,lashFan:Int
@@ -371,6 +378,7 @@ private final class PortraitPen {
         let comic=p.style == .comic,ink=p.style == .ink
         self.comic=comic
         self.ink=ink
+        projectedFeatures=p.paintRevision==2
         mirror=p.view == .left
         side=p.view == .right || p.view == .left
         back=p.view == .back
@@ -796,8 +804,12 @@ private final class PortraitPen {
             // short bob over the temple and the lit cheek pad. Follow
             // the orbital notch, then turn under the cheekbone.
             let orbit=socket-bridge/2
-            let cheekX=min(orbit-8,l+span*(65+fullness/3)/100)
-            let jawX=min(cornerX,l+span*(71+structure/2)/100)
+            // In a long, close-fitting cut the lock covers part of
+            // the temple. Continue the same coherent shadow across
+            // the cheek, preserving room for a change of expression.
+            let wrap=projectedFeatures ? min(9,max(0,(length-270)/11)) : 0
+            let cheekX=min(orbit-(projectedFeatures ? 6 : 8),l+span*(65+fullness/3+wrap)/100)
+            let jawX=min(cornerX,l+span*(71+structure/2+wrap/2)/100)
             let fold=min(jawX-3,cheekX+span/24)
             let bend=max(jawX,a-31)
             planeEdge="Q \(centre-42) 140 \(orbit-21) 157 Q \(orbit+16) 165 \(orbit) 199 " +
@@ -833,8 +845,12 @@ private final class PortraitPen {
                 // Leave a cap of reflected light under the receding
                 // eye. Round the turn at the zygoma without erasing
                 // the sharp contact at the brow and under the chin.
-                let edge=far-farWidth*(28-fullness/2)/100
-                let orbit=arch-bridge/3
+                // The far plane shortens as the cheek turns away.
+                // Project the malar edge under the eye and keep the
+                // return broad enough to read beneath the side lock.
+                let spread=projectedFeatures ? 13+Int(10*across) : 0
+                let edge=far-farWidth*(28+spread-fullness/2)/100
+                let orbit=arch-bridge/3-spread/3
                 let reach=max(3,(edge-orbit)/4)
                 inner="Q \(b+4) \(z-33) \(rim) \(low) C \(rim+5) \(low-16) \(edge) \(high+11) \(edge) \(high) " +
                     "C \(edge) \(high-11) \(orbit+reach) 224 \(orbit) 205 Q \(orbit-9) 176 \(arch+17) 158 "
@@ -1158,7 +1174,7 @@ private final class PortraitPen {
         switch mood {
         case .neutral: (stretch,near,far,drop)=(1,-bias,-bias,0)
         case .happy: (stretch,near,far,drop)=(1.18,-10-bias*0.22,-8-bias*0.22,2)
-        case .surprised: (stretch,near,far,drop)=(level==0 && silent ? 0.46 : 0.74,1,1,3)
+        case .surprised: (stretch,near,far,drop)=(level==0 && silent ? (projectedFeatures ? 0.59 : 0.46) : 0.74,1,1,3)
         case .worried: (stretch,near,far,drop)=(0.90,7-bias*0.25,5-bias*0.25,-2)
         case .angry: (stretch,near,far,drop)=(1.05,5-bias*0.18,2-bias*0.18,-1)
         }
@@ -1167,7 +1183,7 @@ private final class PortraitPen {
         let b=a*(cos(turn)-0.23*turnAmount)
         let gasp=level==0 && silent && mood == .surprised
         let broad=level==3 || gasp
-        let outer=gasp ? 1.0 : broad ? 0.93 : comic ? 0.72 : 0.82
+        let outer=gasp ? (projectedFeatures ? 0.88 : 1.0) : broad ? 0.93 : comic ? 0.72 : 0.82
         let inner=broad ? 0.55 : 0.40
         let d=[gasp ? 11.0 : 2.4,13,20,28][level]*(mood == .angry ? 0.86 : 1)
         let side=broad ? 0.57 : 0.39
@@ -1208,6 +1224,23 @@ private final class PortraitPen {
             // Closed consonants retain contact even during surprise. A
             // silent intake of breath can part the same two drawn edges.
             let weight=(comic ? 4.0 : ink ? 3.0 : 1.7)+Double(structure)*0.16
+            if projectedFeatures {
+                // All four cels use the same Bézier columns. A tongue
+                // edge and enamel highlight stay between the lip rims
+                // at every interpolation weight, including a blink or
+                // a head dip. On contact they close to hairline accents.
+                let roof=gasp ? [0,-3.6,-7.4,-6.5,-7.1,-3.2,0] : arc(-0.4,-1,-0.2)
+                let jaw=gasp ? [0,4.4,8.2,9.0,8.0,4.5,0] : arc(1,1.6,1.3)
+                let top=gasp ? [0,-4.8,-9.1,-8.2,-8.7,-4.3,0] : arc(-0.6,-weight-1,-weight*0.62)
+                let low=gasp ? [0,5.8,10.1,11.0,9.9,5.6,0] : arc(1,2.4,1.6)
+                let tongue=gasp ? [0,4.4,4.1,3.2,4.8,4.5,0] : arc(1,1.34,0.93)
+                let teeth=gasp ? [0,-3.6,-5.4,-3.6,-5.3,-3.2,0] : arc(-0.4,-0.98,-0.16)
+                band(lip,top,low)
+                band(comic ? edge : line,roof,jaw)
+                band(ink ? "C66C69" : "D57578",tongue,jaw)
+                band(pearl,roof,teeth)
+                return
+            }
             let low=gasp ? 9.0 : 1.3
             band(lip,gasp ? arc(-5,-9,-9) : arc(-0.6,-weight-1,-weight*0.62),
                  gasp ? arc(6,11,11) : arc(1,2.4,1.6))
