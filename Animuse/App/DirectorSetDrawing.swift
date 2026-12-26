@@ -26,7 +26,7 @@ enum DirectorSetDrawing {
     PERSPECTIVE PAINT. 为当前地点设计原创动画背景。只返回一个短 JSON，用画笔参数交给本机作画。无需计算轮廓、节点数、采样格或阴影，勿输出 paths、人物、文字或解释。只设计地点，角色、表演和镜头由别的步骤负责。优先组合下列笔刷。仅当必需的主要物件外形无法用笔刷表达时，才回 {"custom":true} 申请自由绘制。
     从此地点的剧情和镜头决定构图。角色注视、认出、等待的固定景物优先当主景，放在角色视线前方的留白里。其余形体退后，降低反差，给表情近景留干净背景。不要照搬笔刷清单，不添加与事件无关的醒目物件。本机按 paint 参数绘制山体与雾、风、玻璃反光、灯光和投影。
     顶层只填 background（底色）、layout、pieces。颜色均为六位十六进制，沿用分镜色板时可保留开头的 #。layout 含 vanish（消失点 x 0–1920）、horizon（地平线 y 380–680）、shadow、air、light、accent（天际色）、lightX（远光 x，-100–2020）、可选 wetness（地面湿度 0–100，雨后可用 65–90）、seed（整数）。已经入夜时在 layout 写 "night":true，air 取夜空环境色，light 只给灯火与窗光。日落、晚霞或黄昏省略 night。
-    pieces 按远中近顺序，三种深度都要清楚可见，共约 6–10 件。画面合成后远、中景各至少占画幅约 6%，近景约 2% 以上。透明碎光、雨丝或小光点单独作为一层景深常常太弱。若人物脚下的铺地在中景水面前，paving 可以选 near，放在 lake 之后，地面上缘和水线之间留出能看清的水域。每件格式 {"name":"独立名称","depth":"far","paint":{"kind":"笔刷名"}}。从中景中选一件有辨识度的地标，只在该件上加 "landmark":true，与 name、depth 和 paint 并列，depth 必须是 "mid"。每件都有 depth，名称不可重复。画面 1920×1080，向下为正，用整数。地标在合成后应露出多块明暗面，避开演员头脸和近景遮挡。地面要覆盖所给站位的 y=880。按剧情选笔刷，省略无关参数。paint 中 x 为 -100 至 2020，y 为 0 至 1080，size 为 8 至 1100，rise 为 -500 至 500。可用 paint.tint 指定局部色。
+    pieces 按远中近顺序，三种深度都要清楚可见，共约 6–10 件。画面合成后远、中景各至少占画幅约 6%，近景约 2% 以上。透明碎光、雨丝或小光点单独作为一层景深常常太弱。水边有大块中景 lake 时，优先把演员脚下的 paving 放在 near，排在 lake、水上交通及 mid 栏杆之后，地面上缘和水线之间留出能看清的水域。薄栏杆、雨丝、shimmer 或 glow 都不能单独构成 near，户外不为补足面积添加屋檐。每件格式 {"name":"独立名称","depth":"far","paint":{"kind":"笔刷名"}}。从中景中选一件有辨识度的地标，只在该件上加 "landmark":true，与 name、depth 和 paint 并列，depth 必须是 "mid"。每件都有 depth，名称不可重复。画面 1920×1080，向下为正，用整数。地标在合成后应露出多块明暗面，避开演员头脸和近景遮挡。地面要覆盖所给站位的 y=880。按剧情选笔刷，省略无关参数。paint 中 x 为 -100 至 2020，y 为 0 至 1080，size 为 8 至 1100，rise 为 -500 至 500。可用 paint.tint 指定局部色。
     far 远景 sky（paint.clouds 选 cumulus 积云、storm 雨云、veil 薄云、clear 无云，rise 正数右漂负数左漂，size 云高 16–150），ridge 山脉（y 山脚，size 山高）、town 城镇（y 底线，size 高度，只有 town 的 roofs 可选 gables 坡屋顶或 towers 楼群）。
     mid 中景 paving 地面（y 在地平线和 840 之间）、arcade 拱廊（x 靠边，距消失点至少 320，y 为近端地面，size 高）、rail 栏杆（y 底杆，size 高，设在站台远端时 y 取 paving.y 减 14。石栏、石栏杆在 paint 内选 \"stone\":true，size 48–240。金属栏杆省略 stone，焊痕和刻痕只用金属栏杆）、clock 钟（仅剧情涉及时使用，x,y 中心，主景半径 size 96–140，minute 为从上一个十二点起算的分钟数 0–719）、lamp 吊灯（x,y 发光中心，size 半宽，做主景时用 62–84，灯身避开屋檐，paint.tint 指灯光颜色，默认用 layout.light，自带散光，无需另加 glow）、lake 水面（y 水线）。
     先从原文判断地点。铁路站台在中景单独画 tracks（铁轨、接触网，x 可定第一根电杆），听到火车但看不见时保留空轨道。只有看得见列车才另画 train。按 tracks、可选 train、paving 的顺序，paving.y 选 740–836，作为安全线边缘。rail 只代表栏杆。站台边缘有安全线，除非原文明确有栏杆，不要再放 rail 挡住上下车的位置。码头、渡口若看得见船，依次画 lake、ferry 渡轮、paving。水面和地面之间留至少 100 像素。交通工具和轨道各占一个 mid 层。停靠的车船或 tracks 可当主景。运动的车船另配固定地标。别用灯、拱窗代替剧情物件。
@@ -396,6 +396,46 @@ enum DirectorSetDrawing {
         }
     }
 
+    // The ground line for a solo standing rig is 869. Its back boot
+    // and the far end of the contact shadow need a solid plane *behind*
+    // that line. A lake covering the actor probes is not a landing.
+    // Fit only a single new native deck. User contours, damaged surfaces
+    // and stacked or translucent floors keep their stated geometry.
+    private static func fitFooting(_ planes:inout [Plane],horizon:Int) throws {
+        let decks=planes.indices.filter { planes[$0].paint?.kind == .paving && planes[$0].piece.foreground != true }
+        guard decks.count==1,let i=decks.first,var brush=planes[i].paint,
+              brush.mark==nil,planes[i].piece.paths.isEmpty,
+              planes[i].piece.cutouts?.isEmpty != false,planes[i].piece.lights?.isEmpty != false,
+              (planes[i].piece.opacity ?? 100)==100 else { return }
+        let prior=brush.y ?? horizon+114
+        let tracks=planes[..<i].contains { $0.paint?.kind == .tracks }
+        let deck=min(prior,tracks ? 824 : 812)
+        guard prior>deck,deck>horizon else { return }
+        if let water=planes[..<i].last(where:{ $0.paint?.kind == .lake })?.paint,
+           deck-(water.y ?? horizon+40)<64 {
+            throw DirectionFailure("岸边缺少供演员站立的地面。请让水线比铺地上沿至少高 100 像素，铺地 y 取 740–812。")
+        }
+        brush.y=deck
+        planes[i].paint=brush
+        // A railing resting on that same sill belongs to the same
+        // projection. Keep the height-to-distance ratio, including when
+        // the rail was painted first and its foot will be overdrawn.
+        for j in planes.indices where j != i {
+            guard var rail=planes[j].paint,rail.kind == .rail,rail.mark==nil,
+                  planes[j].piece.foreground != true,planes[j].piece.paths.isEmpty,
+                  planes[j].piece.lights?.isEmpty != false,planes[j].piece.cutouts?.isEmpty != false,
+                  let y=rail.y,abs(y+14-prior)<=26 else { continue }
+            rail.y=deck-14
+            rail.size=max(48,(rail.size ?? 100)*(deck-horizon)/(prior-horizon))
+            planes[j].paint=rail
+        }
+        #if ANIMUSE_FILM_HOST
+        if GLM54LiveTest.enabled {
+            print("Online footing · requested \(prior) · projected \(deck) · reserve \(869-deck) px")
+        }
+        #endif
+    }
+
     private static func limited(_ hue:String,_ ceiling:Int) -> String {
         guard let rgb=DirectorCelPaint.rgb(hue) else { return hue }
         let value=(54*rgb[0]+183*rgb[1]+19*rgb[2]+128)/256
@@ -522,6 +562,9 @@ enum DirectorSetDrawing {
                 throw DirectionFailure("paint.ignite 只用于选作地标的中景 lamp，值为本场镜号，从 1 开始。主灯 size 62–84，省略 opacity")
             }
         }
+        if decoder.userInfo[FixtureSpace.key] != nil {
+            try Self.fitFooting(&planes,horizon:layout.horizon)
+        }
         let opposite=Self.oppositePlatform(&planes,horizon:layout.horizon)
         var glazing:(name:String,bays:Set<Int>)?
         if let space=decoder.userInfo[FixtureSpace.key] as? FixtureSpace {
@@ -588,7 +631,7 @@ enum DirectorSetDrawing {
         // A single opaque deck can carry a nearby rail. Multiple levels,
         // custom contours and distant rails have no inferred contact.
         let deck:Int?
-        if decks.count==1,let surface=decks.first?.piece,surface.depth == .mid,
+        if decks.count==1,let surface=decks.first?.piece,surface.depth == .mid || surface.depth == .near,
            (surface.opacity ?? 100)==100,surface.paths.isEmpty,surface.lights?.isEmpty != false {
             deck=paving?.y ?? layout.horizon+114
         } else { deck=nil }
@@ -772,7 +815,7 @@ enum DirectorSetDrawing {
                 pen.landmark=piece.depth == .mid && (row.landmark || piece.name==landmark)
                 pen.brushOnly=piece.paths.isEmpty
                 if b.kind == .sky,b.clouds == .cumulus { pen.canopy=canopy }
-                if b.kind == .paving,pen.wetness==0,piece.depth == .mid,piece.foreground != true,
+                if b.kind == .paving,pen.wetness==0,(piece.depth == .mid || piece.depth == .near),piece.foreground != true,
                    abs(pen.keyX-960)>=200 {
                     let ground=b.y ?? layout.horizon+114
                     pen.railing=rails.last { (0...18).contains($0.foot-ground) || ($0.wall != nil && $0.foot>ground) }

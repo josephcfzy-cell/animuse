@@ -5613,6 +5613,231 @@ extension DirectorScenery.Piece {
 /// Closed contours remain native vector paths and use the existing contact solver.
 struct DirectorPropDrawing: Codable, Sendable {
     let paths: [String]
+    var casework:Casework? = nil
+
+    /// One piece of art for an object already in the actor's hand.
+    /// Colour and construction belong to the prop. Motion belongs to
+    /// the approved shots, so an archived drawing can be used again.
+    struct Casework:Codable,Sendable {
+        enum Form:String,Codable,Sendable { case circle,oval,cushion }
+        enum Pin:String,Codable,Sendable { case top,left,right }
+        enum Motif:String,Codable,Sendable { case plain,leaf,flower,star,moon,heart,wave }
+        let form:Form
+        let hinge:Pin
+        let metal,cover,lining,accent:String
+        let motif:Motif
+        var minute:Int?
+        var petals:Int?
+        var breadth:Int?
+
+        static let instructions="""
+
+        The approved shots operate a hinged object. Use this compact construction INSTEAD of path drawing. Return exactly one JSON object with paths:[] and a casework object. Choose all dimensions and colours from the story and the object design.
+        casework keys: form ("circle", "oval" or "cushion" for rounded box), hinge ("top", "left" or "right"), metal, cover, lining, accent (each a six-digit RGB string), motif ("plain","leaf","flower","star","moon","heart","wave" on the interior), optional petals (flower only, 4..10), optional breadth (-10..10). For a watch only, include minute as the actual minute of a twelve-hour dial (0..719). Omit minute for a keepsake or compact. No keyframes, hands, extra items or second copy of the cover. Keep the mechanism independent of the actor and the location.
+        """
+
+        struct Plates {
+            let art:VectorArt
+            let hinge,normal:Vec2
+            let thickness:Double
+            let inner,outer,wall:Range<Int>
+            let body:Int
+            let hands:[Int]
+        }
+
+        // Circular and cushion-shaped cases share four sections. Vary
+        // the shoulder of the silhouette instead of scaling an emblem.
+        private func rim(_ x:Double,_ y:Double,at p:Vec2 = .zero,round:Bool=false) -> [PathCommand] {
+            let c=round || form != .cushion ? 0.55228475 : 0.85
+            func q(_ u:Double,_ v:Double) -> Vec2 { p+Vec2(x*u,y*v) }
+            return [.move(q(0,-1)),.cubic(c1:q(c,-1),c2:q(1,-c),to:q(1,0)),
+                    .cubic(c1:q(1,c),c2:q(c,1),to:q(0,1)),.cubic(c1:q(-c,1),c2:q(-1,c),to:q(-1,0)),
+                    .cubic(c1:q(-1,-c),c2:q(-c,-1),to:q(0,-1)),.close]
+        }
+
+        func plates() throws -> Plates {
+            guard [metal,cover,lining,accent].allSatisfy({ DirectorCelPaint.rgb($0) != nil }),
+                  (0...719).contains(minute ?? 0),(-10...10).contains(breadth ?? 0),
+                  (4...10).contains(petals ?? 6) else {
+                throw DirectionFailure("开合道具需六位 RGB 色、0–719 的表盘分钟数、4–10 瓣及 -10 至 10 的宽度。")
+            }
+            func hex(_ value:String) -> String {
+                value.hasPrefix("#") ? value.uppercased() : "#"+value.uppercased()
+            }
+            let alloy=hex(metal),enamel=hex(cover),bed=hex(lining),inlay=hex(accent)
+            let mix=HexColor.mix
+            let ink=mix(alloy,"#171322",0.86),bronze=mix(alloy,ink,0.54)
+            let light=mix(alloy,"#FFF6D8",0.72),flash=mix(light,"#FFFFFF",0.6)
+            let polish=Gradient.ramp([(0,bronze),(0.15,alloy),(0.27,flash),(0.30,light),
+                    (0.55,alloy),(0.69,bronze),(0.91,light),(1,alloy)],from:Vec2(0,0),to:Vec2(0.92,1))
+            let w=(form == .oval ? 82.0 : form == .cushion ? 116.0 : 100.0)+Double(breadth ?? 0)*1.3
+            let h=form == .cushion ? 87.0 : 100.0
+            let axis:Vec2
+            switch hinge {
+            case .top: axis=Vec2(0,1)
+            case .left: axis=Vec2(1,0)
+            case .right: axis=Vec2(-1,0)
+            }
+            let pin = -axis*(hinge == .top ? h : w)
+            let tangent=axis.perpendicular
+            var shapes=[VectorShape]()
+            func add(_ c:String,_ path:[PathCommand],_ gradient:Gradient?=nil) {
+                shapes.append(.init(fillHex:c,commands:path,gradient:gradient))
+            }
+            func polygon(_ paint:String,_ points:[Vec2],_ gradient:Gradient?=nil) {
+                guard let a=points.first else { return }
+                add(paint,[.move(a)]+points.dropFirst().map(PathCommand.line)+[.close],gradient)
+            }
+            func disc(_ c:String,_ radius:Double,_ p:Vec2 = .zero) {
+                add(c,rim(radius,radius,at:p,round:true))
+            }
+            func pinStrip(_ color:String,_ a:Double,_ b:Double,_ y:Double,_ z:Double,_ gradient:Gradient?=nil) {
+                func q(_ u:Double,_ v:Double) -> Vec2 { pin+tangent*u+axis*v }
+                polygon(color,[q(a,y),q(b,y),q(b,z),q(a,z)],gradient)
+            }
+            let body=shapes.count
+            add(ink,rim(w+3,h+4,at:Vec2(0,3)))
+            add(bronze,rim(w+1,h+2,at:Vec2(0,3)),polish)
+            add(ink,rim(w,h))
+            add(alloy,rim(w-3,h-3),polish)
+            add(ink,rim(w-10,h-10))
+            add(mix(bed,ink,0.48),rim(w-12,h-12))
+            let paper=Gradient.ramp([(0,mix(bed,light,0.25)),(0.72,bed),(1,mix(bed,ink,0.19))],
+                                    from:Vec2(0.41,0.39),to:Vec2(0.41,0.39),radius:0.67)
+            add(bed,rim(w-14,h-15,at:Vec2(0,1)),paper)
+            let r=min(w,h)-17
+            let mark=mix(inlay,ink,0.46)
+            func emblem(_ scale:Double,at centre:Vec2 = .zero) {
+                func q(_ x:Double,_ y:Double) -> Vec2 { centre+Vec2(x*scale,y*scale) }
+                switch motif {
+                case .plain: return
+                case .moon:
+                    add(inlay,[.move(q(0.36,-0.88)),.cubic(c1:q(-1.25,-0.88),c2:q(-1.1,1.42),to:q(0.53,0.71)),
+                               .quad(control:q(-0.39,0.09),to:q(0.36,-0.88)),.close])
+                case .star:
+                    polygon(inlay,(0..<10).map { i in
+                        let radius:Double=i.isMultiple(of:2) ? scale : scale*0.42
+                        return centre+Vec2(0,-radius).rotated(by:Double(i)*Double.pi/5)
+                    })
+                case .heart:
+                    add(inlay,[.move(q(0,0.89)),.cubic(c1:q(-1.81,-0.41),c2:q(-0.44,-1.22),to:q(0,-0.51)),
+                               .cubic(c1:q(0.44,-1.22),c2:q(1.81,-0.41),to:q(0,0.89)),.close])
+                case .wave:
+                    for i in -1...1 {
+                        let y=Double(i)*0.4
+                        add(i==0 ? inlay : mark,[.move(q(-0.88,y)),.cubic(c1:q(-0.42,y-0.68),c2:q(0.12,y+0.28),to:q(0.88,y-0.08)),
+                            .cubic(c1:q(0.12,y+0.58),c2:q(-0.4,y-0.37),to:q(-0.88,y)),.close])
+                    }
+                case .leaf:
+                    add(mark,[.move(q(-0.61,0.68)),.quad(control:q(-1,-0.65),to:q(0.75,-0.84)),
+                              .quad(control:q(0.72,0.78),to:q(-0.61,0.68)),.close])
+                    add(inlay,[.move(q(-0.61,0.68)),.quad(control:q(-0.86,-0.56),to:q(0.69,-0.8)),
+                               .quad(control:q(-0.29,-0.1),to:q(-0.61,0.68)),.close])
+                    polygon(light,[q(-0.84,0.9),q(-0.05,-0.12),q(0.23,-0.27),q(-0.72,0.9)])
+                case .flower:
+                    let n=petals ?? 6
+                    for i in 0..<n {
+                        let theta=(Double(i)+0.17)*2*Double.pi/Double(n)
+                        func a(_ x:Double,_ y:Double) -> Vec2 {
+                            let u=x*scale*6/Double(n)
+                            return centre+Vec2(u,y*scale).rotated(by:theta)
+                        }
+                        let c=i.isMultiple(of:2) ? inlay : mix(inlay,ink,0.14)
+                        add(c,[.move(centre),.cubic(c1:a(-0.38,-0.44),c2:a(-0.37,-1.12),to:a(-0.03,-0.87)),
+                               .cubic(c1:a(0.23,-1.14),c2:a(0.46,-0.61),to:centre),.close])
+                        add(mix(c,flash,0.53),[.move(a(0,-0.1)),.quad(control:a(-0.25,-0.48),to:a(-0.05,-0.74)),
+                            .quad(control:a(-0.08,-0.45),to:a(0,-0.1)),.close])
+                    }
+                    disc(mark,scale*0.21,centre)
+                    disc(light,scale*0.17,q(-0.02,-0.03))
+                }
+            }
+            var hands=[Int]()
+            if let minute {
+                guard let channels=DirectorCelPaint.rgb(bed) else { throw DirectionFailure("表盘需使用六位 RGB 色。") }
+                let value:Int=channels[0]+channels[1]*2+channels[2]
+                let dark=value<440
+                let lines=dark ? flash : ink
+                add(alloy,rim(r*0.82,r*0.82,round:true),polish)
+                add(bed,rim(r*0.79,r*0.79,round:true),paper)
+                // Keep the chosen maker's mark out of the pivot and the
+                // time display. Use the free quadrant farthest from the
+                // two hands, so it cannot read as a third hand.
+                let hour=Double(minute)*Double.pi/360
+                let minuteAngle=Double(minute%60)*Double.pi/30
+                let short=Vec2(0,-1).rotated(by:hour)
+                let long=Vec2(0,-1).rotated(by:minuteAngle)
+                let options=[Vec2(0,-1),Vec2(0,1),Vec2(-1,0),Vec2(1,0)]
+                var spot=options[0],best=2.0
+                for axis in options {
+                    let score=max(axis.dot(short),axis.dot(long))
+                    if score<best { spot=axis;best=score }
+                }
+                emblem(r*0.119,at:spot*(r*0.49))
+                for i in 0..<60 {
+                    let heavy=i.isMultiple(of:5)
+                    let angle=Double(i)*Double.pi/30
+                    let axis=Vec2(0,-r).rotated(by:angle),side=axis.perpendicular*(heavy ? 0.027 : 0.008)
+                    let a=axis*(heavy ? 0.805 : 0.906),b=axis*0.966
+                    polygon(heavy ? lines : bronze,[a-side,b-side,b+side,a+side])
+                }
+                for (axis,span) in [(short,0.56),(long,0.77)] {
+                    let a=axis*r
+                    let s=a.perpendicular*(span>0.6 ? 0.027 : 0.044)
+                    hands.append(shapes.count)
+                    polygon(lines,[a*span,a*0.25+s,-a*0.17,a*0.25-s])
+                }
+                disc(lines,6)
+                disc(alloy,3)
+            } else { emblem(r*0.83) }
+
+            // A finite wall crosses the silhouette as the cover goes
+            // edge-on. The two painted faces share the hinge line.
+            let wall=shapes.count
+            add(ink,rim(w,h))
+            let inside=shapes.count
+            add(ink,rim(w,h))
+            add(alloy,rim(w-2,h-2),polish)
+            add(bronze,rim(w-9,h-9))
+            add(light,rim(w-12,h-12),polish)
+            add(alloy,rim(w-16,h-16),.ramp([(0,mix(bronze,enamel,0.22)),(0.72,alloy),(1,light)]))
+            let outside=shapes.count
+            add(ink,rim(w,h))
+            add(alloy,rim(w-2,h-2),polish)
+            add(bronze,rim(w-9,h-9))
+            // Two connected planes in the enamel, under one reflected
+            // band. Use the actual cover colour to preserve model identity.
+            let shadow=mix(enamel,ink,0.51),high=mix(enamel,flash,0.37)
+            add(shadow,rim(w-12,h-12))
+            let a=w-13,b=h-13
+            add(high,[.move(Vec2(-a,0)),.cubic(c1:Vec2(-a,-b*0.55),c2:Vec2(-a*0.55,-b),to:Vec2(0,-b)),
+                .cubic(c1:Vec2(a*0.53,-b),c2:Vec2(a*0.96,-b*0.59),to:Vec2(a*0.99,-b*0.15)),
+                .cubic(c1:Vec2(a*0.32,-b*0.38),c2:Vec2(-a*0.36,b*0.61),to:Vec2(-a,0)),.close],
+                .ramp([(0,high),(0.69,enamel),(1,mix(enamel,shadow,0.34))]))
+            add(light,[.move(Vec2(-a*0.9,-b*0.26)),.quad(control:Vec2(-a*0.65,-b),to:Vec2(a*0.06,-b*0.89)),
+                       .quad(control:Vec2(-a*0.57,-b*0.83),to:Vec2(-a*0.9,-b*0.26)),.close])
+            let top=shapes.count
+            pinStrip(ink,-26,26,-6,8)
+            for i in [-1,0,1] {
+                let x=Double(i)*16
+                pinStrip(alloy,x-7,x+7,-4,6,polish)
+                pinStrip(flash,x-7,x+7,-2,-1)
+            }
+            return Plates(art:.init(shapes:shapes),hinge:pin,normal:axis,thickness:5,
+                          inner:inside..<outside,outer:outside..<top,wall:wall..<inside,body:body,hands:hands)
+        }
+    }
+
+    func checkMechanism(name:String,board:DirectorBoard) throws {
+        if board.caseAction(for:name) {
+            guard let casework,paths.isEmpty else {
+                throw DirectionFailure("开合动作需要 paths 空数组与完整 casework 结构。")
+            }
+            _ = try casework.plates()
+        } else if casework != nil {
+            throw DirectionFailure("普通道具请提供完整路径，省略 casework。")
+        }
+    }
 
     static let instructions = """
     Create ONE original animation prop described in the input. Return JSON only: {"paths":["AABBCC M -100 -60 L 100 -60 L 100 60 L -100 60 Z"]}.
@@ -5689,6 +5914,10 @@ struct DirectorPropDrawing: Codable, Sendable {
         return drawing
     }
     func art() throws -> VectorArt {
+        if let casework {
+            guard paths.isEmpty else { throw DirectionFailure("开合道具不能重复叠加自由路径。") }
+            return try casework.plates().art
+        }
         let bad = DirectionFailure("原创道具未通过轮廓和尺寸检查，未使用预设替代。")
         let contours = paths.flatMap(contoursAsWritten)
         guard (4...48).contains(contours.count) else { throw bad }

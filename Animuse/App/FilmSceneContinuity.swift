@@ -155,10 +155,14 @@ enum FilmSceneContinuity {
     /// both ends of any neighbouring travel, contact or authored curve.
     private static func planted(_ source:[Staging],board:DirectorBoard,places:[String]) -> [Staging] {
         let holds:Set<String>=["静候","表情","点头","摇头","挥手","鞠躬","回望"]
+        let insert=board.heldInsert
         func free(_ i:Int,_ actor:Int) -> Bool {
             let shot=board.shots[i]
+            // A solo insert occupies a hand, not a travel path. Keep the
+            // planted actor on the composition mark through the close-up.
+            let inHand=insert != nil && shot.prop==insert && shot.carry==actor && shot.moves==["静候"]
             return holds.contains(shot.moves[actor]) && shot.actorView==nil && shot.duel==nil &&
-                shot.carry==nil && shot.handoff==nil && shot.listenerReaction==nil &&
+                (shot.carry==nil || inHand) && shot.handoff==nil && shot.listenerReaction==nil &&
                 !shot.moves.contains(where:DirectorBoard.contactMoves.contains) &&
                 shot.originalPerformance?.contains(where:{ $0.actor==actor }) != true
         }

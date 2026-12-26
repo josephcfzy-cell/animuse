@@ -925,6 +925,14 @@ extension AppModel {
               saved.document==filmProductionDocumentID,!filmAgent.saveWarning,
               saved.board.shots.count==filmAgent.reel?.shots,!saved.sets.isEmpty,!saved.actors.isEmpty
         else { throw FilmRequestError.failed }
+        if let prop=saved.board.heldInsert,saved.board.caseAction(for:prop) {
+            guard let drawing=saved.props[prop],let model=drawing.casework else { throw FilmRequestError.failed }
+            try saved.board.checkHeldInserts()
+            try drawing.checkMechanism(name:prop,board:saved.board)
+            let n=saved.board.shots.compactMap(\.propAction).count
+            let hands=try model.plates().hands.count
+            print("Online saved case · \(n) actions · \(hands) dial hands")
+        }
         print("Online saved draft · \(saved.board.shots.count) shots · \(saved.sets.count) sets · \(saved.actors.count) actors · receipt matches")
     }
     #endif
@@ -2001,7 +2009,7 @@ extension AppModel {
             let origin: String
             var drawnMouths: [Int:[[VectorShape]]] = [:]
             var lockedSets:[String:DirectorScenery] = [:]
-            var rebuiltProductionSet=false
+            var repaintedArt=false
             var lockedProps:[String:DirectorPropDrawing] = [:]
             var eyeGuides: [Int:DirectorDrawing.Speaking.Guide] = [:]
             // Keep the network and drawing suspension points out of
@@ -2311,12 +2319,28 @@ extension AppModel {
                 var originalSets = reusableSceneDraft ? (saved?.sets ?? resume?.sets ?? [:]) : [:]
                 let propKeys=Set(board.shots.compactMap(\.prop))
                 var originalProps = reusablePropDraft ? (saved?.props ?? resume?.props ?? [:]) : [:]
+                // A published prop name can survive an edit from an
+                // ordinary carry to a mechanical reveal. Recommission
+                // that object only, leaving other checked art intact.
+                for key in propKeys where board.caseAction(for:key) {
+                    if let previous=originalProps[key],previous.casework==nil {
+                        originalProps.removeValue(forKey:key)
+                        progress?.props.removeValue(forKey:key)
+                        hold?.props.removeValue(forKey:key)
+                        progress?.visualPassed=false
+                        progress?.repair=nil
+                        repaintedArt=true
+                    }
+                }
                 if isEpisode {
                     originalProps=originalProps.filter { propKeys.contains($0.key) }
                     lockedProps=assets.linkedProps?.lockedArt(board) ?? [:]
                     // Authoritative predecessor art wins over the same-episode
                     // checkpoint and cannot keep an old pixel/repair verdict.
-                    for (key,drawing) in lockedProps { originalProps[key]=drawing }
+                    for (key,drawing) in lockedProps {
+                        if board.caseAction(for:key) { try drawing.checkMechanism(name:key,board:board) }
+                        originalProps[key]=drawing
+                    }
                 }
                 if progress == nil, let document = filmProductionDocumentID, progressURL != nil {
                     progress = .init(document:document,brief:fullRaw,seconds:request.seconds,board:board,
@@ -2391,7 +2415,7 @@ extension AppModel {
                             } else if (try? existing.layers(requiresFocusForeground:needsForeground,focus:required)) != nil { continue }
                         }
                         if marks != nil {
-                            rebuiltProductionSet=true
+                            repaintedArt=true
                             progress?.visualPassed=false
                             progress?.repair=nil
                         }
@@ -2434,17 +2458,21 @@ extension AppModel {
                     update(phase,0.20)
                     let drawing: DirectorPropDrawing
                     if !isEpisode,let existing = series?.props?[name], existing.design == (board.propDesigns?[name] ?? name),
+                       !board.caseAction(for:name) || existing.drawing.casework != nil,
                        (try? existing.drawing.art()) != nil {
                         drawing = existing.drawing
                         filmAgent.steps.append("复用道具 · " + name)
-                    } else if !isEpisode,!assets.hasBackdrop,
+                    } else if !isEpisode,!assets.hasBackdrop,name != board.heldInsert,
                               let fixture=DirectorPropDrawing.fixedLandmark(name,board:board,brief:brief,sets:originalSets) {
                         drawing=fixture
                         filmAgent.steps.append("复用布景地标 · " + name)
                     } else {
                         let propArtRule = board.originalLook == nil ? "" : "\n" + DirectorPropDrawing.originalArtInstructions
-                        drawing = try await client.ask(DirectorPropDrawing.self,system:DirectorPropDrawing.instructions+propArtRule,
+                        let commission=board.caseAction(for:name) ? DirectorPropDrawing.Casework.instructions :
+                            DirectorPropDrawing.instructions+propArtRule
+                        drawing = try await client.ask(DirectorPropDrawing.self,system:commission,
                             input:DirectorPropDrawing.input(name:name,brief:brief,board:board)) {
+                                try $0.checkMechanism(name:name,board:board)
                                 _ = try $0.checkedArt(requireVolume:board.originalLook != nil)
                             }
                         filmAgent.steps.append("原创道具 · " + name)
@@ -2864,6 +2892,7 @@ extension AppModel {
                     guard let drawing=script.originalProps?[name] else {
                         throw DirectionFailure("原画精制缺少道具原画，未开始配音或导出。")
                     }
+                    if board.caseAction(for:name) { try drawing.checkMechanism(name:name,board:board) }
                     _ = try drawing.checkedArt(requireVolume:true)
                 }
             }
@@ -2882,7 +2911,7 @@ extension AppModel {
                     requirements:DirectorStage.focusRequirements(brief,board:board,places:locations))
                 try FilmEpisodeSetArchive.requireCurrent(lockedSets,current:script.originalSets ?? [:])
             }
-            script.shotRepair = !rebuiltProductionSet && lockedSets.isEmpty && lockedProps.isEmpty && reusableSceneDraft &&
+            script.shotRepair = !repaintedArt && lockedSets.isEmpty && lockedProps.isEmpty && reusableSceneDraft &&
                 (reusablePropDraft || (script.originalProps ?? [:]).isEmpty) ? (script.shotRepair ?? saved?.repair) : nil
             voiceScript.shotRepair = script.shotRepair
             let reusedAssembledArt = isEpisode && (!lockedSets.isEmpty || !lockedProps.isEmpty || board.cast.contains { row in
@@ -2988,8 +3017,8 @@ extension AppModel {
             }
             // Refresh composite approvals after changing silhouette, ink
             // or acting. Saved scene artwork itself remains editable.
-            let reviewVersion = 33
-            let cachedVisualApproved = !rebuiltProductionSet && !finish.changed && reusableSceneDraft &&
+            let reviewVersion = 34
+            let cachedVisualApproved = !repaintedArt && !finish.changed && reusableSceneDraft &&
                 (reusablePropDraft || (script.originalProps ?? [:]).isEmpty) && saved?.visualPassed == true &&
                 (board.originalLook == nil || saved?.faceReviewVersion == reviewVersion)
             var visualSamples: Int? = pixelReview && cachedVisualApproved ? count : nil
@@ -3150,275 +3179,279 @@ extension AppModel {
                     filmAgent.steps.append(role.name+" · 已按统一比例和脚底线校对主视角、正面与背面，可分享矢量设定图")
                 }
             }
-            for result in DirectorStage.duelNotes(board,seconds:seconds,in:film) {
-                filmAgent.steps.append(result.note)
-                if let warning = result.warning, motionWarnings[result.shot]?.contains(warning) != true {
-                    motionWarnings[result.shot,default:[]].append(warning)
-                }
-            }
-            for result in DirectorStage.turnChecks(board,seconds:seconds,in:film) {
-                filmAgent.steps.append(result.note)
-                if let warning = result.warning, motionWarnings[result.shot]?.contains(warning) != true {
-                    motionWarnings[result.shot,default:[]].append(warning)
-                }
-            }
-            filmAgent.steps.append(contentsOf:try DirectorStage.originalPerformanceNotes(board,in:film))
-            let prefix = "director:shared-lift-proof:"
-            for layer in film.layers where layer.tags.contains("director:shared-lift") {
-                let pushPrefix = "director:shared-push-pull-proof:"
-                for tag in layer.tags where tag.hasPrefix(pushPrefix) {
-                    let fields = tag.dropFirst(pushPrefix.count).split(separator:":")
-                    if fields.count==2,let shot = Int(fields[0]),fields[1]=="shutter" {
-                        filmAgent.steps.append("镜 \(shot) · 共同推拉 · 双侧手掌、箱子刚性往复及默认快门采样复检通过（运动学）")
+            // Keep inspection temporaries out of the suspension state of delivery.
+            func recordStaging() throws {
+                for result in DirectorStage.duelNotes(board,seconds:seconds,in:film) {
+                    filmAgent.steps.append(result.note)
+                    if let warning = result.warning, motionWarnings[result.shot]?.contains(warning) != true {
+                        motionWarnings[result.shot,default:[]].append(warning)
                     }
                 }
-                let cutPrefix = "director:shared-carry-cut-proof:"
-                for tag in layer.tags where tag.hasPrefix(cutPrefix) {
-                    let fields = tag.dropFirst(cutPrefix.count).split(separator:":")
-                    if fields.count==3,let a = Int(fields[0]),let b = Int(fields[1]),fields[2]=="shutter" {
-                        filmAgent.steps.append("镜 \(a)→\(b) · 搬运接切 · 同一箱子、双手及四腿接切复检通过（默认快门采样）")
+                for result in DirectorStage.turnChecks(board,seconds:seconds,in:film) {
+                    filmAgent.steps.append(result.note)
+                    if let warning = result.warning, motionWarnings[result.shot]?.contains(warning) != true {
+                        motionWarnings[result.shot,default:[]].append(warning)
                     }
                 }
-                let carryPrefix = "director:shared-carry-proof:"
-                for tag in layer.tags where tag.hasPrefix(carryPrefix) {
-                    let fields = tag.dropFirst(carryPrefix.count).split(separator:":")
-                    if fields.count == 2,let shot = Int(fields[0]),fields[1] == "shutter" {
-                        filmAgent.steps.append("镜 \(shot) · 共同搬运 · 双人四腿脚点及双手箱子握点复检通过（默认快门采样）")
+                filmAgent.steps.append(contentsOf:try DirectorStage.originalPerformanceNotes(board,in:film))
+                let prefix = "director:shared-lift-proof:"
+                for layer in film.layers where layer.tags.contains("director:shared-lift") {
+                    let pushPrefix = "director:shared-push-pull-proof:"
+                    for tag in layer.tags where tag.hasPrefix(pushPrefix) {
+                        let fields = tag.dropFirst(pushPrefix.count).split(separator:":")
+                        if fields.count==2,let shot = Int(fields[0]),fields[1]=="shutter" {
+                            filmAgent.steps.append("镜 \(shot) · 共同推拉 · 双侧手掌、箱子刚性往复及默认快门采样复检通过（运动学）")
+                        }
+                    }
+                    let cutPrefix = "director:shared-carry-cut-proof:"
+                    for tag in layer.tags where tag.hasPrefix(cutPrefix) {
+                        let fields = tag.dropFirst(cutPrefix.count).split(separator:":")
+                        if fields.count==3,let a = Int(fields[0]),let b = Int(fields[1]),fields[2]=="shutter" {
+                            filmAgent.steps.append("镜 \(a)→\(b) · 搬运接切 · 同一箱子、双手及四腿接切复检通过（默认快门采样）")
+                        }
+                    }
+                    let carryPrefix = "director:shared-carry-proof:"
+                    for tag in layer.tags where tag.hasPrefix(carryPrefix) {
+                        let fields = tag.dropFirst(carryPrefix.count).split(separator:":")
+                        if fields.count == 2,let shot = Int(fields[0]),fields[1] == "shutter" {
+                            filmAgent.steps.append("镜 \(shot) · 共同搬运 · 双人四腿脚点及双手箱子握点复检通过（默认快门采样）")
+                        }
+                    }
+                    for tag in layer.tags where tag.hasPrefix(prefix) {
+                        let fields = tag.dropFirst(prefix.count).split(separator:":")
+                        if fields.count == 2,let shot = Int(fields[0]),fields[1] == "shutter" {
+                            filmAgent.steps.append("镜 \(shot) · 共同抬举 · 双手与同一箱子握点复检通过（默认快门采样）")
+                        }
                     }
                 }
-                for tag in layer.tags where tag.hasPrefix(prefix) {
-                    let fields = tag.dropFirst(prefix.count).split(separator:":")
-                    if fields.count == 2,let shot = Int(fields[0]),fields[1] == "shutter" {
-                        filmAgent.steps.append("镜 \(shot) · 共同抬举 · 双手与同一箱子握点复检通过（默认快门采样）")
+                for (i,role) in board.cast.enumerated() {
+                    guard script.sources.indices.contains(i),case .drawing(let parts) = script.sources[i] else { continue }
+                    guard let root = film.layers.first(where:{ $0.parentID == nil && $0.name == role.name && $0.order == 30+i*50 }) else {
+                        if parts.contains(where:{ $0.trail != nil || DirectorPartLayout.owners[$0.joint] != nil }) {
+                            throw DirectionFailure("无法核对分层绑定或柔性骨链所属的原画角色。")
+                        }
+                        continue
                     }
-                }
-            }
-            for (i,role) in board.cast.enumerated() {
-                guard script.sources.indices.contains(i),case .drawing(let parts) = script.sources[i] else { continue }
-                guard let root = film.layers.first(where:{ $0.parentID == nil && $0.name == role.name && $0.order == 30+i*50 }) else {
-                    if parts.contains(where:{ $0.trail != nil || DirectorPartLayout.owners[$0.joint] != nil }) {
-                        throw DirectionFailure("无法核对分层绑定或柔性骨链所属的原画角色。")
+                    filmAgent.steps.append(contentsOf:try DirectorStage.detailNotes(parts,root:root,in:film))
+                    let detailNotes = DirectorDrawing.detailNotes(parts,style:board.sharedArtDirection+" "+role.design,
+                                                                  closeUp:board.needsPortraitDetail(i))
+                    for note in detailNotes { filmAgent.steps.append(role.name+" · 原画待核对 · "+note) }
+                    let painted = parts.flatMap { $0.art.shapes }.filter { $0.gradient != nil }.count
+                    if painted > 0 { filmAgent.steps.append("\(role.name) · \(painted) 处可编辑赛璐璐分色") }
+                    let hingeLayers = root.childIDs.compactMap { film.layer($0) }.filter {
+                        $0.tags.contains("director:hinge-correction") && $0.hasSmartShapes
                     }
-                    continue
-                }
-                filmAgent.steps.append(contentsOf:try DirectorStage.detailNotes(parts,root:root,in:film))
-                let detailNotes = DirectorDrawing.detailNotes(parts,style:board.sharedArtDirection+" "+role.design,
-                                                              closeUp:board.needsPortraitDetail(i))
-                for note in detailNotes { filmAgent.steps.append(role.name+" · 原画待核对 · "+note) }
-                let painted = parts.flatMap { $0.art.shapes }.filter { $0.gradient != nil }.count
-                if painted > 0 { filmAgent.steps.append("\(role.name) · \(painted) 处可编辑赛璐璐分色") }
-                let hingeLayers = root.childIDs.compactMap { film.layer($0) }.filter {
-                    $0.tags.contains("director:hinge-correction") && $0.hasSmartShapes
-                }
-                if !hingeLayers.isEmpty {
-                    filmAgent.steps.append("\(role.name) · \(hingeLayers.count) 处肘膝已绑定可编辑的角度纠形")
-                }
-                if let locks = parts.first(where:{ $0.joint == "头" })?.hair,
-                   let head = root.childIDs.compactMap({ film.layer($0) }).first(where:{ $0.tags.contains(DirectorStage.hairTag) }),
-                   let track = head.pointAnimation {
-                    filmAgent.steps.append("\(role.name) · \(locks.count) 束头发跟随头身动作 · \(track.keys.count) 个可编辑节点关键帧")
-                }
-                let fronts = film.layers.filter {
-                    $0.tags.contains("director:angle-owner:"+root.id.uuidString) && $0.tags.contains("director:angle:front")
-                }
-                for view in [root]+fronts {
-                    if let head = view.childIDs.compactMap({ film.layer($0) }).first(where:{ $0.tags.contains(DirectorStage.eyeTag) }),
+                    if !hingeLayers.isEmpty {
+                        filmAgent.steps.append("\(role.name) · \(hingeLayers.count) 处肘膝已绑定可编辑的角度纠形")
+                    }
+                    if let locks = parts.first(where:{ $0.joint == "头" })?.hair,
+                       let head = root.childIDs.compactMap({ film.layer($0) }).first(where:{ $0.tags.contains(DirectorStage.hairTag) }),
                        let track = head.pointAnimation {
-                        if board.originalLook != nil {
-                            let marks=board.shots.filter {
-                                $0.faceBeat?.actor==i && ($0.actorView == nil) == (view.id==root.id)
-                            }.count
-                            let detail=head.tags.contains("director:eyes:2") ? "双眼分别控制，视线同步" : "视线先行，眉眼随后"
-                            if marks>0 { filmAgent.steps.append("\(view.name) · \(marks) 镜眉眼表演 · \(detail)") }
-                        }
-                        filmAgent.steps.append("\(view.name) · 眼眉动画已合入头部 · \(track.keys.count) 个可编辑节点关键帧")
+                        filmAgent.steps.append("\(role.name) · \(locks.count) 束头发跟随头身动作 · \(track.keys.count) 个可编辑节点关键帧")
                     }
-                }
-                if board.originalLook != nil,board.shots.contains(where:{ $0.faceBeat?.actor==i && $0.actorView==nil }),
-                   !root.childIDs.compactMap({ film.layer($0) }).contains(where:{ $0.tags.contains(DirectorStage.eyeTag) }),
-                   !(paragraph && drawnMouths[i] != nil && eyeGuides[i] != nil) {
-                    filmAgent.steps.append(role.name+" · 未取得可用眼眉动画，保留原画眼部")
-                }
-                if board.originalLook != nil,board.shots.contains(where:{ $0.faceBeat?.actor==i && $0.actorView?.angle == .front }),
-                   !fronts.contains(where:{ front in
-                       front.childIDs.contains { film.layer($0)?.tags.contains(DirectorStage.eyeTag)==true }
-                   }) {
-                    filmAgent.steps.append(role.name+" · 正面未取得可用眼眉动画，保留原画眼部")
-                }
-                let hands = root.childIDs.compactMap { film.layer($0) }.filter {
-                    $0.tags.contains(DirectorStage.fingerTag) && $0.hasPointRig && $0.pointAnimation != nil
-                }
-                for hand in hands {
-                    if let track = hand.pointAnimation {
-                        filmAgent.steps.append("\(hand.name) · 五指独立变形 · \(track.keys.count) 个可编辑节点关键帧")
+                    let fronts = film.layers.filter {
+                        $0.tags.contains("director:angle-owner:"+root.id.uuidString) && $0.tags.contains("director:angle:front")
                     }
-                }
-                if board.shots.contains(where:{ $0.handoff != nil || $0.carry == i || $0.moves.indices.contains(i) && DirectorBoard.contactMoves.contains($0.moves[i]) }),
-                   parts.contains(where:{ $0.joint == "近臂" && $0.limb?.end != nil && $0.fingers == nil }) {
-                    filmAgent.steps.append("\(role.name) · 近臂缺少有效五指标记，保留掌端动作")
-                }
-                for note in try DirectorStage.trailNotes(parts,root:root,index:i,in:film) {
-                    filmAgent.steps.append(note)
-                }
-                let crouchPrefix = "director:coupled-crouch:"
-                for tag in root.tags where tag.hasPrefix(crouchPrefix) {
-                    let fields = tag.dropFirst(crouchPrefix.count).split(separator:":")
-                    guard fields.count==2,let shot=Int(fields[0]) else { continue }
-                    if let samples=Int(fields[1]),samples>0 {
-                        filmAgent.steps.append("镜 \(shot) · \(role.name) · 双腿共享根节点下沉、双脚锁定 · \(samples) 个时间采样复检通过（二维运动学）")
-                    } else { filmAgent.steps.append("镜 \(shot) · \(role.name) · 双脚耦合蓄力求解不可用，保留普通动作；未证明双脚锁定") }
-                }
-                let leapPrefix="director:ballistic-leap:"
-                for tag in root.tags where tag.hasPrefix(leapPrefix) {
-                    let fields=tag.dropFirst(leapPrefix.count).split(separator:":")
-                    guard fields.count==2,let shot=Int(fields[0]) else { continue }
-                    if let samples=Int(fields[1]),samples>0 {
-                        filmAgent.steps.append("镜 \(shot) · \(role.name) · 双脚蓄力、腾空收腿、落地缓冲和脚尖位置 · \(samples) 个采样复检（二维舞台运动学）")
-                    } else { filmAgent.steps.append("镜 \(shot) · \(role.name) · 跳跃未通过双腿骨链、时长或轨迹检查，保留普通动作，未证明接地") }
-                }
-                let balancePrefix="director:balance-proxy:"
-                for tag in root.tags where tag.hasPrefix(balancePrefix) {
-                    let fields=tag.dropFirst(balancePrefix.count).split(separator:":")
-                    guard fields.count>=2,let shot=Int(fields[0]) else { continue }
-                    if fields.count==6,let support=Int(fields[1]),let outside=Int(fields[2]),
-                       let dynamic=Int(fields[3]),let unstable=Int(fields[4]),let margin=Double(fields[5]),
-                       support>0,(0...support).contains(outside),(0...support).contains(dynamic),
-                       (0...dynamic).contains(unstable),margin.isFinite {
-                        let formatted=String(format:"%.1f",margin)
-                        filmAgent.steps.append("镜 \(shot) · \(role.name) · 估算重心越界 \(outside)/\(support) 接地帧，动态投影越界 \(unstable)/\(dynamic)，最小静态余量 \(formatted) px（二维近似诊断，非受力证明）")
-                    } else { filmAgent.steps.append("镜 \(shot) · \(role.name) · 重心诊断不适用当前骨架或采样预算") }
-                }
-                let lightPrefix="director:look-layers:"
-                for tag in root.tags where tag.hasPrefix(lightPrefix) {
-                    let counts=tag.dropFirst(lightPrefix.count).split(separator:":")
-                    guard counts.count==2,let casts=Int(counts[0]),let washes=Int(counts[1]) else { continue }
-                    let detail=casts+washes>0 ? "，各角度共 \(casts) 层局部投影、\(washes) 层衣物反光" : ""
-                    filmAgent.steps.append("\(role.name) · 原画色板柔边地影\(detail)（可编辑二维图层）")
-                }
-                let shadowPrefix = "director:foot-shadow-proof:"
-                for tag in root.tags where tag.hasPrefix(shadowPrefix) {
-                    if let count = Int(tag.dropFirst(shadowPrefix.count)),count>0 {
-                        filmAgent.steps.append("\(role.name) · 双脚独立接触阴影 · \(count) 个整数/半帧及默认快门时间采样复检通过（二维艺术投影，非物理光照）")
-                    }
-                }
-                let cameraPrefix = "director:ensemble-camera:"
-                for tag in root.tags where tag.hasPrefix(cameraPrefix) {
-                    let fields = tag.dropFirst(cameraPrefix.count).split(separator:":")
-                    if fields.count==4,let shot = Int(fields[0]),let r = Double(fields[1]),
-                       let x = Double(fields[2]),let y = Double(fields[3]),r>=1,
-                       [r,x,y].allSatisfy(\.isFinite) {
-                        let result = String(format:"原倍率保留 %.1f%%，平移 (%.1f, %.1f) px",100/r,x,y)
-                        filmAgent.steps.append("镜 \(shot) · 自动群像构图返修 · \(result) · 全身矢量边界及默认快门采样复检通过")
-                    }
-                }
-                let contactCamera = "director:contact-camera:"
-                for tag in root.tags where tag.hasPrefix(contactCamera) {
-                    let fields = tag.dropFirst(contactCamera.count).split(separator:":")
-                    guard fields.count>=2,let shot = Int(fields[0]) else { continue }
-                    if fields.count==3,let samples = Int(fields[2]),samples>0,
-                       fields[1]=="kept" || fields[1]=="repaired" {
-                        let status = fields[1]=="repaired" ? "自动返修" : "原机位保留"
-                        filmAgent.steps.append("镜 \(shot) · 接触构图\(status) · 双方头躯干、参与手臂、实际掌端及相关道具 93.9% 安全框 · \(samples) 个时间采样复检通过（不含遮挡证明）")
-                    } else {
-                        filmAgent.steps.append("镜 \(shot) · 接触安全框未能确认，保留已验证的 IK 接触；未证明轮廓完整入镜")
-                    }
-                }
-                let embrace = "director:drawn-embrace:"
-                for tag in root.tags where tag.hasPrefix(embrace) {
-                    let fields = tag.dropFirst(embrace.count).split(separator:":")
-                    if fields.count==2,let shot = Int(fields[0]),fields[1]=="shutter" {
-                        filmAgent.steps.append("镜 \(shot) · 双人拥抱 · 四臂接触及对方躯干核心骨段避让复检通过（默认快门采样，二维运动学代理）")
-                    }
-                }
-                let overlap = "director:embrace-arm-overlap:"
-                for tag in root.tags where tag.hasPrefix(overlap) {
-                    let fields = tag.dropFirst(overlap.count).split(separator:":")
-                    if fields.count==4,let shot = Int(fields[0]),
-                       let before = Double(fields[2]),let after = Double(fields[3]),
-                       before.isFinite,after.isFinite,before>=0,after>=0 {
-                        let mode = fields[1]=="searched" ? "联合搜索" : "预算内基线复检"
-                        let score = String(format:"%.2f → %.2f",before,after)
-                        filmAgent.steps.append("镜 \(shot) · 四臂\(mode) · 平均二维代理重叠分数 \(score) px²（非真实碰撞或遮挡判定）")
-                    }
-                }
-                let inkPrefix = "director:embrace-ink:"
-                for tag in root.tags where tag.hasPrefix(inkPrefix) {
-                    let fields = tag.dropFirst(inkPrefix.count).split(separator:":")
-                    guard fields.count>=3,let shot = Int(fields[0]),let samples = Int(fields[2]) else { continue }
-                    let decision:String
-                    switch fields[1] {
-                    case "compared": decision = "联合路径轮廓未恶化"
-                    case "restored": decision = "轮廓复检后保留独立路径"
-                    case "single": decision = "单一路径复检"
-                    case "recovered": decision = "独立路径恢复"
-                    default: decision = "未完成双路径比较"
-                    }
-                    if samples>0,fields.count==7,let arms = Double(fields[3]),let core = Double(fields[4]),
-                       let peak = Double(fields[5]),let time = Double(fields[6]),
-                       [arms,core,peak,time].allSatisfy(\.isFinite) {
-                        let area = String(format:"%.1f / %.1f px²",arms,core)
-                        let high = String(format:"%.1f px² @ %.3f s",peak,time)
-                        filmAgent.steps.append("镜 \(shot) · \(decision) · \(samples) 个实际蒙皮轮廓采样，平均臂间/躯干核心投影重叠 \(area)，峰值合计 \(high)（4 px 网格；非遮挡或物理碰撞证明）")
-                    } else {
-                        filmAgent.steps.append("镜 \(shot) · \(decision) · 实际轮廓采样不可用，未证明画面重叠改善")
-                    }
-                }
-                let handshake = "director:drawn-handshake:"
-                for tag in root.tags where tag.hasPrefix(handshake) {
-                    let fields = tag.dropFirst(handshake.count).split(separator:":")
-                    if fields.count == 2,let shot = Int(fields[0]),fields[1] == "shutter" {
-                        filmAgent.steps.append("镜 \(shot) · 双人握手 · 双侧手掌 IK 接触及默认快门采样复检通过")
-                    }
-                }
-                let divePrefix="director:dive:"
-                for tag in root.tags where tag.hasPrefix(divePrefix) {
-                    let fields=tag.dropFirst(divePrefix.count).split(separator:":")
-                    guard fields.count==6 || fields.count==7 else { continue }
-                    // Earlier six-field cues could only travel right.
-                    let left=fields.count==7 && fields[6].hasPrefix("-")
-                    let direction=left ? "向左" : "向右"
-                    filmAgent.steps.append("镜 \(fields[0]) · \(role.name) · \(direction)腾空前扑 · F\(fields[1]) 蹬离，F\(fields[2]) 双掌接地，F\(fields[3]) 双脚落稳，F\(fields[4]) 收手 · \(fields[5]) 个姿势采样")
-                }
-                let catchPrefix="director:forward-catch:"
-                for tag in root.tags where tag.hasPrefix(catchPrefix) {
-                    let fields=tag.dropFirst(catchPrefix.count).split(separator:":")
-                    guard fields.count==5 else { continue }
-                    filmAgent.steps.append("镜 \(fields[0]) · \(role.name) · 前扑撑起 · F\(fields[1]) 双掌接地，F\(fields[2]) 屈肘缓冲，F\(fields[3]) 推地收手 · \(fields[4]) 个姿势采样")
-                }
-                if i==0 {
-                    for (k,shot) in board.shots.enumerated() {
-                        guard let timing=shot.catchPerformance,let clock=shot.catchClock(proofCuts[k]) else { continue }
-                        if let hold=clock.kneeHold {
-                            let prefix="director:knee-support:\(hold.lowerBound):\(hold.upperBound):"
-                            if let tag=root.tags.first(where:{ $0.hasPrefix(prefix) }),
-                               let count=Int(tag.dropFirst(prefix.count)),count>=hold.count {
-                                filmAgent.steps.append("镜 \(k+1) · \(role.name) · F\(hold.lowerBound) 双膝落地，F\(hold.upperBound) 开始抬膝 · 双膝轮廓与支点复核 \(count) 次")
+                    for view in [root]+fronts {
+                        if let head = view.childIDs.compactMap({ film.layer($0) }).first(where:{ $0.tags.contains(DirectorStage.eyeTag) }),
+                           let track = head.pointAnimation {
+                            if board.originalLook != nil {
+                                let marks=board.shots.filter {
+                                    $0.faceBeat?.actor==i && ($0.actorView == nil) == (view.id==root.id)
+                                }.count
+                                let detail=head.tags.contains("director:eyes:2") ? "双眼分别控制，视线同步" : "视线先行，眉眼随后"
+                                if marks>0 { filmAgent.steps.append("\(view.name) · \(marks) 镜眉眼表演 · \(detail)") }
                             }
+                            filmAgent.steps.append("\(view.name) · 眼眉动画已合入头部 · \(track.keys.count) 个可编辑节点关键帧")
                         }
-                        let retry=clock.attempt.map { "F\($0) 试撑，F\($0+6) 回落，" } ?? ""
-                        filmAgent.steps.append("镜 \(k+1) · \(role.name) · \(timing.label) · 低位支撑 \(clock.pauseFrames) 帧，\(retry)F\(clock.push) 推地，F\(clock.stand) 站稳")
                     }
-                }
-                let sprintPrefix="director:sprint:"
-                for tag in root.tags where tag.hasPrefix(sprintPrefix) {
-                    let fields=tag.dropFirst(sprintPrefix.count).split(separator:":")
-                    guard fields.count==4,let shot=Int(fields[0]),let steps=Int(fields[2]) else { continue }
-                    let evidence=fields[3]=="shutter" ? "双腿 IK、脚尖与脚踝轨迹及快门采样复检通过" : "使用简化动作，脚底锁定未通过验证"
-                    filmAgent.steps.append("镜 \(shot) · \(role.name) · \(fields[1]) · \(steps) 步 · "+evidence)
-                }
-                let prefix = "director:drawn-foot-lock:"
-                for tag in root.tags where tag.hasPrefix(prefix) {
-                    let fields = tag.dropFirst(prefix.count).split(separator:":")
-                    guard fields.count == 2,let shot = Int(fields[0]) else { continue }
-                    if fields[1] == "shutter" {
-                        filmAgent.steps.append("镜 \(shot) · \(role.name) · 原画双腿 IK 脚点复检通过（整数帧、半帧及默认正弦快门采样）")
-                    } else if fields[1] == "ok" {
-                        filmAgent.steps.append("镜 \(shot) · \(role.name) · 原画双腿 IK 整数帧复检通过，未通过或未执行加密采样")
-                    } else if fields[1] == "fallback" {
-                        filmAgent.steps.append("镜 \(shot) · \(role.name) · 未能锁定原画脚点，保留原表演")
+                    if board.originalLook != nil,board.shots.contains(where:{ $0.faceBeat?.actor==i && $0.actorView==nil }),
+                       !root.childIDs.compactMap({ film.layer($0) }).contains(where:{ $0.tags.contains(DirectorStage.eyeTag) }),
+                       !(paragraph && drawnMouths[i] != nil && eyeGuides[i] != nil) {
+                        filmAgent.steps.append(role.name+" · 未取得可用眼眉动画，保留原画眼部")
+                    }
+                    if board.originalLook != nil,board.shots.contains(where:{ $0.faceBeat?.actor==i && $0.actorView?.angle == .front }),
+                       !fronts.contains(where:{ front in
+                           front.childIDs.contains { film.layer($0)?.tags.contains(DirectorStage.eyeTag)==true }
+                       }) {
+                        filmAgent.steps.append(role.name+" · 正面未取得可用眼眉动画，保留原画眼部")
+                    }
+                    let hands = root.childIDs.compactMap { film.layer($0) }.filter {
+                        $0.tags.contains(DirectorStage.fingerTag) && $0.hasPointRig && $0.pointAnimation != nil
+                    }
+                    for hand in hands {
+                        if let track = hand.pointAnimation {
+                            filmAgent.steps.append("\(hand.name) · 五指独立变形 · \(track.keys.count) 个可编辑节点关键帧")
+                        }
+                    }
+                    if board.shots.contains(where:{ $0.handoff != nil || $0.carry == i || $0.moves.indices.contains(i) && DirectorBoard.contactMoves.contains($0.moves[i]) }),
+                       parts.contains(where:{ $0.joint == "近臂" && $0.limb?.end != nil && $0.fingers == nil }) {
+                        filmAgent.steps.append("\(role.name) · 近臂缺少有效五指标记，保留掌端动作")
+                    }
+                    for note in try DirectorStage.trailNotes(parts,root:root,index:i,in:film) {
+                        filmAgent.steps.append(note)
+                    }
+                    let crouchPrefix = "director:coupled-crouch:"
+                    for tag in root.tags where tag.hasPrefix(crouchPrefix) {
+                        let fields = tag.dropFirst(crouchPrefix.count).split(separator:":")
+                        guard fields.count==2,let shot=Int(fields[0]) else { continue }
+                        if let samples=Int(fields[1]),samples>0 {
+                            filmAgent.steps.append("镜 \(shot) · \(role.name) · 双腿共享根节点下沉、双脚锁定 · \(samples) 个时间采样复检通过（二维运动学）")
+                        } else { filmAgent.steps.append("镜 \(shot) · \(role.name) · 双脚耦合蓄力求解不可用，保留普通动作；未证明双脚锁定") }
+                    }
+                    let leapPrefix="director:ballistic-leap:"
+                    for tag in root.tags where tag.hasPrefix(leapPrefix) {
+                        let fields=tag.dropFirst(leapPrefix.count).split(separator:":")
+                        guard fields.count==2,let shot=Int(fields[0]) else { continue }
+                        if let samples=Int(fields[1]),samples>0 {
+                            filmAgent.steps.append("镜 \(shot) · \(role.name) · 双脚蓄力、腾空收腿、落地缓冲和脚尖位置 · \(samples) 个采样复检（二维舞台运动学）")
+                        } else { filmAgent.steps.append("镜 \(shot) · \(role.name) · 跳跃未通过双腿骨链、时长或轨迹检查，保留普通动作，未证明接地") }
+                    }
+                    let balancePrefix="director:balance-proxy:"
+                    for tag in root.tags where tag.hasPrefix(balancePrefix) {
+                        let fields=tag.dropFirst(balancePrefix.count).split(separator:":")
+                        guard fields.count>=2,let shot=Int(fields[0]) else { continue }
+                        if fields.count==6,let support=Int(fields[1]),let outside=Int(fields[2]),
+                           let dynamic=Int(fields[3]),let unstable=Int(fields[4]),let margin=Double(fields[5]),
+                           support>0,(0...support).contains(outside),(0...support).contains(dynamic),
+                           (0...dynamic).contains(unstable),margin.isFinite {
+                            let formatted=String(format:"%.1f",margin)
+                            filmAgent.steps.append("镜 \(shot) · \(role.name) · 估算重心越界 \(outside)/\(support) 接地帧，动态投影越界 \(unstable)/\(dynamic)，最小静态余量 \(formatted) px（二维近似诊断，非受力证明）")
+                        } else { filmAgent.steps.append("镜 \(shot) · \(role.name) · 重心诊断不适用当前骨架或采样预算") }
+                    }
+                    let lightPrefix="director:look-layers:"
+                    for tag in root.tags where tag.hasPrefix(lightPrefix) {
+                        let counts=tag.dropFirst(lightPrefix.count).split(separator:":")
+                        guard counts.count==2,let casts=Int(counts[0]),let washes=Int(counts[1]) else { continue }
+                        let detail=casts+washes>0 ? "，各角度共 \(casts) 层局部投影、\(washes) 层衣物反光" : ""
+                        filmAgent.steps.append("\(role.name) · 原画色板柔边地影\(detail)（可编辑二维图层）")
+                    }
+                    let shadowPrefix = "director:foot-shadow-proof:"
+                    for tag in root.tags where tag.hasPrefix(shadowPrefix) {
+                        if let count = Int(tag.dropFirst(shadowPrefix.count)),count>0 {
+                            filmAgent.steps.append("\(role.name) · 双脚独立接触阴影 · \(count) 个整数/半帧及默认快门时间采样复检通过（二维艺术投影，非物理光照）")
+                        }
+                    }
+                    let cameraPrefix = "director:ensemble-camera:"
+                    for tag in root.tags where tag.hasPrefix(cameraPrefix) {
+                        let fields = tag.dropFirst(cameraPrefix.count).split(separator:":")
+                        if fields.count==4,let shot = Int(fields[0]),let r = Double(fields[1]),
+                           let x = Double(fields[2]),let y = Double(fields[3]),r>=1,
+                           [r,x,y].allSatisfy(\.isFinite) {
+                            let result = String(format:"原倍率保留 %.1f%%，平移 (%.1f, %.1f) px",100/r,x,y)
+                            filmAgent.steps.append("镜 \(shot) · 自动群像构图返修 · \(result) · 全身矢量边界及默认快门采样复检通过")
+                        }
+                    }
+                    let contactCamera = "director:contact-camera:"
+                    for tag in root.tags where tag.hasPrefix(contactCamera) {
+                        let fields = tag.dropFirst(contactCamera.count).split(separator:":")
+                        guard fields.count>=2,let shot = Int(fields[0]) else { continue }
+                        if fields.count==3,let samples = Int(fields[2]),samples>0,
+                           fields[1]=="kept" || fields[1]=="repaired" {
+                            let status = fields[1]=="repaired" ? "自动返修" : "原机位保留"
+                            filmAgent.steps.append("镜 \(shot) · 接触构图\(status) · 双方头躯干、参与手臂、实际掌端及相关道具 93.9% 安全框 · \(samples) 个时间采样复检通过（不含遮挡证明）")
+                        } else {
+                            filmAgent.steps.append("镜 \(shot) · 接触安全框未能确认，保留已验证的 IK 接触；未证明轮廓完整入镜")
+                        }
+                    }
+                    let embrace = "director:drawn-embrace:"
+                    for tag in root.tags where tag.hasPrefix(embrace) {
+                        let fields = tag.dropFirst(embrace.count).split(separator:":")
+                        if fields.count==2,let shot = Int(fields[0]),fields[1]=="shutter" {
+                            filmAgent.steps.append("镜 \(shot) · 双人拥抱 · 四臂接触及对方躯干核心骨段避让复检通过（默认快门采样，二维运动学代理）")
+                        }
+                    }
+                    let overlap = "director:embrace-arm-overlap:"
+                    for tag in root.tags where tag.hasPrefix(overlap) {
+                        let fields = tag.dropFirst(overlap.count).split(separator:":")
+                        if fields.count==4,let shot = Int(fields[0]),
+                           let before = Double(fields[2]),let after = Double(fields[3]),
+                           before.isFinite,after.isFinite,before>=0,after>=0 {
+                            let mode = fields[1]=="searched" ? "联合搜索" : "预算内基线复检"
+                            let score = String(format:"%.2f → %.2f",before,after)
+                            filmAgent.steps.append("镜 \(shot) · 四臂\(mode) · 平均二维代理重叠分数 \(score) px²（非真实碰撞或遮挡判定）")
+                        }
+                    }
+                    let inkPrefix = "director:embrace-ink:"
+                    for tag in root.tags where tag.hasPrefix(inkPrefix) {
+                        let fields = tag.dropFirst(inkPrefix.count).split(separator:":")
+                        guard fields.count>=3,let shot = Int(fields[0]),let samples = Int(fields[2]) else { continue }
+                        let decision:String
+                        switch fields[1] {
+                        case "compared": decision = "联合路径轮廓未恶化"
+                        case "restored": decision = "轮廓复检后保留独立路径"
+                        case "single": decision = "单一路径复检"
+                        case "recovered": decision = "独立路径恢复"
+                        default: decision = "未完成双路径比较"
+                        }
+                        if samples>0,fields.count==7,let arms = Double(fields[3]),let core = Double(fields[4]),
+                           let peak = Double(fields[5]),let time = Double(fields[6]),
+                           [arms,core,peak,time].allSatisfy(\.isFinite) {
+                            let area = String(format:"%.1f / %.1f px²",arms,core)
+                            let high = String(format:"%.1f px² @ %.3f s",peak,time)
+                            filmAgent.steps.append("镜 \(shot) · \(decision) · \(samples) 个实际蒙皮轮廓采样，平均臂间/躯干核心投影重叠 \(area)，峰值合计 \(high)（4 px 网格；非遮挡或物理碰撞证明）")
+                        } else {
+                            filmAgent.steps.append("镜 \(shot) · \(decision) · 实际轮廓采样不可用，未证明画面重叠改善")
+                        }
+                    }
+                    let handshake = "director:drawn-handshake:"
+                    for tag in root.tags where tag.hasPrefix(handshake) {
+                        let fields = tag.dropFirst(handshake.count).split(separator:":")
+                        if fields.count == 2,let shot = Int(fields[0]),fields[1] == "shutter" {
+                            filmAgent.steps.append("镜 \(shot) · 双人握手 · 双侧手掌 IK 接触及默认快门采样复检通过")
+                        }
+                    }
+                    let divePrefix="director:dive:"
+                    for tag in root.tags where tag.hasPrefix(divePrefix) {
+                        let fields=tag.dropFirst(divePrefix.count).split(separator:":")
+                        guard fields.count==6 || fields.count==7 else { continue }
+                        // Earlier six-field cues could only travel right.
+                        let left=fields.count==7 && fields[6].hasPrefix("-")
+                        let direction=left ? "向左" : "向右"
+                        filmAgent.steps.append("镜 \(fields[0]) · \(role.name) · \(direction)腾空前扑 · F\(fields[1]) 蹬离，F\(fields[2]) 双掌接地，F\(fields[3]) 双脚落稳，F\(fields[4]) 收手 · \(fields[5]) 个姿势采样")
+                    }
+                    let catchPrefix="director:forward-catch:"
+                    for tag in root.tags where tag.hasPrefix(catchPrefix) {
+                        let fields=tag.dropFirst(catchPrefix.count).split(separator:":")
+                        guard fields.count==5 else { continue }
+                        filmAgent.steps.append("镜 \(fields[0]) · \(role.name) · 前扑撑起 · F\(fields[1]) 双掌接地，F\(fields[2]) 屈肘缓冲，F\(fields[3]) 推地收手 · \(fields[4]) 个姿势采样")
+                    }
+                    if i==0 {
+                        for (k,shot) in board.shots.enumerated() {
+                            guard let timing=shot.catchPerformance,let clock=shot.catchClock(proofCuts[k]) else { continue }
+                            if let hold=clock.kneeHold {
+                                let prefix="director:knee-support:\(hold.lowerBound):\(hold.upperBound):"
+                                if let tag=root.tags.first(where:{ $0.hasPrefix(prefix) }),
+                                   let count=Int(tag.dropFirst(prefix.count)),count>=hold.count {
+                                    filmAgent.steps.append("镜 \(k+1) · \(role.name) · F\(hold.lowerBound) 双膝落地，F\(hold.upperBound) 开始抬膝 · 双膝轮廓与支点复核 \(count) 次")
+                                }
+                            }
+                            let retry=clock.attempt.map { "F\($0) 试撑，F\($0+6) 回落，" } ?? ""
+                            filmAgent.steps.append("镜 \(k+1) · \(role.name) · \(timing.label) · 低位支撑 \(clock.pauseFrames) 帧，\(retry)F\(clock.push) 推地，F\(clock.stand) 站稳")
+                        }
+                    }
+                    let sprintPrefix="director:sprint:"
+                    for tag in root.tags where tag.hasPrefix(sprintPrefix) {
+                        let fields=tag.dropFirst(sprintPrefix.count).split(separator:":")
+                        guard fields.count==4,let shot=Int(fields[0]),let steps=Int(fields[2]) else { continue }
+                        let evidence=fields[3]=="shutter" ? "双腿 IK、脚尖与脚踝轨迹及快门采样复检通过" : "使用简化动作，脚底锁定未通过验证"
+                        filmAgent.steps.append("镜 \(shot) · \(role.name) · \(fields[1]) · \(steps) 步 · "+evidence)
+                    }
+                    let prefix = "director:drawn-foot-lock:"
+                    for tag in root.tags where tag.hasPrefix(prefix) {
+                        let fields = tag.dropFirst(prefix.count).split(separator:":")
+                        guard fields.count == 2,let shot = Int(fields[0]) else { continue }
+                        if fields[1] == "shutter" {
+                            filmAgent.steps.append("镜 \(shot) · \(role.name) · 原画双腿 IK 脚点复检通过（整数帧、半帧及默认正弦快门采样）")
+                        } else if fields[1] == "ok" {
+                            filmAgent.steps.append("镜 \(shot) · \(role.name) · 原画双腿 IK 整数帧复检通过，未通过或未执行加密采样")
+                        } else if fields[1] == "fallback" {
+                            filmAgent.steps.append("镜 \(shot) · \(role.name) · 未能锁定原画脚点，保留原表演")
+                        }
                     }
                 }
             }
+            try recordStaging()
             for (i,visit) in returned.enumerated() {
                 if let previous = visit.recalled {
                     let camera = visit.matchCamera ? "、起始机位" : ""
@@ -3577,54 +3610,63 @@ extension AppModel {
             var actingSamples = [[Int]]()
             var previewCount = 0
             var reel=FilmPreviewReel(shots:count,rate:film.frameClock.rate)
-            #if ANIMUSE_FILM_HOST
-            if GLM54LiveTest.enabled {
-                try GLM54LiveTest.inspectActing(film,board:board,cuts:proofCuts,places:locations,sets:script.originalSets)
-            }
-            #endif
-            try await worker.prepare(film)
-            for i in 0..<count {
-                let startFrame = starts[i], last = starts[i+1]-1
-                update("预演 \(i+1)/\(count) · \(board.shots[i].beat)",0.42+0.16*Double(i)/Double(count))
-                let cut = startFrame..<starts[i+1]
-                let samples:[Int]
-                if let exchange = walkExchanges.first(where:{ $0.incoming == i || $0.incoming == i+1 }) {
-                    samples = exchange.frames(in:cut)
-                } else {
-                    samples = try DirectorVisualReview.actingFrames(board.shots[i],cut:cut,index:i,repair:script.shotRepair)
+            // Release each sample and its transient data before audio or export.
+            func renderPreview() async throws {
+                #if ANIMUSE_FILM_HOST
+                if GLM54LiveTest.enabled {
+                    try GLM54LiveTest.inspectActing(film,board:board,cuts:proofCuts,places:locations,sets:script.originalSets)
                 }
-                guard samples.count <= 3, samples.allSatisfy({ cut.contains($0) }) else {
-                    throw DirectionFailure("镜 \(i+1) 的动作抽查帧越界。")
-                }
-                actingSamples.append(samples)
-                let previewFrames = Set([startFrame,(startFrame+last)/2,last]+samples).sorted()
-                previewCount += previewFrames.count
-                for frame in previewFrames {
-                    try check()
-                    try await waitForRender()
-                    let image = try await worker.sample(frame)
-                    try check()
-                    #if !ANIMUSE_FILM_HOST
-                    if frame == (startFrame+last)/2 {
-                        let explicitSolid = ["黑屏","白屏","纯色","留白","black screen","white screen","solid color"].contains(where:board.shots[i].beat.lowercased().contains)
-                        if let issue = try FilmAgentMedia.previewSolid(image), !explicitSolid {
-                            throw DirectionFailure("镜 \(i+1) 中点画面 \(issue.title)，不符合正常表演预演，未保存工程。")
-                        }
+                #endif
+                try await worker.prepare(film)
+                for i in 0..<count {
+                    let startFrame = starts[i], last = starts[i+1]-1
+                    update("预演 \(i+1)/\(count) · \(board.shots[i].beat)",0.42+0.16*Double(i)/Double(count))
+                    let cut = startFrame..<starts[i+1]
+                    let samples:[Int]
+                    if let exchange = walkExchanges.first(where:{ $0.incoming == i || $0.incoming == i+1 }) {
+                        samples = exchange.frames(in:cut)
+                    } else {
+                        samples = try DirectorVisualReview.actingFrames(board.shots[i],cut:cut,index:i,repair:script.shotRepair)
                     }
-                    #endif
-                    filmAgent.preview = image
-                    if assets.previewOnly {
-                        reel.keep(.init(shot:i+1,frame:frame,beat:board.shots[i].beat,
-                                        image:image,midpoint:frame==(startFrame+last)/2))
-                        try await Task.sleep(nanoseconds:230_000_000)
-                    } else { await Task.yield() }
+                    guard samples.count <= 3, samples.allSatisfy({ cut.contains($0) }) else {
+                        throw DirectionFailure("镜 \(i+1) 的动作抽查帧越界。")
+                    }
+                    actingSamples.append(samples)
+                    let previewFrames = Set([startFrame,(startFrame+last)/2,last]+samples).sorted()
+                    previewCount += previewFrames.count
+                    for frame in previewFrames {
+                        try check()
+                        try await waitForRender()
+                        let image = try await worker.sample(frame)
+                        try check()
+                        #if !ANIMUSE_FILM_HOST
+                        if frame == (startFrame+last)/2 {
+                            let explicitSolid = ["黑屏","白屏","纯色","留白","black screen","white screen","solid color"].contains(where:board.shots[i].beat.lowercased().contains)
+                            if let issue = try FilmAgentMedia.previewSolid(image), !explicitSolid {
+                                throw DirectionFailure("镜 \(i+1) 中点画面 \(issue.title)，不符合正常表演预演，未保存工程。")
+                            }
+                        }
+                        #endif
+                        filmAgent.preview = image
+                        if assets.previewOnly {
+                            reel.keep(.init(shot:i+1,frame:frame,beat:board.shots[i].beat,
+                                            image:image,midpoint:frame==(startFrame+last)/2))
+                            #if ANIMUSE_FILM_HOST
+                            if !GLM54LiveTest.enabled { try await Task.sleep(nanoseconds:230_000_000) }
+                            else { await Task.yield() }
+                            #else
+                            try await Task.sleep(nanoseconds:230_000_000)
+                            #endif
+                        } else { await Task.yield() }
+                    }
+                    let sourceNote = paragraph
+                        ? " · \(FilmShotTable.sourceLabel(shot:i,count:voicePlan.beatCount)) · F\(startFrame)–F\(last)"
+                        : ""
+                    filmAgent.steps.append("镜 \(i+1)\(sourceNote) · \(board.shots[i].beat)")
                 }
-                let sourceNote = paragraph
-                    ? " · \(FilmShotTable.sourceLabel(shot:i,count:voicePlan.beatCount)) · F\(startFrame)–F\(last)"
-                    : ""
-                filmAgent.steps.append("镜 \(i+1)\(sourceNote) · \(board.shots[i].beat)")
+                await worker.release()
             }
-            await worker.release()
+            try await renderPreview()
             try check()
             if assets.previewOnly {
                 if board.needsPalm || board.needsAutomaticWalk || FilmWalkMatch.requestsPair(brief) {

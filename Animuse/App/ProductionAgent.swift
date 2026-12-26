@@ -1337,6 +1337,31 @@ struct DirectorBoard: Codable, Equatable {
         // Zero-based actor holding prop from the start of this shot. Absent
         // on old boards and on shots that show a throw rather than a hold.
         var carry:Int? = nil
+        // A hand-held object has one owner and a persistent mechanical
+        // state. A reaction shot can leave it off screen without resetting it.
+        enum PropAction:String,Codable {
+            case open,close
+
+            // The cover passes edge-on between two display frames. Share
+            // the exposure clock with the storyboard, review and export.
+            static let sweep=0.91
+            func timing(_ cut:Range<Int>) -> (start:Int,end:Int,crossing:Double,mark:Double)? {
+                guard cut.count>=6 else { return nil }
+                let start=cut.lowerBound+min(8,cut.count/6)
+                let end=cut.upperBound-1-min(10,cut.count/6)
+                guard end-start>=3 else { return nil }
+                let edge=0.5/Self.sweep
+                let crossing=self == .close ? 1-edge : edge
+                // Invert smoothstep on its monotone arc.
+                var lo=0.0,hi=1.0
+                for _ in 0..<36 {
+                    let t=(lo+hi)*0.5
+                    if t*t*(3-2*t)<crossing { lo=t } else { hi=t }
+                }
+                return (start,end,crossing,(lo+hi)*0.5)
+            }
+        }
+        var propAction:PropAction? = nil
         // Absent on legacy boards. cueAt is a percentage of this shot's
         // final duration, NOT an absolute timestamp or a frame count.
         var cue:MusicCue? = nil
@@ -2078,6 +2103,9 @@ struct DirectorBoard: Codable, Equatable {
         }
         if measurementsOnly {
             var brief="\n"+style.rawValue+" · "+cues.joined(separator:" / ")
+            if heldInsert != nil {
+                brief+="\nThe engine will pose the measured arm, hand and separate prop. Provide a complete figure with two arms. Keep the garment and hands clear of the object itself."
+            }
             if fastening != nil {
                 brief+="""
 
@@ -2150,7 +2178,7 @@ struct DirectorBoard: Codable, Equatable {
         // kind. New commissions choose a concrete, drawable subject.
         case fixture="主景特写"
         case weld="焊痕特写",scratch="刻痕特写",crack="裂纹特写"
-        case hand="手部特写",button="衣扣特写"
+        case hand="手部特写",button="衣扣特写",held="手持物特写"
         var mark:DirectorScenery.Piece.Surface.Kind? {
             switch self {
             case .weld: return .weld
@@ -2160,8 +2188,45 @@ struct DirectorBoard: Codable, Equatable {
             }
         }
         var isFixture:Bool { self == .fixture || self == .dial || self == .lamp }
-        var isInsert:Bool { isFixture || mark != nil }
+        var isInsert:Bool { self == .held || isFixture || mark != nil }
         static var choices:[String] { allCases.filter { $0 != .fixture }.map(\.rawValue) }
+    }
+
+    /// The same single object is used in wide, detail and reaction
+    /// shots. Existing throws, handoffs and stationary scenery keep
+    /// their own ownership and contact solvers.
+    var heldInsert:String? {
+        guard cast.count==1,originalLook != nil else { return nil }
+        return shots.first { $0.propAction != nil || $0.lens==DetailLens.held.rawValue }?.prop
+    }
+
+    func caseAction(for name:String) -> Bool {
+        shots.contains { $0.prop==name && $0.propAction != nil }
+    }
+
+    func checkHeldInserts() throws {
+        guard shots.contains(where:{ $0.propAction != nil || $0.lens==DetailLens.held.rawValue }) else { return }
+        guard let item=heldInsert,shots.contains(where:{ DetailLens(rawValue:$0.lens)?.isInsert != true }) else {
+            throw DirectionFailure("手持物的开合与特写需要单人原画、同一道具 prop 和至少一镜可见演员。")
+        }
+        var previous:Shot.PropAction?
+        for (i,s) in shots.enumerated() {
+            let insert=s.lens==DetailLens.held.rawValue
+            if s.prop != nil || s.propAction != nil || insert {
+                guard s.prop==item,s.carry==0,s.moves==["静候"],s.faceBeat==nil,s.actorView==nil,
+                      s.originalPerformance?.isEmpty != false,s.gestureTiming==nil,s.handoff==nil,
+                      s.turnIntoView != true,s.duel==nil,s.listenerReaction==nil,
+                      insert || DetailLens(rawValue:s.lens)==nil else {
+                    throw DirectionFailure("第 \(i+1) 镜请用同一道具 prop、carry:0、静候。独立的表情反应镜省略 prop 和 carry，物件会留在手中。")
+                }
+            }
+            if let action=s.propAction {
+                guard action != previous else {
+                    throw DirectionFailure("第 \(i+1) 镜道具已处于该状态。开合动作 propAction 只在状态改变时写一次。")
+                }
+                previous=action
+            }
+        }
     }
 
     /// Old boards keep their endpoint semantics. A middle close-up is only
@@ -2560,6 +2625,7 @@ struct DirectorBoard: Codable, Equatable {
         }
         if let artDirection, !valid(artDirection,360) { throw DirectionFailure("统一美术指导需要 1–360 字。") }
         try originalLook?.checked()
+        try checkHeldInserts()
         let props = Set(shots.compactMap(\.prop))
         guard props.count <= 8, propDesigns.map({ designs in Set(designs.keys).isSubset(of:props) && designs.values.allSatisfy { valid($0,180) } }) ?? true else {
             throw DirectionFailure("最多八个不同原创道具；设计名称须对应分镜，描述最多180字。")
@@ -2613,7 +2679,8 @@ struct DirectorBoard: Codable, Equatable {
                 }
                 guard originalLook?.style != nil,cast.count==1,s.moves.count==1,
                       ["静候","表情","点头","摇头"].contains(s.moves.first ?? ""),
-                      s.actorView==nil,s.turnIntoView != true,s.duel==nil,s.prop==nil,s.carry==nil,
+                      s.actorView==nil,s.turnIntoView != true,s.duel==nil,
+                      (detail == .held ? (s.prop != nil && s.carry==0) : (s.prop==nil && s.carry==nil)),
                       s.handoff==nil,s.cameraTiming==nil,s.focusTiming==nil,s.originalPerformance?.isEmpty != false,
                       !detail.isInsert || (s.faceBeat==nil && shots.contains { DetailLens(rawValue:$0.lens)?.isInsert != true })
                 else { throw DirectionFailure("\(shot) 的局部特写只用于单人原画静止表演，无视角切换、道具互动或运镜参数。物件特写不演表情，其他镜头须有人物。可改用全景或主角。") }
@@ -3442,13 +3509,15 @@ struct DirectorService {
             instructions += """
 
             For one original actor with originalLook.style, direct cuts by what the audience learns. Establish the place, isolate a meaningful detail on the revelation, show its consequence in the actor, return to context when useful. Choose lens 眼神特写 for a decisive silent change of gaze or a story beat about a reflection in the eyes, 面部特写 for a facial reaction where the mouth matters (including speech). For a reflected clock, hanging lamp or distant light, name the object being watched in beat. Keep that moment distinct from looking away. Give these a story-specific faceBeat. Use 表盘特写 only to read the fixed station or wall clock, 吊灯特写 only when a hanging lamp itself changes or matters in this beat. Name that specific subject in beat. These inserts isolate the object (静候, no faceBeat, no speech). One location supports one such fixture.
-            For a lasting mark on a surface that carries a memory, a clue or a reveal, isolate the mark itself for a beat when appropriate. Use 焊痕特写 for a weld on a metal railing, 刻痕特写 for a score or gouge in a rail, 裂纹特写 for a fracture in stone paving. Describe the actual surface and mark in beat. Keep the same location and use 静候 without faceBeat or speech. This is independent of the clock or lamp. Only one such mark per location. Never use a surface mark without support in the story. For a particular sewn button on the closed coat or jacket of a single standing adult, use 衣扣特写 on the beat when the audience needs to see the button itself to understand the story (e.g. a clue, repair or memory). Keep its position and colours in cast.design and name it in beat. This shows the actual garment. Use 静候, no prop, speech or hand gesture. A downward look already established can continue with 垂眼. Place the character's reaction on a visible face shot. Omit this lens for ordinary costume descriptions, manipulating a button, or a loose button. For any other object keep the actor and its surroundings visible with an ordinary lens. Never substitute a different object mentioned elsewhere in the story. Do not invent objects or extra beats for these lenses. All detail lenses require stationary acting (静候/表情/点头/摇头), unchanged x, no actorView, prop, originalPerformance or camera/focus timing. Use ordinary lenses for travel, physical action and ensembles. Respect explicit framing.
+            For a lasting mark on a surface that carries a memory, a clue or a reveal, isolate the mark itself for a beat when appropriate. Use 焊痕特写 for a weld on a metal railing, 刻痕特写 for a score or gouge in a rail, 裂纹特写 for a fracture in stone paving. Describe the actual surface and mark in beat. Keep the same location and use 静候 without faceBeat or speech. This is independent of the clock or lamp. Only one such mark per location. Never use a surface mark without support in the story. For a particular sewn button on the closed coat or jacket of a single standing adult, use 衣扣特写 on the beat when the audience needs to see the button itself to understand the story (e.g. a clue, repair or memory). Keep its position and colours in cast.design and name it in beat. This shows the actual garment. Use 静候, no prop, speech or hand gesture. A downward look already established can continue with 垂眼. Place the character's reaction on a visible face shot. Omit this lens for ordinary costume descriptions, manipulating a button, or a loose button. For a small object carried by a solo actor see 手持物特写 below. For other objects keep the actor and surroundings visible with an ordinary lens. Never substitute a different object mentioned elsewhere in the story. Do not invent objects or extra beats for these lenses. All detail lenses require stationary acting (静候/表情/点头/摇头), unchanged x, no actorView, originalPerformance or camera/focus timing. Omit prop except on 手持物特写. Use ordinary lenses for travel, physical action and ensembles. Respect explicit framing.
+            For a small hand-held object central to a solo standing actor's discovery, use 手持物特写 when the audience needs to read it. Keep the same short prop name, "carry":0 and moves ["静候"] on its inserts and on its establishing shot in hand. Include the object's design in propDesigns. For a hinged pocket watch, locket, compact or keepsake case put "propAction":"open" / "close" ONLY on the actual opening / closing shot. Separate the two actions. An intervening shot showing the object does not repeat an action. Preserve any stated dial time, shape, decoration and colour. Never turn a held watch into a wall clock or lamp. For a reaction, omit prop, carry and propAction, the object stays in hand. No handBeat, transfer, dialogue or faceBeat during an insert. Do not add a carried item or mechanical action absent from the story.
             "wind" means WEATHER only. Ask whether the trees would still move without the vehicle. 列车带起的风、衣角翻动及车尾离开后的发梢余动都由引擎从列车的位置计算。若只有车风而无自然风，每一镜都写 "wind":0，包括过车和余动的镜头。 For independent wind in the story, put a signed integer "wind" (-10...10) on the affected SHOT. Positive blows toward screen right (从左吹来), negative toward screen left (从右吹来). Choose strength from the story. Repeat on consecutive shots for a continuing breeze, use 0 when it dies down. Omit for unrelated stories. Keep the hair design independent of the gust.
             Match the acting controls to the visible change. A silent look, a smile or a pause can be played with faceBeat alone. Reserve originalPerformance.body and steps for a weight shift or footwork the audience needs to see. Keep the feet planted when only the expression changes.
             For a solo standing adult with a free hand, use the optional SHOT field "handBeat" for physical gestures explicitly present in the story. Use "抚胸" when a hand comes to rest against their own chest, "握拳" when they clench a fist at their side, "松开" when they unclench or lower the hand. Put the event on the matching source beat. The pose persists across quiet cuts until changed. For an already clenched hand, establish 握拳 on an earlier quiet shot at this location, even if only the later release is emphasized. Never start with 松开. Only with moves 静候, 表情, 点头 or 摇头, no prop, gestureTiming, actorView or originalPerformance. It may accompany faceBeat. When the fingers closing, opening or resting against cloth carry a silent beat, choose lens 手部特写 to isolate that gesture. Pair it with handBeat or cut to the held gesture in the same scene. Use 推进 when the face and hand need to be seen together. Omit for ordinary emotion, touching someone else, holding an object, or actions that require two hands.
             Only on the shot where a handBeat changes the hand pose, use optional "handPace" for a specific quality of motion in the prose. 试探 starts, checks back and tries again when the character hesitates or tests a painful movement. 迅速 for sudden action, 缓慢 for an unbroken slow gesture. 逐指 is for expressly curling or opening the fingers one by one, only into or out of a fist. Read repeated actions separately and reflect any change in effort or speed. Omit for ordinary movement or a pose already held.
             Distinguish wet eyes from a tear that actually rolls down the cheek. When the prose explicitly describes either, use faceBeat mood 担心 and choose detail 含泪 for pooling or 落泪 for release. Both can be performed with a three-quarter face. For a tear leaving the eye, include the cheek in the shot. Use blink only if supported. Never add tears just because a character is sad. Leave settle absent when the expression persists. If the emotion changes within the same beat, put the resulting mood in settle. A smile is 开心, an explicit return to calm is 平静. Preserve the final expression in the story instead of inventing a release.
             When the story explicitly describes a solo actor looking down, distinguish the action. For the eyes alone choose faceBeat.detail "垂眼". For lowering the head (e.g. 低下头, 垂首, 低头看) choose faceBeat.detail "低头" with moves ["静候"] or ["表情"], no originalPerformance or gestureTiming. The gaze leads a single downward head turn followed by the shoulders. Keep enough of the actor visible to read the change. Neither is a repeated nod or a greeting bow. Omit toward and actorView. Never infer downward gaze from worry or a stare alone.
+            For any faceBeat, mood MUST be 惊讶/担心/开心/生气. 平静 is allowed only as settle. Omit settle for a sustained mood. Use one detail at a time. Example for lowering the head in concern: {"actor":0,"mood":"担心","detail":"低头","peak":36}. A quiet pause with no change of expression needs no faceBeat.
             If the actor keeps looking down at the same thing over a cut, mark the motion once with "低头" and each immediately following shot of that same downward fixation with "垂眼". This holds the lowered head and eyes across the edit, even as the expression changes. Keep location, position, facing and a stationary move unchanged. End the hold when attention shifts. Do not add shots just for this rule.
 
             Keep the stated age group, distinctive facial traits (including eye shape and lashes when given), exact garment type, trousers and footwear in cast.design using the story's words. Separate permanent traits from momentary expressions. Describe only visible features there. Do not list absent items or infer facial hair, headwear or equipment from an occupation. Leave architecture, fixtures, rails, full-size trains and ferries in the location design and shot beats. The scenery engine animates vehicles. Describe direction, arrival, stop or departure in the relevant beats. Establish motion in a wide shot and leave space behind the actor where appropriate. For a vehicle already gone at the opening, show only its aftermath. Never duplicate a scenic vehicle as a prop or cast member. Only use prop for a separately staged object. Preserve explicit object actions and close-ups.
@@ -3491,7 +3560,11 @@ struct DirectorService {
             // a few thousand and wrote a sound board each time, but takes a
             // minute or more, so it is the last resort and gets the drawing's wait.
             var pondered = false
-            if type == DirectorBoard.self, attempt == attempts, let level = generation.reasoning, level == .fast || level == .standard {
+            // On the official GLM-5.4 Messages endpoint dropping an
+            // explicit fast setting on repair can add thousands of
+            // reasoning tokens without fixing the rejected field.
+            if type == DirectorBoard.self, attempt == attempts, let level = generation.reasoning,
+               (level == .fast && !glm) || level == .standard {
                 request.generation.reasoning = nil
                 pondered = true
                 trace.step("分镜 · 前两次不合规范 · 最后一次让模型自行决定思考深度")
@@ -3678,7 +3751,7 @@ struct DirectorService {
                 }
                 hint = "\nCorrect this validation error and return the whole JSON again: "+reason
                 if brushBrief != nil,reason.contains("实际可见远/中/近景格数") {
-                    hint += "\n根据上面的远、中、近景实测格数，三层分别至少要 24、24、8。保留原场景与分镜，扩大不足那一层的可见主体，留出前后景的间隙。透明亮点和细线不够支撑一整层。只返回完整的短布景 JSON。"
+                    hint += "\n根据上面的远、中、近景实测格数，三层分别至少要 24、24、8。保留原场景与分镜，扩大不足那一层的可见主体，留出前后景的间隙。透明亮点和细线不够支撑一整层。若中景有水面，保留 lake 和主景为 mid，将脚下的铺地 paving 作为 near，放在最后一件 mid 后面。近景用完整的面，不能只放栏杆和碎光。只返回完整的短布景 JSON。"
                 }
                 // A failed drawing check can also be a small measurement
                 // error. Spend the first correction on the same contract.
@@ -4446,6 +4519,11 @@ extension DirectorVisualReview {
     /// The final MP4 is compared at the same moments, after face and audio work.
     static func actingFrames(_ shot:DirectorBoard.Shot,cut:Range<Int>,index:Int,
                              repair:DirectorShotRepair?) throws -> [Int] {
+        if let action=shot.propAction {
+            guard let span=action.timing(cut) else { throw DirectionFailure("道具开合缺少足够的画格。") }
+            let edge=span.start+Int((span.mark*Double(span.end-span.start)).rounded())
+            return [span.start,edge,span.end]
+        }
         if shot.hasTurnHandoff {
             guard let frames=turnHandoffFrames(shot,cut:cut) else {
                 throw DirectionFailure("同镜转身递交无法对齐实际转身与递交曝光。")
@@ -4878,8 +4956,11 @@ extension DirectorService {
         }
         for name in propNames.sorted() {
             let artRule=board.originalLook == nil ? "" : "\n" + DirectorPropDrawing.originalArtInstructions
-            let revised = try await ask(DirectorPropDrawing.self,system:DirectorPropDrawing.instructions+artRule+"\nVisual review rejected the prop. Redraw the same object faithfully, improving silhouette and detail; preserve the contact convention.",
+            let commission=board.caseAction(for:name) ? DirectorPropDrawing.Casework.instructions :
+                DirectorPropDrawing.instructions+artRule
+            let revised = try await ask(DirectorPropDrawing.self,system:commission+"\nVisual review rejected the prop. Preserve its identity, design, mechanical action, contact point and any time on its dial.",
                                          input:DirectorPropDrawing.input(name:name,brief:brief,board:board)) {
+                                             try $0.checkMechanism(name:name,board:board)
                                              _ = try $0.checkedArt(requireVolume:board.originalLook != nil)
                                          }
             revisedProps[name] = revised

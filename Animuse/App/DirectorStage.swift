@@ -1883,7 +1883,18 @@ enum DirectorStage {
     /// forearm recedes in depth; restore the palm's model-sheet scale
     /// at the wrist. Root facing is applied once by the actor group.
     private static func placeHand(_ rig:Rig,board:DirectorBoard,cuts:[Range<Int>],in p:inout Project) throws {
-        let plan=DirectorFigure.HandAct.plan(board,cuts)
+        var plan=DirectorFigure.HandAct.plan(board,cuts)
+        var held=Set<Int>()
+        if let name=board.heldInsert,let first=board.shots.firstIndex(where:{ $0.prop==name && $0.carry==0 }) {
+            for i in first..<cuts.count {
+                let shot=board.shots[i]
+                guard ["静候","表情","点头","摇头"].contains(shot.moves.first ?? ""),
+                      shot.gestureTiming==nil,shot.originalPerformance?.isEmpty != false,shot.actorView==nil else { continue }
+                let raise=i==first && shot.propAction==nil && shot.lens != DirectorBoard.DetailLens.held.rawValue
+                plan[i] = .init(start:raise ? .release : .chest,end:.chest,cut:cuts[i],pace:nil)
+                held.insert(i)
+            }
+        }
         guard !plan.isEmpty,let arm=rig.joints["近臂"],let far=rig.joints["远臂"],
               let chest=rig.joints["躯干"],let head=rig.joints["头"],
               let bones=rig.drawnLimbs["近臂"],bones.count==3,
@@ -1900,7 +1911,8 @@ enum DirectorStage {
         for i in cuts.indices {
             let cut=cuts[i]
             guard !cut.isEmpty else { continue }
-            guard let gesture=plan[i],p.layers[rig.base].tags.contains("director:rest-arms:\(i+1)") else {
+            let carrying=held.contains(i)
+            guard let gesture=plan[i],carrying || p.layers[rig.base].tags.contains("director:rest-arms:\(i+1)") else {
                 // A new action can start at any cut. Do not interpolate
                 // forearm shortening across a walk or an authored gesture.
                 if scaled || plan[i+1] != nil {
@@ -1915,8 +1927,12 @@ enum DirectorStage {
                 scaled=false
                 continue
             }
-            p.layers[rig.base].tags.append("director:hand-act:\(i+1):"+gesture.end.rawValue)
-            p.layers[rig.base].tags.append("director:hand-frame:\(cut.lowerBound):\(i+1)")
+            if carrying {
+                p.layers[rig.base].tags.append("director:cradle:\(i+1)")
+            } else {
+                p.layers[rig.base].tags.append("director:hand-act:\(i+1):"+gesture.end.rawValue)
+                p.layers[rig.base].tags.append("director:hand-frame:\(cut.lowerBound):\(i+1)")
+            }
             for frame in cut {
                 try Task.checkCancellation()
                 let t=p.frameClock.seconds(frame)
@@ -1924,7 +1940,8 @@ enum DirectorStage {
                 let key=gesture.sample(frame)
                 let origin=socket+Vec2(a.anim.x.value(at:t),a.anim.y.value(at:t))
                 let tilt=coat.anim.rotation.value(at:t)*Angle.deg2rad
-                let v=target-coat.pivot
+                let palmTarget=carrying ? neck.lerp(coat.pivot,0.60)+Vec2(side*27,0) : target
+                let v=palmTarget-coat.pivot
                 let hit=coat.pivot+Vec2(v.x,v.y*coat.anim.scaleY.value(at:t)).rotated(by:tilt)
                 let yaw=(side>0 ? -39.0 : -141.0)*Angle.deg2rad+tilt
                 let wrist=hit-Vec2(c.length,0).rotated(by:yaw)
@@ -6729,7 +6746,7 @@ enum DirectorStage {
         guard let box=envelope,!box.isEmpty else { return nil }
         let end:Double,lead:Double,drop:Double
         switch lens {
-        case .hand,.button: return nil // Both use the evaluated body artwork above.
+        case .hand,.button,.held: return nil // Composed from their own evaluated artwork.
         case .eyes:
             end=min(64,(profile ? 1030 : 1470)/box.width,530/box.height)
             lead=profile ? 134 : 0
@@ -9015,7 +9032,8 @@ enum DirectorStage {
                     }
                     if possessions[prop] == nil {
                         let art = try propArt(prop,color:"#FFDB73")
-                        let layer = PropFactory.makeLayer(name:label,art:art,position:.zero,size:125,order:220+k,
+                        let size:Double=prop==board.heldInsert ? (board.caseAction(for:prop) ? heldCaseSize : 82) : 125
+                        let layer = PropFactory.makeLayer(name:label,art:art,position:.zero,size:size,order:220+k,
                                                          tags:["prop","film-prop:"+prop])
                         possessions[prop] = PropContinuity(layer:p.layers.count)
                         p.layers.append(layer)
@@ -9099,13 +9117,24 @@ enum DirectorStage {
             // quiet pose. Reserve both arms for authored gestures, grip
             // solves, action matches and explicit separation constraints.
             var rests=[Int:DirectorFigure.RestArms]()
+            // A still solo grip is solved *after* the neck and shoulders.
+            // Give it the planted torso and free far arm of a quiet pose.
+            // The near wrist then follows the tilted socket and the prop
+            // is baked from that evaluated wrist, even off camera.
+            let cradling:Bool
+            if let key=board.heldInsert,possessions[key]?.owner==0,
+               shot.prop==nil || shot.prop==key,
+               shot.originalPerformance?.isEmpty != false,shot.handBeat==nil,
+               shot.moves.count==1,["静候","表情","点头","摇头"].contains(shot.moves[0]) {
+                cradling=true
+            } else { cradling=false }
             if shot.duel==nil,shot.handoff==nil,shot.actorView==nil,shot.avoidActorOverlap != true,
                shot.gestureTiming==nil,shot.listenerReaction==nil,!carryRunMember,
-               matched[k]==nil,release?.covers(k) != true,!DirectorBoard.hasPerformanceContact(shot) {
+               matched[k]==nil,release?.covers(k) != true,(cradling || !DirectorBoard.hasPerformanceContact(shot)) {
                 for i in rigs.indices where ["静候","表情","点头","摇头","回望"].contains(shot.moves[i]) {
                     let acting=shot.originalPerformance?.first { $0.actor==i }
                     guard let arms=relaxed[i],passage[i]==nil,from[i]==end[i],
-                          !possessions.values.contains(where:{ $0.owner==i }),
+                          cradling || !possessions.values.contains(where:{ $0.owner==i }),
                           acting?.travel==nil,acting?.steps==nil,acting?.avoidSelfOverlap != true,
                           acting?.curves.contains(where:{ $0.joint != .head }) != true else { continue }
                     rests[i]=arms
@@ -9588,6 +9617,19 @@ enum DirectorStage {
             for shot in walk.shots.dropLast() { handSeams[cuts[shot].upperBound-1,default:[]].insert(walk.actor) }
         }
         try bakeProps(possessions.values.sorted(by:{ $0.layer < $1.layer }),cuts:cuts,rigs:rigs,handSeams:handSeams,into:&p)
+        if let name=board.heldInsert,board.caseAction(for:name) {
+            guard let model=originalProps?[name]?.casework,let slot=possessions[name]?.layer else {
+                throw DirectionFailure("开合道具缺少可动盖面或持有者。")
+            }
+            try articulateCase(model,board:board,cuts:cuts,layer:slot,in:&p)
+            if case .drawing(let parts)=sources[0],let arm=rigs[0].joints["近臂"],
+               let part=parts.first(where:{ $0.joint=="近臂" }),
+               let first=possessions[name]?.moments.first?.shot,let last=cuts.last?.upperBound {
+                let range=cuts[first].lowerBound..<last
+                let propLayer=p.layers[slot],armLayer=p.layers[arm]
+                try coverRim(propLayer,arm:armLayer,part:part,frames:range,cuts:cuts,in:&p)
+            }
+        }
         // Do not disturb any camera-dependent contact/recall/match proof.
         // Ordinary automatically composed wide/two-shots may be repaired
         // before the existing presence audit. A later dialogue pass retains
@@ -9750,6 +9792,23 @@ enum DirectorStage {
             for (i,cut) in cuts.enumerated() where i>framedThrough && eligible(i) {
                 let shot=board.shots[i]
                 if let lens=detail(i) {
+                    if lens == .held,let key=shot.prop,let slot=possessions[key]?.layer {
+                        var last=i
+                        while cuts.indices.contains(last+1) {
+                            let j=last+1
+                            guard cuts[last].upperBound==cuts[j].lowerBound,eligible(j),
+                                  detail(j)==lens,board.shots[j].prop==key,
+                                  locations[i]==locations[j],blocking[i].start==blocking[j].start else { break }
+                            last=j
+                        }
+                        try heldLens(slot,cut:cut.lowerBound..<cuts[last].upperBound,in:&p)
+                        for j in i...last {
+                            p.layers[slot].tags.append("director:detail:\(j+1):"+lens.rawValue)
+                            inserts[j]=p.layers[slot].id
+                        }
+                        framedThrough=last
+                        continue
+                    }
                     // A sentence boundary can split one gesture or one
                     // sustained look at a button. Measure the complete
                     // take once, including the shutter across each join.
@@ -9871,12 +9930,15 @@ enum DirectorStage {
         // lighting passes. Keep it out of ground silhouettes and mattes.
         for (actor,rig) in rigs.enumerated() {
             guard case .drawing(let parts)=sources[actor],let index=rig.joints["头"],
-                  let part=parts.first(where:{ $0.joint=="头" }),part.portrait != nil,
-                  !board.omitsLinework(actor,brief:brief) else { continue }
+                  let part=parts.first(where:{ $0.joint=="头" }),part.portrait != nil else { continue }
             let head=p.layers[index]
             guard head.bindingMode == .rigid,head.boundBoneIDs.count==1 else { continue }
-            let lids=try DirectorPortrait.lidDetails(part:part,head:head,actor:actor,board:board,
-                                                     cuts:cuts,clock:p.frameClock)
+            // Contour treatment governs the lid strokes only. A painted
+            // iris still needs its pigment and the reflected set. A plain
+            // silhouette has no sockets and cannot receive corneal paint.
+            let lids:[Layer] = board.omitsLinework(actor,brief:brief) ? [] :
+                try DirectorPortrait.lidDetails(part:part,head:head,actor:actor,board:board,
+                                                cuts:cuts,clock:p.frameClock)
             let iris=try DirectorPortrait.cornealPaint(part:part,head:head,body:p.layers[rig.base],
                 board:board,cuts:cuts,locations:locations,sets:originalSets,targets:fixtures,in:p)
             // A close-up exceeding the remaining edit budget must not
@@ -11856,6 +11918,186 @@ enum DirectorStage {
     /// One layer and one angular phase for a physical prop, from its first
     /// ownership cue to the closing frame. Each cut reuses the actual hand
     /// transform, including articulated poses and the actor's current facing.
+    // A palm on a standing figure spans roughly twenty stage units.
+    // The detail camera does the magnification, not the object itself.
+    private static let heldCaseSize=21.5
+
+    /// Keep the actual thumb in front of the case while the other
+    /// fingers curl behind it. The arm is a single skinned layer inside
+    /// the actor group. Re-project only the thumb's painted contours
+    /// into grip space, including finger keys, shoulder turns and FK.
+    /// No second hand drawing or copied body rig is involved.
+    private static func coverRim(_ object:Layer,arm:Layer,part:DirectorPart,frames:Range<Int>,
+                                 cuts:[Range<Int>],in p:inout Project) throws {
+        guard let digit=part.fingers?.first,let slots=digit.slots(in:part.art),
+              let last=frames.last,arm.art?.pointTopology==part.art.pointTopology,
+              arm.bindingMode == .smooth,arm.boundBoneIDs.count==3 else { return }
+        let ends=Set(cuts.compactMap { $0.last })
+        let clock=p.frameClock
+        var artwork:VectorArt?
+        var keys=[VectorPointKey]()
+        var extent:Rect?
+        var lastInk=[Vec2]()
+        for f in frames {
+            try Task.checkCancellation()
+            let t=clock.seconds(f)
+            let pose=Pose(project:p,time:t)
+            guard let map=pose.layerTransform[object.id],let hand=VectorPointPose(layer:arm,pose:pose)?.canvas,
+                  slots.upperBound<=hand.shapes.count else { return }
+            var sample=VectorArt(shapes:Array(hand.shapes[slots])).transformed(by:map.inverted)
+            for i in sample.shapes.indices {
+                sample.shapes[i].pointRig=nil
+                sample.shapes[i].pointJunctions=nil
+            }
+            if artwork==nil { artwork=sample }
+            guard sample.pointTopology==artwork?.pointTopology else { return }
+            let ink=PointEditing.points(in:sample).map(\.position)
+            let hold=ends.contains(f)
+            // A held wrist has constant local ink. Keep exact boundaries
+            // at the beginning and end of each still interval.
+            if !hold,f != last,ink==lastInk,let old=keys.last,!old.hold {
+                if keys.count>1,keys[keys.count-2].positions==ink {
+                    keys.removeLast()
+                }
+            }
+            let key=VectorPointKey(time:t,positions:ink,easing:.linear,hold:hold)
+            keys.append(key)
+            lastInk=ink
+            extent=extent?.union(sample.bounds) ?? sample.bounds
+        }
+        guard let art=artwork,let bounds=extent,!keys.isEmpty else { return }
+        var motion=VectorPointAnimation(art:art)
+        motion.keys=keys
+        try motion.validate(for:art)
+        var thumb=Layer(name:object.name+" · 持握拇指",kind:.vector,order:object.order+1,art:art,
+                        pivot:.zero,bounds:bounds,bindingMode:.rigid,
+                        tags:["director:thumb-over:\(slots.lowerBound):\(slots.count)"])
+        thumb.anim=object.anim
+        thumb.pointAnimation=motion
+        p.layers.append(thumb)
+    }
+
+    /// Follow the measured hand. The base and hinge live in a single
+    /// prop layer. An edge-on lid has a visible thickness, a vanishing
+    /// front face and a newly exposed back face. No perspective flip of
+    /// the hands or painted marks on the stationary dial.
+    private static func articulateCase(_ model:DirectorPropDrawing.Casework,board:DirectorBoard,
+                                       cuts:[Range<Int>],layer:Int,in p:inout Project) throws {
+        let plate=try model.plates()
+        let item=p.layers[layer]
+        guard var art=item.art,item.pointAnimation==nil,art.pointTopology==plate.art.pointTopology,
+              let first=board.shots.compactMap(\.propAction).first,board.shots.count==cuts.count else {
+            throw DirectionFailure("手中物件缺少对应的开合画稿或分镜。")
+        }
+        // Follow PropFactory's uniform scale, without the fixed stroke
+        // margins in the resulting VectorArt bounds.
+        let scale=heldCaseSize/max(plate.art.bounds.width,plate.art.bounds.height,1)
+        // The fingers cradle the lower third. Keep the cover clear of
+        // the supporting palm and put the clasp opposite its pivot.
+        let lift=Vec2(heldCaseSize*0.26,-heldCaseSize*0.453)
+        art=art.transformed(by:.translation(lift))
+        let fixed=(plate.hinge-plate.art.bounds.center)*scale+lift
+        let inward=plate.normal
+        let across=inward.perpendicular
+        let rest=PointEditing.points(in:art)
+        let base=rest.map(\.position)
+        var track=VectorPointAnimation(art:art)
+        let failure=DirectionFailure("开合动作缺少连续时间。请为动作单独留出一个镜头。")
+        var keyCount=0
+        func expose(_ amount:Double,_ frame:Double) throws {
+            try Task.checkCancellation()
+            let theta=amount*Double.pi*DirectorBoard.Shot.PropAction.sweep
+            let normal=cos(theta),depth=sin(theta)
+            var posed=base
+            for i in rest.indices {
+                let slot=rest[i].ref.shape
+                guard plate.inner.contains(slot) || plate.outer.contains(slot) || plate.wall.contains(slot) else { continue }
+                let local=base[i]-fixed
+                let d=local.dot(inward)
+                let projected:Double
+                if plate.wall.contains(slot) {
+                    // Leave a dark metal lip behind whichever side faces
+                    // the camera. At the crossing it spans the pin width.
+                    projected=normal+depth*plate.thickness/(model.hinge == .top ? 200 : 180)
+                } else if plate.inner.contains(slot) {
+                    projected=min(0,normal)
+                } else { projected=max(0,normal) }
+                // Orthographic foreshortening and a shallow oblique view.
+                // The tangential offset vanishes along the hinge itself.
+                let offset=local.dot(across)+0.075*depth*d
+                posed[i]=fixed+across*offset+inward*(projected*d)
+            }
+            track.keys.append(.init(time:frame/p.frameClock.rate,positions:posed,easing:.linear,hold:false))
+        }
+        var open=first == .close
+        for (i,shot) in board.shots.enumerated() {
+            guard let action=shot.propAction else { continue }
+            let cut=cuts[i]
+            guard (action == .close)==open,let clock=action.timing(cut) else { throw failure }
+            let (start,end,crossing,mark)=clock
+            // Force a single edge-on key so interpolating across two
+            // facings can never expose both at the same subframe.
+            let count=min(26,end-start)
+            var samples=(0...count).map { Double($0)/Double(count) }
+            samples.removeAll(where:{ abs($0-mark)<0.0001 })
+            samples.append(mark)
+            for u in samples.sorted() {
+                let phase=u==mark ? crossing : u*u*(3-2*u)
+                let t=Double(start)+Double(end-start)*u
+                try expose(open ? 1-phase : phase,t)
+            }
+            open.toggle()
+            keyCount+=1
+        }
+        guard keyCount>0 else { throw failure }
+        try track.validate(for:art)
+        p.layers[layer].art=art
+        p.layers[layer].bounds=art.bounds
+        p.layers[layer].pointAnimation=track
+        p.layers[layer].tags.append("director:case:\(plate.body):\(plate.outer.lowerBound):\(plate.inner.lowerBound):\(model.hinge.rawValue)")
+        if let time=model.minute,plate.hands.count==2 {
+            p.layers[layer].tags.append("director:dial:\(time):\(plate.hands[0]):\(plate.hands[1])")
+        } else {
+            p.layers[layer].tags.append("director:emblem:\(model.motif.rawValue):\(model.petals ?? 6)")
+        }
+    }
+
+    // Compose over the union of all the presented object silhouettes
+    // and the supporting hand. A lid coming towards the camera must
+    // never pump the zoom or lose the open half of the object.
+    private static func heldLens(_ index:Int,cut:Range<Int>,in p:inout Project) throws {
+        let failed=DirectionFailure("手持物特写无法在完整动作中保留物件，请用静候并给动作留出独立镜头。")
+        guard cut.count>=3,p.camera.useTrackCenter,p.layers.indices.contains(index) else { throw failed }
+        let object=p.layers[index]
+        var sweep:Rect?
+        for frame in cut {
+            try Task.checkCancellation()
+            let time=p.frameClock.seconds(frame)
+            guard object.anim.opacity.value(at:time)>0.99,let art=object.vectorArt(at:time,samplingPaint:false),
+                  let pose=Pose(project:p,time:time).layerTransform[object.id] else { throw failed }
+            let box=art.transformed(by:pose).bounds
+            guard !box.isEmpty else { throw failed }
+            sweep=sweep?.union(box) ?? box
+        }
+        guard let sweep,let source=object.art else { throw failed }
+        let axis=sweep.center
+        let zoom=min(36,min(p.canvasWidth*0.71/sweep.width,p.canvasHeight*0.62/sweep.height))
+        guard zoom.isFinite,zoom>=2,zoom*max(source.bounds.width,source.bounds.height)>245,
+              ensembleFits(sweep,centre:axis,zoom:zoom,width:p.canvasWidth,height:p.canvasHeight,
+                           safeFraction:0.88) else { throw failed }
+        let start=p.frameClock.seconds(cut.lowerBound),end=p.frameClock.seconds(cut.upperBound-1)
+        func lock(_ track:inout Track,_ value:Double) {
+            // Remove intermediate wide-shot keys within this insert
+            // only. Keep the exact cut boundaries editable.
+            track.keys.removeAll { $0.time>start && $0.time<end }
+            track.setKey(time:start,value:value,easing:.segmentStep)
+            track.setKey(time:end,value:value,easing:.segmentStep)
+        }
+        lock(&p.camera.x,axis.x)
+        lock(&p.camera.y,axis.y)
+        lock(&p.camera.zoom,zoom)
+    }
+
     private static func bakeProps(_ props:[PropContinuity],cuts:[Range<Int>],rigs:[Rig],handSeams:[Int:Set<Int>],into p:inout Project) throws {
         guard let first = props.compactMap({ $0.moments.first?.shot }).min(),
               let end = cuts.last?.upperBound else { return }
@@ -12841,6 +13083,10 @@ enum DirectorStage {
             if let mark=lens.mark {
                 guard layer.tags.contains("film-design-surface:"+mark.rawValue) else {
                     throw DirectionFailure("痕迹特写缺少对应的材质细节。")
+                }
+            } else if lens == .held {
+                guard let key=board.shots[i].prop,layer.tags.contains("film-prop:"+key) else {
+                    throw DirectionFailure("手持物特写丢失了原来的物件。")
                 }
             } else if !layer.tags.contains("film-design-landmark") && !layer.tags.contains("film-lamp-housing") {
                 throw DirectionFailure("主景特写缺少可见地标。")

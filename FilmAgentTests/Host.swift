@@ -25,7 +25,8 @@ actor GLM54LiveTest {
         if prompt.hasPrefix(DirectorScenery.instructions) || prompt.hasPrefix(DirectorSetDrawing.brushCommission) {
             return "scenery"
         }
-        if prompt.hasPrefix(DirectorPropDrawing.instructions) { return "prop" }
+        if prompt.hasPrefix(DirectorPropDrawing.instructions) ||
+            prompt.hasPrefix(DirectorPropDrawing.Casework.instructions) { return "prop" }
         if prompt.contains("FULL HUMAN FIGURE") { return "figure" }
         if prompt.hasPrefix("Plan a coherent 2D animation") { return "director" }
         return "other"
@@ -90,6 +91,11 @@ actor GLM54LiveTest {
             for row in pieces {
                 guard let paint=row["paint"] as? [String:Any],let kind=paint["kind"] as? String else { continue }
                 let selected=row["landmark"] as? Bool==true || (landmark != nil && row["name"] as? String==landmark)
+                if ["lake","paving","rail","town","eave","shimmer","rain","pine"].contains(kind),
+                   let raw=row["depth"] as? String,let depth=DirectorScenery.Piece.Depth(rawValue:raw) {
+                    let y=paint["y"] as? Int ?? -1
+                    print("Online plane · \(kind) · \(depth.rawValue) · y \((-1...1080).contains(y) ? y : -1)")
+                }
                 if kind=="arcade",let layout=object["layout"] as? [String:Any],
                    let v=layout["vanish"] as? Int,(0...1920).contains(v),
                    let h=layout["horizon"] as? Int,(380...680).contains(h) {
@@ -236,8 +242,8 @@ actor GLM54LiveTest {
                    "paint.ticks","paint.minute","paint.tiers","paint.tint","paint.roofs","须引用前面",
                    "倒影需引用","分层过密","透视布景超过","铺装的远端","拱廊近端","绑定","轮廓","景层名称","中景标志","三种景层","中景 landmark",
                    "paint.mark","远灯 beacon 被遮住","远灯 beacon 参数不符","远灯 beacon 要用独立","远灯 beacon","材质细节","痕迹","paint.ignite","主钟的表盘","主景缺少悬挂空间","局部特写只用于","主灯玻璃","主灯需要","可见远/中/近景","手机校核预算","可见承托面","遮住表演区域","光晕需要独立图层",
-                   "头缺少相接的宽亮暗面","躯干缺少相接的宽亮暗面","缺少相接的宽亮暗面","标记的眼睛或可动瞳孔","颈部在轴点","肢体轴点","骨节之间","没有可核对的体积","原画精制","眼眉分组","头身","发型分层","角色绘制",
-                   "paint.travel","车船运动","渡轮需要","站台需要","轨道、列车","先画 lake","faceBeat","handPace","handBeat","逐指动作","手部特写","视角切换","静候角色","保持站位","局部特写","机位 lens","cameraTiming","gestureTiming","原创动作","时长权重","片名、场景","句号分镜","分镜缺少","总帧数","描述 beat","原创场景名","镜头长度","演员数量",
+                   "头缺少相接的宽亮暗面","躯干缺少相接的宽亮暗面","缺少相接的宽亮暗面","propAction","手持物","faceBeat","标记的眼睛或可动瞳孔","颈部在轴点","肢体轴点","骨节之间","没有可核对的体积","原画精制","眼眉分组","头身","发型分层","角色绘制",
+                   "paint.travel","车船运动","渡轮需要","站台需要","轨道、列车","先画 lake","handPace","handBeat","逐指动作","手部特写","视角切换","静候角色","保持站位","局部特写","机位 lens","cameraTiming","gestureTiming","原创动作","时长权重","片名、场景","句号分镜","分镜缺少","总帧数","描述 beat","原创场景名","镜头长度","演员数量",
                    "移焦","景层核验","图层、路径或画幅","台词角色未在分镜中找到","镜头数量与对白不一致",
                    "台词角色与表演提示有歧义","分镜讲的是另一个故事","没有可说台词的角色","请在对白前写明说话角色","校验失败"]
         if let marker=detail.range(of:"当前约 "),detail.contains("中景标志") {
@@ -791,6 +797,147 @@ actor GLM54LiveTest {
 
     // Inspect the final editable scene, after any detached speaking eyes
     // and later camera passes. Re-measure posed contours, not rest boxes.
+    /// Inspect evaluated artwork, including interpolation through the
+    /// edge-on frame and every cut after the first acquisition.
+    private static func inspectHeld(_ p:Project,_ board:DirectorBoard,_ cuts:[Range<Int>]) throws {
+        let story=ProcessInfo.processInfo.environment["ANIMUSE_GLM54_STORY"]
+        let events=board.shots.compactMap(\.propAction)
+        if story=="cornflower" || story=="losttime" {
+            guard events == [.open,.close],board.shots.contains(where:{ $0.lens==DirectorBoard.DetailLens.held.rawValue }) else {
+                print("Online case · missing opening, closing or insert")
+                throw FilmRequestError.failed
+            }
+        }
+        guard let name=board.heldInsert,let first=events.first else { return }
+        let objects=p.layers.filter { $0.tags.contains("film-prop:"+name) }
+        guard objects.count==1,let object=objects.first,let rest=object.art,
+              let label=object.tags.first(where:{ $0.hasPrefix("director:case:") }),
+              let arm=p.layers.first(where:{ $0.tags.contains("director:body:近臂") }),
+              let begin=board.shots.firstIndex(where:{ $0.prop==name }),object.pointAnimation != nil else {
+            throw FilmRequestError.failed
+        }
+        let indices=label.split(separator:":").compactMap { Int($0) }
+        guard indices.count==3,indices.allSatisfy(rest.shapes.indices.contains) else { throw FilmRequestError.failed }
+        let body=indices[0],outside=indices[1],inside=indices[2]
+        if let dial=object.tags.first(where:{ $0.hasPrefix("director:dial:") }) {
+            let a=dial.split(separator:":").compactMap { Int($0) }
+            guard a.count==3,(0..<720).contains(a[0]),
+                  story != "losttime" || a[0]==4*60+35 else { throw FilmRequestError.failed }
+            for (index,turn) in [(a[1],Double(a[0])/720),(a[2],Double(a[0]%60)/60)] {
+                guard rest.shapes.indices.contains(index) else { throw FilmRequestError.failed }
+                let ring=LiveCloth.polygon(rest.shapes[index])
+                guard ring.count>=4 else { throw FilmRequestError.failed }
+                let reference=Vec2(0,-1).rotated(by:turn*2*Double.pi)
+                let ray=ring[0]-ring[2]
+                guard ray.length>2,ray.dot(reference)/ray.length>0.99999 else { throw FilmRequestError.failed }
+            }
+            print("Online case · dial · \(a[0]) minutes · two hands aligned")
+        } else if story=="losttime" { throw FilmRequestError.failed }
+        if story=="cornflower",!object.tags.contains("director:emblem:flower:6") {
+            print("Online case · six-petal flower missing")
+            throw FilmRequestError.failed
+        }
+        let front=p.layers.filter { $0.tags.contains(where:{ $0.hasPrefix("director:thumb-over:") }) }
+        let hasFingers=arm.tags.contains(DirectorStage.fingerTag)
+        guard front.count<=1,!hasFingers || front.count==1 else { throw FilmRequestError.failed }
+        if let thumb=front.first,let mark=thumb.tags.first(where:{ $0.hasPrefix("director:thumb-over:") }) {
+            let slots=mark.split(separator:":").compactMap { Int($0) }
+            guard thumb.order>object.order,slots.count==2,slots[0]>=0,(1...3).contains(slots[1]) else {
+                throw FilmRequestError.failed
+            }
+            let range=slots[0]..<(slots[0]+slots[1])
+            var samples=0,covered=0,maxDistance=0.0
+            for i in begin..<cuts.count {
+                let cut=cuts[i]
+                for f in Set([cut.lowerBound,cut.lowerBound+cut.count/2,cut.upperBound-1]) {
+                    let pose=Pose(project:p,time:p.frameClock.seconds(f))
+                    guard pose.isVisible(thumb),let hand=VectorPointPose(layer:arm,pose:pose)?.canvas,
+                          let face=VectorPointPose(layer:thumb,pose:pose)?.canvas,
+                          let prop=VectorPointPose(layer:object,pose:pose)?.canvas,
+                          range.upperBound<=hand.shapes.count,face.shapes.count==range.count else {
+                        throw FilmRequestError.failed
+                    }
+                    let raw=VectorArt(shapes:Array(hand.shapes[range]))
+                    let a=PointEditing.points(in:raw),b=PointEditing.points(in:face)
+                    guard raw.pointTopology==face.pointTopology,a.count==b.count else { throw FilmRequestError.failed }
+                    for (u,v) in zip(a,b) {
+                        maxDistance=max(maxDistance,u.position.distance(to:v.position))
+                    }
+                    if board.shots[i].lens==DirectorBoard.DetailLens.held.rawValue {
+                        let hull=VectorArt(shapes:[prop.shapes[body]])
+                        let inside=DirectorDrawing.Retouch.paintCoverage(hull,tolerance:0.02)
+                        let finger=LiveCloth.polygon(face.shapes[0])
+                        if finger.contains(where:inside),finger.contains(where:{ !inside($0) }) { covered+=1 }
+                        samples+=1
+                    }
+                }
+            }
+            print("Online case · thumb crosses rim \(covered)/\(samples) · registration \(maxDistance) px")
+            guard maxDistance<0.01,samples==0 || covered==samples else { throw FilmRequestError.failed }
+        }
+        let top=label.hasSuffix(":top")
+        func extent(_ shape:VectorShape) -> Double {
+            let box=Rect.bounding(points:LiveCloth.polygon(shape))
+            return top ? box.height : box.width
+        }
+        let size=extent(rest.shapes[outside])
+        guard size>1 else { throw FilmRequestError.failed }
+        var open=first == .close
+        var error=0.0,controls=0,edge=0,drift=0.0
+        let clock=p.frameClock
+        for i in begin..<cuts.count {
+            let action=board.shots[i].propAction
+            let cut=cuts[i],last=cut.upperBound-1
+            var previous:Double?
+            var crossing=Double.infinity,at=0
+            for tick in 2*cut.lowerBound...2*last {
+                try Task.checkCancellation()
+                let t=Double(tick)/(2*clock.rate),pose=Pose(project:p,time:t)
+                guard pose.isVisible(object),let m=pose.layerTransform[object.id],
+                      let grip=FilmPropFoley.Grip.layer(arm.id).point(in:p,pose:pose),
+                      let art=object.vectorArt(at:t,samplingPaint:false),
+                      art.shapes[body].commands==rest.shapes[body].commands else { throw FilmRequestError.failed }
+                let delta=m.apply(.zero).distance(to:grip)
+                if tick.isMultiple(of:2) { error=max(error,delta) }
+                else { drift=max(drift,delta) }
+                let outer=extent(art.shapes[outside])/size,inner=extent(art.shapes[inside])/size
+                let state=inner-outer
+                if let previous {
+                    if action == .open && state<previous-0.0001 { throw FilmRequestError.failed }
+                    if action == .close && state>previous+0.0001 { throw FilmRequestError.failed }
+                }
+                previous=state
+                if min(outer,inner)>0.001 { edge+=1 }
+                if outer+inner<crossing { crossing=outer+inner;at=tick/2 }
+                if action==nil || tick==2*cut.lowerBound || tick==2*last {
+                    let expected=action != nil && tick==2*last ? !open : open
+                    guard expected ? inner>0.89 && outer<0.001 : outer>0.99 && inner<0.001 else {
+                        print("Online case · discontinuity at half frame \(tick)")
+                        throw FilmRequestError.failed
+                    }
+                }
+                controls+=1
+            }
+            if let action {
+                guard crossing<0.55 else { throw FilmRequestError.failed }
+                print("Online case · \(action.rawValue) · shot \(i+1) · edge at \(at) · ratio \(crossing)")
+                open.toggle()
+            }
+            if action != nil || board.shots[i].lens==DirectorBoard.DetailLens.held.rawValue,
+               let path=ProcessInfo.processInfo.environment["ANIMUSE_GLM54_PREVIEWS"],!path.isEmpty {
+                let folder=URL(fileURLWithPath:path,isDirectory:true).appendingPathComponent("case")
+                try FileManager.default.createDirectory(at:folder,withIntermediateDirectories:true)
+                for f in Set([cut.lowerBound,(cut.lowerBound+at)/2,at,(at+last)/2,last]).sorted() {
+                    let data=try StandaloneSVG.encode(p,time:clock.seconds(f))
+                    let target=folder.appendingPathComponent("frame-\(f)-\(UUID().uuidString).svg")
+                    try data.write(to:target,options:.withoutOverwriting)
+                }
+            }
+        }
+        print("Online case · \(controls) samples · grip error \(error) · in-betweens \(drift) · overlapping faces \(edge)")
+        guard error<0.01,drift<1,edge==0 else { throw FilmRequestError.failed }
+    }
+
     static func inspectDetails(_ p:Project,board:DirectorBoard,cuts:[Range<Int>],places:[String],
                                sets:[String:DirectorScenery]?) throws {
         for (i,cut) in cuts.enumerated() {
@@ -804,7 +951,7 @@ actor GLM54LiveTest {
             guard let layer=alternate ?? p.layers.first(where:{ $0.tags.contains(where:{ $0.hasPrefix(prefix) }) }),
                   let lens=DirectorBoard.DetailLens.allCases.first(where:{ layer.tags.contains(prefix+$0.rawValue) }) else {
                 print("Online detail · shot \(i+1) · \(request.rawValue) · ordinary framing")
-                if request == .button { throw FilmRequestError.failed }
+                if request == .button || request == .held { throw FilmRequestError.failed }
                 continue
             }
             let target:Layer,paths:[Int]
@@ -812,6 +959,11 @@ actor GLM54LiveTest {
             var low=Double.infinity,spacing=Double.infinity,buttonSamples=0
             if request == .button && lens != request { throw FilmRequestError.failed }
             switch lens {
+            case .held:
+                guard request==lens,let key=board.shots[i].prop,
+                      layer.tags.contains("film-prop:"+key),layer.art != nil else { throw FilmRequestError.failed }
+                target=layer
+                paths=[]
             case .button:
                 guard request==lens,layer.tags.contains("director:body:躯干"),let art=layer.art,
                       let tag=layer.tags.first(where:{ $0.hasPrefix("director:button:") })
@@ -916,10 +1068,10 @@ actor GLM54LiveTest {
                 target=layer
                 paths=[]
             }
-            let actor=lens.isInsert ? p.layers.filter { layer in
+            let actor=lens.isInsert && lens != .held ? p.layers.filter { layer in
                 layer.tags.contains(where:{ $0.hasPrefix("director:body:") || $0.hasPrefix("director:glance-angle:") })
             } : []
-            if lens.isInsert && actor.isEmpty { throw FilmRequestError.failed }
+            if lens.isInsert && lens != .held && actor.isEmpty { throw FilmRequestError.failed }
             var width=0.0,height=0.0,start:CameraState?
             let opposite=lens == .hand ? p.layers.first { $0.tags.contains("director:body:远臂") } : nil
             var margin=Double.infinity
@@ -1021,7 +1173,7 @@ actor GLM54LiveTest {
             }
             // Judge a narrow seam by its length across the screen.
             // Its thickness comes from the material, not the framing.
-            let span = lens == .hand ? max(width,height) : (lens == .eyes || lens.mark != nil ? width : height)
+            let span = lens == .hand || lens == .held ? max(width,height) : (lens == .eyes || lens.mark != nil ? width : height)
             guard span>=360 else { throw FilmRequestError.failed }
         }
     }
@@ -3007,6 +3159,7 @@ actor GLM54LiveTest {
         if let shot=board.shots.last,let beat=shot.faceBeat {
             print("Online expression · \(shot.lens) · \(beat.mood) → \(beat.settle ?? beat.mood) · \(beat.detail ?? "-")")
         }
+        try inspectHeld(project,board,cuts)
         try inspectHeadTurns(project,board:board,cuts:cuts)
         try inspectDetails(project,board:board,cuts:cuts,places:places,sets:sets)
         if let story=ProcessInfo.processInfo.environment["ANIMUSE_GLM54_STORY"],
@@ -3035,7 +3188,8 @@ actor GLM54LiveTest {
         for (i,cut) in cuts.enumerated() where !cut.isEmpty {
             let shot=board.shots[i]
             guard let action=shot.moves.first,shot.actorView==nil,shot.originalPerformance==nil,
-                  shot.handoff==nil,shot.duel==nil,shot.carry==nil else { continue }
+                  shot.handoff==nil,shot.duel==nil,shot.carry==nil ||
+                  (board.heldInsert != nil && shot.prop==board.heldInsert && shot.carry==0) else { continue }
             let moving=DirectorBoard.isWalk(action)
             guard moving || still.contains(action) else { continue }
             guard feet.count==2 else {
@@ -3272,7 +3426,7 @@ actor GLM54LiveTest {
         struct Story:Decodable { let brief:String }
         let env=ProcessInfo.processInfo.environment
         let example=env["ANIMUSE_GLM54_STORY"] ?? "returnhome"
-        guard ["summit","recognition","nightwatch","lasttrain","returnhome","seaside","gallery","courtyard","farewell","headwind","pier","breakwater","minutehand","glasslight","ridgeline","clockglass","ferryman","windbreak","clockwork","rewind","heartbeat","resolve","respite","pulse","recovery","stevedore","violinist","courier","alarm","localtrain","outbound","express","landing","railwind","concourse","crossing","tidepool","shorecall","westbank","glassbay","inheritance","otaru","redthread","seaglass"].contains(example) else { throw FilmRequestError.notConfigured }
+        guard ["summit","recognition","nightwatch","lasttrain","returnhome","seaside","gallery","courtyard","farewell","headwind","pier","breakwater","minutehand","glasslight","ridgeline","clockglass","ferryman","windbreak","clockwork","rewind","heartbeat","resolve","respite","pulse","recovery","stevedore","violinist","courier","alarm","localtrain","outbound","express","landing","railwind","concourse","crossing","tidepool","shorecall","westbank","glassbay","inheritance","otaru","redthread","seaglass","cornflower","losttime"].contains(example) else { throw FilmRequestError.notConfigured }
         let url=URL(fileURLWithPath:"FilmAgentTests/sets/glm54-\(example).json")
         let story=try JSONDecoder().decode(Story.self,from:Data(contentsOf:url))
         let brief:String
@@ -3576,7 +3730,11 @@ final class AppModel {
     }
     var miMoConfigurationVersion = UUID()
     var miMoVoice = "茉莉"
+    #if ANIMUSE_GLM_LIVE
+    var miMoAPIKey = ""
+    #else
     var miMoAPIKey = MiMoOfflineProtocol.testKey
+    #endif
     var effectivePlannerKind: PlannerKind { plannerKind }
     var filmAgentTask: Task<Void,Never>?, filmAgentExportID: UUID?
     var filmDubbingHold: FilmDubbingHold?
@@ -3632,6 +3790,9 @@ final class AppModel {
     func cancelExport() { exportTask?.cancel(); exportEpoch = UUID(); exportTask = nil; exportResult = nil }
     nonisolated static func renderSpeech(_ line:String,style:String,sampleRate:Double,
                                          timing:FilmSpeechTiming.Capture? = nil) async throws -> [Float] {
+        #if ANIMUSE_GLM_LIVE
+        throw DirectionFailure("在线预演不合成配音。")
+        #else
         let fixtures = [(DrawnVoiceFixture.lines,"ANIMUSE_DRAWN_DIALOGUE_EXPORT"),
                         (ReverseShotFixture.lines,"ANIMUSE_REVERSE_SHOT_EXPORT")]
         for (lines, option) in fixtures {
@@ -3692,6 +3853,7 @@ final class AppModel {
             let amplitude = [0.20,0,0.48,0.74,0,0.31][i/4000]
             return Float(amplitude * sin(Double(i) * hz * 2 * .pi / sampleRate))
         }
+        #endif
     }
 }
 
@@ -3738,5 +3900,21 @@ private let harnessStageExecutor = FilmStageExecutor()
 
 extension FilmStageCompiler {
     nonisolated var unownedExecutor: UnownedSerialExecutor { harnessStageExecutor.asUnownedSerialExecutor() }
+}
+#endif
+
+#if ANIMUSE_GLM_LIVE
+@main @MainActor
+enum LiveFilmHost {
+    static func main() async {
+        setvbuf(stdout, nil, _IOLBF, 0)
+        guard GLM54LiveTest.enabled else { exit(2) }
+        do { try await GLM54LiveTest.run() }
+        catch {
+            // Do not echo provider text, request headers or the credential.
+            print("FAIL online GLM-5.4 · no verified preview")
+            exit(1)
+        }
+    }
 }
 #endif

@@ -767,15 +767,6 @@ enum FilmAgentTests {
     static func main() async {
         // Suite progress must stay visible when output is piped and a run ends early.
         setvbuf(stdout, nil, _IOLBF, 0)
-        if GLM54LiveTest.enabled {
-            do { try await GLM54LiveTest.run() }
-            catch {
-                // Do not echo provider text, request headers or the credential.
-                print("FAIL online GLM-5.4 · no verified preview")
-                exit(1)
-            }
-            return
-        }
         do {
             try await runAll()
         } catch {

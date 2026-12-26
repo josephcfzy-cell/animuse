@@ -4080,7 +4080,7 @@ enum FilmEpisodePropArchive {
     static func entries(in bytes:Data) throws -> [Entry] { try recorded(in:bytes)?.entries ?? [] }
 
     private static func fingerprint(_ drawing:DirectorPropDrawing) throws -> MediaIdentity {
-        guard (1...48).contains(drawing.paths.count),
+        guard (drawing.casework != nil ? drawing.paths.isEmpty : (1...48).contains(drawing.paths.count)),
               drawing.paths.reduce(0,{ $0+$1.utf8.count })<=48*901 else { throw invalid }
         _ = try drawing.art()
         let encoder=JSONEncoder()

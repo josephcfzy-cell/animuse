@@ -167,9 +167,10 @@ struct DirectorPortrait: Codable, Equatable {
                   board.shots.allSatisfy({ shot in
                       shot.moves.indices.contains(actor) &&
                       ["静候","表情","点头","摇头","挥手","鞠躬","前行","前行挥手","回望","退场"].contains(shot.moves[actor]) &&
-                      // Scenery reveals need no hand contact. A carried
-                      // or exchanged object still needs full limb design.
-                      (shot.prop==nil || (shot.carry==nil && shot.receivingActor==nil &&
+                      // A solo insert uses the measured holding rig.
+                      // Exchanges still require a full custom limb design.
+                      (shot.prop==nil || (shot.prop==board.heldInsert && shot.carry==actor) ||
+                      (shot.carry==nil && shot.receivingActor==nil &&
                        !shot.moves.contains("抛出") && !shot.moves.contains("共同抬举"))) &&
                       shot.turnIntoView != true && shot.duel==nil && shot.handoff==nil
                   }) else { return false }
@@ -217,9 +218,12 @@ struct DirectorPortrait: Codable, Equatable {
                   raw["pieces"]==nil else { return data }
             if raw.count==1,raw["custom"] as? Bool==true { return nil }
             let allowed:Set<String>=["size","skin","hair","iris","features","threeQuarter","figure","anatomy"]
-            guard Set(raw.keys).isSubset(of:allowed) else { throw DirectorFigure.invalid }
+            guard Set(raw.keys).isSubset(of:allowed) else {
+                throw DirectionFailure("全身量体顶层多出字段。仅保留 size, skin, hair, iris, features, threeQuarter, figure, anatomy，不要写 view、style 或说明。")
+            }
             let record=try JSONDecoder().decode(DirectorPortrait.self,from:data)
-            guard record.figure != nil,(76...88).contains(record.size) else { throw DirectorFigure.invalid }
+            guard record.figure != nil else { throw DirectionFailure("全身量体缺少 figure。请在顶层填写 figure 完整服装及身形。") }
+            guard (76...88).contains(record.size) else { throw DirectionFailure("全身量体 size 必须是 76–88 的整数。") }
             try record.check()
             let head:[String:Any]=["part":"头","x":0,"y":-416,"portrait":raw]
             return try JSONSerialization.data(withJSONObject:["pieces":[head]])
