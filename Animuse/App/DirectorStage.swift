@@ -2097,6 +2097,44 @@ enum DirectorStage {
         }
     }
 
+    /// Project a free wrist from the actor's own hanging arm to the
+    /// fastener. Interpolating joint angles made the palm sweep all the
+    /// way across the opposite sleeve on the return. Follow a shallow
+    /// arc toward the wearer's own hip, letting the elbow open outward
+    /// and the hand turn a little later than the wrist starts to fall.
+    private static func fastenerArc(_ key:DirectorFigure.HandAct.Sample,
+                                    at t:Double,side:Double,origin:Vec2,
+                                    arm a:Bone,elbow b:Bone,hand c:Bone,
+                                    contact:Vec2,yaw:Double,depth:Double) -> (angles:[Double],depth:Double)? {
+        guard key.fastened != nil,key.lift>0,key.lift<1,key.press<1,
+              a.length>1,b.length>1 else { return nil }
+        let u=key.lift
+        let upper=(a.restAngle+a.anim.rotation.value(at:t))*Angle.deg2rad
+        let lower=upper+(b.restAngle+b.anim.rotation.value(at:t))*Angle.deg2rad
+        let rest=lower+(c.restAngle+c.anim.rotation.value(at:t))*Angle.deg2rad
+        let free=origin+Vec2(a.length,0).rotated(by:upper)+Vec2(b.length,0).rotated(by:lower)
+        let bow=min(b.length*0.16,free.distance(to:contact)*0.09)
+        let seat=free.lerp(contact,u)+Vec2(-side*bow*key.lead,0)
+        let distance=seat.distance(to:origin)
+        let forearm=1+u*(depth-1)-0.135*key.lead
+        // Retain reach near both limits of the elbow. A tiny bend
+        // reserve here vanishes at both authored ends of the arc.
+        let reserve=4*key.lead
+        let limit=(abs(distance-a.length)+reserve)/b.length
+        let size=min(1,max(0.71,forearm,limit))
+        guard distance>abs(a.length-b.length*size)-0.0001,
+              distance<=a.length+b.length*size+0.0001 else { return nil }
+        let ik=IK.solve(root:origin,l1:a.length,l2:b.length*size,target:seat,bend:side)
+        let roll=rest+Angle.difference(yaw,rest)*key.fold
+        let flex=Angle.difference(roll,ik.b)
+        let threshold=44*Angle.deg2rad
+        let palm=flex+(min(threshold,max(-threshold,flex))-flex)*key.lead
+        func delta(_ angle:Double,_ joint:Bone) -> Double {
+            Angle.difference(angle,joint.restAngle*Angle.deg2rad)*Angle.rad2deg
+        }
+        return ([delta(ik.a,a),delta(ik.b-ik.a,b),delta(palm,c)],size)
+    }
+
     /// Solve after the head and torso pass. A palm on the sternum must
     /// travel with the jacket even while the shoulders drop. The near
     /// forearm recedes in depth; restore the palm's model-sheet scale
@@ -2190,13 +2228,15 @@ enum DirectorStage {
                 let palm=blend(c.anim.rotation.value(at:t),delta(yaw-pose.b,c.restAngle),key.fold)
                 // Draw back just before the hand rises, let the wrist
                 // trail the elbow, then flatten the fingers on contact.
-                let angles=[shoulder+side*(7*key.follow-8*key.lead),
-                            elbow-side*(32*key.follow+13*key.lead),
-                            palm+side*(9*key.lead-(key.fastened==nil ? 6*key.clench : 0))]
+                let free=fastenerArc(key,at:t,side:side,origin:origin,arm:a,elbow:b,hand:c,
+                                     contact:wrist,yaw:yaw,depth:ratio)
+                let angles=free?.angles ?? [shoulder+side*(7*key.follow-8*key.lead),
+                                           elbow-side*(32*key.follow+13*key.lead),
+                                           palm+side*(9*key.lead-(key.fastened==nil ? 6*key.clench : 0))]
                 for (bone,value) in zip(bones,angles) {
                     p.bones[bone].anim.rotation.setKey(time:t,value:value,easing:ease)
                 }
-                let depth=blend(1,ratio,key.fold)
+                let depth=free?.depth ?? blend(1,ratio,key.fold)
                 for (bone,value) in [(bones[1],depth),(bones[2],1/depth)] {
                     p.bones[bone].anim.scaleX.setKey(time:t,value:value,easing:ease)
                     p.bones[bone].anim.scaleY.setKey(time:t,value:value,easing:ease)
@@ -3242,8 +3282,8 @@ enum DirectorStage {
             let head=parts.first { $0.joint=="头" }?.portrait
             let measured=angle==nil && bind?.ids["近臂"]?.count==3 && head?.figure != nil
             if measured { group.tags.append(DirectorFigure.Wave.tag) }
-            if let shoe=head?.figure?.garment?.footwear {
-                group.tags.append("director:footwear:"+shoe.kind.rawValue)
+            if let shoe=head?.figure?.shoeKind {
+                group.tags.append("director:footwear:"+shoe)
             }
             if measured,let head,let axis=DirectorFigure.Bow.Projection.tag(head) {
                 group.tags.append(axis)
@@ -3265,7 +3305,7 @@ enum DirectorStage {
                 // Shoe, laces and the turn of the cuff occupy the last
                 // local contours below the calf. Use the pattern's ankle
                 // and foot, so length and drawing scale do not matter.
-                if head?.figure?.garment?.footwear != nil,piece.name==driver.joint,
+                if head?.figure?.shoeKind != nil,piece.name==driver.joint,
                    ["近腿","远腿"].contains(piece.name),let limb=driver.limb,let end=limb.end,
                    end.y>limb.tip.y+1 {
                     let line=limb.tip.y-0.62*(end.y-limb.tip.y)
@@ -6946,10 +6986,344 @@ enum DirectorStage {
         return best
     }
 
+    /// A hand can cross the *sweep* of the other hand without
+    /// crossing its simultaneous silhouette. The camera has a little
+    /// room to lead a lift or lag a descent instead of always pushing
+    /// the active fingers to the far edge of the frame.
+    private struct HandInsert {
+        let frame:Double
+        let box:Rect
+        let far:Rect?
+
+        func tick(_ count:Int) -> (Int,Int,Double) {
+            let t=min(Double(count-1),max(0,frame))
+            let u=Int(t)
+            return (u,min(u+1,count-1),t-Double(u))
+        }
+    }
+
+    private struct CameraBand {
+        var low,high:[Double]
+        init(_ count:Int,_ extent:Double) {
+            low=Array(repeating:-extent,count:count)
+            high=Array(repeating:extent,count:count)
+        }
+
+        mutating func fit(_ keys:ClosedRange<Int>,from:Double,to:Double) -> Bool {
+            for k in keys {
+                low[k]=max(low[k],from)
+                high[k]=min(high[k],to)
+                if low[k]>high[k] { return false }
+            }
+            return true
+        }
+
+        struct Gap {
+            let lower,upper:Double
+            var cost:Double { max(0,lower,-upper) }
+        }
+
+        func clearance(_ keys:ClosedRange<Int>,first:Double,last:Double,
+                       subject:Double,edge:Double) -> Gap? {
+            // Prefer the side that keeps the subject between the
+            // optical centre and the obstacle. All units are pixels.
+            let fence=first+last>=2*subject ? Gap(lower:-.infinity,upper:first-edge) :
+                Gap(lower:last+edge,upper:.infinity)
+            for k in keys where low[k]>fence.upper || high[k]<fence.lower { return nil }
+            return fence
+        }
+
+        func eased() -> [Double]? {
+            // A longer pan gets a longer lead. Keys at the starts
+            // and ends of cuts are free to be in position already.
+            var lead=Array(repeating:0.0,count:low.count)
+            var trail=lead
+            for k in low.indices {
+                let move=max(low[k],min(high[k],0))
+                if abs(move)<0.001 { continue }
+                let radius=min(28,9+Int(abs(move)/32))
+                for j in max(0,k-radius)...min(low.count-1,k+radius) {
+                    let t=Double(abs(j-k))/Double(radius)
+                    let v=move*(1-t*t*(3-2*t))
+                    lead[j]=max(lead[j],v)
+                    trail[j]=min(trail[j],v)
+                }
+            }
+            var shift=low.indices.map { max(low[$0],min(high[$0],lead[$0]+trail[$0])) }
+            for _ in 0..<12 where low.count>=3 {
+                let old=shift
+                for i in 1..<(low.count-1) {
+                    let x=(old[i-1]+2*old[i]+old[i+1])*0.25
+                    shift[i]=max(low[i],min(high[i],x))
+                }
+            }
+            var speed=0.0
+            for i in 1..<shift.count {
+                let dx=shift[i]-shift[i-1]
+                guard abs(dx)<64,i<2 || abs(dx-speed)<15 else {
+                    #if ANIMUSE_FILM_HOST
+                    if GLM54LiveTest.enabled {
+                        print("Online hand track · step at offset \(i) · \(speed) to \(dx)")
+                    }
+                    #endif
+                    return nil
+                }
+                speed=dx
+            }
+            return shift
+        }
+    }
+
+    private static func handTrack(_ samples:[HandInsert],nominal:[Vec2],canvas:Vec2,
+                                  zoom:Double,panLimit:Double) -> [Vec2]? {
+        guard !nominal.isEmpty else { return nil }
+        let w=canvas.x*0.5,h=canvas.y*0.5
+        let outer=w/0.96+24,high=h/0.96+24
+        var x=CameraBand(nominal.count,w),y=CameraBand(nominal.count,h*0.88)
+        var obstacles=[(keys:ClosedRange<Int>,subject:Vec2,first:Vec2,last:Vec2)]()
+        for sample in samples {
+            let (i,j,t)=sample.tick(nominal.count)
+            let desired=nominal[i].lerp(nominal[j],t)
+            let a=sample.box
+            let midpoint=(a.center-desired)*zoom
+            // Both endpoints get the same screen-space bounds for
+            // every open-shutter sample in an interpolation interval.
+            // Their convex combination therefore obeys those bounds.
+            let l=t>0.999999 ? j : i,u=t<0.000001 ? i : j
+            let keys=l...u
+            let focus=w*panLimit
+            let left=max(midpoint.x-focus,(a.maxX-desired.x)*zoom-w*0.92,w/0.96-desired.x*zoom)
+            let right=min(midpoint.x+focus,(a.minX-desired.x)*zoom+w*0.92,(canvas.x-desired.x)*zoom-w/0.96)
+            let top=max((a.maxY-desired.y)*zoom-h*0.92,h/0.96-desired.y*zoom)
+            let bottom=min((a.minY-desired.y)*zoom+h*0.92,(canvas.y-desired.y)*zoom-h/0.96)
+            guard x.fit(keys,from:left,to:right),y.fit(keys,from:top,to:bottom) else { return nil }
+            if let b=sample.far {
+                let first=Vec2(b.minX-desired.x,b.minY-desired.y)*zoom
+                let last=Vec2(b.maxX-desired.x,b.maxY-desired.y)*zoom
+                obstacles.append((keys,midpoint,first,last))
+            }
+        }
+        // First reserve the samples that have only one free axis. In
+        // particular, a wrist can cross the same screen corner on the
+        // way up and on the way down, with different shutter phases.
+        for forced in [true,false] {
+            for c in obstacles {
+                let across=x.clearance(c.keys,first:c.first.x,last:c.last.x,subject:c.subject.x,edge:outer)
+                let up=y.clearance(c.keys,first:c.first.y,last:c.last.y,subject:c.subject.y,edge:high)
+                if forced && across != nil && up != nil { continue }
+                if let up,up.cost*1.4<=(across?.cost ?? .infinity) {
+                    guard y.fit(c.keys,from:up.lower,to:up.upper) else { return nil }
+                } else if let across {
+                    guard x.fit(c.keys,from:across.lower,to:across.upper) else { return nil }
+                } else {
+                    #if ANIMUSE_FILM_HOST
+                    if GLM54LiveTest.enabled {
+                        print("Online hand track · no room near offset \(c.keys.lowerBound) · zoom \(zoom) · limit \(panLimit)")
+                    }
+                    #endif
+                    return nil
+                }
+            }
+        }
+        guard let dx=x.eased(),let dy=y.eased() else { return nil }
+        #if ANIMUSE_FILM_HOST
+        if GLM54LiveTest.enabled {
+            let pan=dx.map(abs).max() ?? 0,tilt=dy.map(abs).max() ?? 0
+            print("Online hand track · pan \(pan) · lift \(tilt) · zoom \(zoom)")
+        }
+        #endif
+        return nominal.indices.map { nominal[$0]+Vec2(dx[$0]/zoom,dy[$0]/zoom) }
+    }
+
+    /// Keep the horizontal axis locked through the whole take if
+    /// possible. Frame the extent of the palm at the chest, reserving
+    /// horizontal room for the far wrist only on exposures where it
+    /// can actually enter vertically. This leaves a single tilt. There
+    /// is no rapid side-to-side pan as the fingers fall back down.
+    private static func handTilt(_ samples:[HandInsert],nominal:[Vec2],canvas:Vec2,
+                                 zoom:Double,panLimit:Double) -> [Vec2]? {
+        let w=canvas.x*0.5/zoom,h=canvas.y*0.5/zoom
+        let border=w/0.96+24/zoom,top=h/0.96+24/zoom
+        var low=w/0.96,high=canvas.x-low
+        var aim=0.0
+        for sample in samples {
+            let (i,j,t)=sample.tick(nominal.count)
+            let y=nominal[i].y+(nominal[j].y-nominal[i].y)*t
+            let box=sample.box
+            guard y>=h/0.96,y<=canvas.y-h/0.96,box.minY>=y-h*0.92,box.maxY<=y+h*0.92 else { return nil }
+            let x=box.center.x
+            aim+=x
+            low=max(low,box.maxX-w*0.92,x-w*panLimit)
+            high=min(high,box.minX+w*0.92,x+w*panLimit)
+            if let other=sample.far,other.minY<y+top,other.maxY>y-top {
+                if other.center.x>x { high=min(high,other.minX-border) }
+                else { low=max(low,other.maxX+border) }
+            }
+            guard low<=high else { return nil }
+        }
+        let x=min(high,max(low,aim/Double(max(1,samples.count))))
+        #if ANIMUSE_FILM_HOST
+        if GLM54LiveTest.enabled {
+            print("Online hand tilt · \(nominal.count) keys · room \((high-low)*zoom) px · limit \(panLimit) · zoom \(zoom)")
+        }
+        #endif
+        return nominal.map { Vec2(x,$0.y) }
+    }
+
+    /// Let the lens anticipate the reach and coast after the release.
+    /// Work in screen pixels. Each shutter observation restricts the
+    /// *change* to the originally feasible camera, so a moving subframe
+    /// retains its headroom even for a very quick action.
+    private static func settleTilt(_ track:[Vec2],samples:[HandInsert],zoom:Double,
+                                   canvas:Vec2,isolated:Bool) -> [Vec2] {
+        guard track.count>=6,let origin=track.first else { return track }
+        let y=track.map { ($0.y-origin.y)*zoom },n=y.count
+        func peaks(_ q:[Double]) -> (step:Double,acceleration:Double) {
+            var step=0.0,acceleration=0.0,previous=0.0
+            for i in 1..<q.count {
+                let v=q[i]-q[i-1]
+                step=max(step,abs(v))
+                if i>1 { acceleration=max(acceleration,abs(v-previous)) }
+                previous=v
+            }
+            return (step,acceleration)
+        }
+        let initial=peaks(y)
+        guard initial.step>42 || initial.acceleration>12 else { return track }
+
+        let w=canvas.x/2,h=canvas.y/2
+        var bounds=CameraBand(n,h)
+        for sample in samples {
+            let (i,j,t)=sample.tick(n)
+            let at=track[i].lerp(track[j],t),box=sample.box
+            let centre=(box.center.y-at.y)*zoom
+            // Reserve 72 px on the hand or pull. If an exposure
+            // already has less space it may only move farther in.
+            var lo=max(h/0.96-at.y*zoom,(box.maxY-at.y)*zoom-h+72,centre-0.51*h)
+            var hi=min((canvas.y-at.y)*zoom-h/0.96,(box.minY-at.y)*zoom+h-72,centre+0.51*h)
+            if isolated,let far=sample.far {
+                let gap=zoom*max(far.minX-at.x,at.x-far.maxX)-w
+                if gap<24 {
+                    if far.center.y>at.y { hi=min(hi,(far.minY-at.y)*zoom-h-24) }
+                    else { lo=max(lo,(far.maxY-at.y)*zoom+h+24) }
+                }
+            }
+            // A linear mixture of two permitted corrections stays
+            // permitted. Integer samples need only constrain one key.
+            let keys=t<1e-8 ? (i...i) : t>1-1e-8 ? (j...j) : (i...j)
+            guard bounds.fit(keys,from:min(0,lo),to:max(0,hi)) else { return track }
+        }
+        var path=y
+        let first=0,last=n-1
+        // Minimise acceleration and speed subject to the framing
+        // bounds. The small attraction to the nominal track keeps
+        // quiet shots composed. Clamping each update preserves all
+        // inequalities even if the iteration budget is exhausted.
+        for pass in 0..<72 {
+            for k in y.indices {
+                let i=pass%2==0 ? k : last-k
+                var weight=0.008,sum=weight*y[i]
+                if i>first { weight+=0.16;sum+=0.16*path[i-1] }
+                if i<last  { weight+=0.16;sum+=0.16*path[i+1] }
+                if i>=2 { weight+=1;sum+=2*path[i-1]-path[i-2] }
+                if i+2<n { weight+=1;sum+=2*path[i+1]-path[i+2] }
+                if i>first && i<last {
+                    weight+=4
+                    sum+=2*(path[i-1]+path[i+1])
+                } else {
+                    weight+=0.24
+                    sum+=0.24*path[i==0 ? 1 : last-1]
+                }
+                path[i]=max(y[i]+bounds.low[i],min(y[i]+bounds.high[i],sum/weight))
+            }
+        }
+        // A soft objective can reduce total travel but leave a kink
+        // at an active framing bound. Project a fast adjacent pair
+        // and a sharp triple onto their speed and acceleration limits.
+        // [-1,1] and [1,-2,1] have squared lengths two and six.
+        #if ANIMUSE_FILM_HOST
+        let optimal=peaks(path)
+        #endif
+        let vmax=0.84*initial.step,amax=0.85*initial.acceleration
+        func clamp(_ v:Double,_ limit:Double) -> Double { max(-limit,min(limit,v)) }
+        var best=y,score=2.0
+        for pass in 0...160 {
+            if pass>0 {
+                for k in 1..<n {
+                    let i=pass%2==0 ? k : n-k
+                    let v=path[i]-path[i-1]
+                    let change=(v-clamp(v,vmax))/2
+                    path[i]-=change
+                    path[i-1]+=change
+                }
+                for k in 1..<last {
+                    let i=pass%2==0 ? k : last-k
+                    let a=path[i-1]-2*path[i]+path[i+1]
+                    let change=(a-clamp(a,amax))/6
+                    path[i-1]-=change
+                    path[i]+=2*change
+                    path[i+1]-=change
+                }
+                for i in y.indices {
+                    path[i]=max(y[i]+bounds.low[i],min(y[i]+bounds.high[i],path[i]))
+                }
+            }
+            let rate=peaks(path)
+            guard rate.step<=initial.step,rate.acceleration<=initial.acceleration else { continue }
+            let cost=rate.step/max(1,initial.step)+rate.acceleration/max(1,initial.acceleration)
+            if cost<score { best=path;score=cost }
+            if rate.step<=vmax+0.05 && rate.acceleration<=amax+0.01 { break }
+        }
+        #if ANIMUSE_FILM_HOST
+        if GLM54LiveTest.enabled {
+            let after=peaks(best)
+            print("Online tilt proposal · peak \(optimal.step) · acceleration \(optimal.acceleration)")
+            print("Online tilt ease · peak \(initial.step) to \(after.step) · acceleration \(initial.acceleration) to \(after.acceleration)")
+        }
+        #endif
+        guard score<2 else { return track }
+        return track.indices.map { Vec2(track[$0].x,origin.y+best[$0]/zoom) }
+    }
+
+    /// A hand insert can include a sewn object. Include the whole
+    /// slider body, keeper and pull while the fingers touch it. As
+    /// soon as the fingers leave, the camera may follow them down.
+    private struct ZipperInsert {
+        let layer:Layer
+        let metal:Range<Int>
+        let contact:Set<Int>
+        let rate:Double
+
+        init?(_ rig:Rig,_ p:Project,cut:Range<Int>,contact:Set<Int>) {
+            guard contact.contains(where:cut.contains),let chest=rig.joints["躯干"] else { return nil }
+            let coat=p.layers[chest]
+            let key=DirectorFigure.Fastening.tag
+            guard let label=coat.tags.first(where:{ $0.hasPrefix(key) }),
+                  let word=label.dropFirst(key.count).split(separator:":").first,let tab=Int(word),
+                  let art=coat.art,tab>=4,tab<art.shapes.count-2 else { return nil }
+            self.layer=coat
+            self.metal=(tab-4)..<(tab+3)
+            self.contact=contact
+            self.rate=p.frameClock.rate
+        }
+
+        func subject(_ hand:Rect,pose:Pose,time:Double) throws -> Rect {
+            let frame=time*rate
+            // Open-shutter samples can straddle the first or last
+            // touch. Never lose the top of the pull between exposures.
+            guard contact.contains(Int(floor(frame))) || contact.contains(Int(ceil(frame))) else { return hand }
+            guard pose.isVisible(layer),let ink=VectorPointPose(layer:layer,pose:pose)?.canvas,
+                  metal.upperBound<=ink.shapes.count else { throw DirectorFigure.Fastening.failure }
+            let plate=Rect.bounding(points:ink.shapes[metal].flatMap { LiveCloth.polygon($0) })
+            guard !plate.isEmpty else { throw DirectorFigure.Fastening.failure }
+            return hand.union(plate)
+        }
+    }
+
     /// Frame the animated palm and fingertips. Keep the axis still for
     /// a clench. For a long lift, follow only the broad arc and leave the
     /// last part of the motion visible relative to the cloth.
-    private static func handLens(_ rig:Rig,cut:Range<Int>,in p:inout Project) throws -> Int? {
+    private static func handLens(_ rig:Rig,cut:Range<Int>,contact:Set<Int>,in p:inout Project) throws -> Int? {
         guard let index=rig.joints["近臂"],
               p.layers[rig.base].tags.contains(where:{ $0.hasPrefix("director:hand-frame:\(cut.lowerBound):") }),
               p.layers[index].tags.contains(DirectorFigure.Wave.tag),p.layers[index].tags.contains(fingerTag)
@@ -6957,7 +7331,8 @@ enum DirectorStage {
         let times=try drawnWalkSampleTimes(cut,in:p,shutter:true)
         guard !times.isEmpty,p.layers.count+p.bones.count<=180_000/times.count else { return nil }
         let arm=p.layers[index],other=rig.joints["远臂"].map { p.layers[$0] }
-        var samples=[(frame:Double,box:Rect,far:Rect?)](),centres=[Vec2]()
+        let slider=ZipperInsert(rig,p,cut:cut,contact:contact)
+        var samples=[HandInsert](),centres=[Vec2]()
         var sweep:Rect?,height=0.0
         for t in times {
             try Task.checkCancellation()
@@ -6965,17 +7340,18 @@ enum DirectorStage {
             guard pose.isVisible(arm),let ink=VectorPointPose(layer:arm,pose:pose)?.canvas,
                   ink.shapes.count>=20 else { return nil }
             // Five palm paths, then the outline, pad and detail of each digit.
-            let box=Rect.bounding(points:ink.shapes.suffix(20).flatMap { LiveCloth.polygon($0) })
-            guard !box.isEmpty else { return nil }
+            let palm=Rect.bounding(points:ink.shapes.suffix(20).flatMap { LiveCloth.polygon($0) })
+            guard !palm.isEmpty else { return nil }
+            let box=try slider?.subject(palm,pose:pose,time:t) ?? palm
             sweep=sweep?.union(box) ?? box
-            height=max(height,box.height)
+            height=max(height,palm.height)
             var far:Rect?
             if let other,pose.isVisible(other),let ink=VectorPointPose(layer:other,pose:pose)?.canvas,
                ink.shapes.count>=20 {
                 far=Rect.bounding(points:ink.shapes.suffix(20).flatMap { LiveCloth.polygon($0) })
             }
-            samples.append((t*p.frameClock.rate-Double(cut.lowerBound),box,far))
-            if t==p.frameClock.seconds(cut.lowerBound+centres.count) { centres.append(box.center) }
+            samples.append(HandInsert(frame:t*p.frameClock.rate-Double(cut.lowerBound),box:box,far:far))
+            if t==p.frameClock.seconds(cut.lowerBound+centres.count) { centres.append(palm.center) }
         }
         guard let sweep,centres.count==cut.count else { return nil }
         var offsets=Array(repeating:Vec2.zero,count:cut.count)
@@ -6998,30 +7374,62 @@ enum DirectorStage {
         // Test the same linear camera interpolation used by the shutter,
         // and choose one magnification for the entire take.
         var bounds:Rect?,opposite:Rect?
-        for (frame,box,far) in samples {
-            let shift = -offset(frame)
-            let local=box.offsetBy(shift)
+        for sample in samples {
+            let shift = -offset(sample.frame)
+            let local=sample.box.offsetBy(shift)
             bounds=bounds?.union(local) ?? local
-            if let far {
+            if let far=sample.far {
                 let other=far.offsetBy(shift)
                 opposite=opposite?.union(other) ?? other
             }
         }
         guard let bounds else { return nil }
-        let zoom=min(26,1360/bounds.width,884/bounds.height)
+        var zoom=min(26,1360/bounds.width,884/bounds.height)
         guard zoom.isFinite,zoom>=2 else { return nil }
-        // A sliver of the inactive hand beside the frame reads as a
-        // second action. Move the optical axis within the safe margins
-        // when the two silhouettes can be separated for the whole shot.
         let canvas=Vec2(p.canvasWidth,p.canvasHeight)
         let axis=insertAxis(subject:bounds,focal:bounds.center,zoom:zoom,desired:bounds.center,
-                            obstacles:opposite.map { [$0] } ?? [],canvas:canvas) ?? bounds.center
-        guard samples.allSatisfy({
-            ensembleFits($0.box,centre:axis+offset($0.frame),zoom:zoom,
-                         width:p.canvasWidth,height:p.canvasHeight,safeFraction:0.92)
-        }) else { return nil }
+                            obstacles:opposite.map { [$0] } ?? [],canvas:canvas)
+        var track=offsets.map { (axis ?? bounds.center)+$0 }
+        var protected=axis != nil
+        if !protected,opposite != nil {
+            // Retain one focal length per take. Only try bringing the
+            // camera closer when the original framing cannot separate
+            // the hands. Leave headroom beyond the full shutter sweep.
+            let tighter=min(26,1500/bounds.width,952/bounds.height)
+            search: for limit in [0.58,0.69,0.80] {
+                for z in [zoom,tighter] {
+                    var path=handTilt(samples,nominal:track,canvas:canvas,zoom:z,panLimit:limit)
+                    if path==nil {
+                        path=handTrack(samples,nominal:track,canvas:canvas,zoom:z,panLimit:limit)
+                    }
+                    if let path {
+                        track=path
+                        zoom=z
+                        protected=true
+                        break search
+                    }
+                }
+            }
+        }
+        if slider != nil {
+            track=settleTilt(track,samples:samples,zoom:zoom,canvas:canvas,isolated:protected)
+        }
+        for sample in samples {
+            let (i,j,t)=sample.tick(track.count)
+            let centre=track[i].lerp(track[j],t)
+            guard ensembleFits(sample.box,centre:centre,zoom:zoom,
+                               width:p.canvasWidth,height:p.canvasHeight,safeFraction:0.92) else { return nil }
+            if protected,let far=sample.far {
+                let x=max(far.minX-centre.x,centre.x-far.maxX)*zoom-p.canvasWidth/2
+                let y=max(far.minY-centre.y,centre.y-far.maxY)*zoom-p.canvasHeight/2
+                guard max(x,y)>=23.9 else { return nil }
+            }
+        }
+        if protected,opposite != nil {
+            p.layers[index].tags.append("director:hand-isolated:\(cut.lowerBound)")
+        }
         for (i,frame) in cut.enumerated() {
-            let t=p.frameClock.seconds(frame),centre=axis+offsets[i]
+            let t=p.frameClock.seconds(frame),centre=track[i]
             let ease:Easing=frame==cut.upperBound-1 ? .segmentStep : .linear
             p.camera.x.setKey(time:t,value:centre.x,easing:ease)
             p.camera.y.setKey(time:t,value:centre.y,easing:ease)
@@ -7154,11 +7562,12 @@ enum DirectorStage {
     // the lens. A glass pane or dial must belong to this location's plate.
     private static func detailLens(_ lens:DirectorBoard.DetailLens,base:Int,index:Int,head:DirectorPart,
                                    cut:Range<Int>,location:String,set:DirectorScenery?,insertRig:Rig?=nil,reversed:Bool=false,
+                                   contact:Set<Int> = [],
                                    in p:inout Project) throws -> Int? {
         guard (!lens.isInsert || insertRig != nil),(3...240).contains(cut.count),p.camera.useTrackCenter,
               p.camera.multiplane==nil,p.camera.subjectCues==nil,p.camera.smartChannels==nil else { return nil }
         if lens == .shoes {
-            guard let insertRig,head.portrait?.figure?.garment?.footwear != nil else { return nil }
+            guard let insertRig,head.portrait?.figure?.shoeKind != nil else { return nil }
             return try shoeLens(insertRig,cut:cut,in:&p)
         }
         if lens == .button {
@@ -7167,7 +7576,7 @@ enum DirectorStage {
         }
         if lens == .hand {
             guard let insertRig else { return nil }
-            return try handLens(insertRig,cut:cut,in:&p)
+            return try handLens(insertRig,cut:cut,contact:contact,in:&p)
         }
         let skull=p.layers[index]
         let target:Int,local:Rect,glass:Bool,profile:Bool
@@ -10535,6 +10944,11 @@ enum DirectorStage {
             }
             var framedThrough = -1
             let handTags=Set(p.layers[rigs[0].base].tags)
+            var sliderFrames=Set<Int>()
+            for (i,grip) in DirectorFigure.HandAct.plan(board,cuts) where
+                detail(i) == .hand && (grip.pullsSlider || grip.holdsSlider || grip.dropsSlider) {
+                for f in grip.cut where grip.sample(f).press>0 { sliderFrames.insert(f) }
+            }
             for (i,cut) in cuts.enumerated() where i>framedThrough && eligible(i) {
                 let shot=board.shots[i]
                 if let lens=detail(i) {
@@ -10577,7 +10991,7 @@ enum DirectorStage {
                         if last>i,let index=rigs[0].joints["头"],
                            let target=try detailLens(lens,base:rigs[0].base,index:index,head:skull,
                                 cut:cut.lowerBound..<cuts[last].upperBound,location:locations[i],
-                                set:nil,insertRig:rigs[0],in:&p) {
+                                set:nil,insertRig:rigs[0],contact:sliderFrames,in:&p) {
                             for j in i...last {
                                 p.layers[target].tags.append("director:detail:\(j+1):"+lens.rawValue)
                                 let take=lens == .hand ? "director:hand-take:" :
@@ -10594,7 +11008,7 @@ enum DirectorStage {
                     guard lens != .eyes || skull.portrait != nil else { continue }
                     if let index=rigs[0].joints["头"],
                        let target=try detailLens(lens,base:rigs[0].base,index:index,head:skull,cut:cut,
-                            location:locations[i],set:originalSets?[locations[i]],insertRig:rigs[0],in:&p) {
+                            location:locations[i],set:originalSets?[locations[i]],insertRig:rigs[0],contact:sliderFrames,in:&p) {
                         p.layers[target].tags.append("director:detail:\(i+1):"+lens.rawValue)
                         if lens.isInsert { inserts[i]=p.layers[target].id }
                         else if skull.portrait != nil { portraits.insert(i) }

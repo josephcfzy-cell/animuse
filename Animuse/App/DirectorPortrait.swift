@@ -384,6 +384,7 @@ struct DirectorPortrait: Codable, Equatable {
             spec.view=view
             if source==nil {
                 spec.figure?.sleeveRevision=2
+                spec.figure?.bootRevision=1
                 if spec.figure != nil {
                     spec.figure?.kneeReserve=nil
                     spec.figure?.farKneeReserve=nil

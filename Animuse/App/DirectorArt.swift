@@ -1920,7 +1920,11 @@ struct DirectorDrawing:Decodable {
             let accessory=figure.garment?.neckwear == nil ? 0 : 16
             // Low shoes replace the tall shaft with a folded trouser
             // cuff and a laced instep on each of the two original legs.
-            let footwear=figure.garment?.footwear.map { (1...2).contains($0.laceRevision ?? 0) ? 80 : 24 } ?? 0
+            // Boots have their own rolled shaft, quarter, welt and
+            // contact tread. Only the measured pattern can spend these.
+            let footwear=figure.garment?.footwear.map {
+                $0.kind.high ? 96 : ((1...2).contains($0.laceRevision ?? 0) ? 80 : 24)
+            } ?? (figure.bootRevision==1 ? 64 : 0)
             // A short pair of cast rails every eight teeth, plus the
             // woven flanks and box stop of a fine visible zipper.
             let zip=figure.zipRevision==3 ? 40 : (1...2).contains(figure.zipRevision ?? 0) ? 14 : 0

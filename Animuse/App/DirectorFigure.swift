@@ -20,6 +20,13 @@ struct DirectorFigure: Codable, Equatable {
     var sleeveRevision:Int? = nil
     var liningRevision:Int? = nil
     var zipRevision:Int? = nil
+    /// A blank footwear entry on earlier sheets denotes the original
+    /// costume boot. Preserve that pattern when the sheet is turned.
+    var bootRevision:Int? = nil
+    var shoeKind:String? {
+        if let shoe=garment?.footwear { return shoe.kind.rawValue }
+        return bootRevision==1 ? "boot" : nil
+    }
     /// Minimum knee bend in drafting units, selected from the approved
     /// planted body motion when commissioning a new standing figure.
     var kneeReserve:Int? = nil
@@ -88,10 +95,13 @@ struct DirectorFigure: Codable, Equatable {
         }
         var neckwear:Neckwear? = nil
 
-        /// Low shoes share the existing ankle and toe chain. Keep both
+        /// Footwear shares the existing ankle and toe chain. Keep both
         /// material choices on the model sheet across cuts and views.
         struct Footwear:Codable,Equatable {
-            enum Kind:String,Codable { case sneaker,canvas,oxford }
+            enum Kind:String,Codable {
+                case sneaker,canvas,oxford,boot,workboot
+                var high:Bool { self == .boot || self == .workboot }
+            }
             let kind:Kind
             let upper,sole:String
             var trim:String?
@@ -129,7 +139,7 @@ struct DirectorFigure: Codable, Equatable {
 
         Design the clothing for this individual. Include a "garment" object INSIDE "figure". Match the stated neckline, visible underlayers, condition and fastening before inventing any details. A worn-open jacket exposes the shirt. A lowered hood belongs on the shoulders. Choose fabric (denim, canvas, wool, leather, nylon, cotton) and wear (0..10 integer, new to heavily abraded edges) from the story, occupation and era. For tailored and flight also choose collar (spread for folded shirt points, rib for knitted bomber trim, stand for an upright band, lapel for a notched coat, hood for a lowered hood) and closure (zip, buttons, open). The accent colour appears in the underlying shirt or trim. A wrap already has a crossed binding, omit collar and closure. Keep all these choices across angles. Do not give every character a uniform, scarf or metal trim.
         For tailored or flight, if the person wears something tied at the neck, add neckwear INSIDE garment. Give it kind (tie for a necktie, kerchief for a knotted silk square, scarf for a folded winter scarf) and tint (its own six-digit RGB, independent of the shirt). Match each character separately. A necktie normally goes with lapel or spread. Omit neckwear on a bare neckline and on wrap.
-        For an adult in low shoes include "footwear" INSIDE garment. Use kind "sneaker" for low sports shoes, "canvas" for low plimsolls, or "oxford" for lace-up dress shoes. Set upper and sole as separate six-digit RGB strings, plus optional trim for the laces and side panels. Use the source's colours. For boots omit footwear. A specific sole or lace colour belongs here, never in trousers.
+        For a character with specific shoes or boots include "footwear" INSIDE garment. Use kind "sneaker" for low sports shoes, "canvas" for low plimsolls, "oxford" for lace-up dress shoes, "boot" for tall boots or "workboot" for ankle-high work boots. Set upper and sole as separate six-digit RGB strings, plus optional trim for the laces and side panels. Use the source's colours. Omit footwear for ordinary costume boots when their details are unspecified. A specific sole or lace colour belongs here, never in trousers.
         Only when a particular sewn button on the closed front of the coat matters, use closure "buttons" and add "button" INSIDE garment. It has position (upper for the chest, middle, or lower near the waist), face (the button's own six hex RGB digits) and thread (sewing thread, six hex RGB digits). Match the prose, including a replacement button that differs from the others. Use a dark cloth-relative colour for ordinary horn if the thread alone is the focus. Omit button for generic rows of buttons, cuffs, pins, zippers or an open coat.
         """
     }
@@ -412,6 +422,9 @@ extension DirectorFigure {
         let cut:Range<Int>
         let pace:DirectorBoard.Shot.HandPace?
         var keepGrip=false
+        var pullsSlider:Bool { start == .release && end == .zipUp }
+        var holdsSlider:Bool { start == .zipUp && end == .zipUp }
+        var dropsSlider:Bool { start == .zipUp && end == .release }
 
         static func plan(_ board:DirectorBoard,_ cuts:[Range<Int>]) -> [Int:Self] {
             guard board.shots.count==cuts.count else { return [:] }
@@ -443,11 +456,22 @@ extension DirectorFigure {
         /// Exact grips on the last fully open and first fully shut
         /// exposure. The editor and the clothing bake use the same pair.
         var travel:ClosedRange<Int>? {
-            guard end == .zipUp,
+            guard pullsSlider,
                   let first=cut.first(where:{ (sample($0).fastened ?? 0)>0 }),
                   let last=cut.first(where:{ sample($0).fastened==1 }),
                   first>cut.lowerBound,last>first else { return nil }
             return (first-1)...last
+        }
+
+        /// Preserve three distinct phases even when frame readback
+        /// runs behind. The pose clock, including a hesitation, sets
+        /// the landmarks. A very short cut may have no separate phases.
+        var releaseFrames:[Int]? {
+            guard dropsSlider,let lift=cut.first(where:{ sample($0).press<1 }),
+                  let free=cut.first(where:{ sample($0).press==0 }),
+                  let away=cut.first(where:{ sample($0).lift<=0.48 }),
+                  lift>cut.lowerBound,lift<=free,free<away else { return nil }
+            return [lift-1,free,away]
         }
 
         func sample(_ frame:Int) -> Sample {
@@ -465,7 +489,20 @@ extension DirectorFigure {
                 let u=min(1,max(0,(at-a)/(b-a)))
                 return u*u*(3-2*u)
             }
-            if start == .zipUp,end == .release {
+            // Shared endpoint of the pull, hold and release. A silent
+            // cut must not replay the reach or open the slider again.
+            func pinch(_ grasp:Double,_ touch:Double,_ reach:Double,_ fold:Double,_ slide:Double) -> Sample {
+                // The short fingers keep a loose hook through a reach.
+                // Preserve the pinched and fully lowered shapes exactly.
+                let open=[0.10,0.13,0.21,0.29,0.37]
+                let arc=4*reach*(1-reach)
+                let grip=[0.89,0.82,0.72,0.77,0.83]
+                let bends=grip.indices.map { grip[$0]*grasp+open[$0]*arc*(1-grasp) }
+                return Sample(lift:reach,fold:fold,press:touch,clench:0.79*grasp,follow:0,
+                              lead:arc,bends:bends,fastened:slide)
+            }
+            if holdsSlider { return pinch(1,1,1,1,1) }
+            if dropsSlider {
                 // Start with exactly the same pad pressure, finger curls
                 // and projected forearm as the closing exposure. Lift
                 // the pads before drawing the wrist away from the tab.
@@ -476,11 +513,9 @@ extension DirectorFigure {
                 let curl=1-smooth(u,wait,wait+0.29)
                 let reach=1-smooth(u,wait+0.13,1)
                 let fold=1-smooth(u,wait+0.17,1)
-                let bends=[0.89,0.82,0.72,0.77,0.83].map { $0*curl }
-                return Sample(lift:reach,fold:fold,press:touch,clench:0.79*curl,follow:0,
-                              lead:4*reach*(1-reach),bends:bends,fastened:1)
+                return pinch(curl,touch,reach,fold,1)
             }
-            if end == .zipUp {
+            if pullsSlider {
                 // One reversible reach, then a one-way change to the coat.
                 // Pausing at the initial grip must not reopen the teeth.
                 let duration:Double
@@ -491,8 +526,16 @@ extension DirectorFigure {
                 }
                 let elapsed=Double(frame-cut.lowerBound)
                 let span=max(1,min(duration,Double(cut.count-1)))
-                let u=min(1,max(0,elapsed/span))
-                let engage=smooth(u,0.015,0.318),drop=keepGrip ? 0 : smooth(u,0.796,1)
+                // Bringing the hand down from collar to hip is a longer
+                // journey than lifting it to the open tab. Give it about
+                // a third of a single-shot gesture. Do not accelerate an
+                // authored hesitation, swift tug or hold across the cut.
+                let stretch:Double = keepGrip || pace == .hesitant || span<30 ? 1 : 0.862
+                let clock=min(1,max(0,elapsed/span))
+                let free=0.796
+                let leave=free*stretch
+                let u=clock<=leave ? clock/stretch : free+(clock-leave)*(1-free)/(1-leave)
+                let engage=smooth(u,0.015,0.318),drop=keepGrip ? 0 : smooth(u,free,1)
                 var reach=engage-drop
                 var fold=smooth(u,0.054,0.312)-(keepGrip ? 0 : smooth(u,0.817,0.998))
                 if pace == .hesitant {
@@ -501,11 +544,9 @@ extension DirectorFigure {
                     fold-=0.18*check
                 }
                 let touch=smooth(u,0.27,0.354)-(keepGrip ? 0 : smooth(u,0.744,0.828))
-                let pinch=smooth(u,0.25,0.362)-(keepGrip ? 0 : smooth(u,0.742,0.84))
-                let travel=smooth(elapsed,ceil(span*0.37),floor(span*0.733))
-                let bends=[0.89,0.82,0.72,0.77,0.83].map { $0*pinch }
-                return Sample(lift:reach,fold:fold,press:touch,clench:0.79*pinch,follow:0,
-                              lead:4*reach*(1-reach),bends:bends,fastened:travel)
+                let grasp=smooth(u,0.25,0.362)-(keepGrip ? 0 : smooth(u,0.742,0.84))
+                let travel=smooth(elapsed,ceil(span*stretch*0.37),floor(span*stretch*0.733))
+                return pinch(grasp,touch,reach,fold,travel)
             }
             // Put a small recoil between two voluntary pushes. The
             // wrist, elbow, fingers and contact shadow share this clock.
@@ -1627,7 +1668,12 @@ private struct FigureDraft {
         panel.line(trouserFold,-48,1246,-16,1293,40,1304,8)
         let chain=DirectorPart.Limb(hinge:panel.at(0,1100),tip:panel.at(0,1562),
                                     end:panel.at(side ? 114 : back ? 19 : 63,1664))
-        if let shoe=spec.garment?.footwear {
+        let pair=spec.garment?.footwear
+        if pair?.kind.high == true || (spec.bootRevision==1 && pair==nil) {
+            raisedBoot(pair,on:panel,near:near,fabric:fill)
+            return try panel.part(near ? "近腿" : "远腿",0,634,limb:chain)
+        }
+        if let shoe=pair {
             lowShoe(shoe,on:panel,near:near,fabric:fill)
             return try panel.part(near ? "近腿" : "远腿",0,634,limb:chain)
         }
@@ -1677,6 +1723,151 @@ private struct FigureDraft {
             panel.line(metal,-40,1534,-8,1554,38,1526,5)
         }
         return try panel.part(near ? "近腿" : "远腿",0,634,limb:chain)
+    }
+
+    private struct BootDyes {
+        let base,turn,inkLine,bounce,crown,sheen,sole,lip,trim:String
+    }
+
+    /// The shaft follows the calf. Below the ankle the heel counter,
+    /// quarter and vamp turn together into the welt. Leave a real gap
+    /// under the arch between two separate patches on the ground.
+    private func raisedBoot(_ shoe:DirectorFigure.Garment.Footwear?,on p:FigurePanel,near:Bool,fabric:String) {
+        let work=shoe?.kind == .workboot
+        let short=work || (shoe==nil && spec.cut == .flight)
+        let worn=(spec.garment?.wear ?? 0)>=5
+        func dye(_ a:String,_ b:String,_ amount:Double) -> String {
+            String(HexColor.mix(a,b,amount).dropFirst())
+        }
+        func local(_ a:String) -> String { side && !near ? dye(a,deep,0.17) : a }
+        let base=local(shoe.map { $0.rgb($0.upper) } ?? boot)
+        let sole=local(shoe.map { $0.rgb($0.sole) } ?? dye(boot,"171121",0.65))
+        let inkLine=dye(base,"0D0818",comic ? 0.93 : 0.74)
+        let turn=dye(base,inkLine,comic ? 0.69 : 0.52)
+        let bounce=dye(base,"8D7181",0.27)
+        let crown=dye(base,"F1E1C6",work ? 0.23 : 0.32)
+        let sheen=dye(base,"FFF0D7",worn ? 0.29 : 0.53)
+        let lip=dye(sole,"E2CFB2",0.28)
+        let trim=local(shoe.flatMap { b in b.trim.map(b.rgb) } ?? (spec.cut == .wrap ? accentDark : bronze))
+        let top=short ? 1431 : 1285
+        if short {
+            // A gathered opening above the ankle instead of a band
+            // drawn on the trouser seam. Let one fold cover the collar.
+            p.fill(edge,"-62 1207 Q -77 1297 -52 1364 L -65 1388 L -51 1451 Q 4 1471 51 1442 L 62 1401 L 55 1361 Q 68 1285 51 1182")
+            p.fill(fabric,"-56 1204 Q -73 1270 -47 1367 L -57 1385 L -45 1446 Q 3 1457 46 1433 L 56 1400 L 49 1362 Q 64 1281 47 1177")
+            p.fill(trouserFold,"-55 1260 L -33 1351 L -17 1325 L -30 1374 L 24 1355 Q -8 1384 -41 1395 L 10 1393 L -23 1431 L -49 1436 L -57 1386 L -46 1366")
+            p.fill(side && !near ? fabric : clothLight,"28 1262 Q 61 1295 40 1363 L 46 1395 L 14 1406 L 27 1390 Q 42 1337 28 1262")
+        }
+        p.fill(inkLine,"-54 \(top) Q -13 \(top+12) 54 \(top-5) L 53 \(top+27) Q 44 1489 43 1511 L 50 1527 L 42 1568 L -49 1568 L -53 1538 L -47 1512 Q -43 1489 -54 \(top)")
+        p.fill(base,"-48 \(top+8) Q -13 \(top+20) 48 \(top+4) Q 42 1467 36 1513 L 42 1531 L 35 1563 L -41 1564 L -44 1537 L -40 1512")
+        p.fill(turn,"-46 \(top+11) L -11 \(top+15) Q -26 1493 -15 1505 L 18 1496 Q -12 1516 -31 1516 L -41 1551 L -46 1532 L -40 1513")
+        p.fill(crown,"28 \(top+13) L 46 \(top+7) Q 40 1479 35 1495 L 10 1506 L 23 1489")
+        p.fill(trim,"-51 \(top+3) Q -10 \(top+16) 51 \(top-1) L 49 \(top+15) Q -10 \(top+32) -51 \(top+18)")
+        p.line(lip,-38,top+8,13,top+15,43,top+2,4)
+        if work {
+            p.fill(turn,"-41 1461 Q 4 1470 45 1450 L 41 1476 L 13 1488 L -41 1480")
+            p.line(crown,-39,1463,-2,1473,43,1454,6)
+        } else if !short,spec.cut == .wrap {
+            for y in [1320,1376,1432] {
+                p.line(bounce,-46,y+48,-7,y+19,43,y,17)
+                p.line(trim,-47,y,8,y+32,42,y+49,18)
+            }
+        }
+
+        let palette=BootDyes(base:base,turn:turn,inkLine:inkLine,bounce:bounce,crown:crown,
+                             sheen:sheen,sole:sole,lip:lip,trim:trim)
+        if side { profileBoot(p,palette,work:work,worn:worn) }
+        else { facingBoot(p,palette,work:work) }
+    }
+
+    private func profileBoot(_ p:FigurePanel,_ dye:BootDyes,work:Bool,worn:Bool) {
+        let base=dye.base,turn=dye.turn,inkLine=dye.inkLine,bounce=dye.bounce
+        let crown=dye.crown,sheen=dye.sheen,sole=dye.sole,lip=dye.lip,trim=dye.trim
+        // The toe rises beyond the metatarsal contact at (114,1664).
+        // Keep the heel in front of the back seam to show its rake.
+        p.fill(inkLine,"-48 1519 Q -16 1534 37 1513 L 53 1556 C 81 1588 100 1593 130 1599 Q 159 1605 160 1640 Q 159 1663 114 1664 L 68 1664 Q 49 1662 30 1654 Q 14 1646 4 1653 L 1 1664 L -53 1664 L -59 1633 Q -65 1603 -50 1569")
+        p.fill(base,"-43 1521 Q -15 1534 33 1515 L 45 1558 Q 78 1598 127 1605 Q 150 1608 153 1629 Q 94 1642 43 1633 Q -1 1620 -52 1632 Q -56 1603 -45 1572")
+        // The welt has a turning edge distinct from the tread blocks.
+        p.fill(sole,"-54 1636 Q -12 1627 39 1639 Q 102 1648 155 1633 Q 146 1659 109 1659 L 72 1659 C 55 1659 31 1634 0 1649 L -4 1659 L -48 1659")
+        p.fill(lip,"-54 1633 Q -14 1623 43 1635 Q 98 1645 155 1630 L 152 1636 Q 95 1650 40 1640 Q -19 1628 -54 1639")
+        p.line(bounce,-51,1646,-31,1642,-5,1646,5)
+        p.line(lip,80,1650,107,1654,134,1645,3)
+        // A reinforced heel counter with a turning stitch. Roll the
+        // toe cap around the end, leaving a satin strip on the crown.
+        p.fill(turn,"-43 1532 Q -31 1545 -20 1547 C -29 1581 8 1599 73 1614 L 44 1614 L 73 1635 Q 19 1622 -51 1629 L -47 1599 L -39 1574")
+        p.fill(bounce,"-49 1589 Q -1 1579 28 1627 Q -13 1616 -54 1628 Q -55 1608 -49 1589")
+        p.line(inkLine,-49,1585,7,1578,30,1629,5)
+        p.line(crown,-51,1593,-24,1587,1,1602,4)
+        p.line(bounce,-15,1551,-4,1575,53,1599,9)
+        p.fill(crown,"31 1557 Q 52 1589 103 1603 L 70 1603 L 85 1611 Q 38 1602 17 1575 L 37 1589")
+        p.fill(bounce,"86 1606 Q 145 1600 153 1626 Q 132 1635 103 1634 Q 102 1617 86 1606")
+        p.line(inkLine,84,1596,100,1611,102,1636,4)
+        p.fill(crown,"92 1603 Q 148 1604 151 1625 Q 143 1613 126 1616 L 102 1619")
+        p.accent(sheen,108,1609,121,1607,138,1613,5)
+        p.accent(sheen,-48,1602,-49,1615,-46,1620,4)
+        p.fill(turn,"-38 1540 Q -6 1550 17 1533 L 47 1539 L 36 1546 L 4 1544 L -10 1554")
+        if work {
+            // Eyelets recede into the tongue. The lacing stays on the
+            // instep, clear of the rising toe cap and the dirty welt.
+            p.fill(turn,"7 1525 L 38 1517 Q 49 1565 90 1590 L 63 1603 Q 23 1575 7 1525")
+            let hooks=[(15,1535,42,1527),(23,1554,50,1544),(39,1572,60,1560),(56,1586,73,1574)]
+            for (x,y,a,b) in hooks {
+                p.dot(lip,x,y,6)
+                p.dot(inkLine,x,y,4)
+                p.line(trim,x,y,x+11,y-7,a,b,5)
+                p.line(sheen,x+4,y-3,x+11,y-8,a-2,b-1,2)
+            }
+            for x in [-38,-19,68,86,105,125] {
+                p.fill(inkLine,"\(x-4) 1650 L \(x+2) 1651 L \(x+7) 1661 L \(x-1) 1661")
+            }
+        } else {
+            p.fill(turn,"-48 1531 Q -5 1549 37 1520 L 47 1542 Q 0 1572 -49 1549")
+            p.fill(trim,"-46 1534 Q -5 1552 37 1524 L 42 1539 Q 3 1565 -48 1546")
+            p.fill(lip,"4 1536 L 29 1528 L 34 1545 L 8 1554")
+            p.fill(turn,"9 1539 L 26 1533 L 29 1542 L 11 1549")
+            p.line(sheen,14,1543,23,1540,31,1539,4)
+        }
+        if worn {
+            p.accent(lip,131,1623,135,1627,143,1622,3)
+            p.line(lip,126,1627,129,1629,132,1626,2)
+        }
+    }
+
+    private func facingBoot(_ p:FigurePanel,_ dye:BootDyes,work:Bool) {
+        let base=dye.base,turn=dye.turn,inkLine=dye.inkLine,bounce=dye.bounce
+        let crown=dye.crown,sheen=dye.sheen,sole=dye.sole,lip=dye.lip,trim=dye.trim
+        let toe=back ? 56 : 104
+        let ball=back ? 19 : 63
+        p.fill(inkLine,"-48 1520 Q -8 1533 43 1514 L 46 1560 Q 46 1574 \(toe-10) 1607 Q \(toe+16) 1638 \(toe-6) 1656 Q \(toe-15) 1664 \(ball) 1664 L -32 1664 Q -53 1660 -52 1639")
+        p.fill(base,"-43 1521 Q -3 1532 39 1518 L 41 1561 Q 46 1583 \(toe-14) 1610 Q \(toe+2) 1626 \(toe-3) 1638 Q 23 1655 -45 1633")
+        p.fill(turn,"-43 1526 Q -33 1539 -10 1535 Q -28 1589 30 1613 Q -13 1611 -7 1640 L -46 1632")
+        p.fill(sole,"-46 1639 Q 5 1657 \(toe-3) 1642 Q \(toe-7) 1660 \(ball) 1659 L -27 1659 Q -48 1659 -46 1639")
+        p.line(lip,-49,1634,17,1653,toe-1,1639,6)
+        p.line(crown,-32,1554,8,1565,32,1546,6)
+        if back {
+            p.fill(turn,"-45 1593 Q -4 1571 42 1593 L 50 1633 Q 8 1646 -44 1631")
+            p.line(crown,-43,1592,2,1574,42,1595,8)
+            p.fill(bounce,"-10 1542 L 3 1541 L 9 1639 L -8 1635")
+            p.line(lip,4,1541,1,1596,8,1637,4)
+        } else {
+            p.fill(bounce,"19 1600 Q 89 1593 98 1635 Q 73 1644 27 1640 Q 39 1614 19 1600")
+            p.line(inkLine,14,1599,34,1611,25,1641,5)
+            p.fill(crown,"25 1608 Q 70 1592 93 1626 Q 75 1615 36 1628")
+            p.line(sheen,41,1611,55,1606,76,1613,5)
+        }
+        if !back && work {
+            for j in 0..<4 {
+                let a=j*6,b=1537+16*j
+                p.dot(lip,-13+a,b,6)
+                p.dot(inkLine,-13+a,b,4)
+                p.dot(lip,28+a,b-4,6)
+                p.dot(inkLine,28+a,b-4,4)
+                p.line(trim,-13+a,b,6+a,b-6,28+a,b-4,6)
+            }
+        } else {
+            p.fill(trim,"-45 1527 Q -11 1547 42 1520 L 44 1538 Q 3 1560 -46 1544")
+            p.line(lip,-37,1533,-5,1544,31,1528,4)
+        }
     }
 
     /// Low shoes leave the calf to the trouser pattern. The little

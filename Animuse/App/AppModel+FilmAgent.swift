@@ -3773,6 +3773,7 @@ extension AppModel {
             update("检查镜头与构图",0.42,"已写入 \(film.layers.count) 层可编辑草稿")
             try await waitForRender()
             let walkExchanges = try FilmWalkMatch.exchanges(board,brief:brief,seconds:seconds)
+            let handPlan=DirectorFigure.HandAct.plan(board,proofCuts)
             var actingSamples = [[Int]]()
             var previewCount = 0
             var reel=FilmPreviewReel(shots:count,rate:film.frameClock.rate)
@@ -3797,7 +3798,8 @@ extension AppModel {
                     if let exchange = walkExchanges.first(where:{ $0.incoming == i || $0.incoming == i+1 }) {
                         samples = exchange.frames(in:cut)
                     } else {
-                        samples = try DirectorVisualReview.actingFrames(board.shots[i],cut:cut,index:i,repair:script.shotRepair)
+                        samples = try DirectorVisualReview.actingFrames(board.shots[i],cut:cut,index:i,
+                                                                         repair:script.shotRepair,hand:handPlan[i])
                     }
                     guard samples.count <= 3, samples.allSatisfy({ cut.contains($0) }) else {
                         throw DirectionFailure("镜 \(i+1) 的动作抽查帧越界。")
@@ -3848,6 +3850,9 @@ extension AppModel {
                 }
                 if !reel.samples.isEmpty {
                     reel.timeline=FilmPreviewTimeline(film,cuts:proofCuts,beats:board.shots.map(\.beat),accents:actingSamples)
+                    #if ANIMUSE_FILM_HOST
+                    if GLM54LiveTest.enabled { try GLM54LiveTest.inspectRelease(reel,board:board) }
+                    #endif
                     filmAgent.reel=reel
                 }
                 update("预演完成",1,"已检查 \(previewCount) 个画面样本")

@@ -1150,8 +1150,8 @@ struct DirectorBoard: Codable, Equatable {
         try requireDuelArt(parts)
         if checkTurn { try requireTurnLegArt(actor,parts:parts) }
         if checkTurn,cast.count==1,shots.contains(where:{ $0.lens==DetailLens.shoes.rawValue }),
-           !parts.contains(where:{ $0.joint=="头" && $0.portrait?.figure?.garment?.footwear != nil }) {
-            throw DirectionFailure("鞋子特写需要角色本人脚上的低帮鞋。请随 figure.garment 提供 footwear 及其 kind、upper、sole，按原文选择 trim。")
+           !parts.contains(where:{ $0.joint=="头" && $0.portrait?.figure?.shoeKind != nil }) {
+            throw DirectionFailure("鞋子特写需要角色本人脚上的鞋或靴子。请随 figure.garment 提供 footwear 及其 kind、upper、sole，按原文选择 trim。")
         }
         if checkTurn,cast.count==1,shots.contains(where:{ $0.handBeat == .zipUp }) {
             guard let spec=parts.first(where:{ $0.joint=="头" })?.portrait?.figure,
@@ -2163,7 +2163,7 @@ struct DirectorBoard: Codable, Equatable {
                 brief+="\nThe engine will pose the measured arm, hand and separate prop. Provide a complete figure with two arms. Keep the garment and hands clear of the object itself."
             }
             if footwear != nil {
-                brief+="\nThe audience sees the actor's own shoes. Include footwear inside garment, with the exact style, upper, sole and trim (laces or piping) from the text. Keep the complete body record."
+                brief+="\nThe audience sees the actor's own shoes or boots. Include footwear inside garment (boot for tall boots, workboot for short work boots), with the exact style, upper, sole and trim (laces or piping) from the text. Keep the complete body record."
             }
             if zipShot != nil {
                 brief+="\nThe actor pulls their own jacket zip up. Include the complete figure and garment, closure \"zip\", collar stand, rib, spread or hood. Leave the placket clear of neckwear. Keep the measured arm at rest. The engine will pose the fingers and fasten the jacket."
@@ -2227,16 +2227,23 @@ struct DirectorBoard: Codable, Equatable {
             if !same { active = .release }
             place=destination
             guard shot.freeHandHold else { active = .release;continue }
-            // A cut may show the hand leaving the closed slider. Only
-            // an explicit release in the immediately following quiet
-            // shot at the same location can postpone the usual drop.
-            if same,shot.handBeat == .release,result[i-1]?.1 == .zipUp {
-                active = .zipUp
-            }
             let next=shot.handBeat ?? active
             if active != .release || next != .release { result[i]=(active,next) }
-            // All other cuts leave the jacket closed and the hand free.
-            active=next == .zipUp ? .release : next
+            active=next
+            if shot.handBeat == .zipUp {
+                // Ordinarily the pull includes letting go. If a later
+                // release is authored, carry the grip over *all* the
+                // intervening quiet cuts, including reaction inserts.
+                // A new pose, location or incompatible action ends it.
+                active = .release
+                for later in shots.dropFirst(i+1) {
+                    guard (later.location ?? place)==place,later.freeHandHold else { break }
+                    if let event=later.handBeat {
+                        if event == .release { active = .zipUp }
+                        break
+                    }
+                }
+            }
         }
         return result
     }
@@ -2446,12 +2453,19 @@ struct DirectorBoard: Codable, Equatable {
     }
 
     /// Whether one original-performance entry can run in its own shot: the
-    /// actor stands in 表情 (or walks alone in a wide shot), and a close-up
-    /// lens keeps that actor as its subject.
+    /// actor performs in place or travels in a wide shot. A quiet,
+    /// planted performance can use the stationary mark without a step.
+    /// Close-ups keep the specified actor as their subject.
     static func performanceFits(_ shot:Shot, performance:OriginalPerformance, cast:Int) -> Bool {
         guard shot.moves.indices.contains(performance.actor) else { return false }
         let move = shot.moves[performance.actor]
-        let acting = performance.travel == nil ? move == "表情"
+        // Standing still fixes the feet, not the centre of mass.
+        // Preserve the authored offset and lean on a quiet wide shot.
+        // Do not introduce an arm action into a held insert.
+        let planted=move=="静候" && performance.body != nil && performance.steps==nil &&
+            ["全景","双人","拉远","推进"].contains(shot.lens) && shot.handBeat==nil && shot.faceBeat?.lowersHead != true &&
+            shot.actorView==nil && shot.gestureTiming==nil
+        let acting = performance.travel == nil ? (move == "表情" || planted)
             : (cast == 1 && move == "前行" && ["全景","双人"].contains(shot.lens) && shot.cameraTiming == nil)
         return acting && (focusIndex(shot, count:cast) ?? performance.actor) == performance.actor
     }
@@ -2469,7 +2483,8 @@ struct DirectorBoard: Codable, Equatable {
     /// Returns the one-based numbers of the shots that lost curves.
     /// `cuts` is this board's frame range per shot under the caller's clock.
     @discardableResult
-    mutating func omitUnusablePerformances(brief:String, cuts:[Range<Int>]) -> [Int] {
+    mutating func omitUnusablePerformances(brief:String, cuts:[Range<Int>],
+                                          revisit:((Int)->Void)? = nil) -> [Int] {
         let recalled = FilmSceneContinuity.recalledShots(brief)
         let lockedShots = FilmActionMatch.reservedShots(brief).union(recalled)
         // A reveal never occupies a hand. A carried prop follows its owner
@@ -2507,6 +2522,25 @@ struct DirectorBoard: Codable, Equatable {
                 return actors.insert(performance.actor).inserted
             }
             guard kept.count != performances.count else { continue }
+            // A contact, walk or held object can claim an entire shot.
+            // Report a lost, independent body shift only on free marks,
+            // evaluating the actual shot duration and respecting locks.
+            if !protected,let revisit,clock.indices.contains(i),shots[i].handBeat==nil,
+               shots[i].listenerReaction==nil,shots[i].gestureTiming==nil,
+               shots[i].faceBeat?.lowersHead != true,shots[i].actorView==nil,
+               ["全景","双人","拉远","推进"].contains(shots[i].lens) {
+                for perf in performances {
+                    let k=perf.actor
+                    guard cast.indices.contains(k),previous.indices.contains(k),shots[i].end.indices.contains(k),
+                          previous[k]==shots[i].end[k],shots[i].moves.indices.contains(k),
+                          ["静候","表情"].contains(shots[i].moves[k]),holders?[i].values.contains(k)==false,
+                          perf.body?.contains(where:{ !$0.neutral })==true,perf.steps==nil,perf.travel==nil,
+                          !kept.contains(where:{ $0.actor==k && $0.body != nil }),
+                          (try? perf.validateTiming(clock[i])) == nil else { continue }
+                    revisit(i+1)
+                    break
+                }
+            }
             shots[i].originalPerformance = kept.isEmpty ? nil : kept
             // Separated silhouettes are defined by the curves that were dropped.
             if kept.isEmpty, shots[i].avoidActorOverlap == true { shots[i].avoidActorOverlap = nil }
@@ -2753,6 +2787,24 @@ struct DirectorBoard: Codable, Equatable {
         }
         if let artDirection, !valid(artDirection,360) { throw DirectionFailure("统一美术指导需要 1–360 字。") }
         try originalLook?.checked()
+        // A fastener belongs to the sewn garment. A generic prop
+        // correction ("add carry:0") would make a second attempt fail
+        // in exactly the same place. Return the conflicting shot numbers
+        // and the complete change of schema to the director.
+        if let pull=shots.firstIndex(where:{ $0.handBeat == .zipUp }) {
+            let held=shots.indices.filter {
+                shots[$0].lens==DetailLens.held.rawValue || shots[$0].propAction != nil
+            }
+            if let conflict=held.first {
+                let places=held.map { String($0+1) }.joined(separator:"、")
+                let changes=shots.indices.filter {
+                    $0>pull && $0<conflict && shots[$0].handBeat != nil && shots[$0].handBeat != .release
+                }
+                let other=changes.map { String($0+1) }.joined(separator:"、")
+                let keep=other.isEmpty ? "" : "若仍然捏住同一拉片，第 \(other) 镜也省略 handBeat 与 handPace。"
+                throw DirectionFailure("第 \(pull+1) 镜拉上拉链，与第 \(places) 镜手持物特写或 propAction 冲突。拉片和拉头属于夹克。拍拉片用 lens 手部特写。删去拉片的 propDesigns、prop、carry、propAction。只在拉合一镜写 handBeat 拉上拉链，保持时省略 handBeat 和 handPace，直到真正放手才写 handBeat 松开。"+keep)
+            }
+        }
         try checkHeldInserts()
         let props = Set(shots.compactMap(\.prop))
         guard props.count <= 8, propDesigns.map({ designs in Set(designs.keys).isSubset(of:props) && designs.values.allSatisfy { valid($0,180) } }) ?? true else {
@@ -2790,7 +2842,7 @@ struct DirectorBoard: Codable, Equatable {
                     }
                 }
                 if s.handBeat == .release,gestures[i]==nil {
-                    throw DirectionFailure("\(shot) 的松开缺少之前的手势。松开拉片只接在同一地点拉上拉链的下一镜，前面不可添握拳。若原文明写拳头一直攥紧，前面才用握拳并保持。若没有需要放下的手，请省略松开和相关手部特写。")
+                    throw DirectionFailure("\(shot) 的松开缺少之前的手势。拉上拉链后可在同一地点保持到松开，中间只用安静镜头，省略其他手势、持物和肢体动作。若原文明写拳头一直攥紧，前面才用握拳并保持。若没有需要放下的手，请省略松开和相关手部特写。")
                 }
             }
             if let pace=s.handPace {
@@ -2808,7 +2860,7 @@ struct DirectorBoard: Codable, Equatable {
                               let lens=DetailLens(rawValue:other.lens)
                               return lens==nil || lens == .eyes || lens == .face
                           }) else {
-                        throw DirectionFailure("\(shot) 鞋子特写只拍单人站稳时自己穿的低帮鞋。使用静候，省略道具、表情与手势。低头和反应请单独留在看得见脸的镜头。")
+                        throw DirectionFailure("\(shot) 鞋子特写只拍单人站稳时自己穿的鞋或靴子。使用静候，省略道具、表情与手势。低头和反应请单独留在看得见脸的镜头。")
                     }
                 }
                 if detail == .button {
@@ -2820,7 +2872,7 @@ struct DirectorBoard: Codable, Equatable {
                     }
                 }
                 if detail == .hand,gestures[i]==nil {
-                    throw DirectionFailure("\(shot) 的手部特写需要本镜 handBeat 或同场延续的抚胸、握拳动作。没有对应动作请改用一般机位。")
+                    throw DirectionFailure("\(shot) 的手部特写需要本镜 handBeat 或同场延续的抚胸、握拳、夹住拉片的动作。没有对应动作请改用一般机位。")
                 }
                 let pair=cast.count==2 && (detail == .face || detail == .eyes)
                 if pair {
@@ -3021,7 +3073,7 @@ struct DirectorBoard: Codable, Equatable {
                     throw DirectionFailure("\(shot) 的演员仍持有之前的道具，请使用基础前行，或把原创走位安排在拿起道具前。")
                 }
                 if let k=performances.firstIndex(where:{ !Self.performanceFits(s, performance:$0, cast:cast.count) }) {
-                    throw DirectionFailure("\(shot) 第 \(k+1) 段原创表演要求这位演员的 moves 为“表情”，且特写机位以这位演员为主。请改 moves，或删去这段原创表演。")
+                    throw DirectionFailure("\(shot) 第 \(k+1) 段原创表演要求这位演员原地表演时 moves 为“表情”，原地双脚站定的 body 可在全景用“静候”。特写机位以这位演员为主。请改 moves，或删去这段原创表演。")
                 }
             }
             if let cues = s.gestureTiming {
@@ -3628,7 +3680,7 @@ struct DirectorService {
                          fixtureSpace:DirectorSetDrawing.FixtureSpace? = nil,
                          portrait:DirectorPortrait.Request? = nil,
                          revision:DirectorStoryReview.LocalRevision? = nil,
-                         amend: (@MainActor (DirectorBoard) -> (board:DirectorBoard, omitted:[Int]))? = nil,
+                         amend: (@MainActor (DirectorBoard) -> (board:DirectorBoard, omitted:[Int], revisit:Int?))? = nil,
                          validate:@MainActor (T)throws -> Void,
                          allButLastAttempt: (@MainActor (T)throws -> Void)? = nil) async throws -> T {
         let wire = CloudProvider.resolved(provider,baseURL:url)
@@ -3673,13 +3725,13 @@ struct DirectorService {
             In each shot write one literal lens label from \(options.joined(separator:" / ")). Keep camera angles, subject names and movement descriptions in beat. For ordinary medium or close framing of one person use 主角. A visual insert must name a supported subject.
             For one original actor with originalLook.style, direct cuts by what the audience learns. Establish the place, isolate a meaningful detail on the revelation, show its consequence in the actor, return to context when useful. Choose lens 眼神特写 for a decisive silent change of gaze or a story beat about a reflection in the eyes, 面部特写 for a facial reaction where the mouth matters (including speech). For a reflected clock, hanging lamp or distant light, name the object being watched in beat. Keep that moment distinct from looking away. Give these a story-specific faceBeat. Use 表盘特写 only to read the fixed station or wall clock, 吊灯特写 only when a hanging lamp itself changes or matters in this beat. Name that specific subject in beat. These inserts isolate the object (静候, no faceBeat, no speech). One location supports one such fixture.
             For a lasting mark on a surface that carries a memory, a clue or a reveal, isolate the mark itself for a beat when appropriate. Use 焊痕特写 for a weld on a metal railing, 刻痕特写 for a score or gouge in a rail, 裂纹特写 for a fracture in stone paving. Describe the actual surface and mark in beat. Keep the same location and use 静候 without faceBeat or speech. This is independent of the clock or lamp. Only one such mark per location. Never use a surface mark without support in the story. For a particular sewn button on the closed coat or jacket of a single standing adult, use 衣扣特写 on the beat when the audience needs to see the button itself to understand the story (e.g. a clue, repair or memory). Keep its position and colours in cast.design and name it in beat. This shows the actual garment. Use 静候, no prop, speech or hand gesture. A downward look already established can continue with 垂眼. Place the character's reaction on a visible face shot. Omit this lens for ordinary costume descriptions, manipulating a button, or a loose button. For a small object carried by a solo actor see 手持物特写 below. For other objects keep the actor and surroundings visible with an ordinary lens. Never substitute a different object mentioned elsewhere in the story. Do not invent objects or extra beats for these lenses. All detail lenses require stationary acting (静候/表情/点头/摇头), unchanged x, no actorView, originalPerformance or camera/focus timing. Omit prop except on 手持物特写. Use ordinary lenses for travel, physical action and groups of three. Respect explicit framing.
-            For a solo adult, if seeing what is on their own feet carries a clue or a memory in the text, you may choose 鞋子特写. Keep the exact low shoes, soles and laces in cast.design and beat. The actor must be standing still with both feet down. Use moves ["静候"], unchanged end, no dialogue, faceBeat, gestures, carry or prop. Show any downward look and facial response in their own visible shots. This lens is for low sneakers, canvas or lace-up leather shoes, never boots, loose objects, ordinary costume descriptions or walking.
+            For a solo adult, if seeing what is on their own feet carries a clue or a memory in the text, you may choose 鞋子特写. Keep the exact shoes or boots, soles and fastenings in cast.design and beat. The actor must be standing still with both feet down. Use moves ["静候"], unchanged end, no dialogue, faceBeat, gestures, carry or prop. Show any downward look and facial response in their own visible shots. Use this lens only for a story detail of the shoes or boots the actor is wearing. Exclude loose objects, routine costume descriptions and walking.
             With TWO stationary actors, keep both in moves and end even for a close-up. For a reaction you can isolate the acting character with 眼神特写 or 面部特写 and the REQUIRED faceBeat.actor (zero-based index of the visible actor). Choose the face when the smile matters. Use toward for an explicit look at the other stationary actor, omit toward when looking down. Keep their marks distinct and unchanged, no gestureTiming or actorView. Without faceBeat choose 主角 (actor 0), 对手 (actor 1) or a shared view. All object and hand inserts are solo only.
             For a small hand-held object central to a solo standing actor's discovery, use 手持物特写 when the audience needs to read it. Keep the same short prop name, "carry":0 and moves ["静候"] on its inserts and on its establishing shot in hand. Include the object's design in propDesigns. For a hinged pocket watch, locket, compact or keepsake case put "propAction":"open" / "close" ONLY on the actual opening / closing shot. Separate the two actions. An intervening shot showing the object does not repeat an action. Preserve any stated dial time, shape, decoration and colour. On a carried item use 手持物特写 even to read the dial or its decoration. 表盘特写 is only for a wall clock in the SET. Never turn a held watch into a wall clock or lamp. Use prop and carry on the establishing shot in hand and on shots of the object. For a facial reaction the grip continues automatically. You may omit prop and carry, or repeat the SAME prop with carry:0 and a stationary pose. Omit propAction and handBeat on the reaction. On an object insert omit handBeat, faceBeat, actorView, gestureTiming, transfer and dialogue. Do not add a carried item or mechanical action absent from the story.
             "wind" means WEATHER only. Ask whether the trees would still move without the vehicle. 列车带起的风、衣角翻动及车尾离开后的发梢余动都由引擎从列车的位置计算。若只有车风而无自然风，每一镜都写 "wind":0，包括过车和余动的镜头。 For independent wind in the story, put a signed integer "wind" (-10...10) on the affected SHOT. Positive blows toward screen right (从左吹来), negative toward screen left (从右吹来). Choose strength from the story. Repeat on consecutive shots for a continuing breeze, use 0 when it dies down. Omit for unrelated stories. Keep the hair design independent of the gust.
-            Match the acting controls to the visible change. A silent look, a smile or a pause can be played with faceBeat alone. Reserve originalPerformance.body and steps for a weight shift or footwork the audience needs to see. Keep the feet planted when only the expression changes.
+            Match the acting controls to the visible change. A silent look, a smile or a pause can be played with faceBeat alone. For a visible weight transfer, knee yielding or dip while both feet remain planted, use originalPerformance with body and curves:[] on a wide stationary shot. Show the transfer within that shot, including the recovery. Use moves 表情 or 静候. Keep the same end mark. Omit travel and steps. For actual footwork preserve the other travel rules. Keep the feet planted when only the expression changes.
             For a solo standing adult with a free hand, use the optional SHOT field "handBeat" for physical gestures explicitly present in the story. Use "抚胸" when a hand comes to rest against their own chest, "握拳" when they clench a fist at their side, "松开" when they unclench or lower the hand. Put the event on the matching source beat. The pose persists across quiet cuts until changed. For an already clenched hand, establish 握拳 on an earlier quiet shot at this location, even if only the later release is emphasized. Never start with 松开. Only with moves 静候, 表情, 点头 or 摇头, no prop, gestureTiming, actorView or originalPerformance. It may accompany faceBeat. When the fingers closing, opening or resting against cloth carry a silent beat, choose lens 手部特写 to isolate that gesture. Pair it with handBeat or cut to the held gesture in the same scene. Use 推进 when the face and hand need to be seen together. Omit for ordinary emotion, touching someone else, holding an object, or actions that require two hands.
-            When a solo actor explicitly zips up their own jacket, preserve that action on a separate quiet shot with handBeat 拉上拉链. The empty hand reaches, pulls, then drops within one shot. If the next shot shows the hand letting go at the collar, put handBeat 松开 in that immediately adjacent quiet shot at the same place to carry the grip across the cut. Do not precede 拉上拉链 with 握拳 or 抚胸. Keep the jacket with a visible front zipper and no neckwear. Use it once, without props or actorView in the sequence. A zip pull or slider is part of this jacket and never gets prop, propAction or 手持物特写. Mention the fastener material in the costume design when specified. Do not use for an unzip, a bag, buttons or a static costume detail.
+            When a solo actor explicitly zips up their own jacket, preserve that action on a separate quiet shot with handBeat 拉上拉链. Normally the hand reaches, pulls and drops within one shot. If the character holds the slider at the collar before letting go, place handBeat 松开 on the actual release. The grip continues through intervening quiet shots at this location. Omit handBeat and handPace during that hold. An intervening hand insert can show the held grip once, without a second pull. Do not precede 拉上拉链 with 握拳 or 抚胸. Keep the jacket with a visible front zipper and no neckwear. Use it once, without props or actorView in the sequence. 镜头中还捏着拉片时，保持同一地点，省略 handBeat 和 handPace，想看手指就用手部特写。拉片是衣服的一部分，不用握拳、手持物特写、prop、propDesigns、carry 或 propAction。 Mention the fastener material in the costume design when specified. Do not use for an unzip, a bag, buttons or a static costume detail.
             Only on the shot where a handBeat changes the hand pose, use optional "handPace" for a specific quality of motion in the prose. 试探 starts, checks back and tries again when the character hesitates or tests a painful movement. 迅速 for sudden action, 缓慢 for an unbroken slow gesture. 逐指 is for expressly curling or opening the fingers one by one, only into or out of a fist. Read repeated actions separately and reflect any change in effort or speed. Omit for ordinary movement or a pose already held.
             Distinguish wet eyes from a tear that actually rolls down the cheek. When the prose explicitly describes either, use faceBeat mood 担心 and choose detail 含泪 for pooling or 落泪 for release. Both can be performed with a three-quarter face. For a tear leaving the eye, include the cheek in the shot. Use blink only if supported. Never add tears just because a character is sad. Leave settle absent when the expression persists. If the emotion changes within the same beat, put the resulting mood in settle. A smile is 开心, an explicit return to calm is 平静. Preserve the final expression in the story instead of inventing a release.
             When the story explicitly describes one of one or two stationary actors looking down, distinguish the action. For the eyes alone choose faceBeat.detail "垂眼". For lowering the head (e.g. 低下头, 垂首, 低头看) choose faceBeat.detail "低头" with move 静候 or 表情 for that actor, no originalPerformance or gestureTiming. The gaze leads a single downward head turn followed by the shoulders. Keep enough of the actor visible to read the change. Neither is a repeated nod or a greeting bow. Omit toward and actorView. Never infer downward gaze from worry or a stare alone.
@@ -3888,6 +3940,13 @@ struct DirectorService {
                     if let amend {
                         let amended = await amend(board)
                         omitted = amended.omitted
+                        // When the model supplied a weight transfer, give
+                        // it a chance to correct an over-fast or broken
+                        // body track before accepting a static shot.
+                        if glm,revision==nil,attempt<attempts,board.originalLook != nil,
+                           let number=amended.revisit {
+                            throw DirectionFailure("第 \(number) 镜重心动作无法执行。请保留剧情中的原地重心变化，重交这镜的 originalPerformance，放在全景并保持同一 end 站位，moves 用表情或静候。actor 从 0 开始。body 给 3–9 个 at、x、y、lean 整数点。at 从 0 到 100，首尾 x、y、lean 都是 0。中间向下 y 为正，幅度和速度要符合镜头时长。保持脚不离地就省略 steps、travel。无单独关节动作时用 curves:[]。")
+                        }
                         board = amended.board
                     }
                     if let adjusted = board as? T { value = adjusted }
@@ -4250,11 +4309,14 @@ extension DirectorService {
                        cuts: (@MainActor (DirectorBoard) -> [Range<Int>])? = nil,
                        validate:@escaping @MainActor (DirectorBoard)throws -> Void) async throws -> DirectorBoard {
         let clock: @MainActor (DirectorBoard) -> [Range<Int>] = cuts ?? { $0.cuts(12) }
-        let amend: @MainActor (DirectorBoard) -> (board:DirectorBoard, omitted:[Int]) = { board in
+        let amend: @MainActor (DirectorBoard) -> (board:DirectorBoard, omitted:[Int], revisit:Int?) = { board in
             var amended = board.withCatchTiming(brief:brief)
             amended.nameFirstLocation()
-            let omitted = amended.omitUnusablePerformances(brief: brief, cuts: clock(board))
-            return (amended, omitted)
+            var revisit:Int?
+            let omitted = amended.omitUnusablePerformances(brief: brief, cuts: clock(board)) { number in
+                if revisit==nil { revisit=number }
+            }
+            return (amended, omitted, revisit)
         }
         let validateOriginal: @MainActor (DirectorBoard)throws -> Void = { board in
             try validate(board)
@@ -4774,10 +4836,16 @@ extension DirectorVisualReview {
     /// Local checks use only the current shot, never a neighboring reference.
     /// The final MP4 is compared at the same moments, after face and audio work.
     static func actingFrames(_ shot:DirectorBoard.Shot,cut:Range<Int>,index:Int,
-                             repair:DirectorShotRepair?) throws -> [Int] {
+                             repair:DirectorShotRepair?,hand:DirectorFigure.HandAct? = nil) throws -> [Int] {
+        if shot.handBeat == .release,hand?.cut==cut,let marks=hand?.releaseFrames,
+           shot.lens==DirectorBoard.DetailLens.hand.rawValue || shot.faceBeat==nil {
+            return marks
+        }
         if shot.handBeat == .zipUp {
-            let act=DirectorFigure.HandAct(start:.release,end:.zipUp,cut:cut,pace:shot.handPace)
-            guard let grip=act.travel else { throw DirectorFigure.Fastening.failure }
+            // The release can be a later shot. Use the very same
+            // clock that moved the tab, including its hold decision.
+            let act=hand ?? DirectorFigure.HandAct(start:.release,end:.zipUp,cut:cut,pace:shot.handPace)
+            guard act.cut==cut,let grip=act.travel else { throw DirectorFigure.Fastening.failure }
             return [grip.lowerBound,(grip.lowerBound+grip.upperBound)/2,grip.upperBound]
         }
         if let action=shot.propAction {
@@ -4822,7 +4890,8 @@ extension DirectorVisualReview {
 
     /// Adjacent continuity has priority. A new visit can consume the
     /// previous visit's unused tail if both shots are ordinary.
-    static func samplingPlan(shots:[DirectorBoard.Shot],cuts:[Range<Int>],repaired:Set<Int> = []) throws -> [Sampling] {
+    static func samplingPlan(shots:[DirectorBoard.Shot],cuts:[Range<Int>],repaired:Set<Int> = [],
+                             hands:[Int:DirectorFigure.HandAct] = [:]) throws -> [Sampling] {
         guard shots.count == cuts.count else { throw DirectionFailure("视觉审片镜头与帧区间无法对齐，已停止。") }
         guard zip(cuts,cuts.dropFirst()).allSatisfy({ $0.upperBound == $1.lowerBound }) else {
             throw DirectionFailure("视觉审片帧区间不连续，无法对齐切点，已停止。")
@@ -4833,8 +4902,12 @@ extension DirectorVisualReview {
             if let name=shot.location { current=name }
             return current
         }
+        func sliderAction(_ i:Int) -> Bool {
+            shots[i].handBeat == .zipUp || hands[i]?.releaseFrames != nil
+        }
         func ordinary(_ i:Int) -> Bool {
-            shots.indices.contains(i) && cutReferenceEligible(shots[i]) && !repaired.contains(i) && cuts[i].count>=minimumCutFrames
+            shots.indices.contains(i) && !sliderAction(i) && cutReferenceEligible(shots[i])
+                && !repaired.contains(i) && cuts[i].count>=minimumCutFrames
         }
         var references=[Int:Int](), reserved=Set<Int>(), lastVisit=[String:Int]()
         for i in shots.indices {
@@ -4862,10 +4935,10 @@ extension DirectorVisualReview {
         return try shots.indices.map { i in
             var plan=Sampling()
             let cut = cuts[i]
-            if shots[i].duel != nil || shots[i].listenerReaction != nil ||
+            if sliderAction(i) || shots[i].duel != nil || shots[i].listenerReaction != nil ||
                 (shots[i].faceBeat != nil && shots[i].originalPerformance?.isEmpty != false && cut.count>=12) ||
                 (shots[i].turnIntoView == true && cut.count >= 48) {
-                plan.frames = try actingFrames(shots[i],cut:cut,index:i,repair:nil)
+                plan.frames = try actingFrames(shots[i],cut:cut,index:i,repair:nil,hand:hands[i])
                 return plan
             }
             let leads=reserved.contains(i),follows=references[i] != nil
@@ -4922,7 +4995,8 @@ extension DirectorService {
         let repaired=Set(board.shots.indices.filter { shotRepair?.gestures[$0] != nil })
         let exchanges = try FilmWalkMatch.exchanges(board,brief:brief,seconds:seconds)
         let reserved = Set(exchanges.flatMap { [$0.incoming-1,$0.incoming] })
-        let plan=try DirectorVisualReview.samplingPlan(shots:board.shots,cuts:cuts,repaired:repaired.union(reserved))
+        let plan=try DirectorVisualReview.samplingPlan(shots:board.shots,cuts:cuts,repaired:repaired.union(reserved),
+                                                       hands:DirectorFigure.HandAct.plan(board,cuts))
         guard dialogueFrames.allSatisfy({ cuts.indices.contains($0.key) && cuts[$0.key].contains($0.value) }),
               handoffVoiceFrames.keys.allSatisfy({ dialogueFrames[$0] != nil && board.shots[$0].hasTurnHandoff })
         else { throw DirectionFailure("对白审片的帧索引与镜头不一致。") }
