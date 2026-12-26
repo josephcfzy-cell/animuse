@@ -3507,12 +3507,49 @@ actor GLM54LiveTest {
                     let start=hold.source.settle
                     guard let rest=drawing(-1),let first=drawing(start),
                           first.count==rest.count else { throw FilmRequestError.failed }
-                    let lift=zip(rest,first).map { $0.distance(to:$1) }.max() ?? 0
-                    var drift=0.0
-                    for frame in start...end {
-                        guard let points=drawing(frame),points.count==first.count else { throw FilmRequestError.failed }
-                        drift=max(drift,zip(first,points).map { $0.distance(to:$1) }.max() ?? 0)
+                    // A lowered head can rise after the smile
+                    // settles. Only the embedded lip bank shares that
+                    // displacement. Verify its translation against the
+                    // nose and independently measure *every* anchor
+                    // and Bezier handle of the settled mouth.
+                    let carried=cuts.firstIndex(of:hold.source.cut).map { i in
+                        root?.tags.contains("director:head-hold:\(i+1)")==true ||
+                        root?.tags.contains("director:lower-head:\(i+1)")==true
+                    } ?? false
+                    let rising=carried && embedded && nasalPlanes
+                    func nose(_ f:Int) throws -> Vec2 {
+                        guard let posed=layer.vectorArt(at:p.frameClock.seconds(f),samplingPaint:false),
+                              posed.shapes.indices.contains(index+2) else { throw FilmRequestError.failed }
+                        let vertices=LiveCloth.polygon(posed.shapes[index+2])
+                        guard let tip=vertices.max(by:{ $0.y<$1.y }) else { throw FilmRequestError.failed }
+                        return tip
                     }
+                    guard let anchor=first.first,let blank=rest.first else { throw FilmRequestError.failed }
+                    let noseAtStart=rising ? try nose(start) : .zero
+                    let offset=rising ? anchor-blank : .zero
+                    let lift=zip(rest,first).map { ($0+offset).distance(to:$1) }.max() ?? 0
+                    var drift=0.0,travel=0.0
+                    for frame in start...end {
+                        guard let points=drawing(frame),points.count==first.count,let now=points.first else { throw FilmRequestError.failed }
+                        let delta=rising ? now-anchor : .zero
+                        if rising {
+                            let reference=try nose(frame)-noseAtStart
+                            // During recovery the nose recedes farther
+                            // than the mouth. A moving mouth on a fixed
+                            // nose, an opposite move, or divergent corners
+                            // cannot pass as head travel.
+                            let sign=reference.y<0 ? -1.0 : 1.0
+                            let dy=sign*delta.y,limit=abs(reference.y)
+                            guard dy>=0.45*limit-0.01,dy<=1.07*limit+0.01,
+                                  abs(delta.x)<=0.45*limit+0.01 else {
+                                print("Online lip following · F\(frame) · tip \(reference) · lip \(delta)")
+                                throw FilmRequestError.failed
+                            }
+                            travel=max(travel,delta.length)
+                        }
+                        drift=max(drift,zip(first,points).map { ($0+delta).distance(to:$1) }.max() ?? 0)
+                    }
+                    if rising { print("Online lip following · \(end-start+1) frames · \(travel) px head travel · \(drift) residual") }
                     let count=cuts.filter { $0.lowerBound>=hold.source.cut.upperBound }.count
                     print("Online pullback · F\(start)–\(end) · lip offset \(lift) · max drift \(drift) · \(count) cuts · embedded \(embedded)")
                     guard lift>0.001,drift<0.001 else { throw FilmRequestError.failed }
