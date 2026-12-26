@@ -233,11 +233,19 @@ actor GLM54LiveTest {
     /// Report only fixed categories, never the trace itself. A correction
     /// can contain the director's own field names and production notes.
     static func rejection(_ detail:String) {
-        if detail.contains("必需的字段") {
+        if let opening=detail.range(of:"字段 \""),
+           let closing=detail[opening.upperBound...].firstIndex(of:"\"") {
             let fields=["size","skin","iris","features","hair","degrees","coat","trousers","accent","metal",
-                        "build","stance","hem","fabric","position","face","thread"]
-            if let field=fields.first(where:{ detail.contains("字段 \"\($0)\"") }) {
-                print("Online missing field · \(field)")
+                        "build","stance","hem","fabric","position","face","thread","shape","length","jaw",
+                        "cheek","chin","midface","bridge","age","maturity","templeSilver","brows","eyelids",
+                        "garment","emblem","collar","form","turn","lean","ease","taper","upperArm","view",
+                        "portrait","threeQuarter","bangs","part","fringe","locks","color","figure",
+                        "mood","detail","peak","reaction","held","casework","noun","actor","paint","layout"]
+            let path=detail[opening.upperBound..<closing]
+            let segments=path.split { !$0.isLetter }.map(String.init)
+            if let field=segments.last(where:{ fields.contains($0) }) {
+                let kind=detail.contains("必需的字段") ? "missing" : "invalid"
+                print("Online \(kind) field · \(field)")
             }
         }
         let known=["timeout","auth","request-cancelled","configuration","connection","tls","response-limit",
@@ -822,12 +830,17 @@ actor GLM54LiveTest {
                   let reveal=board.shots.indices.first(where:{ i in
                       let shot=board.shots[i]
                       guard i>end,let face=shot.faceBeat,(face.settle ?? face.mood)=="开心" else { return false }
-                      return DirectorBoard.lenses.contains(shot.lens) || shot.lens==DirectorBoard.DetailLens.face.rawValue
+                      return ["推进","拉远",DirectorBoard.DetailLens.face.rawValue].contains(shot.lens)
                   }),let first=board.shots.firstIndex(where:{ $0.prop==name && $0.carry==0 }),
                   (story != "cornflower" || first==0) else {
                 print("Online held ending · missing initial grip or visible smile")
                 throw FilmRequestError.failed
             }
+            guard let skull=p.layers.first(where:{ $0.tags.contains("director:body:头") }),
+                  skull.tags.contains("director:portrait-push:\(reveal+1)") ||
+                  skull.tags.contains("director:portrait-pull:\(reveal+1)") ||
+                  skull.tags.contains("director:detail:\(reveal+1):"+DirectorBoard.DetailLens.face.rawValue)
+            else { throw FilmRequestError.failed }
             print("Online held ending · first possession \(first+1) · last action \(end+1) · visible smile \(reveal+1)")
         }
         let objects=p.layers.filter { $0.tags.contains("film-prop:"+name) }
@@ -2601,8 +2614,34 @@ actor GLM54LiveTest {
                 $0.tags.contains("director:body:躯干") &&
                     $0.tags.contains("director:detail:\(i+1):"+DirectorBoard.DetailLens.button.rawValue)
             }
-            let close=board.shots[i].lens=="推进" || nearHand != nil || fastening != nil || [DirectorBoard.DetailLens.eyes,.face].contains {
+            let pull=head.tags.contains("director:portrait-pull:\(i+1)")
+            let close=board.shots[i].lens=="推进" || pull || nearHand != nil || fastening != nil || [DirectorBoard.DetailLens.eyes,.face].contains {
                 head.tags.contains("director:detail:\(i+1):"+$0.rawValue)
+            }
+            let shot=board.shots[i]
+            if close,shot.faceBeat?.actor==0,shot.actorView==nil,shot.handBeat==nil,
+               shot.moves==["静候"] || shot.moves==["表情"],
+               pull || head.tags.contains("director:portrait-push:\(i+1)") ||
+                head.tags.contains("director:detail:\(i+1):"+DirectorBoard.DetailLens.face.rawValue) {
+                let ticks=2*cut.lowerBound...2*(cut.upperBound-1)
+                var low=Double.infinity,high=0.0,start=0.0,end=0.0
+                for k in ticks {
+                    try Task.checkCancellation()
+                    let t=Double(k)/(p.frameClock.rate*2),pose=Pose(project:p,time:t)
+                    let camera=pose.camera
+                    guard pose.isVisible(head),let box=EvaluatedFraming.bounds(head.id,pose:pose),
+                          DirectorStage.ensembleFits(box,centre:camera.center,zoom:camera.zoom,
+                            width:p.canvasWidth,height:p.canvasHeight,safeFraction:0.98) else {
+                        throw FilmRequestError.failed
+                    }
+                    low=min(low,box.height*camera.zoom)
+                    high=max(high,box.height*camera.zoom)
+                    if k==ticks.lowerBound { start=camera.zoom }
+                    if pull,k>ticks.lowerBound,camera.zoom>end+0.00001 { throw FilmRequestError.failed }
+                    end=camera.zoom
+                }
+                print("Online reaction framing · shot \(i+1) · \(shot.lens) · \(ticks.count) samples · height \(Int(low)) to \(Int(high)) px · zoom \(start) to \(end)")
+                guard low>=p.canvasHeight/5,!pull || end<start else { throw FilmRequestError.failed }
             }
             let wall=set.pieces.first { item in
                 item.depth == .mid && item.paths.count>=36 && item.lights?.filter({ $0.field == .glass }).count==4

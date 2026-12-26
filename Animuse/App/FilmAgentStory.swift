@@ -3740,7 +3740,7 @@ struct DirectorNovelAdaptation: Decodable {
                 text+="原文人物一开始已持有物品。第一镜就写这个 prop 和 carry:0，保持同一个人的握持。"
             }
             if let reaction {
-                text+="最后一次操作完成后，原文还有人物反应。保留独立可见人物镜，写 faceBeat，最后的情绪为 \(reaction.rawValue)。表情必须在物件动作之后实际可见，不能只在 beat 中说明。"
+                text+="最后一次操作完成后，原文还有人物反应。请给这次反应留一镜能看清表情的画面，选面部特写、推进或拉远，写 faceBeat 和静候或表情动作，最后的情绪为 \(reaction.rawValue)。表情必须在物件动作之后实际可见，不能只在 beat 中说明。"
             }
             return text
         }
@@ -3765,7 +3765,10 @@ struct DirectorNovelAdaptation: Decodable {
                     if let detail=DirectorBoard.DetailLens(rawValue:shot.lens) {
                         return detail == .face || (detail == .eyes && reaction != .joy)
                     }
-                    return DirectorBoard.lenses.contains(shot.lens)
+                    return (shot.lens=="推进" || shot.lens=="拉远") &&
+                        (shot.moves==["静候"] || shot.moves==["表情"]) &&
+                        shot.actorView==nil && shot.handBeat==nil && shot.focusTiming==nil &&
+                        shot.originalPerformance?.isEmpty != false
                 }
                 guard visible else { throw DirectionFailure("手持物操作后看不到结尾反应。"+directions) }
             }

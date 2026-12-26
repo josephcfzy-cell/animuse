@@ -6505,24 +6505,35 @@ enum DirectorStage {
         return PortraitLens(centre:centre,start:start,end:end)
     }
 
-    private static func portraitPush(head:Layer,root:Layer,shot:DirectorBoard.Shot,
+    // Pulling OUT while a new expression lands still needs a readable
+    // face. A separate establishing shot or a pullback on the empty set
+    // keeps the ordinary wide path, as does a walk or a blocked camera.
+    private static func reactionPull(_ shot:DirectorBoard.Shot) -> Bool {
+        shot.lens=="拉远" && shot.faceBeat?.actor==0 && shot.faceBeat?.valid==true &&
+            (shot.moves==["静候"] || shot.moves==["表情"]) && shot.handBeat==nil &&
+            shot.actorView==nil && shot.turnIntoView != true && shot.propAction==nil
+    }
+
+    private static func portraitMove(head:Layer,root:Layer,shot:DirectorBoard.Shot,
                                      cut:Range<Int>,in p:inout Project) throws -> Bool {
-        guard shot.lens=="推进",shot.faceBeat?.actor==0 || shot.moves==["回望"] || shot.handBeat != nil,shot.actorView==nil,
+        let pull=reactionPull(shot)
+        guard shot.lens=="推进" || pull,shot.faceBeat?.actor==0 || shot.moves==["回望"] || shot.handBeat != nil,shot.actorView==nil,
               shot.focusTiming==nil,shot.originalPerformance?.isEmpty != false,
               (shot.prop==nil || shot.passiveGrip),shot.listenerReaction==nil,shot.duel==nil,shot.handoff==nil,
               let lens=try portraitLens(head:head,root:root,cut:cut,in:p) else { return false }
-        // The model's timing defines when to push, not the size of the
-        // actor. Replace only the values of the existing hold/travel keys.
+        // Use the same measured envelope for both directions. Keep
+        // the model's hold and travel landmarks in their original order.
+        let from=pull ? lens.end : lens.start,to=pull ? lens.start : lens.end
         if let timing=shot.cameraTiming {
             guard let window=timing.window(cut) else { return false }
             writeRamp(timing,window:window,cut:cut,start:lens.centre,end:lens.centre,
-                      from:lens.start,to:lens.end,camera:&p.camera)
+                      from:from,to:to,camera:&p.camera)
             return true
         }
         for frame in cut {
             let t=p.frameClock.seconds(frame),u=Double(frame-cut.lowerBound)/Double(cut.count-1)
             let easing:Easing = frame==cut.upperBound-1 ? .segmentStep : .linear
-            let z=lens.start+(lens.end-lens.start)*u*u*(3-2*u)
+            let z=from+(to-from)*u*u*(3-2*u)
             p.camera.x.setKey(time:t,value:lens.centre.x,easing:easing)
             p.camera.y.setKey(time:t,value:lens.centre.y,easing:easing)
             p.camera.zoom.setKey(time:t,value:z,easing:easing)
@@ -7545,11 +7556,13 @@ enum DirectorStage {
                     layer.tags.contains("director:drawn-rig") && film.descendants(ofLayer:layer.id).contains(head.id)
                 }
                 guard heads.count==1,head.tags.contains("director:body:头"),roots.count==1,let root=roots.first,
-                      board.cast.count==1,shot.lens=="推进",shot.faceBeat?.actor==0 || shot.moves==["回望"] || shot.handBeat != nil,
+                      board.cast.count==1,shot.lens=="推进" || reactionPull(shot),
+                      shot.faceBeat?.actor==0 || shot.moves==["回望"] || shot.handBeat != nil,
                       staging[i].start==staging[i].end,!staging[i].matchCamera,
                       let lens=try portraitLens(head:head,root:root,cut:cut,in:film) else { throw problem }
+                let pull=reactionPull(shot)
                 writeRamp(timing,window:window,cut:cut,start:lens.centre,end:lens.centre,
-                          from:lens.start,to:lens.end,camera:&expected)
+                          from:pull ? lens.end : lens.start,to:pull ? lens.start : lens.end,camera:&expected)
             } else {
                 try timedLens(timing,lens:shot.lens,blocking:staging[i],cut:cut,camera:&expected)
             }
@@ -7570,6 +7583,8 @@ enum DirectorStage {
             if heads.isEmpty {
                 guard (shot.lens == "推进" && from == 1 && to > 1 && to <= 1.24) ||
                       (shot.lens == "拉远" && from > 1 && from <= 1.24 && to == 1) else { throw problem }
+            } else if reactionPull(shot) {
+                guard to>2,from>to,from<=5.6 else { throw problem }
             } else {
                 guard from>2,to>from,to<=5.6 else { throw problem }
             }
@@ -9945,8 +9960,9 @@ enum DirectorStage {
                         else if skull.portrait != nil { portraits.insert(i) }
                     }
                 } else if skull.portrait?.figure != nil,let index=rigs[0].joints["头"],
-                          try portraitPush(head:p.layers[index],root:p.layers[rigs[0].base],shot:shot,cut:cut,in:&p) {
-                    p.layers[index].tags.append("director:portrait-push:\(i+1)")
+                          try portraitMove(head:p.layers[index],root:p.layers[rigs[0].base],shot:shot,cut:cut,in:&p) {
+                    let kind=reactionPull(shot) ? "pull" : "push"
+                    p.layers[index].tags.append("director:portrait-\(kind):\(i+1)")
                     portraits.insert(i)
                     if shot.cameraTiming != nil { ramps.append(String(i)) }
                 }
@@ -13186,12 +13202,24 @@ enum DirectorStage {
             required[i]=[members.count]
             members.append([layer])
         }
-        try validateShotPresence(cuts:cuts,members:members,required:required,project:p)
+        var portraits=[Int:UUID]()
+        if rigs.count==1,let skull=rigs[0].joints["头"] {
+            let head=p.layers[skull]
+            for (i,shot) in board.shots.enumerated() where shot.faceBeat?.actor==0 &&
+                shot.actorView==nil && shot.handBeat==nil && (shot.moves==["静候"] || shot.moves==["表情"]) {
+                let measured=head.tags.contains("director:portrait-push:\(i+1)") ||
+                    head.tags.contains("director:portrait-pull:\(i+1)") ||
+                    head.tags.contains("director:detail:\(i+1):"+DirectorBoard.DetailLens.face.rawValue)
+                if measured { portraits[i]=head.id }
+            }
+        }
+        try validateShotPresence(cuts:cuts,members:members,required:required,project:p,portraits:portraits)
     }
 
     /// Scan every existing picture frame, not only the first/middle/last.
     /// This is an evaluated drawable presence check, not a pixel/silhouette audit.
-    static func validateShotPresence(cuts:[Range<Int>],members:[[Layer]],required:[[Int]],project p:Project) throws {
+    static func validateShotPresence(cuts:[Range<Int>],members:[[Layer]],required:[[Int]],project p:Project,
+                                     portraits:[Int:UUID] = [:]) throws {
         let clock = p.frameClock
         guard let total = clock.count(seconds:p.duration), total > 0, total <= 1440,
               !cuts.isEmpty, cuts.count == required.count, cuts.first?.lowerBound == 0,
@@ -13212,6 +13240,17 @@ enum DirectorStage {
                 let c = pose.camera.center, z = pose.camera.zoom
                 guard pose.depthPlanes == nil, c.x.isFinite,c.y.isFinite,z.isFinite,z > 0 else {
                     throw DirectionFailure("镜 \(k+1) 第 \(frame) 帧无法检查二维机位。")
+                }
+                // A sliver of coat proves presence, but cannot deliver
+                // a facial change. Require the entire measured head and
+                // at least a fifth of frame height, even at the wide end.
+                if let id=portraits[k] {
+                    guard let head=resolved[id],pose.isVisible(head),
+                          let box=EvaluatedFraming.bounds(id,pose:pose),box.height*z>=p.canvasHeight*0.20,
+                          ensembleFits(box,centre:c,zoom:z,width:p.canvasWidth,height:p.canvasHeight,
+                                       safeFraction:0.98) else {
+                        throw DirectionFailure("镜 \(k+1) 第 \(frame) 帧人物反应太小或被裁切，请调整人物近景。")
+                    }
                 }
                 let w = p.canvasWidth/(2*z), h = p.canvasHeight/(2*z)
                 for i in required[k] {
@@ -15197,7 +15236,7 @@ extension DirectorStage {
         // Only recompute lenses that the original camera pass accepted.
         for i in cuts.indices where plan[cuts[i].lowerBound] != nil &&
             original.tags.contains("director:portrait-push:\(i+1)") {
-            guard try portraitPush(head:original,root:body,shot:board.shots[i],cut:cuts[i],in:&candidate)
+            guard try portraitMove(head:original,root:body,shot:board.shots[i],cut:cuts[i],in:&candidate)
             else { return [] }
         }
         for (j,yaw) in angles.enumerated() {
