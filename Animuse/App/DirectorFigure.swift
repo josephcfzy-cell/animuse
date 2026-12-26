@@ -884,6 +884,7 @@ private struct FigureDraft {
     let height:Double
     let side,back,comic,ink:Bool
     let coat,shade,light,glint,edge,deep,cloth,clothLight,boot,leather:String
+    let trouserTurn,trouserFold,trouserRim:String
     let metal,gold,bronze,accent,accentDark,accentLight,skin,skinShade,skinLight,skinLine:String
     let build,fingerLength:Int
     let load:Double
@@ -964,7 +965,17 @@ private struct FigureDraft {
         glint=mix(coat,"FFF1CF",shine)
         cloth=spec.trousers
         deep=mix(cloth,"0C0B22",comic ? 88 : 64)
-        clothLight=mix(cloth,"9FBED2",25)
+        // A receding thigh stays in the same value family. Reserve the
+        // dark hardware colour for boots and deep occlusion. A pale dye
+        // can be lighter than the sky, even on the side facing the light.
+        let dye=Int(cloth,radix:16) ?? 0
+        let value=(21*(dye>>16)+72*((dye>>8)&255)+7*(dye&255))/100
+        let pool=mix("9FBED2","FFFCF4",min(100,max(0,value-136)))
+        trouserTurn=mix(cloth,"202039",comic ? 14 : 10)
+        let fold=(comic ? 49 : ink ? 33 : 38)-min(16,value/13)
+        trouserFold=mix(cloth,"101027",fold)
+        clothLight=mix(cloth,pool,comic ? 27 : ink ? 17 : 21)
+        trouserRim=mix(cloth,"FFF2D9",comic ? 49 : 35)
         boot=mix(deep,"231828",41)
         leather=mix(boot,"BC9690",30)
         metal=spec.metal
@@ -1055,16 +1066,16 @@ private struct FigureDraft {
             return stage(center+v.x*(side ? 1 : sign)*thigh,stature(y)+rise)
         }
         let wide=83+build/4+(spec.cut == .flight ? 8 : 0)
-        let fill=side && !near ? deep : cloth
+        let fill=side && !near ? trouserTurn : cloth
         panel.fill(edge,"-\(wide) 610 Q -77 555 18 579 Q \(wide) 576 \(wide+4) 682 C \(wide+14) 825 59 982 51 1040 L 64 1078 L 56 1116 C 67 1215 50 1250 39 1338 L 35 1579 L -41 1576 L -45 1348 Q -76 1190 -54 1102 L -61 1062 Q -81 934 -\(wide) 610")
         panel.fill(fill,"-\(wide-6) 623 Q -53 571 18 586 Q \(wide) 584 \(wide-2) 693 Q \(wide+7) 831 45 1041 L 57 1077 L 49 1116 Q 67 1172 30 1350 L -40 1364 Q -68 1188 -46 1102 L -55 1061 Q -73 887 -\(wide-6) 623")
-        panel.fill(deep,"-\(wide-6) 644 L 43 735 L -27 723 L -3 800 L -38 758 Q -58 907 -18 1026 L -37 1076 L 33 1051 L -29 1106 Q -58 1191 -8 1284 L -27 1333 L -46 1311 L -58 1190 L -45 1104 L -53 1071")
+        panel.fill(trouserFold,"-\(wide-6) 644 Q -36 696 50 719 Q 9 728 -24 719 L -5 784 Q -29 770 -40 753 Q -49 925 -18 1026 L -37 1076 L 33 1051 L -29 1106 Q -52 1193 -8 1284 L -27 1333 L -46 1311 L -58 1190 L -45 1104 L -53 1071")
         if near || !side {
             panel.fill(clothLight,"\(wide-14) 698 Q \(wide+8) 824 38 1012 L 21 1039 L 0 1003 L 16 1014 Q 41 884 20 778 L 53 815")
-            panel.line(light,wide-9,737,wide+12,819,45,982,5)
+            panel.line(trouserRim,wide-9,737,wide+12,819,45,982,5)
             panel.fill(clothLight,"43 1094 Q 56 1147 39 1271 L 14 1238 L 18 1190 L -4 1153 L 25 1170")
         }
-        panel.fill(deep,"-47 1030 L 17 1056 L 42 1039 L 22 1065 L -43 1086 L 17 1086 L -6 1109 L -38 1114 L 18 1147 L -53 1123")
+        panel.fill(trouserFold,"-47 1030 L 17 1056 L 42 1039 L 22 1065 L -43 1086 L 17 1086 L -6 1109 L -38 1114 L 18 1147 L -53 1123")
         panel.line(clothLight,-41,1086,-13,1071,34,1071,7)
         panel.line(edge,45,1100,26,1117,-34,1114,4)
         // Compression above the knee, tension down the outside of the calf.
@@ -1072,12 +1083,12 @@ private struct FigureDraft {
             for i in 0..<4 { panel.line(edge,-33+9*i,1021+4*i,-23+9*i,1015+5*i,-7+7*i,985+9*i,5-i) }
         } else if ink {
             panel.line(clothLight,35,1160,55,1212,-8,1281,12)
-            panel.line(deep,-38,1011,-17,1035,18,1047,8)
+            panel.line(trouserFold,-38,1011,-17,1035,18,1047,8)
         } else {
-            panel.line(light,29,1091,16,1094,-1,1106,3)
+            panel.line(trouserRim,29,1091,16,1094,-1,1106,3)
             panel.line(clothLight,-32,1140,-39,1172,-30,1230,5)
         }
-        panel.line(deep,-48,1246,-16,1293,40,1304,8)
+        panel.line(trouserFold,-48,1246,-16,1293,40,1304,8)
         // A side shoe has a heel, toe and arch. In a rear view the ankle
         // hides the toe, leaving only the heel counter and sole visible.
         if side {
@@ -1107,8 +1118,8 @@ private struct FigureDraft {
             // Bloused trouser leg gathered into a short, reinforced boot.
             panel.fill(edge,"-63 1176 Q -92 1281 -58 1365 L -69 1390 L -47 1447 L 47 1444 L 66 1394 L 57 1353 Q 80 1286 54 1152")
             panel.fill(fill,"-58 1160 Q -82 1296 -51 1367 L -62 1388 L -42 1437 L 44 1436 L 59 1394 L 51 1352 Q 78 1289 50 1150")
-            panel.fill(deep,"-60 1197 L -39 1329 L -11 1301 L -32 1360 L 35 1337 L -32 1389 L 41 1378 L -39 1420 L -56 1386 L -48 1357")
-            panel.fill(clothLight,"26 1185 Q 72 1256 42 1341 L 40 1308 L 17 1343 L 31 1286")
+            panel.fill(trouserFold,"-60 1197 L -39 1329 L -11 1301 L -32 1360 L 35 1337 L -32 1389 L 41 1378 L -39 1420 L -56 1386 L -48 1357")
+            panel.fill(side && !near ? cloth : clothLight,"26 1185 Q 72 1256 42 1341 L 40 1308 L 17 1343 L 31 1286")
             panel.fill(leather,"-47 1436 L 44 1424 L 42 1459 L -47 1467")
             panel.fill(edge,"-47 1489 L 40 1504 L 37 1539 L -46 1521")
             panel.fill(metal,"18 1431 L 41 1428 L 39 1455 L 17 1458")

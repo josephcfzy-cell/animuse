@@ -132,10 +132,8 @@ enum FilmCloudPlanner {
         if CloudWire.stoppedAtLimit(provider: input.provider, data: data), !CloudWire.carriesObject(content) {
             throw FilmRequestError.cutOff
         }
-        guard !content.isEmpty, let read = try? CloudWire.extractText(provider: input.provider, data: data) else {
-            throw FilmRequestError.badResponse
-        }
-        return read
+        guard !content.isEmpty else { throw FilmRequestError.badResponse }
+        return content
     }
 
     private static func validate(_ response: URLResponse) throws {

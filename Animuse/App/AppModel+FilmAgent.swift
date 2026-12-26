@@ -115,6 +115,41 @@ struct FilmTurnaround {
     let svg: Data
 }
 
+/// Keep the original compressed preview samples for local scrubbing.
+/// Never render a second time or store a copy in the chat archive.
+struct FilmPreviewReel {
+    struct Sample:Identifiable {
+        let shot:Int
+        let frame:Int
+        let beat:String
+        let image:Data
+        let midpoint:Bool
+        var id:Int { frame }
+    }
+    static let limit=16*1024*1024
+    let shots:Int
+    let rate:Double
+    private(set) var samples=[Sample]()
+    private(set) var bytes=0
+    private(set) var omitted=0
+
+    mutating func keep(_ sample:Sample) {
+        let size=sample.image.count
+        guard size>0,size<=Self.limit else { omitted+=1; return }
+        if sample.midpoint && bytes+size>Self.limit {
+            // Preserve one representative per shot ahead of the extra
+            // acting samples. Never evict a midpoint for a later extra.
+            while bytes+size>Self.limit,let i=samples.lastIndex(where:{ !$0.midpoint }) {
+                bytes-=samples.remove(at:i).image.count
+                omitted+=1
+            }
+        }
+        guard bytes+size<=Self.limit else { omitted+=1; return }
+        samples.append(sample)
+        bytes+=size
+    }
+}
+
 /// One transient result per window. Never put reference bytes, model settings or
 /// partially generated projects into the conversation archive or autosave.
 struct FilmAgentState {
@@ -122,6 +157,11 @@ struct FilmAgentState {
     var status = ""
     var steps: [String] = []
     var preview: Data?
+    var reel:FilmPreviewReel?
+    var cloudRequest:String?
+    var requestCount=0
+    var savedDraftID:UUID?
+    var saveWarning=false
     var turnarounds: [FilmTurnaround] = []
     var progress: Double?
     var startedAt: Date? = nil
@@ -672,6 +712,18 @@ private struct FilmSavedComposition: Codable {
     var episodeDraftScope: FilmEpisodeDraftScope? = nil
     var locationDraftVersion:Int? = nil
     var propDraftVersion:Int? = nil
+    // A result card can only resume the exact atomic write it witnessed.
+    // Older drafts remain available via the explicit resume menu.
+    var receipt:UUID? = nil
+
+    actor Disk {
+        func save(_ snapshot:FilmSavedComposition,to url:URL) throws {
+            try FilmSavedComposition.write(snapshot,to:url)
+        }
+        func load(_ url:URL?) -> FilmSavedComposition? {
+            FilmSavedComposition.read(FilmSavedComposition.self,url)
+        }
+    }
 
     static let sizeLimit = 24 * 1_048_576
     @MainActor static var activeDrafts: Set<URL> = []
@@ -831,7 +883,7 @@ struct FilmMotionReview: Identifiable {
 extension AppModel {
     private var filmProductionDocumentID: String? {
         #if ANIMUSE_FILM_HOST
-        nil
+        GLM54LiveTest.enabled ? activeChatSessionID.uuidString : nil
         #else
         docID
         #endif
@@ -848,7 +900,12 @@ extension AppModel {
     }
 
     private func filmProgressURL(_ item:String) -> URL? {
-        #if ANIMUSE_FILM_HOST || ANIMUSE_CONTROLLER_HOST
+        #if ANIMUSE_FILM_HOST
+        guard GLM54LiveTest.enabled,item=="draft",
+              let folder=ProcessInfo.processInfo.environment["FILM_AGENT_SCRATCH"],
+              URL(fileURLWithPath:folder).lastPathComponent.hasPrefix("animuse-film-agent.") else { return nil }
+        return URL(fileURLWithPath:folder,isDirectory:true).appendingPathComponent(activeChatSessionID.uuidString+".plist")
+        #elseif ANIMUSE_CONTROLLER_HOST
         return nil
         #else
         guard let document = filmProductionDocumentID else { return nil }
@@ -861,17 +918,33 @@ extension AppModel {
         #endif
     }
 
+    #if ANIMUSE_FILM_HOST
+    func inspectLiveDraft() async throws {
+        guard let url=filmProgressURL("draft"),let expected=filmAgent.savedDraftID,
+              let saved=await FilmSavedComposition.Disk().load(url),saved.receipt==expected,
+              saved.document==filmProductionDocumentID,!filmAgent.saveWarning,
+              saved.board.shots.count==filmAgent.reel?.shots,!saved.sets.isEmpty,!saved.actors.isEmpty
+        else { throw FilmRequestError.failed }
+        print("Online saved draft · \(saved.board.shots.count) shots · \(saved.sets.count) sets · \(saved.actors.count) actors · receipt matches")
+    }
+    #endif
+
     var hasSavedFilmProgress: Bool {
         guard let url = filmProgressURL("draft") else { return false }
         return FileManager.default.fileExists(atPath:url.path)
     }
 
     #if !ANIMUSE_FILM_HOST
-    func continueSavedFilm(protocolClass:AnyClass? = nil) async {
+    func continueSavedFilm(protocolClass:AnyClass? = nil,expected:UUID? = nil) async {
         guard !Task.isCancelled, !chatBusy, !isPlanning, !filmAgent.isRunning, filmAgentTask == nil,
               !isRecording, exportTask == nil, !renderQueue.isRunning else { return }
-        guard let saved = FilmSavedComposition.read(FilmSavedComposition.self,filmProgressURL("draft")),
-              saved.document == filmProductionDocumentID,
+        let url=filmProgressURL("draft"),epoch=documentEpoch,session=activeChatSessionID
+        let snapshot=await FilmSavedComposition.Disk().load(url)
+        guard !Task.isCancelled,documentEpoch==epoch,session==activeChatSessionID,
+              !chatBusy,!isPlanning,!filmAgent.isRunning,filmAgentTask==nil,
+              !isRecording,exportTask==nil,!renderQueue.isRunning else { return }
+        guard let saved=snapshot,saved.document == filmProductionDocumentID,
+              expected==nil || (saved.receipt==expected && filmAgent.savedDraftID==expected),
               !DirectorRequest.requestsPreviewOnly(saved.brief) else {
             showToast("当前会话没有可继续的制作。",error:true)
             return
@@ -1598,11 +1671,24 @@ extension AppModel {
         var progress = saved ?? (savedForDubbing?.brief == fullRaw ? savedForDubbing : nil)
         var planNotes = progress?.planNotes ?? resume?.planNotes ?? FilmPlanNotes()
         var motionWarnings: [Int:[String]] = dubbing?.motionWarnings ?? [:]
-        var progressWriteFailed = false
-        func saveProgress() {
-            guard let progressURL, let progress else { return }
-            do { try FilmSavedComposition.write(progress,to:progressURL) }
-            catch { progressWriteFailed = true }
+        let disk=FilmSavedComposition.Disk()
+        func persistDraft() async throws {
+            guard let progressURL,var snapshot=progress else { return }
+            try check()
+            let id=UUID()
+            snapshot.receipt=id
+            // Await each atomic replacement in order. Encoding large
+            // vector drawings or PCM must not stall touch and playback.
+            do {
+                try await disk.save(snapshot,to:progressURL)
+                if !isEpisode && !DirectorRequest.requestsPreviewOnly(snapshot.brief) {
+                    filmAgent.savedDraftID=id
+                }
+                filmAgent.saveWarning=false
+            } catch {
+                filmAgent.saveWarning=true
+            }
+            try check()
         }
         let trace = request.trace
         let original = project
@@ -1682,6 +1768,14 @@ extension AppModel {
                 let detail = failure?.errorDescription ?? "小米配音失败"
                 throw DirectionFailure(detail + "。")
             }
+        }
+
+        // Only fixed stage names and attempt numbers reach the card.
+        // Do not copy cloud response text or credentials to the UI.
+        let cloudActivity: @MainActor (String?) -> Void = { [weak self] label in
+            guard let self,self.documentEpoch==start,self.activeChatSessionID==taskID else { return }
+            self.filmAgent.cloudRequest=label
+            if label != nil { self.filmAgent.requestCount+=1 }
         }
 
         func waitForRender() async throws {
@@ -1769,7 +1863,7 @@ extension AppModel {
                     phase = "改编小说事件"
                     update(phase,0.035)
                     let client = DirectorService(provider:provider,url:address,key:key,model:model,trace:trace, generation:cloudGeneration(for:model),
-                                                 authorize:{ try check() },protocolClass:protocolClass)
+                                                 authorize:{ try check() },protocolClass:protocolClass,activity:cloudActivity)
                     do {
                         let edit = try await client.ask(DirectorNovelAdaptation.self,system:DirectorNovelAdaptation.instructions,
                                                         input:plan.prompt) { _ = try plan.apply($0) }
@@ -1910,16 +2004,10 @@ extension AppModel {
             var rebuiltProductionSet=false
             var lockedProps:[String:DirectorPropDrawing] = [:]
             var eyeGuides: [Int:DirectorDrawing.Speaking.Guide] = [:]
-            if let dubbing {
-                guard usesCloud == dubbing.usesCloud, voiceSetup != nil else {
-                    throw DirectionFailure("续配设置与原制作不一致，未发送。")
-                }
-                script = dubbing.script
-                drawnMouths = dubbing.mouths
-                eyeGuides = dubbing.eyeGuides
-                origin = dubbing.origin
-                update("恢复原分镜",0.25,"复用已检查的分镜、原画和本机已合成音频，不再请求分镜")
-            } else {
+            // Keep the network and drawing suspension points out of
+            // the assembly and delivery coroutine. The dubbing path
+            // never enters this commission or requests another board.
+            func planAndDraw() async throws -> (FilmAgentStory.Script,String) {
                 // No discovery/redirect/automatic provider fallback during a film job.
                 let manual = configured.trimmingCharacters(in:.whitespacesAndNewlines)
                 guard let model = manual.isEmpty ? CloudWire.pickModel(detectedModels) : manual,
@@ -1930,7 +2018,7 @@ extension AppModel {
                 var reservations = false
                 let client = DirectorService(provider:provider,url:address,key:key,model:model,trace:trace, generation:cloudGeneration(for:model),
                                              authorize:{ try check() },protocolClass:protocolClass,
-                                             boardRepair:{ adjusted = $0 },
+                                             activity:cloudActivity,boardRepair:{ adjusted = $0 },
                                              storyReservations:{ review in
                                                  reservations = true
                                                  planNotes.reservation = DirectorStoryReview.summary(review)
@@ -2246,7 +2334,7 @@ extension AppModel {
                 hold?.planNotes = planNotes
                 progress?.planNotes = planNotes
                 progress?.localVoices = localVoices
-                saveProgress()
+                try await persistDraft()
                 if !assets.hasBackdrop {
                     let places = try FilmAgentStory.locations(brief,board:board)
                     let focus = DirectorStage.foregroundFocusLocations(brief,board:board,places:places)
@@ -2281,7 +2369,7 @@ extension AppModel {
                             originalSets[name]=accepted
                             progress?.sets[name]=accepted
                             filmAgent.steps.append("已登记场地 · 沿用原布景 · "+name)
-                            saveProgress()
+                            try await persistDraft()
                             continue
                         }
                         let marks=productionMarks[name]
@@ -2337,7 +2425,7 @@ extension AppModel {
                         originalSets[name] = set
                         hold?.sets[name] = set
                         progress?.sets[name] = set
-                        saveProgress()
+                        try await persistDraft()
                     }
                 }
                 for name in Set(board.shots.compactMap(\.prop)).sorted() where originalProps[name] == nil {
@@ -2365,7 +2453,7 @@ extension AppModel {
                     originalProps[name] = drawing
                     hold?.props[name] = drawing
                     progress?.props[name] = drawing
-                    saveProgress()
+                    try await persistDraft()
                 }
                 if !assets.hasBackdrop && !GenerationBackgroundLease.isBackground {
                     let plate = try await worker.plate(board,brief:brief,seconds:seconds,originalSets:originalSets)
@@ -2559,13 +2647,13 @@ extension AppModel {
                         staged = settled.board
                         let identity = actor?.identity ?? UUID()
                         var bank = actor?.angles ?? [:]
-                        func checkpointActor() {
+                        func checkpointActor() async throws {
                             progress?.actors[i] = .init(role:actor?.role ?? role,parts:parts,mouths:drawnMouths[i],
                                 guide:eyeGuides[i],facingRight:i == 0,identity:identity,angles:bank.isEmpty ? nil : bank,
                                 modelParts:modelParts,wardrobe:actor?.wardrobe)
-                            saveProgress()
+                            try await persistDraft()
                         }
-                        checkpointActor()
+                        try await checkpointActor()
                         let required = board.drawingViews(turnaround:controls.turnaround)
                             .filter { $0.actor == i }.sorted { $0.angle.rawValue < $1.angle.rawValue }
                         for view in required {
@@ -2610,7 +2698,7 @@ extension AppModel {
                             bank[view.angle] = drawing
                             actorAngles[view] = drawing
                             hold?.actorAngles[view] = drawing
-                            checkpointActor()
+                            try await checkpointActor()
                         }
                     }
                     phase = "角色预览"
@@ -2630,10 +2718,23 @@ extension AppModel {
                     let visible = staged.actorViews
                     actorAngles = actorAngles.filter { visible.contains($0.key) }
                 }
-                script = .init(board:staged,sources:sources,originalSets:assets.hasBackdrop ? nil : originalSets,
+                let script=FilmAgentStory.Script(board:staged,sources:sources,originalSets:assets.hasBackdrop ? nil : originalSets,
                                originalProps:originalProps,actorAngles:actorAngles)
-                origin = "AI 原创分镜与分层布景"
+                let origin = "AI 原创分镜与分层布景"
                 update("布置场景与演员",0.25,"\(origin) · \(script.board.shots.count) 镜")
+                return (script,origin)
+            }
+            if let dubbing {
+                guard usesCloud == dubbing.usesCloud, voiceSetup != nil else {
+                    throw DirectionFailure("续配设置与原制作不一致，未发送。")
+                }
+                script = dubbing.script
+                drawnMouths = dubbing.mouths
+                eyeGuides = dubbing.eyeGuides
+                origin = dubbing.origin
+                update("恢复原分镜",0.25,"复用已检查的分镜、原画和本机已合成音频，不再请求分镜")
+            } else {
+                (script,origin)=try await planAndDraw()
             }
 
             try check()
@@ -2902,7 +3003,7 @@ extension AppModel {
                     throw DirectionFailure("请配置支持图像输入的视觉模型。")
                 }
                 let reviewer = DirectorService(provider:provider,url:address,key:key,model:model,trace:trace, generation:cloudGeneration(for:model),
-                                               authorize:{ try check() },protocolClass:protocolClass)
+                                               authorize:{ try check() },protocolClass:protocolClass,activity:cloudActivity)
                 phase = "视觉审片"
                 update("云端视觉审片",0.39,"每镜最多取三张本次原创画面，同场景可对照上次出现的末帧，不发送用户素材")
                 func inspect(_ candidate:Project,repair:DirectorShotRepair? = nil,
@@ -3032,7 +3133,7 @@ extension AppModel {
                                 angles:bank.isEmpty ? nil : bank,modelParts:modelParts,wardrobe:previous?.wardrobe)
                         }
                     }
-                    saveProgress()
+                    try await persistDraft()
                 }
             }
             if controls.turnaround, let look=board.originalLook {
@@ -3475,6 +3576,7 @@ extension AppModel {
             let walkExchanges = try FilmWalkMatch.exchanges(board,brief:brief,seconds:seconds)
             var actingSamples = [[Int]]()
             var previewCount = 0
+            var reel=FilmPreviewReel(shots:count,rate:film.frameClock.rate)
             #if ANIMUSE_FILM_HOST
             if GLM54LiveTest.enabled {
                 try GLM54LiveTest.inspectActing(film,board:board,cuts:proofCuts,places:locations,sets:script.originalSets)
@@ -3511,8 +3613,11 @@ extension AppModel {
                     }
                     #endif
                     filmAgent.preview = image
-                    if assets.previewOnly { try await Task.sleep(nanoseconds:230_000_000) }
-                    else { await Task.yield() }
+                    if assets.previewOnly {
+                        reel.keep(.init(shot:i+1,frame:frame,beat:board.shots[i].beat,
+                                        image:image,midpoint:frame==(startFrame+last)/2))
+                        try await Task.sleep(nanoseconds:230_000_000)
+                    } else { await Task.yield() }
                 }
                 let sourceNote = paragraph
                     ? " · \(FilmShotTable.sourceLabel(shot:i,count:voicePlan.beatCount)) · F\(startFrame)–F\(last)"
@@ -3527,8 +3632,8 @@ extension AppModel {
                     try check()
                     filmAgent.steps.append(contentsOf:contacts)
                 }
+                if !reel.samples.isEmpty { filmAgent.reel=reel }
                 update("预演完成",1,"已检查 \(previewCount) 个画面样本")
-                if progressWriteFailed { filmAgent.steps.append("设备存储无法保存续做进度。") }
                 rememberTaskRequest(brief,result:.previewed,destination:history)
                 assistantNote("\(origin) · 《\(film.name)》已预演 \(count) 镜，未保存、导出或更改原工程。")
                 return
@@ -3537,11 +3642,9 @@ extension AppModel {
             phase = "声音"
             let muted = FilmAgentStory.muted(brief)
             var freshStereoMix: URL?
-            if muted {
-                guard film.audio == nil, film.audioArrangement == nil else {
-                    throw DirectionFailure("已附音轨与静音要求冲突，请移除音轨或取消静音。")
-                }
-            } else if film.audio == nil || hasSpeech || foley.enabled {
+            // Isolate synthesis and mixing from both the preview-only
+            // return and the final publication transaction.
+            func assembleSound() async throws {
                 let wantMusic = film.audio == nil && FilmAgentStory.music(brief)
                 guard !dialogueFirst || wantMusic else {
                     throw DirectionFailure("对白优先混音不改写附件原声。请先移除现有主音轨。")
@@ -3591,7 +3694,7 @@ extension AppModel {
                         else { remote = try await synthesizeApproved(reviewed[0]) }
                         if let remote, remote.samples.count <= line.frames.count * 2000 {
                             progress?.dubs = [.init(line,samples:remote.samples)]
-                            saveProgress()
+                            try await persistDraft()
                         }
                     } else {
                         update("本机合成" + role,0.59)
@@ -3653,7 +3756,7 @@ extension AppModel {
                         }
                         try check()
                         progress?.voiceLines = approved
-                        saveProgress()
+                        try await persistDraft()
                         let requests = Set(approved.map(\.key)).subtracting(recoveredPCM.keys).count
                         if let setup = voiceSetup, assets.canKeepDubbing, dubbing == nil, requests > 1 {
                             keepDubbing = { pcm in
@@ -3710,7 +3813,7 @@ extension AppModel {
                                     if remote.samples.count <= FilmDubbingHold.maxSamples-stored {
                                         recoveredPCM[key] = remote.samples
                                         progress?.dubs.append(.init(take,samples:remote.samples))
-                                        saveProgress()
+                                        try await persistDraft()
                                     } else {
                                         keepDubbing = nil
                                         recoveredPCM.removeAll()
@@ -3881,6 +3984,13 @@ extension AppModel {
                     if let musicPlan { filmAgent.steps.append(contentsOf:musicPlan.notes) }
                 }
             }
+            if muted {
+                guard film.audio == nil, film.audioArrangement == nil else {
+                    throw DirectionFailure("已附音轨与静音要求冲突，请移除音轨或取消静音。")
+                }
+            } else if film.audio == nil || hasSpeech || foley.enabled {
+                try await assembleSound()
+            }
             try check()
             try ProjectFile.validate(film)
             for original in drapeLayers {
@@ -3936,7 +4046,7 @@ extension AppModel {
                         phase = "复审带口型的画面"
                         update(phase,0.65)
                         let reviewer = DirectorService(provider:provider,url:address,key:key,model:model,trace:trace, generation:cloudGeneration(for:model),
-                                                       authorize:{ try check() },protocolClass:protocolClass)
+                                                       authorize:{ try check() },protocolClass:protocolClass,activity:cloudActivity)
                         do {
                             let review = try await reviewer.inspectVisual(brief:brief,board:board,render:{ frames in
                                 try await waitForRender()
@@ -4077,6 +4187,8 @@ extension AppModel {
             }
             committed = documentEpoch
             if let progressURL { try? FileManager.default.removeItem(at:progressURL) }
+            filmAgent.savedDraftID=nil
+            filmAgent.saveWarning=false
             if let castURL, let progress, !progress.actors.isEmpty {
                 var voices: [String:[FilmVoiceCasting.Take]] = [:]
                 for take in localVoices {
@@ -4234,7 +4346,6 @@ extension AppModel {
             } else {
                 recovery = "可编辑工程已保存，视频未确认完成。可发送「导出 MP4」重试。"
             }
-            if progressWriteFailed { filmAgent.steps.append("设备存储无法保存续做进度。") }
             let saved = filmAgent.drawingHold
             let keep = saved.map {
                 "本窗口已暂存分镜、\($0.drawings.count) 位角色原画、\($0.sets.count) 套场景和 \($0.props.count) 件道具。"

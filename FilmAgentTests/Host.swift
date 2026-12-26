@@ -14,6 +14,7 @@ actor GLM54LiveTest {
     private var replies=0
     private var stages=Set<String>()
     private var directedStyle:FilmAgentStory.FilmStyle?
+    func replyCount() -> Int { replies }
     func selectedStyle() -> FilmAgentStory.FilmStyle? { directedStyle }
 
     static func stage(_ prompt:String) -> String {
@@ -581,6 +582,49 @@ actor GLM54LiveTest {
         print("Online glazing · clear panes \(open) · nearest trim \(gaps.min().map(String.init) ?? "-")")
         let base=DirectorPart("墙裙",0,0,wall.paths[0]).art
         guard let plinth=base.shapes.first else { throw FilmRequestError.failed }
+        // Probe the negative space in each opening of a waterfront
+        // arcade. A differently coloured panel would still be opaque.
+        let bends=plinth.commands.indices.filter { i in
+            if case .quad=plinth.commands[i] { return true }
+            return false
+        }
+        if !bends.isEmpty {
+            guard bends.count<=8,bends.count%2==0 else { throw FilmRequestError.failed }
+            let floor=Rect.bounding(points:LiveCloth.polygon(plinth)).maxY
+            let stone=DirectorDrawing.Retouch.paintCoverage(base,tolerance:0)
+            var clear=0
+            for j in stride(from:0,to:bends.count,by:2) {
+                let k=bends[j]
+                guard bends[j+1]==k+2,case .quad(_,let l)=plinth.commands[k],
+                      case .line(let r)=plinth.commands[k+1] else { throw FilmRequestError.failed }
+                let mid=(l+r)*0.5
+                guard mid.y<floor-6,!stone(Vec2(mid.x,(mid.y+floor)*0.5)),
+                      stone(Vec2(mid.x,mid.y-3)) else { throw FilmRequestError.failed }
+                clear+=Int(abs(r.x-l.x))
+            }
+            print("Online quay · \(bends.count/2) open spans · \(clear) px between arch shoulders")
+        }
+        // The return is optional on a clipped jamb or a full set. If
+        // present its arris must run from the roof to the base, and the
+        // shadow must begin one pixel inside both ends of the foot.
+        if topology.count>36,topology[36]=="M"+String(repeating:"L",count:13)+"Z" {
+            let pier=painted.shapes[36]
+            guard case .move(let heel)=pier.commands[0],case .line(let top)=pier.commands[1],
+                  case .line(let end)=pier.commands[13],case .line(let roof)=facade.commands[3],
+                  case .move(let start)=plinth.commands.first,
+                  heel.x==start.x,heel.x==top.x,top==roof,end.y==heel.y,
+                  heel.y==Rect.bounding(points:LiveCloth.polygon(plinth)).maxY,
+                  (end.x-heel.x)*(span.center.x-heel.x)<0 else { throw FilmRequestError.failed }
+            var contact=0
+            if topology.count>37 {
+                let shade=painted.shapes[37]
+                guard case .move(let outer)=shade.commands.first,case .line(let inner)=shade.commands[1],
+                      outer==end-Vec2(0,1),inner==heel-Vec2(0,1) else { throw FilmRequestError.failed }
+                contact=Int(Rect.bounding(points:LiveCloth.polygon(shade)).maxY-heel.y)
+                guard contact>0 else { throw FilmRequestError.failed }
+            }
+            print("Online arcade return · width \(Int(abs(end.x-heel.x))) · foot \(Int(heel.y)) · contact \(contact) px")
+        }
         for piece in set.pieces where piece.depth == .mid && (6...26).contains(piece.paths.count) {
             let metal=DirectorPart("栏杆",0,0,piece.paths.joined(separator:"\n")).art
             guard let n=postCount(metal) else { continue }
@@ -589,7 +633,7 @@ actor GLM54LiveTest {
             let frames=panels.map { Rect.bounding(points:LiveCloth.polygon($0)) }
             let overlap=frames.map { max(0,min(span.maxX,$0.maxX)-max(span.minX,$0.minX)) }.max() ?? 0
             let traditional=n==16 && metal.shapes.count==24 && bars==4
-            print("Online gallery · \(n) posts · \(bars/4) spans · \(Int(overlap)) px shared width · \(wall.paths.count-36) recesses")
+            print("Online gallery · \(n) posts · \(bars/4) spans · \(Int(overlap)) px shared width · \(wall.paths.count-36) trim paths")
             if !traditional {
                 let foot=frames[0].maxY
                 guard frames.prefix(n).allSatisfy({ $0.maxY==foot }) else { throw FilmRequestError.failed }
@@ -954,6 +998,17 @@ actor GLM54LiveTest {
                 let pan=before.center.distance(to:start.center)*start.zoom
                 print("Online continuous hand · shot \(i+1) · zoom difference \(abs(before.zoom-start.zoom)) · pan \(pan) px")
                 guard abs(before.zoom-start.zoom)<0.00001 else { throw FilmRequestError.failed }
+            }
+            if lens == .button,i>0,let start,let previous=cuts[i-1].last,
+               layer.tags.contains(where:{ $0.hasPrefix("director:button-take:") &&
+                   $0.hasSuffix(":\(i+1)") && $0 != "director:button-take:\(i+1):\(i+1)" }) {
+                let before=Pose(project:p,time:p.frameClock.seconds(previous)).camera
+                let half=Pose(project:p,time:(Double(previous)+0.5)/p.frameClock.rate).camera
+                let drift=max(before.center.distance(to:start.center),half.center.distance(to:start.center))*start.zoom
+                let growth=100*(start.zoom/before.zoom-1)
+                print("Online continuous button · shot \(i+1) · zoom change \(growth)% · pan \(drift) px")
+                guard drift<0.01,half.zoom>=before.zoom-1e-6,half.zoom<=start.zoom+1e-6,
+                      abs(half.zoom-(before.zoom+start.zoom)/2)<1e-5 else { throw FilmRequestError.failed }
             }
             if buttonSamples>0 {
                 print("Online closure · \(buttonSamples) samples · min height \(Int(low)) · min spacing \(Int(spacing))")
@@ -2319,11 +2374,13 @@ actor GLM54LiveTest {
             let embedded=bank==nil && lip>=0 && types[lip..<(lip+4)].allSatisfy { $0=="MCCCCZ" }
             guard embedded || bank != nil else { continue }
             if !embedded,let bank,let i=cuts.indices.last,let end=cuts[i].last,
-               !bank.tags.contains("film-drawn-dialogue"),board.shots[i].faceBeat?.mood=="开心",
+               !bank.tags.contains("film-drawn-dialogue"),let beat=board.shots[i].faceBeat,
                layer.tags.contains("director:eyes:2"),
-               DirectorStage.watchedFixtures(board,locations:places,sets:sets,in:p)[i] != nil,
                let phrase=FilmAgentStory.FacePhrase(actor:0,shot:board.shots[i],cut:cuts[i],cue:""),
-               phrase.first == .happy,phrase.last == .happy,
+               phrase.last == .happy,
+               (beat.mood=="开心" && DirectorStage.watchedFixtures(board,locations:places,sets:sets,in:p)[i] != nil) ||
+               (board.cast.count==1 && !beat.lowersGaze &&
+                (DirectorBoard.lenses.contains(board.shots[i].lens) || board.shots[i].lens==DirectorBoard.DetailLens.face.rawValue)),
                let closed=bank.childIDs.first,let cel=p.layer(closed),
                let track=cel.pointAnimation,let base=cel.art {
                 let rest=PointEditing.points(in:base).map(\.position)
@@ -2332,7 +2389,7 @@ actor GLM54LiveTest {
                       last.count==rest.count,last.count==settled.count else { throw FilmRequestError.failed }
                 let lift=zip(rest,last).map { $0.distance(to:$1) }.max() ?? 0
                 let drift=zip(settled,last).map { $0.distance(to:$1) }.max() ?? 0
-                print("Online smile · final lip offset \(lift) · drift after settling \(drift)")
+                print("Online smile · final lip offset \(lift) · drift after settling \(drift) · F\(phrase.settle)–\(end)")
                 guard lift>0.001,drift<0.001 else { throw FilmRequestError.failed }
             }
             var spans=[Int](),visible=0,checked=0
@@ -2474,6 +2531,18 @@ actor GLM54LiveTest {
             func part(_ label:String) -> Layer? { parts.first { $0.tags.contains("director:body:"+label) } }
             guard let body=part("躯干"),let near=part("近臂"),let far=part("远臂"),
                   let leg=part("近腿"),let other=part("远腿") else { throw FilmRequestError.failed }
+            // Compare the painted dye, not the outline or boot. Profile
+            // views may turn the far leg away from the key, but neither
+            // leg can be filled with the deep occlusion ink.
+            guard let front=leg.art?.shapes,let rear=other.art?.shapes,
+                  front.count>=3,rear.count>=3 else { throw FilmRequestError.failed }
+            func distance(_ a:VectorShape,_ b:VectorShape) -> Int {
+                let x=HexColor.parse(a.fillHex),y=HexColor.parse(b.fillHex)
+                return Int((255*max(abs(x.r-y.r),abs(x.g-y.g),abs(x.b-y.b))).rounded())
+            }
+            let dye=distance(front[1],rear[1]),fold=distance(front[1],front[2])
+            print("Online trousers · base delta \(dye) · fold delta \(fold) / 255")
+            guard dye<=32 else { throw FilmRequestError.failed }
             let sockets=abs(near.pivot.x-far.pivot.x)
             // The throat is drafted at x=0. A glance or expression may
             // move the portrait into a nested group, away from the limbs.
@@ -2878,10 +2947,13 @@ actor GLM54LiveTest {
         try inspectGarments(project,cuts:cuts)
         try inspectTemples(project)
         try inspectBoneStructure(project,board:board,cuts:cuts,places:places,sets:sets)
+        if let shot=board.shots.last,let beat=shot.faceBeat {
+            print("Online expression · \(shot.lens) · \(beat.mood) → \(beat.settle ?? beat.mood) · \(beat.detail ?? "-")")
+        }
         try inspectHeadTurns(project,board:board,cuts:cuts)
         try inspectDetails(project,board:board,cuts:cuts,places:places,sets:sets)
         if let story=ProcessInfo.processInfo.environment["ANIMUSE_GLM54_STORY"],
-           ["inheritance","redthread"].contains(story),
+           ["inheritance","redthread","seaglass"].contains(story),
            !board.shots.contains(where:{ $0.lens==DirectorBoard.DetailLens.button.rawValue }) {
             print("Online detail · button not selected")
             throw FilmRequestError.failed
@@ -3143,7 +3215,7 @@ actor GLM54LiveTest {
         struct Story:Decodable { let brief:String }
         let env=ProcessInfo.processInfo.environment
         let example=env["ANIMUSE_GLM54_STORY"] ?? "returnhome"
-        guard ["summit","recognition","nightwatch","lasttrain","returnhome","seaside","gallery","courtyard","farewell","headwind","pier","breakwater","minutehand","glasslight","ridgeline","clockglass","ferryman","windbreak","clockwork","rewind","heartbeat","resolve","respite","pulse","recovery","stevedore","violinist","courier","alarm","localtrain","outbound","express","landing","railwind","concourse","crossing","tidepool","shorecall","westbank","glassbay","inheritance","otaru","redthread"].contains(example) else { throw FilmRequestError.notConfigured }
+        guard ["summit","recognition","nightwatch","lasttrain","returnhome","seaside","gallery","courtyard","farewell","headwind","pier","breakwater","minutehand","glasslight","ridgeline","clockglass","ferryman","windbreak","clockwork","rewind","heartbeat","resolve","respite","pulse","recovery","stevedore","violinist","courier","alarm","localtrain","outbound","express","landing","railwind","concourse","crossing","tidepool","shorecall","westbank","glassbay","inheritance","otaru","redthread","seaglass"].contains(example) else { throw FilmRequestError.notConfigured }
         let url=URL(fileURLWithPath:"FilmAgentTests/sets/glm54-\(example).json")
         let story=try JSONDecoder().decode(Story.self,from:Data(contentsOf:url))
         let brief:String
@@ -3186,6 +3258,19 @@ actor GLM54LiveTest {
             throw FilmRequestError.failed
         }
         print("Online style · staged \(expected.rawValue)")
+        let replies=await shared.replyCount()
+        guard let reel=vm.filmAgent.reel,!reel.samples.isEmpty,
+              reel.bytes==reel.samples.reduce(0,{ $0+$1.image.count }),reel.bytes<=FilmPreviewReel.limit,
+              zip(reel.samples,reel.samples.dropFirst()).allSatisfy({ $0.frame<$1.frame && $0.shot<=$1.shot }),
+              reel.samples.allSatisfy({ vm.previews.contains($0.image) && (1...reel.shots).contains($0.shot) }),
+              vm.filmAgent.requestCount>=replies,vm.filmAgent.cloudRequest==nil else {
+            print("Online missing preview samples or request status")
+            throw FilmRequestError.failed
+        }
+        let represented=Set(reel.samples.filter(\.midpoint).map(\.shot)).count
+        print("Online scrubber · \(reel.samples.count) samples · \(represented)/\(reel.shots) midpoints · \(reel.omitted) omitted · \(reel.bytes) bytes · \(vm.filmAgent.requestCount) requests")
+        guard represented==reel.shots || reel.omitted>0 else { throw FilmRequestError.failed }
+        try await vm.inspectLiveDraft()
         guard await shared.complete(),vm.previews.count>6,vm.commits==0,vm.exportTask==nil else {
             print("Online incomplete · \(vm.previews.count) previews · \(vm.commits) commits")
             throw FilmRequestError.failed

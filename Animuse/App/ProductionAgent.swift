@@ -3378,6 +3378,7 @@ struct DirectorService {
     /// this is still the selected document and provider. Never retry transport errors.
     var authorize: (@MainActor () throws -> Void)? = nil
     var protocolClass: AnyClass? = nil
+    var activity: (@MainActor (String?) -> Void)? = nil
     var boardRepair: (@MainActor (Int) -> Void)? = nil
     /// Called when a storyboard goes ahead with the story reviewer's
     /// reservations, so the production record can carry them.
@@ -3432,6 +3433,9 @@ struct DirectorService {
         // always wins when usable. The caller checks motion per shot.
         var measured:T?
         var instructions=system
+        if glm,type==DirectorBoard.self {
+            instructions += "\nReturn a compact JSON object with every required field. Preserve the original order, dialogue and actions. Describe shared designs once at the top level. Keep each beat to its visible change. Omit unused optional fields, repeated instructions and commentary."
+        }
         if glm,type==DirectorBoard.self,system.contains(DirectorBoard.OriginalLook.instructions) {
             let options=DirectorBoard.lenses+DirectorBoard.DetailLens.choices
             instructions=instructions.replacingOccurrences(of:"lens from \(DirectorBoard.lenses)",with:"lens from \(options)")
@@ -3443,7 +3447,7 @@ struct DirectorService {
             Match the acting controls to the visible change. A silent look, a smile or a pause can be played with faceBeat alone. Reserve originalPerformance.body and steps for a weight shift or footwork the audience needs to see. Keep the feet planted when only the expression changes.
             For a solo standing adult with a free hand, use the optional SHOT field "handBeat" for physical gestures explicitly present in the story. Use "抚胸" when a hand comes to rest against their own chest, "握拳" when they clench a fist at their side, "松开" when they unclench or lower the hand. Put the event on the matching source beat. The pose persists across quiet cuts until changed. For an already clenched hand, establish 握拳 on an earlier quiet shot at this location, even if only the later release is emphasized. Never start with 松开. Only with moves 静候, 表情, 点头 or 摇头, no prop, gestureTiming, actorView or originalPerformance. It may accompany faceBeat. When the fingers closing, opening or resting against cloth carry a silent beat, choose lens 手部特写 to isolate that gesture. Pair it with handBeat or cut to the held gesture in the same scene. Use 推进 when the face and hand need to be seen together. Omit for ordinary emotion, touching someone else, holding an object, or actions that require two hands.
             Only on the shot where a handBeat changes the hand pose, use optional "handPace" for a specific quality of motion in the prose. 试探 starts, checks back and tries again when the character hesitates or tests a painful movement. 迅速 for sudden action, 缓慢 for an unbroken slow gesture. 逐指 is for expressly curling or opening the fingers one by one, only into or out of a fist. Read repeated actions separately and reflect any change in effort or speed. Omit for ordinary movement or a pose already held.
-            Distinguish wet eyes from a tear that actually rolls down the cheek. When the prose explicitly describes either, use faceBeat mood 担心 and choose detail 含泪 for pooling or 落泪 for release. Both can be performed with a three-quarter face. For a tear leaving the eye, include the cheek in the shot. Use blink only if supported. Never add tears just because a character is sad. Keep settle absent when the expression persists through the end of a beat.
+            Distinguish wet eyes from a tear that actually rolls down the cheek. When the prose explicitly describes either, use faceBeat mood 担心 and choose detail 含泪 for pooling or 落泪 for release. Both can be performed with a three-quarter face. For a tear leaving the eye, include the cheek in the shot. Use blink only if supported. Never add tears just because a character is sad. Leave settle absent when the expression persists. If the emotion changes within the same beat, put the resulting mood in settle. A smile is 开心, an explicit return to calm is 平静. Preserve the final expression in the story instead of inventing a release.
             When the story explicitly describes a solo actor looking down, distinguish the action. For the eyes alone choose faceBeat.detail "垂眼". For lowering the head (e.g. 低下头, 垂首, 低头看) choose faceBeat.detail "低头" with moves ["静候"] or ["表情"], no originalPerformance or gestureTiming. The gaze leads a single downward head turn followed by the shoulders. Keep enough of the actor visible to read the change. Neither is a repeated nod or a greeting bow. Omit toward and actorView. Never infer downward gaze from worry or a stare alone.
             If the actor keeps looking down at the same thing over a cut, mark the motion once with "低头" and each immediately following shot of that same downward fixation with "垂眼". This holds the lowered head and eyes across the edit, even as the expression changes. Keep location, position, facing and a stationary move unchanged. End the hold when attention shifts. Do not add shots just for this rule.
 
@@ -3452,7 +3456,11 @@ struct DirectorService {
         }
         for attempt in 1...attempts {
             try Task.checkCancellation()
-            if let authorize { try await authorize() }
+            let label=type==DirectorNovelAdaptation.self ? "改编小说" : stage
+            try await MainActor.run {
+                try authorize?()
+                activity?(attempt==1 ? label : "\(label) · 第 \(attempt) 次请求")
+            }
             trace.step("\(T.self) · \(wire.rawValue) · \(ProductionTrace.token(model)) · 第 \(attempt) 次")
             // Do not ask GLM to plan hundreds of individual curves before
             // it has chosen between a measured figure and free drawing.
@@ -3493,8 +3501,10 @@ struct DirectorService {
             do {
                 raw = try await FilmCloudPlanner.text(request,budget:pondered ? .artwork : budget,
                                                       protocolClass:protocolClass,directorBoard:type == DirectorBoard.self)
+                await activity?(nil)
             }
             catch {
+                await activity?(nil)
                 if Task.isCancelled || error is CancellationError { throw CancellationError() }
                 // Only fixed classifications reach the trace or interface. Never
                 // forward NSError.userInfo, headers, endpoint or a provider body.

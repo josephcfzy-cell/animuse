@@ -661,7 +661,7 @@ enum DirectorSetDrawing {
         let ridgeCount=planes.filter { $0.paint?.kind == .ridge }.count
         let frontRange=planes.lastIndex { $0.paint?.kind == .ridge && $0.piece.depth == .far }
         var ridgelineDetails=[(index:Int,paths:[String])]()
-        var baseTrim:(index:Int,paths:[String])?
+        var baseTrim=[(index:Int,paths:[String])]()
         var clockTrim:(index:Int,brush:Brush)?
         var reflectionSource:(index:Int,weather:Clouds)?
         for row in planes {
@@ -823,6 +823,13 @@ enum DirectorSetDrawing {
                    !planes.contains(where:{ $0.paint?.kind == .reflection && $0.paint?.source==piece.name }) {
                     pen.pavingEdge=paving.y ?? layout.horizon+114
                     pen.closedBase=piece.name==opposite || rails.contains { $0.wall != nil }
+                    if let deck,piece.cutouts?.isEmpty != false,reachesLand(b,deck) {
+                        // Railings meet the first straight edge of the
+                        // footing. The bays beyond that edge can stay open.
+                        pen.openQuay = !pavedOnly && piece.name != opposite
+                        pen.closedBase=true
+                        pen.portraitMarks=space?.marks ?? []
+                    }
                 }
                 if b.kind == .town {
                     if piece.depth == .far,let paving { pen.pavingEdge=paving.y ?? layout.horizon+114 }
@@ -860,7 +867,7 @@ enum DirectorSetDrawing {
                    let weather=b.clouds,reflectionSource==nil {
                     reflectionSource=(result.count,weather)
                 }
-                if pen.closedBase,!pen.accents.isEmpty { baseTrim=(result.count,pen.accents) }
+                if pen.closedBase,!pen.accents.isEmpty { baseTrim.append((result.count,pen.accents)) }
                 if b.kind == .clock,pen.landmark,piece.paths.isEmpty { clockTrim=(result.count,b) }
                 let count=pen.paths.count
                 guard b.kind != .glow || piece.paths.isEmpty,
@@ -942,7 +949,7 @@ enum DirectorSetDrawing {
             }
         }
         total=result.reduce(0) { $0+$1.paths.count }
-        if let (index,details)=baseTrim {
+        for (index,details) in baseTrim {
             let old=result[index]
             let count=min(details.count,40-old.paths.count,320-total)
             if count>0 {
@@ -1259,6 +1266,7 @@ enum DirectorSetDrawing {
         var canopy:Brush?
         var railing:Rail?
         var closedBase=false
+        var openQuay=false
         var clearBays=Set<Int>()
         let b:Brush
         let v,h,keyX,wetness:Int
@@ -2981,12 +2989,136 @@ enum DirectorSetDrawing {
             }
         }
 
+        // The sill follows the vanishing point all the way to the last
+        // opening. Only the exposed masonry below it reaches the apron.
+        // The first edge is also used to fit a freestanding railing.
+        func foundation(_ wall:Facade,ground:Int,stone:String) {
+            let a=wall.project(0,-48),b=wall.project(1050,-48)
+            let floor=ground+2,heel=max(floor,a.y),toe=max(floor,b.y)
+            let sign=a.x<b.x ? 1 : -1
+            let cross=a.x+(b.x-a.x)*min(max(0,a.y-floor),a.y-b.y)/max(1,a.y-b.y)
+            let darkStone=mix(mix(stone,dark,46),"101325",28)
+            let saddle=wall.project(1050,4),ledge=wall.project(0,4)
+            // A solid skirt across a waterfront hides the sea through
+            // the entire run. Cut openings in the actual silhouette. A
+            // moving vessel, wave or reflection can then pass behind it.
+            var base=point(a.x,a.y),returns=[String]()
+            if b.y<floor {
+                base+=" L "+point(cross,floor)
+                if openQuay,floor-b.y>36 {
+                    let length=abs(b.x-a.x)
+                    func sill(_ x:Int) -> Int {
+                        a.y-(a.y-b.y)*abs(x-a.x)/max(1,length)
+                    }
+                    let lip=min(14,max(7,wall.height/43))
+                    let start=a.x+sign*length*max(0,a.y-floor+lip+22)/max(1,a.y-b.y)
+                    for i in 0..<4 {
+                        let near=wall.project(i*260+20,-48).x
+                        let right=wall.project(i*260+233,-48).x
+                        let left=sign*(near-start)<0 ? start : near
+                        let span=(right-left)*sign
+                        guard span>=19,floor-sill(left)>=lip+15 else { continue }
+                        let step=max(2,min(6,span/14,(floor-sill(left)-lip)/4))
+                        let bevel=min(span/3,36)
+                        let l=left+sign*step,r=right-sign*step
+                        let u=left+sign*bevel,t=right-sign*bevel
+                        let rise=min(bevel,(floor-sill(left)-lip)/2-2)
+                        let head=sill(l)+lip,tail=sill(r)+lip
+                        let boot=floor-step
+                        // Ten commands per opening keeps the entire contour
+                        // under 48. The arch and sill share a depth grid.
+                        base+=" L "+point(left,floor)+" L "+point(left,boot)+" L "+point(l,boot-step)
+                        base+=" L "+point(l,head+rise)+" Q "+point(l,head)+" "+point(u,sill(u)+lip)
+                        base+=" L "+point(t,sill(t)+lip)+" Q "+point(r,tail)+" "+point(r,tail+rise)
+                        base+=" L "+point(r,boot-step)+" L "+point(right,boot)+" L "+point(right,floor)
+                        // One bevel strip follows the underside of the sill
+                        // and runs down the solid side of each near jamb.
+                        let outer=left-sign*step
+                        returns += [point(outer,sill(outer)+5),point(outer,boot),
+                                    point(left,boot),point(l,boot-step),point(l,head+rise),
+                                    point(l,head-2),point(u,sill(u)+6)]
+                    }
+                }
+                base+=" L "+point(b.x,floor)
+            }
+            base+=" L "+point(b.x,b.y)+" L "+point(saddle.x,saddle.y)+" L "+point(ledge.x,ledge.y)
+            path(darkStone,base)
+
+            // Reserve room for the entire set first. An occlusion line,
+            // end pier, moulding and paneled base share four spare slots.
+            func accent(_ ink:String,_ vertices:[String]) {
+                accents.append("\(ink) M "+vertices.joined(separator:" L ")+" Z")
+            }
+            let x=a.x,height=wall.height
+            let facing=(keyX-x)*sign
+            let cap=mix(stone,air,hasSolarKey && facing>0 ? 14 : 32)
+            let rim=mix(cap,lit,hasSolarKey && facing<0 ? 41 : 22)
+            // In one-point perspective, a face perpendicular to the run
+            // is parallel to the picture plane. Do not take its silhouette
+            // into the actor's head clearance or beyond the drawing limits.
+            let room=sign>0 ? x+300 : 2220-x
+            var width=min(height*23/100,max(0,room-2))
+            for mark in portraitMarks where (x-mark)*sign >= 0 {
+                width=min(width,max(0,abs(x-mark)-110))
+            }
+            if width<26 || (sign>0 ? x<2 : x>1918) || wall.y-height < -300 { width=0 }
+            let reach=max(3,min(14,height/48))
+            let drift=hasSolarKey ? max(-reach,min(2*reach,-facing*reach/540)) : 0
+            let outer=x-sign*width
+            var shade=[point(outer,heel-1),point(x,heel-1)]
+            if a.y>floor,b.y<floor { shade.append(point(cross,floor-1)) }
+            shade += [point(b.x,toe-1),point(b.x+sign*2,toe+1)]
+            if a.y>floor,b.y<floor { shade.append(point(cross+sign*4,floor+3)) }
+            shade += [point(x+sign*(reach+drift),heel+reach),point(outer+sign*drift,heel+reach*2/3),
+                      point(outer-sign*reach,heel+1)]
+            if width>0 {
+                func p(_ t:Int,_ z:Int) -> String {
+                    point(x-sign*(width*t/100),wall.project(0,z).y)
+                }
+                // A stepped capital and a splayed foot share the exact
+                // arrises of the cornice, string course and projecting sill.
+                accent(cap,[point(x,heel),p(0,1000),p(100,1000),p(100,900),p(93,884),
+                            p(93,856),p(98,852),p(98,765),p(91,754),p(84,700),
+                            p(84,105),p(91,82),p(98,80),point(outer,heel)])
+                accent(mix(darkStone,dark,35),shade)
+                let line=hasSolarKey && facing<0 ? rim : darkStone
+                accent(line,[p(4,908),p(99,908),p(93,884),p(93,866),p(9,866),p(9,796),
+                             p(97,796),p(97,768),p(87,752),p(14,752),p(20,704),p(76,704),
+                             p(76,130),p(67,154),p(67,649),p(53,677),p(28,677),p(22,649),
+                             p(22,123),p(28,101),p(83,101),p(94,74),p(8,74),p(8,22),
+                             p(98,22),p(98,3),p(4,3)])
+            } else {
+                accent(mix(darkStone,dark,35),shade)
+            }
+            // A continuous strip beneath the sill feeds four recessed
+            // panels. Stop at the paving intersection even within a bay.
+            if !returns.isEmpty {
+                returns += [point(b.x,b.y+5),point(b.x,b.y+1),point(cross,min(a.y,floor)+1)]
+                accent(mix(stone,air,18),returns)
+            } else if floor-b.y>12 {
+                let start=a.x+(b.x-a.x)*max(0,a.y-floor+10)/max(1,a.y-b.y)
+                let top=min(floor-10,a.y)
+                var panels=[point(start,top+2),point(b.x,b.y+2),point(b.x,b.y+6)]
+                for i in (0..<4).reversed() {
+                    let l=wall.project(i*260+27,-48),r=wall.project(i*260+234,-48)
+                    let left=sign*(l.x-start)<0 ? start : l.x
+                    guard (r.x-left)*sign>6,r.y<floor-10 else { continue }
+                    let bottom=floor-3
+                    let high=b.y+(top-b.y)*abs(b.x-r.x)/max(1,abs(b.x-start))
+                    let low=b.y+(top-b.y)*abs(b.x-left)/max(1,abs(b.x-start))
+                    panels += [point(r.x,high+6),point(r.x,bottom),point(left,bottom),point(left,low+6)]
+                }
+                panels.append(point(start,top+6))
+                accent(mix(stone,air,14),panels)
+            }
+        }
+
         // Map a rectified facade to a one-point perspective plane. Equal bays
         // have equal increments in reciprocal scale, including their arches.
         func arcade(_ x:Int,_ y:Int,_ height:Int) throws {
             guard abs(x-v)>=320,y>h else { throw DirectionFailure("拱廊近端要在地平线下，距消失点至少 320") }
             let c=b.tint ?? dark
-            let edge=mix(c,air,56),trim=mix(c,fire,52)
+            let edge=mix(c,air,56),trim=mix(mix(c,fire,46),lit,17)
             let wall=Facade(v:v,h:h,x:x,y:y,height:height)
             func project(_ u:Int,_ elevation:Int,_ dx:Int=0) -> String {
                 let p=wall.project(u,elevation)
@@ -3065,33 +3197,8 @@ enum DirectorSetDrawing {
                     let scale=1000+u*5
                     return (v+(x-v)*1000/scale,h+foot/scale)
                 }
-                // A station wall closes the gap beneath the receding
-                // windows. Contact starts exactly where the projected
-                // sill crosses the paving. Keep the window keys intact.
                 if closedBase {
-                    let near=post(0),far=post(1050)
-                    var line=project(0,-48)
-                    let floor=ground+2
-                    if far.y<floor,near.y>far.y {
-                        let cross=max(0,near.y-floor)
-                        let start=near.x+(far.x-near.x)*cross/(near.y-far.y)
-                        line+=" L "+point(start,floor)+" L "+point(far.x,floor)
-                        // Recess the masonry between piers. The strip
-                        // gets shallower and narrower with each bay.
-                        for i in 0..<4 {
-                            let a=post(260*i+29),z=post(260*i+238)
-                            guard floor-z.y>15,abs(a.x-z.x)>7 else { continue }
-                            let inset=max(0,a.y+9-floor)
-                            let ax=a.x+(z.x-a.x)*inset/max(1,a.y-z.y)
-                            guard abs(ax-z.x)>6 else { continue }
-                            let left=point(ax,min(floor-3,a.y+6)),right=point(z.x,z.y+4)
-                            let ink=mix(c,air,24+i*4)
-                            let end=point(z.x,floor-2),begin=point(ax,floor-2)
-                            accents.append("\(ink) M \(left) L \(right) L \(end) L \(begin) Z")
-                        }
-                    }
-                    line+=" L "+project(1050,-48)
-                    path(c,line+" L "+project(1050,4)+" L "+project(0,4))
+                    foundation(wall,ground:ground,stone:c)
                 } else {
                     var line=project(0,-48)
                     var endSupported=false
@@ -3126,15 +3233,15 @@ enum DirectorSetDrawing {
                 let u=n*105
                 crown+=" L "+project(u+61,900)+" L "+project(u+54,865)+" L "+project(u+34,865)+" L "+project(u+28,900)
             }
-            path(c,crown+" L "+project(0,900))
+            path(mix(c,dark,32),crown+" L "+project(0,900))
             beam(trim,0,853,1050,8)
-            beam(c,0,765,1050,92)
+            beam(mix(c,air,10),0,765,1050,92)
             beam(edge,0,775,1050,12)
-            beam(c,0,0,1050,80)
+            beam(mix(c,dark,18),0,0,1050,80)
             beam(trim,0,76,1050,8)
             for i in 0..<4 {
                 let u=i*260,light=pane(i)
-                let ink=mix(c,air,i*13)
+                let ink=mix(mix(c,dark,28),air,i*13)
                 let rim=mix(trim,air,i*11)
                 func arch(_ color:String,_ a:Int,_ d:Int) {
                     let left=u+a,right=u+260-a

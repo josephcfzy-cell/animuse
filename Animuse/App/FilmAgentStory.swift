@@ -2528,15 +2528,22 @@ enum FilmAgentStory {
             return result
         }
 
-        // A last, settled smile directed at the landmark can finish
-        // on the actor's reaction. Keep the written release for any
-        // change of mood, an angle switch or a subsequent acting beat.
+        // A closing reaction has no next shot to prepare for. If the
+        // director finishes on a smile, keep the settled cheek, eye
+        // and mouth together, even as the camera pulls back. Preserve
+        // explicit releases, gaze changes and cutaways to objects.
         static func finish(_ holds:inout [Int:SmileHold],shots:[DirectorBoard.Shot],cuts:[Range<Int>],
                            beats:[Int:FacePhrase],glances:[Int:Vec2]) {
             guard let i=cuts.indices.last,shots.indices.contains(i),let last=beats[i],
-                  last.first == .happy,last.last == .happy,shots[i].faceBeat?.mood=="开心",
-                  shots[i].actorView==nil,glances[cuts[i].upperBound-1] != nil else { return }
-            holds[i]=SmileHold(source:last,last:cuts[i].upperBound-1,fade:0)
+                  let end=cuts[i].last,last.last == .happy,shots[i].actorView==nil,
+                  let face=shots[i].faceBeat else { return }
+            let aimed=glances[end] != nil && last.first == .happy && face.mood=="开心"
+            let framing=shots[i].lens
+            let visible=DirectorBoard.lenses.contains(framing) || framing==DirectorBoard.DetailLens.face.rawValue
+            let reaction=visible && shots[i].moves.count==1 && face.actor==0 && !face.lowersGaze &&
+                (face.settle ?? face.mood)=="开心" && last.cue.isEmpty
+            guard aimed || reaction else { return }
+            holds[i]=SmileHold(source:last,last:end,fade:0)
         }
 
         func sample(_ frame:Int) -> Int {
@@ -3269,13 +3276,15 @@ enum FilmAgentStory {
                     }
                 } else if guide==nil,actor==0,p.layers[h].tags.contains("director:eyes:2"),
                           let i=cuts.indices.last,!blocked.contains(i),let frame=cuts[i].last,
-                          let target=fixtures[i],phrases[i]?.last == .happy {
-                    // The paired eyes were already posed on the head.
-                    // The separate lip bank has no profile rays. Check
-                    // only the last sight line under the face parent, so
-                    // the jaw and mouth settle with the lifted cheeks.
-                    let last=try DirectorStage.sightLines(measured,head:p.layers[h],
-                        cuts:[frame..<(frame+1)],targets:[0:target],in:p)
+                          phrases[i]?.last == .happy {
+                    // Paired eyes were already posed on the head. The
+                    // separate mouth bank needs the same decision even
+                    // when no prop or landmark owns the final eyeline.
+                    var last=[Int:Vec2]()
+                    if let target=fixtures[i] {
+                        last=try DirectorStage.sightLines(measured,head:p.layers[h],
+                            cuts:[frame..<(frame+1)],targets:[0:target],in:p)
+                    }
                     SmileHold.finish(&holds,shots:shots,cuts:cuts,beats:phrases,glances:last)
                 }
             }

@@ -56,6 +56,7 @@ struct ChatView: View {
     @State private var showCelSheet = false
     @State private var novelWorkbench: NovelWorkbenchDraft?
     @State private var showFilmReview = false
+    @State private var showReel = false
     @State private var showFilmSeries = false
     private struct VisualSubmission: Identifiable {
         let id=UUID()
@@ -277,6 +278,7 @@ struct ChatView: View {
             if open { canvasFraction = max(canvasFraction, 0.74) }
         }
         .onChange(of: vm.activeChatSessionID) { _, _ in
+            showReel = false
             vm.portraitComparison=nil
             inputFocused = false
             cancelVoice()
@@ -289,6 +291,7 @@ struct ChatView: View {
             attachments.reset()
             movie = nil
             resumeMoviePlayback = nil
+            showReel = false
             receiptVisible = vm.filmAgent.isRunning
         }
     }
@@ -297,6 +300,7 @@ struct ChatView: View {
         workspaceLifecycle
         .onChange(of: vm.filmAgent.isRunning) { _, running in
             if running {
+                showReel = false
                 inputFocused = false
                 cancelVoice()
                 vm.showsToolDrawer = false
@@ -384,6 +388,9 @@ struct ChatView: View {
             }
             .sheet(item:$vm.artStudioGallery) { sheet in
                 conceptGallery(sheet).presentationDetents([.medium,.large]).presentationDragIndicator(.visible)
+            }
+            .sheet(isPresented:$showReel) {
+                if let reel=vm.filmAgent.reel,!reel.samples.isEmpty { FilmPreviewSheet(reel:reel) }
             }
             .sheet(isPresented:$showFilmReview) { FilmProductionReviewSheet().environmentObject(vm) }
             .sheet(item:$styleEditor) { studyStylePanel($0) }
@@ -661,6 +668,13 @@ struct ChatView: View {
                 showFilmSeries = true
             } label: { Label("长篇自动分集",systemImage:"rectangle.stack") }
             .disabled(!canSubmit || !attachments.isEmpty)
+            if let reel=vm.filmAgent.reel,!vm.filmAgent.isRunning {
+                Button {
+                    prepareMenuAction()
+                    showReel=true
+                } label: { Label("回看预演 · \(reel.shots) 镜",systemImage:"film.stack") }
+                .accessibilityIdentifier("chat.replayPreview")
+            }
             if vm.hasSavedFilmProgress {
                 Button {
                     prepareMenuAction()
@@ -1010,10 +1024,12 @@ struct ChatView: View {
 
     @ViewBuilder private func feedback(compact: Bool, compressed: Bool) -> some View {
         let film = vm.filmAgent
-        if film.isRunning || (receiptVisible && !inputFocused && (film.outputURL != nil || film.failure != nil)) {
+        let hasResult=film.outputURL != nil || film.failure != nil || film.reel != nil
+        if film.isRunning || (receiptVisible && !inputFocused && hasResult) {
             let offer = vm.filmDrawingOffer(basketID:attachments.filmBasketID)
             AgentFilmCard(compact:compact, playMovie:playMovie, dismiss:{ receiptVisible = false },
-                          review:{ showFilmReview = true },
+                          review:{ showFilmReview = true },openReel:{ showReel = true },
+                          emptyBasket:attachments.isEmpty,
                           offer:offer, dubbing:vm.filmDubbingOffer(basketID:attachments.filmBasketID),
                           canResume:canSubmit && !submitting && !vm.portableMediaBusy && !vm.baking,
                           resume:{ id in sendFromComposer(vm.chatDraft,continuing:id) },
@@ -1122,7 +1138,7 @@ struct ChatView: View {
         vm.pendingStudioReview != nil || vm.pendingStudioHandoff != nil || vm.showChatSettings ||
         showTasks || vm.showChatProjects || vm.showDiagLog || vm.showOnboarding ||
         vm.chatDirector != nil || vm.editorDirector != nil || vm.deskOpen || vm.filmAgent.isRunning ||
-        attachments.isPresenting || showDirectory || showFilmReview || showFilmSeries || movie != nil || vm.showsToolDrawer
+        attachments.isPresenting || showDirectory || showReel || showFilmReview || showFilmSeries || movie != nil || vm.showsToolDrawer
     }
 
     private func cancelVoice() {
@@ -1294,6 +1310,115 @@ private struct FilmTurnaroundGallery: View {
     }
 }
 
+/// Reuse the compressed samples from this window without starting a
+/// generation job, decoding the entire reel or altering canvas playback.
+private struct FilmPreviewSheet: View {
+    @Environment(\.dismiss) private var dismiss
+    @Environment(\.scenePhase) private var phase
+    let reel:FilmPreviewReel
+    @State private var cursor=0
+    @State private var playing=false
+
+    private var sample:FilmPreviewReel.Sample { reel.samples[cursor] }
+    private var last:Int { reel.samples.count-1 }
+
+    private func seek(_ index:Int) {
+        playing=false
+        cursor=min(last,max(0,index))
+    }
+
+    var body: some View {
+        NavigationStack {
+            ScrollView {
+                VStack(alignment:.leading,spacing:16) {
+                    if let still=UIImage(data:sample.image) {
+                        Image(uiImage:still).resizable().scaledToFit()
+                            .frame(maxWidth:.infinity)
+                            .background(Color.black)
+                            .clipShape(RoundedRectangle(cornerRadius:10))
+                            .accessibilityLabel("第 \(sample.shot) 镜，第 \(sample.frame) 帧")
+                    }
+                    controls
+                    HStack {
+                        Text("第 \(sample.shot) / \(reel.shots) 镜").font(.headline)
+                        Spacer()
+                        Text("F\(sample.frame) · "+String(format:"%.2f 秒",Double(sample.frame)/reel.rate))
+                            .font(.subheadline.monospacedDigit()).foregroundStyle(.secondary)
+                    }
+                    Text(sample.beat).font(.body)
+                    Divider()
+                    Text("抽样预演 · \(reel.samples.count) 帧").font(.subheadline.weight(.semibold))
+                    shotStrip
+                    Text(reel.omitted==0 ? "按原片节奏切换抽样帧。下一次制作或切换任务后清除。" :
+                         "受内存限制，省略了 \(reel.omitted) 个样本。下一次制作或切换任务后清除。")
+                        .font(.footnote).foregroundStyle(.secondary)
+                }.padding()
+            }
+            .navigationTitle("回看预演").navigationBarTitleDisplayMode(.inline)
+            .toolbar { Button("完成") { dismiss() } }
+        }
+        .onChange(of:phase) { _,p in if p != .active { playing=false } }
+        .task(id:playing) {
+            guard playing else { return }
+            while cursor<last {
+                let gap=reel.samples[cursor+1].frame-sample.frame
+                do { try await Task.sleep(for:.seconds(Double(gap)/reel.rate)) }
+                catch { return }
+                guard !Task.isCancelled,playing,cursor<last else { return }
+                cursor+=1
+            }
+            playing=false
+        }
+    }
+
+    private var controls:some View {
+        HStack(spacing:4) {
+            Button { seek(cursor-1) } label: {
+                Image(systemName:"backward.frame.fill").frame(width:44,height:44)
+            }.disabled(cursor==0).accessibilityLabel("上一张")
+            Button {
+                if cursor==last { cursor=0 }
+                playing.toggle()
+            } label: {
+                Image(systemName:playing ? "pause.fill" : "play.fill").frame(width:44,height:44)
+            }.disabled(last==0).accessibilityLabel(playing ? "暂停" : "播放抽样帧")
+            Slider(value:Binding(get:{ Double(cursor) },set:{ seek(Int($0.rounded())) }),
+                   in:0...Double(max(1,last)),step:1)
+                .disabled(last==0)
+                .accessibilityLabel("预演进度").accessibilityValue("第 \(cursor+1) 张")
+                .accessibilityIdentifier("chat.preview.scrubber")
+            Button { seek(cursor+1) } label: {
+                Image(systemName:"forward.frame.fill").frame(width:44,height:44)
+            }.disabled(cursor==last).accessibilityLabel("下一张")
+        }.buttonStyle(.plain)
+    }
+
+    private var shotStrip:some View {
+        ScrollViewReader { reader in
+            ScrollView(.horizontal,showsIndicators:false) {
+                LazyHStack(spacing:8) {
+                    ForEach(reel.samples.indices.filter { reel.samples[$0].midpoint },id:\.self) { i in
+                        let entry=reel.samples[i]
+                        Button { seek(i) } label: {
+                            VStack(alignment:.leading,spacing:5) {
+                                if let image=UIImage(data:entry.image) {
+                                    Image(uiImage:image).resizable().scaledToFit()
+                                        .frame(width:100,height:56)
+                                        .clipShape(RoundedRectangle(cornerRadius:6))
+                                }
+                                Text("镜 \(entry.shot)").font(.caption.weight(.medium))
+                            }.padding(5).background(sample.shot==entry.shot ? Theme.cardHighlight : Theme.card,
+                                                     in:RoundedRectangle(cornerRadius:9))
+                        }.buttonStyle(.plain).id("shot-\(entry.shot)").accessibilityLabel("跳到第 \(entry.shot) 镜")
+                    }
+                }
+            }
+            .frame(minHeight:92)
+            .onChange(of:sample.shot) { _,n in reader.scrollTo("shot-\(n)",anchor:.center) }
+        }
+    }
+}
+
 /// Only completed steps are displayed as complete. The current operation and
 /// its progress always come from the running job, never a decorative timer.
 private struct AgentFilmCard: View {
@@ -1306,6 +1431,8 @@ private struct AgentFilmCard: View {
     let playMovie: (URL) -> Void
     let dismiss: () -> Void
     let review: () -> Void
+    let openReel: () -> Void
+    let emptyBasket:Bool
     let offer: FilmDrawingOffer?
     let dubbing: FilmDubbingOffer?
     let canResume: Bool
@@ -1378,8 +1505,20 @@ private struct AgentFilmCard: View {
                         .font(.caption.monospacedDigit()).foregroundStyle(Theme.secondary)
                         .accessibilityIdentifier("chat.agent.elapsed")
                 }
-                Text("制作由本机调度；切换 App 后，系统可能暂停任务。")
-                    .font(.caption2).foregroundStyle(Theme.secondary)
+                if let label=film.cloudRequest {
+                    Text("等待模型 · \(label) · 累计 \(film.requestCount) 次请求")
+                        .font(.caption.monospacedDigit()).foregroundStyle(Theme.secondary)
+                        .accessibilityIdentifier("chat.agent.modelWait")
+                } else if !compact {
+                    Text("切换 App 后，系统可能暂停制作。")
+                        .font(.caption2).foregroundStyle(Theme.secondary)
+                }
+            }
+            if film.saveWarning {
+                Label(film.savedDraftID == nil ? "本次进度未写入，请检查可用空间。" : "最新进度未写入，可从上一个存档继续。",
+                      systemImage:"exclamationmark.triangle")
+                    .font(.footnote).foregroundStyle(.orange)
+                    .accessibilityIdentifier("chat.agent.storageWarning")
             }
             if expanded {
                 ScrollView {
@@ -1424,14 +1563,28 @@ private struct AgentFilmCard: View {
                             .font(.caption).foregroundStyle(Theme.secondary)
                     }
                 }
-            } else if !film.isRunning && vm.hasSavedFilmProgress && film.outputURL == nil {
-                Button {
-                    Task { await vm.continueSavedFilm() }
-                } label: {
-                    Label("继续成片",systemImage:"arrow.clockwise").frame(minHeight:44)
+            }
+            if !film.isRunning,film.outputURL==nil {
+                HStack(spacing:12) {
+                    if let reel=film.reel {
+                        Button(action:openReel) {
+                            Label("回看 \(reel.shots) 镜",systemImage:"film.stack").frame(minHeight:44)
+                        }
+                        .accessibilityIdentifier("chat.agent.replay")
+                    }
+                    if let id=film.savedDraftID,offer==nil,dubbing==nil,vm.hasSavedFilmProgress {
+                        Button {
+                            Task { await vm.continueSavedFilm(expected:id) }
+                        } label: {
+                            Label("继续成片",systemImage:"arrow.clockwise").frame(minHeight:44)
+                        }
+                        .disabled(!emptyBasket || !canResume || phase != .active)
+                        .accessibilityIdentifier("chat.agent.continueSaved")
+                        .accessibilityHint("复用本机存档，未完成的模型请求可能计费")
+                    }
                 }
                 .buttonStyle(.bordered)
-                .disabled(!canResume || phase != .active)
+                .font(.subheadline.weight(.medium))
             } else if !film.isRunning, let url = film.outputURL {
                 HStack(spacing: 12) {
                     Button { playMovie(url) } label: {

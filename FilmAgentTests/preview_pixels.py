@@ -1,0 +1,195 @@
+"""Read-only comparison of original Animuse preview PNGs on a CUDA worker.
+
+Give pairs in chronological order, or use --sequence with frame-N.png
+samples, or --live to read a Linux GLM preview folder. Send only
+the checker, numeric indices and PNG bytes to the
+named SSH host over stdin. No temporary remote files or API calls.
+"""
+import argparse
+import io
+import json
+from pathlib import Path
+import re
+import struct
+import subprocess
+import sys
+import tempfile
+
+LIMIT = 12 * 1024 * 1024
+SIZE = (1920, 1080)
+
+
+def worker():
+    import numpy as np
+    from PIL import Image
+    import torch
+
+    if not torch.cuda.is_available():
+        raise SystemExit("CUDA unavailable on the selected machine")
+    device = torch.device("cuda")
+    stream = sys.stdin.buffer
+
+    def read_png():
+        index, length = struct.unpack(">II", stream.read(8))
+        if not 0 < length <= LIMIT:
+            raise ValueError("Invalid preview length")
+        with Image.open(io.BytesIO(stream.read(length)), formats=["PNG"]) as image:
+            if image.size != SIZE:
+                raise ValueError("Expected a full HD Animuse preview")
+            pixels = np.array(image.convert("RGB"))
+        return index, torch.from_numpy(pixels).to(device=device, dtype=torch.float32)
+
+    print(json.dumps({"device": torch.cuda.get_device_name(device)}), flush=True)
+    # Compare actual pixels at symmetric points about the optical axis.
+    # This estimates scale for a centred, static subject. A different
+    # subject, an off-axis move or acting can invalidate that estimate.
+    ratios = torch.arange(940, 1061, device=device, dtype=torch.float32) / 1000
+
+    def indices(size):
+        centre = (size - 1) / 2
+        offset = torch.arange(0, size // 3, 4, device=device) + 0.5
+        points = torch.cat((-offset.flip(0), offset))
+        return (points * ratios[:, None] + centre).round().long()
+
+    x, y = map(indices, SIZE)
+    sequence, count = struct.unpack(">?I", stream.read(5))
+    if not 1 <= count <= 255 or (not sequence and count > 128):
+        raise ValueError("Invalid pair count")
+    with torch.inference_mode():
+        previous = None
+        for pair in range(count):
+            left, a = previous if previous is not None else read_png()
+            right, b = read_png()
+            if sequence:
+                previous = right, b
+            diff = (a - b).abs().amax(dim=2)
+            reference = a[y[60, :, None], x[60]]
+            error = []
+            for rows, cols in zip(y.split(12), x.split(12)):
+                probe = b[rows[:, :, None], cols[:, None, :]]
+                error.append((probe - reference).abs().mean(dim=(1, 2, 3)))
+            errors = torch.cat(error)
+            best = int(errors.argmin())
+            baseline = float(errors[60])
+            # Local acting can occupy a fraction of one percent of
+            # the screen. Locate the 120 x 120 tile changing the most.
+            tiles = diff.reshape(9, 120, 16, 120).mean(dim=(1, 3))
+            row, col = divmod(int(tiles.argmax()), 16)
+            same = not bool(diff.any())
+            print(json.dumps({
+                "pair": pair + 1,
+                **({"frames": [left, right]} if sequence else {}),
+                "identical": same,
+                "peak_tile_xy": None if same else [col * 120, row * 120],
+                "peak_tile_delta": round(float(tiles.max()), 4),
+                "mean_max_delta": round(float(diff.mean()), 4),
+                "changed_at_10_pct": round(float((diff >= 10).float().mean()) * 100, 3),
+                "center_scale": round(float(ratios[best]), 3) if baseline else None,
+                "fit_improvement_pct": round(100 * (1 - float(errors[best]) / baseline), 2) if baseline else 0,
+            }), flush=True)
+
+
+def live_frames(parser, folder):
+    # Never descend into other projects or upload the original vector
+    # document. A backdrop and the first picture can both have index 0.
+    if not folder.is_dir():
+        parser.error("Expected one GLM preview directory")
+    files = {}
+    for path in folder.glob("frame-*-*.svg"):
+        match = re.fullmatch(r"frame-([0-9]{1,9})-[0-9a-fA-F]{8}(?:-[0-9a-fA-F]{4}){3}-[0-9a-fA-F]{12}\.svg", path.name)
+        if not match:
+            continue
+        if path.is_symlink() or not path.is_file() or not 0 < path.stat().st_size <= LIMIT:
+            parser.error("Expected regular preview SVGs up to 12 MiB")
+        files.setdefault(int(match[1]), []).append(path)
+    if len(files.get(0, [])) > 1:
+        print("Omitting ambiguous frame 0 (backdrop or first shot)", file=sys.stderr)
+        del files[0]
+    if not 2 <= len(files) <= 256:
+        parser.error("Use one run with 2 to 256 distinct frames")
+    # Adjacent shot probes intentionally share the seam samples. Only
+    # collapse them if the complete SVG byte streams agree.
+    for number, group in files.items():
+        if len(group) > 1:
+            reference = group[0].read_bytes()
+            if any(path.read_bytes() != reference for path in group[1:]):
+                parser.error(f"Different drawings for frame {number}. Use one run at a time")
+    return sorted((n, group[0]) for n, group in files.items())
+
+
+def submit():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--ssh", required=True, help="Configured SSH host alias")
+    parser.add_argument("--python", choices=["python", "python3", "python.exe"], default="python")
+    mode = parser.add_mutually_exclusive_group()
+    mode.add_argument("--live", action="store_true",
+                      help="Compare one directory of original GLM SVG samples on Linux")
+    mode.add_argument("--sequence", action="store_true",
+                      help="Sort by final frame number and compare neighbours, transmitting each PNG once")
+    parser.add_argument("frames", type=Path, nargs="+")
+    args = parser.parse_args()
+    if not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9_.-]{0,127}", args.ssh):
+        parser.error("Use an SSH host alias")
+    if args.live:
+        if len(args.frames) != 1 or not sys.platform.startswith("linux"):
+            parser.error("--live requires one local preview directory on Linux")
+        numbered = live_frames(parser, args.frames[0])
+        with tempfile.TemporaryDirectory(prefix="animuse-preview-") as scratch:
+            renderer = Path(scratch) / "raster"
+            source = Path(__file__).resolve().with_name("preview_raster.c")
+            subprocess.run(["cc", "-std=c11", "-Wall", "-Wextra", str(source), "-o", str(renderer),
+                            "-l:librsvg-2.so.2", "-l:libcairo.so.2", "-l:libgobject-2.0.so.0"], check=True)
+            return send(args, numbered, renderer)
+    if not 2 <= len(args.frames) <= 256 or (not args.sequence and len(args.frames) % 2):
+        parser.error("Supply 1 to 128 pairs, or 2 to 256 frames with --sequence")
+    numbered = []
+    for path in args.frames:
+        index = 0
+        if args.sequence:
+            match = re.search(r"(?:^|[-_])([0-9]{1,9})$", path.stem)
+            if not match:
+                parser.error("Sequence names must end in a frame number, e.g. frame-152.png")
+            index = int(match[1])
+        numbered.append((index, path))
+        if path.suffix.lower() != ".png" or not path.is_file() or not 0 < path.stat().st_size <= LIMIT:
+            parser.error("Expected a PNG of at most 12 MiB per frame")
+        with path.open("rb") as file:
+            if file.read(24) != b"\x89PNG\r\n\x1a\n\x00\x00\x00\rIHDR" + struct.pack(">II", *SIZE):
+                parser.error("Expected a 1920 x 1080 PNG")
+
+    if args.sequence:
+        if len({n for n, _ in numbered}) != len(numbered):
+            parser.error("Duplicate frame numbers in sequence")
+        numbered.sort()
+    return send(args, numbered)
+
+
+def send(args, numbered, renderer=None):
+    sequence = args.live or args.sequence
+    script = Path(__file__).read_bytes()
+    command = args.python + ' -B -c "import sys;exec(sys.stdin.buffer.read(%d))" --worker' % len(script)
+    with subprocess.Popen(["ssh", "-T", "-o", "BatchMode=yes", "-o", "StrictHostKeyChecking=yes",
+                           "-o", "ClearAllForwardings=yes", "-o", "ConnectTimeout=10", args.ssh, command],
+                          stdin=subprocess.PIPE) as process:
+        with process.stdin as sink:
+            sink.write(script)
+            count = len(numbered) - 1 if sequence else len(numbered) // 2
+            sink.write(struct.pack(">?I", sequence, count))
+            for index, path in numbered:
+                if renderer:
+                    with path.open("rb") as svg:
+                        data = subprocess.run([str(renderer)], stdin=svg, stdout=subprocess.PIPE, check=True).stdout
+                else:
+                    data = path.read_bytes()
+                if not 0 < len(data) <= LIMIT:
+                    raise ValueError("Invalid PNG length")
+                sink.write(struct.pack(">II", index, len(data)))
+                sink.write(data)
+        raise SystemExit(process.wait())
+
+
+if __name__ == "__main__":
+    if sys.argv[1:] == ["--worker"]:
+        worker()
+    else:
+        submit()

@@ -9749,27 +9749,33 @@ enum DirectorStage {
             for (i,cut) in cuts.enumerated() where i>framedThrough && eligible(i) {
                 let shot=board.shots[i]
                 if let lens=detail(i) {
-                    // Consecutive close-ups of the same hand can split
-                    // an action at a sentence boundary. Measure them
-                    // together so a clench and release share one axis.
-                    if lens == .hand {
+                    // A sentence boundary can split one gesture or one
+                    // sustained look at a button. Measure the complete
+                    // take once, including the shutter across each join.
+                    if lens == .hand || lens == .button {
                         var last=i
                         while cuts.indices.contains(last+1) {
                             let next=last+1
                             guard cuts[last].upperBound==cuts[next].lowerBound,
                                   cuts[next].upperBound-cut.lowerBound<=240,
-                                  eligible(next),detail(next) == .hand,locations[next]==locations[i],
-                                  blocking[next].start==blocking[i].start,
-                                  handTags.contains("director:hand-frame:\(cuts[next].lowerBound):\(next+1)") else { break }
+                                  eligible(next),detail(next)==lens,locations[next]==locations[i],
+                                  blocking[next].start==blocking[i].start else { break }
+                            if lens == .hand {
+                                guard handTags.contains("director:hand-frame:\(cuts[next].lowerBound):\(next+1)") else { break }
+                            } else {
+                                guard [last,next].allSatisfy({ board.shots[$0].cameraTiming==nil &&
+                                    board.shots[$0].focusTiming==nil }) else { break }
+                            }
                             last=next
                         }
                         if last>i,let index=rigs[0].joints["头"],
-                           let target=try detailLens(.hand,base:rigs[0].base,index:index,head:skull,
+                           let target=try detailLens(lens,base:rigs[0].base,index:index,head:skull,
                                 cut:cut.lowerBound..<cuts[last].upperBound,location:locations[i],
                                 set:nil,insertRig:rigs[0],in:&p) {
                             for j in i...last {
                                 p.layers[target].tags.append("director:detail:\(j+1):"+lens.rawValue)
-                                p.layers[target].tags.append("director:hand-take:\(i+1):\(j+1)")
+                                let take=lens == .hand ? "director:hand-take:" : "director:button-take:"
+                                p.layers[target].tags.append(take+"\(i+1):\(j+1)")
                                 if skull.portrait != nil { portraits.insert(j) }
                             }
                             framedThrough=last
