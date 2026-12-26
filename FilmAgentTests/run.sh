@@ -144,13 +144,13 @@ if [[ $# == 1 && $1 == --glm54-live ]]; then
 else
   sed -n '/^enum OriginalArtAcceptanceFixture {/,/^}/p' NativeTests/OriginalArtAcceptanceFixtures.swift > "$scratch/OriginalFixture.swift"
   sources+=(-DMIMO_WIRE_TESTS FilmAgentTests/RecoveryChecks.swift "$scratch/OriginalFixture.swift"
-    FilmAgentTests/KeyArtChecks.swift FilmAgentTests/VectorCharacterFixture.swift NativeTests/DrawnVoiceFixture.swift
+    FilmAgentTests/ArchivedDrawingInputs.swift FilmAgentTests/KeyArtChecks.swift FilmAgentTests/VectorCharacterFixture.swift NativeTests/DrawnVoiceFixture.swift
     FilmAgentTests/{Host,StockStory,VoiceChecks,TimedVoiceChecks,DirectorWireChecks,BoardChecks,FullPictureChecks,AudioDeliveryChecks,DrawnVoiceChecks,SceneContinuityChecks,ActionMatchChecks,DialogueOverlapChecks,DialogueMixChecks,WalkMatchChecks,DuetWalkChecks,ReferenceWalkChecks,PropFoleyChecks,FootstepFoleyChecks,AmbienceBridgeChecks,main}.swift)
 fi
-"$sw" -frontend -parse -target arm64-apple-ios17.0 Animuse/App/{AppModel+FilmAgent,FilmAgentStory,FilmSceneContinuity,FilmActionMatch,FilmDialogueOverlap,FilmDialogueMix,AppModel,DirectorArt,DirectorPortrait,DirectorFigure,DirectorSetDrawing,DirectorStage,ProductionAgent,AppModel+Chat,ChatAttachmentDraft}.swift Animuse/UI/ChatView.swift NativeTests/FilmAgentAcceptanceTests.swift NativeTests/DrawnVoiceFixture.swift
+"$sw" -frontend -parse -target arm64-apple-ios17.0 Animuse/App/{AppModel+FilmAgent,FilmAgentStory,FilmSceneContinuity,FilmActionMatch,FilmDialogueOverlap,FilmDialogueMix,AppModel,DirectorArt,DirectorPortrait,DirectorFigure,DirectorSetDrawing,DirectorInk,DirectorFinish,DirectorStage,ProductionAgent,AppModel+Chat,ChatAttachmentDraft}.swift Animuse/UI/ChatView.swift NativeTests/FilmAgentAcceptanceTests.swift NativeTests/DrawnVoiceFixture.swift
 host_args=(-DANIMUSE_FILM_HOST -parse-as-library -swift-version 5
       ${sources[@]+"${sources[@]}"} "$scratch/Errors.swift" Animuse/Render/RenderInputs.swift Animuse/Export/StandaloneSVG.swift \
-      Animuse/App/{AppModel+FilmPlanner,ProductionAgent,DirectorStage,DirectorArt,DirectorPortrait,DirectorFigure,DirectorSetDrawing,FilmAgentStory,FilmSceneContinuity,FilmActionMatch,FilmDialogueOverlap,FilmDialogueMix,AppModel+FilmAgent,AppModel+MiMoNarration,GenerationBackgroundLease}.swift \
+      Animuse/App/{AppModel+FilmPlanner,ProductionAgent,DirectorStage,DirectorArt,DirectorPortrait,DirectorFigure,DirectorSetDrawing,DirectorInk,DirectorFinish,FilmAgentStory,FilmSceneContinuity,FilmActionMatch,FilmDialogueOverlap,FilmDialogueMix,AppModel+FilmAgent,AppModel+MiMoNarration,GenerationBackgroundLease}.swift \
       Animuse/Audio/{ShortFilmAudio,AudioMixEngine,VoiceSamples,AudioEnvelope,MiMoTTS}.swift)
 # Keep Linux live runs in one cache between stories. An explicit
 # empty value selects the original one-off compiler invocation.

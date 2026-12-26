@@ -43,10 +43,6 @@ struct DirectorFigure: Codable, Equatable {
         let upperArm:Int?
         let lean:Int?
 
-        static let directions="""
-
-        Include "form" INSIDE "figure" for a human figure. Use the prose and acting to choose these integers independently. turn is the torso yaw in degrees, 0 (square to us) to 60 (strong turn), unsigned. For a threeQuarter head the chest can face a different direction from the face. Omit turn on a one-eye walking profile. The other three run from -10 to 10. taper describes the waist relative to the ribs (-10 full and straight, +10 strongly tapered). upperArm describes the actual arm (-10 wiry, +10 heavily muscled). lean describes where the upper body rests over the hips (-10 drawn back, 0 centred, +10 leaning into the facing direction). Derive shoulder breadth from figure.build, not muscle or jacket size. Keep the actor's measurements consistent. Do not copy the sample or assign a physique by art style.
-        """
     }
     var form:Form? = nil
 
@@ -56,10 +52,6 @@ struct DirectorFigure: Codable, Equatable {
         enum Shape:String,Codable { case loose, ponytail, braid }
         var shape:Shape
         var length,volume,wave:Int?
-        static let directions="""
-
-        When the story gives this figure hair past the shoulders, include "longHair" INSIDE "figure", e.g. "longHair":{"shape":"loose","length":3,"volume":2,"wave":-4}. Choose loose (falling curtains), ponytail (high gathered tail) or braid (interwoven plait). Optional integers -10..10 set length from shoulder blades to waist, volume from fine to full and wave from straight to undulating. The fifth features value now controls the shorter framing strands, use 0 for a natural length. The sixth steers the wind and the motion of the ends. Use 0 for still air. Use fringe and part as usual. Omit hairpin for ponytail and braid. Omit longHair for short hair or a bun without trailing lengths.
-        """
     }
     var longHair:LongHair? = nil
 
@@ -135,13 +127,6 @@ struct DirectorFigure: Codable, Equatable {
             }
         }
 
-        static let directions="""
-
-        Design the clothing for this individual. Include a "garment" object INSIDE "figure". Match the stated neckline, visible underlayers, condition and fastening before inventing any details. A worn-open jacket exposes the shirt. A lowered hood belongs on the shoulders. Choose fabric (denim, canvas, wool, leather, nylon, cotton) and wear (0..10 integer, new to heavily abraded edges) from the story, occupation and era. For tailored and flight also choose collar (spread for folded shirt points, rib for knitted bomber trim, stand for an upright band, lapel for a notched coat, hood for a lowered hood) and closure (zip, buttons, open). The accent colour appears in the underlying shirt or trim. A wrap already has a crossed binding, omit collar and closure. Keep all these choices across angles. Do not give every character a uniform, scarf or metal trim.
-        For tailored or flight, if the person wears something tied at the neck, add neckwear INSIDE garment. Give it kind (tie for a necktie, kerchief for a knotted silk square, scarf for a folded winter scarf) and tint (its own six-digit RGB, independent of the shirt). Match each character separately. A necktie normally goes with lapel or spread. Omit neckwear on a bare neckline and on wrap.
-        For a character with specific shoes or boots include "footwear" INSIDE garment. Use kind "sneaker" for low sports shoes, "canvas" for low plimsolls, "oxford" for lace-up dress shoes, "boot" for tall boots or "workboot" for ankle-high work boots. Set upper and sole as separate six-digit RGB strings, plus optional trim for the laces and side panels. Use the source's colours. Omit footwear for ordinary costume boots when their details are unspecified. A specific sole or lace colour belongs here, never in trousers.
-        Only when a particular sewn button on the closed front of the coat matters, use closure "buttons" and add "button" INSIDE garment. It has position (upper for the chest, middle, or lower near the waist), face (the button's own six hex RGB digits) and thread (sewing thread, six hex RGB digits). Match the prose, including a replacement button that differs from the others. Use a dark cloth-relative colour for ordinary horn if the thread alone is the focus. Omit button for generic rows of buttons, cuffs, pins, zippers or an open coat.
-        """
     }
     var garment:Garment? = nil
 
@@ -185,18 +170,6 @@ struct DirectorFigure: Codable, Equatable {
               [coat,trousers,accent,metal].allSatisfy({ $0.utf8.count==6 && $0.allSatisfy { $0.isASCII && $0.isHexDigit } })
         else { throw Self.invalid }
     }
-
-    static let easeDirections="""
-
-    Choose figure.ease for the amount of spare cloth. Integer -10..10, default 0. Use negative for fitted sleeves and a close chest, positive for a roomy jacket over layers or billowing robes. Keep the same person's build and shoulderSlope independent of clothing. Reuse ease across angles and actions.
-    """
-
-    static let instructions="""
-
-    FULL HUMAN FIGURE. For an upright adult in trousers with boots or low lace-up shoes, prefer this option when the design calls for a tailored uniform or coat, short flight jacket or crossed wrap tunic. In this case the ENTIRE pieces array has just the portrait head. Add "figure" INSIDE portrait. This replaces the manual body/limb, hand, layered garment and mouth instructions. Use x=0 y=-416, head size 76–88. The figure object contains cut, coat, trousers, accent, metal, build, stance, hem, form, garment and ease. The four colours coat, trousers, accent, metal each use six RGB hex digits without #.
-    Select the silhouette from the person’s trade, daily life, era and stance in the passage. Clothing and grooming are independent of the painting style.
-    Choose cut ("tailored", "flight", "wrap"), four six-digit RGB colours, build (slender to broad shoulders), stance (-10 braced wide with weight back, 0 balanced, +10 narrow with weight forward) and hem (short to long within that cut). The three measurements are integers from -10 to 10. Optional emblem is star, leaf or crescent, only if appropriate. Choose stance for the resting beat: negative for holding ground, zero for standing at attention, positive for leaning into an approach. The shoulders, belt and supporting leg follow this choice. Use the story, palette, era and occupation. No extra pieces. The engine constructs both fully articulated arms with five independent fingers, legs, footwear, cuffs and the whole outfit in every view. For other silhouettes, custom props worn on the body, complex outfits, concealed hands or nonhuman anatomy, omit figure and draw separate pieces as instructed.
-    """ + easeDirections + Form.directions + Garment.directions + LongHair.directions
 
     func parts(_ portrait:DirectorPortrait,speaking:Bool) throws -> [DirectorPart] {
         try portrait.check()

@@ -20,6 +20,24 @@ enum FilmSceneContinuity {
         count == 1 ? [34] : count == 2 ? [19,84] : [16,50,84]
     }
 
+    /// On a new model-directed board, a fully stationary opening mark
+    /// is the actual start, including when the actor moves an arm. Do not
+    /// measure that gesture from the walk-in default and drop its curves.
+    /// A matched walk, a return to an earlier scene, or any contact keeps
+    /// the existing continuity rules for the entire formation.
+    static func opening(_ board:DirectorBoard,brief:String) -> [Int] {
+        let standard=initial(board.cast.count)
+        guard let first=board.shots.first,(1...3).contains(board.cast.count),
+              first.end.count==board.cast.count,first.moves.count==board.cast.count else { return standard }
+        let lines=FilmAgentStory.storyBody(brief).map(FilmAgentStory.storyBeats) ?? []
+        if let marks=FilmWalkMatch.openingMarks(lines,cast:board.cast) { return marks }
+        guard board.originalLook?.style != nil,allowed(first.end),recalledShots(brief).isEmpty,
+              first.actorView==nil,first.duel==nil,first.handoff==nil,first.carry==nil,first.prop==nil,
+              first.moves.allSatisfy({ ["静候","表情","点头","摇头","挥手","鞠躬","回望"].contains($0) }),
+              first.originalPerformance?.contains(where:{ $0.travel != nil }) != true else { return standard }
+        return first.end
+    }
+
     /// User wording has to start the shot, not be buried in a quoted line,
     /// a model's restatement, or a character name like "切回".
     private static func recall(_ beat:String) -> Bool {
@@ -59,16 +77,12 @@ enum FilmSceneContinuity {
         guard places.count == board.shots.count, (1...3).contains(board.cast.count) else {
             throw DirectionFailure("镜头与场地无法对应。")
         }
-        var old = initial(board.cast.count), current = old
+        var old = opening(board,brief:brief), current = old
         var heading = [Int?](repeating:nil,count:board.cast.count)
         var exits: [String:Exit] = [:]
         var changed = false
         let authored = FilmAgentStory.storyBody(brief).map(FilmAgentStory.storyBeats) ?? []
         let beats = FilmAgentStory.shotBeatAlignment(authored)
-        if let opening = FilmWalkMatch.openingMarks(authored,cast:board.cast) {
-            old = opening
-            current = opening
-        }
         if let first = authored.first,recall(first) {
             // Synthetic establishing coverage is not a prior visit.
             throw DirectionFailure("首句要求切回未建立的场景。请先拍摄该场景，再切到别处。")

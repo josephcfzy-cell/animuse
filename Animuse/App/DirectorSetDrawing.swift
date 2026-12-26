@@ -6,47 +6,6 @@ enum DirectorSetDrawing {
     typealias Piece = DirectorScenery.Piece
     // Stage units per unit of height for the parallel light on level paving.
     static let groundSlope=Vec2(0.74,0.25)
-    static let instructions = """
-
-    OPTIONAL PERSPECTIVE PAINT for original sets. For architecture or landscapes prefer a shared layout and compose individual planes with paint. Keep bespoke story silhouettes in paths. Choose only elements actually in this location. Example top-level field:
-    "layout":{"vanish":1350,"horizon":600,"shadow":"101A38","air":"568BC4","light":"FFF4D2","accent":"FF914C","seed":28}
-    Match the palette to this beat. Vanish x 0..1920, horizon y 380..680, optional integer seed. Set layout.lightX (integer -100..2020) to the horizontal position of the distant light. If omitted, the largest far glow sets the light, otherwise the sky is lit from the centre. Set layout.wetness (0 matte to 100 rain-slick) to control paving reflections. The engine casts character shadows on paving in directional light and reflects boots on wet paving. Leave actors, their shadows and shoe reflections out of the background. Without it rain or a reflected arcade implies wet stone. For dry ground omit reflection and shimmer. On any named piece replace paths with e.g. "paint":{"kind":"arcade","x":2020,"y":800,"size":720}. May add paths over it (lights index your paths). Painter order, exact landmark and depths still apply. With layout use 3–16 pieces, max 40 contours per piece and 320 total after expansion. Approximate costs:
-    far: sky (21, clear costs 5), ridge (8, y crest baseline, size relief), town (35, y base, size building height, roofs "gables" for receding tiled streets or "towers" for a tall skyline).
-    Choose paint.clouds on sky for the story, e.g. "paint":{"kind":"sky","clouds":"veil","rise":24}. Use "cumulus" for sunlit billows, "storm" for a dark ceiling, "veil" for high thin streaks or "clear" for open sky. Omit clouds to infer storm with rain or cumulus otherwise. Use layout.accent for the horizon hue. Optional size controls cloud height, rise for wind shear (negative drifts left, positive right, 0 holds still, omit to follow rain).
-    Landscape brushes for any depth: pine (33, x,y root, size height, rise signed sideways lean), pagoda (up to 39, x,y base, size height, tiers 2..7), lake (35, y waterline, reflects the last ridge by default or name a previous ridge in source). Mid and near pines of size 160+ sway with rain drift or, in dry weather, cloud drift. Set rise on the pine for its resting lean. A wash, sun or other custom shape can be its own paths piece. Set field:"vertical" on a light to span the exact contour height.
-    mid: paving (37, horizon<y<840), arcade (36, x,y near outside foot, y>horizon, x at least 320 from vanish on either side, size height), rail (y base, size height, metal by default, use stone:true for a stone balustrade, size 48..240), eave (26, y from top to lower edge at left, usually 90..275, rise signed change at right), clock (22, x,y centre, size radius, minute 0..719 since twelve), lamp (14–18, x,y lit centre, size half-width 20..34 for an ordinary background pendant, 62..84 for a landmark), beacon (5, distant light point near horizon, x,y centre, size 8..24 diameter, independent of landmark, optional watch and ignite), glow (1, x,y centre, size radius, own layer opacity 20–65).
-    For a view into an indoor theatre use a single far auditorium (40 paths, x aisle, tint seat upholstery, trim brass details, no sky or town). Its balcony already includes a curved brass rail. For lit wall sconces set "sconces":true inside auditorium.paint. Keep this rail above the seats. A separate rail crosses the stalls. A lamp hangs from a long overhead cord, use it only for a real pendant. For actual stages, halls and prosceniums use curtain (mid or near, 38 paths, two gathered wings and a valance, x opening centre, y hem height, size 420–840 half opening, tint the cloth, trim the cord). Open-air stages can show distant scenery between the wings. For a wooden deck use boards:true on paving and tint the wood. Use neither for ordinary stone.
-    For railway platforms, place mid tracks (rails and overhead line, optional x for first pole) before paving. Only for an actual visible car add mid train after tracks and before paving. For a visible ferry add mid ferry after lake and before paving. train and ferry take x (centre at rest), size (560..1100, half the length of a train car or full length of a ferry), tint (body colour), optional trim (train stripe or ferry funnel colour), optional travel with action arrive, depart or pass, direction left or right, first and optional last (one-based local shot numbers). Omit travel if stationary.
-    near: shimmer (20, moving glints, x aligned to light, y start on paving or water, size width), rain (32, one animated curtain, opacity 25–50, rise horizontal drift per 100 down, optional y first wet ground for splashes), or custom framing paths. For wet surfaces add {"name":"wet stone","depth":"mid","opacity":45,"paint":{"kind":"reflection","source":"exact earlier arcade name"}} (13 paths) after the arcade. Rain breaks the window reflections into moving ripples. glow and shimmer can take source naming an earlier lamp to align automatically. Integers x -100..2020, y 0..1080, size 8..1100, rise -500..500. Optional paint.tint overrides local colour. Only train, ferry, curtain and auditorium use trim. Omit it on all other brushes. Only town takes roofs ("gables" or "towers"). Omit layout for fully freehand sets.
-    """
-
-    // A brush commission gives the model one composition task. Sending
-    // both the full contour grammar and every brush rule made GLM spend
-    // its entire drawing budget before it could return a scene.
-    static let brushCommission = """
-    PERSPECTIVE PAINT. 为当前地点设计原创动画背景。只返回一个短 JSON，用画笔参数交给本机作画。无需计算轮廓、节点数、采样格或阴影，勿输出 paths、人物、文字或解释。只设计地点，角色、表演和镜头由别的步骤负责。优先组合下列笔刷。仅当必需的主要物件外形无法用笔刷表达时，才回 {"custom":true} 申请自由绘制。
-    从此地点的剧情和镜头决定构图。角色注视、认出、等待的固定景物优先当主景，放在角色视线前方的留白里。其余形体退后，降低反差，给表情近景留干净背景。不要照搬笔刷清单，不添加与事件无关的醒目物件。本机按 paint 参数绘制山体与雾、风、玻璃反光、灯光和投影。
-    顶层只填 background（底色）、layout、pieces。颜色均为六位十六进制，沿用分镜色板时可保留开头的 #。layout 含 vanish（消失点 x 0–1920）、horizon（地平线 y 380–680）、shadow、air、light、accent（天际色）、lightX（远光 x，-100–2020）、可选 wetness（地面湿度 0–100，雨后可用 65–90）、seed（整数）。已经入夜时在 layout 写 "night":true，air 取夜空环境色，light 只给灯火与窗光。日落、晚霞或黄昏省略 night。
-    pieces 按远中近顺序，三种深度都要清楚可见，宜用 6–9 件。展开后总计最多 320 条轮廓，town、pine、arcade、paving、rail、train、rain 每件按 40 条预留。画面合成后远、中景各至少占画幅约 6%，近景约 2% 以上。透明碎光、雨丝或小光点单独作为一层景深常常太弱。水边有大块中景 lake 时，优先把演员脚下的 paving 放在 near，排在 lake、水上交通及 mid 栏杆之后，地面上缘和水线之间留出能看清的水域。薄栏杆、窄树梢、雨丝、shimmer 或 glow 都不能单独构成 near。广场或廊下同一层石地只用一次 paving，放在有足够面积的 mid 建筑之后，可作 near。已有一整片地面时不要再叠第二块，也不要为补足面积添加屋檐。每件格式 {"name":"独立名称","depth":"far","paint":{"kind":"笔刷名"}}。从中景中选一件有辨识度的地标，只在该件上加 "landmark":true，与 name、depth 和 paint 并列，depth 必须是 "mid"。每件都有 depth，名称不可重复。画面 1920×1080，向下为正，用整数。地标在合成后应露出多块明暗面，避开演员头脸和近景遮挡。地面要覆盖所给站位的 y=880。按剧情选笔刷，省略无关参数。paint 中 x 为 -100 至 2020，y 为 0 至 1080，size 为 8 至 1100，rise 为 -500 至 500。可用 paint.tint 指定局部色。trim 只给 train、ferry、curtain、auditorium、entrance 或 workshop，其余笔刷省略 trim。可选参数不适用就省略。
-    画面宽度由引擎决定。lake、paving、tracks、eave、auditorium、rain 覆盖画幅，省略 size。所有笔刷都不填画布宽 1920 作为 size。
-    far 远景 sky（paint.clouds 选 cumulus 积云、storm 雨云、veil 薄云、clear 无云，rise 正数右漂负数左漂，size 云高 16–150），ridge 山脉（y 山脚，size 山高）、town 城镇（y 底线，size 高度，仅在 town 的 paint 中按需要写 "roofs":"gables" 表示坡屋顶，或 "roofs":"towers" 表示高楼群，普通屋顶省略此项）。
-    mid 中景 paving 地面（y 在地平线和 840 之间）、arcade 拱廊（x 可省略由引擎选远离消失点的画边，指定时距消失点至少 320，y 为地平线下的近端地面，size 高）、rail 栏杆（y 底杆，size 高，设在站台远端时 y 取 paving.y 减 14。石栏、石栏杆在 paint 内选 \"stone\":true，size 48–240。金属栏杆省略 stone，焊痕和刻痕只用金属栏杆）、clock 钟（仅剧情涉及时使用，x,y 中心，主景半径 size 96–140，minute 为从上一个十二点起算的分钟数 0–719）、lamp 吊灯（x,y 发光中心，size 半宽，做主景时用 62–84，普通中景吊灯用 20–34，挂在屋檐下，高于头顶，避开人物轮廓，paint.tint 指灯光颜色，默认用 layout.light，自带散光，无需另加 glow）、lake 水面（y 水线）。
-    建筑门口用独立 mid 中景 entrance（玻璃双门、雨篷、扶手、台阶，球馆门口、校舍或公共建筑入口，size 高 440–780），成排工房或厂房窗户用 mid 中景 workshop（锯齿屋顶及四组窗格，河对岸 size 高 140–300）。二者 x 为中心，y 是建筑底边，放在 paving 或 lake 前面，地点标志可作 landmark。entrance 的宽约为高度的 2.3 倍，作地标时宜用 440–600，留出远景与地面。建筑自带门窗，省略 arcade，tint 墙面、trim 饰带。建筑的窗户逐扇亮起时，在该建筑 paint 内写 ignite 为第一组玻璃亮起的本场镜号，从右向左可加 reverse:true。不要用 beacon 代替能看清的窗户。
-    室内剧场可选独立 far 远景 auditorium 观众厅（40 条，楼座、壁灯、空座椅和过道，不画观众，x 过道中心，tint 座椅，trim 饰带）。楼座自带黄铜栏板。若壁灯亮着，在观众厅的 paint 里写 "sconces":true，照明贴着墙柱。另画 rail 会拦在观众席前，lamp 代表有长吊线的悬灯，仅在确有该物件时用。远景跟随剧情，室内不要叠 sky、town 或 ridge。在室内剧院看向观众席时按远景 auditorium、中景台口和近景舞台地板构图。剧场、戏台等演出空间可选 curtain 台口帷幕（mid 或 near，x 为台口中心，y 下摆，size 开口半宽 420–840，tint 布色，trim 绳色，左右侧幕和顶幔共用一层）。露天演出场地的远景可从台口看出去。地面按材质设计，木舞台或木栈道用 paving 并在 paint 内写 boards:true、tint 木色，石地省略 boards。地点特有的形状优先。
-    先从原文判断地点。铁路站台在中景单独画 tracks（铁轨、接触网，x 可定第一根电杆），听到火车但看不见时保留空轨道。只有看得见列车才另画 train。按 tracks、可选 train、paving 的顺序，paving.y 选 740–836，作为安全线边缘。rail 只代表栏杆。站台边缘有安全线，除非原文明确有栏杆，不要再放 rail 挡住上下车的位置。码头、渡口若看得见船，依次画 lake、ferry 渡轮、paving。水面和地面之间留至少 100 像素。交通工具和轨道各占一个 mid 层。停靠的车船或 tracks 可当主景。运动的车船另配固定地标。别用灯、拱窗代替剧情物件。
-    train 和 ferry 的 paint 用 x 指定停靠时的车船中心，size 取 560–1100（train 表示建议的半节车长，近站台按车门高度放大，ferry 表示整船长度），tint 是车身或船壳的主色，trim 是车身色带或船上烟囱的颜色，都用六位十六进制。按原文分别保留主色与局部颜色。y 自动对准铁轨或水面。若本场看得到运动，再在 paint 内写 travel 对象。action 选 arrive 进站或靠岸、depart 驶离、pass 从画外驶过全幅。direction 选 left 或 right 表示行驶方向。first、last 两个整数分别写运动开始、结束的本场镜号，从 1 起，可相同，横跨切镜也只写一次。判断运动从哪一句开始。若开篇已经是车船离开后的情景，即使分镜提到刚走的末班车，也只画空的轨道或水面。回忆里或只有声音的车船不画。静止停靠省略 travel。
-    原文明写人物正看成排窗户，在该 entrance 或 workshop 的 paint 内用 watch 指定注视镜号数组。还可注视主钟、吊灯或远处的光点。其余注视直接画出原文对象，省略 watch。不要用额外的灯暗示声源、方向或车船。看不清灯具的遥远光点用 beacon，能看清悬吊灯具才用 lamp。beacon 用单独一层 far 或 mid，在绘制列表中排在远山之后，x,y 是光心，靠近地平线且避开遮挡，水面远灯要在水线上方留出光心的半径，size 为亮芯直径 8–24，tint 为灯色。光点很小，不能当 landmark，请另选有大块明暗面的中景地标，例如 lake 水面。人物注视远灯时可在 beacon 内写 watch。
-    仅当剧情中有独立灯具从暗到亮，在一件 lamp 或 beacon 的 paint 内写 ignite，值为亮起时的“本场第几镜”整数，从 1 起。一直亮着的灯省略 ignite。湿地上若画灯的倒影，用 shimmer 指向这盏灯，亮度会同步。
-    near 近景 eave 屋檐（y 是左下沿距画面顶端的高度，宜 90 至 275，不能填画布高，rise 右侧高差）、rain 雨幕（rise 风向）、shimmer 水面或湿地碎光（x,y 起点，size 取碎光宽 60–520，映照灯具时写 paint.source 为前面那件 lamp 或 beacon 的完整名称，本机跟随灯位）。pine 松树（x,y 根部，size 高，rise 为树梢相对树根的水平偏移，中近景高度 160 以上随雨幕风向摆动，无雨时随云）、pagoda 塔（x,y 根部，size 高，tiers 层数 2–7）、glow 光晕（x,y 中心，size 半径）可选任意深度。雨幕、碎光和光晕可在该件用 opacity 25–60。
-    """
-
-    static func brushBrief(system:String,input:String) -> String? {
-        // Preserve focus instructions, correction requests and unstyled art.
-        guard system==DirectorScenery.instructions+"\n"+DirectorScenery.productionInstructions,
-              input.hasSuffix(instructions) else { return nil }
-        return String(input.dropLast(instructions.count))
-    }
-
     // The board passes #RRGGBB swatches to the painter, while paths
     // carry RRGGBB tokens. Only a single leading hash on a valid RGB
     // swatch is notation. Leave every malformed value for validation.
@@ -7707,6 +7666,12 @@ extension DirectorPropDrawing {
               }),
               let item=scene.pieces.first(where:{ $0.name==scene.landmark }),
               item.cutouts?.isEmpty != false,item.motion==nil,(4...48).contains(item.paths.count) else { return nil }
+        return try? archivedProp(from:item)
+    }
+
+    /// Preserve every stroke of the authored plate, including subpixel
+    /// details, when the same object is also referenced in the prop list.
+    static func archivedProp(from item:DirectorScenery.Piece) throws -> DirectorPropDrawing? {
         let bounds=DirectorPart("",0,0,item.paths.joined(separator:"\n")).art.bounds
         guard !bounds.isEmpty else { return nil }
         let scale=448/max(bounds.width,bounds.height)
@@ -7715,15 +7680,17 @@ extension DirectorPropDrawing {
             var words=path.split(separator:" ").map(String.init)
             var x=true
             for index in words.indices.dropFirst() {
-                guard let coordinate=Int(words[index]) else { continue }
+                guard let coordinate=Double(words[index]) else { continue }
                 let origin=x ? bounds.center.x : bounds.center.y
-                words[index]=String(Int(((Double(coordinate)-origin)*scale).rounded()))
+                let local=(coordinate-origin)*scale
+                guard local.isFinite,abs(local)<1000 else { return nil }
+                words[index]=DirectorInk.coordinate(local)
                 x.toggle()
             }
             contours.append(words.joined(separator:" "))
         }
         let drawing=DirectorPropDrawing(paths:contours)
-        guard (try? drawing.checkedArt(requireVolume:true)) != nil else { return nil }
+        _=try drawing.checkedArt(requireVolume:true)
         return drawing
     }
 }

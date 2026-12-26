@@ -38,7 +38,8 @@ enum FilmCloudPlanner {
     }
 
     static func text(_ input: CloudWire.ChatInput, budget:Budget = .storyboard,
-                     protocolClass:AnyClass? = nil, directorBoard:Bool = false) async throws -> String {
+                     protocolClass:AnyClass? = nil, directorBoard:Bool = false,
+                     artStage:String? = nil) async throws -> String {
         try Task.checkCancellation()
         guard !input.apiKey.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
               let url = CloudWire.chatURL(provider: input.provider, baseURL: input.baseURL),
@@ -119,16 +120,12 @@ enum FilmCloudPlanner {
         let data = try await transfer(request)
         #if ANIMUSE_FILM_HOST
         if GLM54LiveTest.enabled {
-            let stage=GLM54LiveTest.stage(input.system)
+            let stage=GLM54LiveTest.stage(input.system,artStage:artStage)
             let ms=Int((ProcessInfo.processInfo.systemUptime-started)*1000)
             let json=request.httpBody.flatMap { try? JSONSerialization.jsonObject(with:$0) as? [String:Any] }
             let low=(json?["output_config"] as? [String:Any])?["effort"] as? String == "low"
             print("Online transfer · \(stage) · \(ms) ms · low effort requested \(low)")
             try await GLM54LiveTest.shared.record(data,stage:stage)
-            if stage=="figure" {
-                let compact=input.system.hasPrefix(DirectorPortrait.Request.figureDirections)
-                print(compact ? "Online figure · measurement request" : "Online figure · full commission")
-            }
         }
         #endif
         try Task.checkCancellation()

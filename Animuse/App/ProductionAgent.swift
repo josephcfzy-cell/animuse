@@ -213,7 +213,8 @@ struct ProductionTrace {
 
 struct DirectionFailure: LocalizedError {
     let message: String
-    init(_ text:String) { message = text }
+    let correction:DirectorInk.Correction?
+    init(_ text:String,redraw:DirectorInk.Correction?=nil) { message=text;correction=redraw }
     var errorDescription:String? { message }
 }
 
@@ -1149,21 +1150,6 @@ struct DirectorBoard: Codable, Equatable {
                                trial:DirectorStage.SupportTrial? = nil) throws {
         try requireDuelArt(parts)
         if checkTurn { try requireTurnLegArt(actor,parts:parts) }
-        if checkTurn,cast.count==1,shots.contains(where:{ $0.lens==DetailLens.shoes.rawValue }),
-           !parts.contains(where:{ $0.joint=="头" && $0.portrait?.figure?.shoeKind != nil }) {
-            throw DirectionFailure("鞋子特写需要角色本人脚上的鞋或靴子。请随 figure.garment 提供 footwear 及其 kind、upper、sole，按原文选择 trim。")
-        }
-        if checkTurn,cast.count==1,shots.contains(where:{ $0.handBeat == .zipUp }) {
-            guard let spec=parts.first(where:{ $0.joint=="头" })?.portrait?.figure,
-                  spec.cut != .wrap,let coat=spec.garment,coat.closure == .zip,
-                  coat.collar != .lapel,coat.neckwear==nil else {
-                throw DirectionFailure("拉上拉链需要完整的 portrait.figure，外套用 flight 或 tailored，garment 的 closure 填 zip。用露出拉链的领口，省略 lapel 和 neckwear。")
-            }
-        }
-        if checkTurn,cast.count==1,shots.contains(where:{ $0.lens==DetailLens.button.rawValue }),
-           !parts.contains(where:{ $0.joint=="头" && $0.portrait?.figure?.garment?.button != nil }) {
-            throw DirectionFailure("衣扣特写缺少对应的原画。用 figure.garment 的 closure=buttons，button 写 position 和扣面 face、缝线 thread 的六位 RGB。")
-        }
         // Only request corrections while the artist can retry. A pinned
         // drawing or the last attempt keeps the ordinary fallback path.
         if checkTurn {
@@ -1253,7 +1239,7 @@ struct DirectorBoard: Codable, Equatable {
             if joint != .head {
                 guard let limb=part.limb,part.art.bounds.maxY < -36,
                       joint.segment<2 || limb.end != nil else {
-                    throw DirectionFailure("原创表演需要实际分层手臂及对应关节，不允许支撑地面的前肢。")
+                    throw DirectionFailure("原创表演需要 \(joint.part) 的实际分层手臂、肘腕和掌端六个 limb 坐标，不能以手臂支撑地面。",redraw:.parts([joint.part]))
                 }
             }
         }
@@ -1946,8 +1932,8 @@ struct DirectorBoard: Codable, Equatable {
 
         static let instructions = """
         This is the original artwork production path. In the same storyboard JSON, provide top-level originalLook: { "key":"upperLeft", "shadow":"#RRGGBB", "mid":"#RRGGBB", "light":"#RRGGBB", "accent":"#RRGGBB", "air":"#RRGGBB", "motif":"4–100 characters tied to this exact story" }. The example swatches are placeholders: choose five different real opaque hex colors. Key must be upperLeft, upperRight, overhead or diffuse. Use a clear read from shadow to midtone to light; the light-to-shadow luma span must be at least 40% of an 8-bit scale and each intermediate gap at least 14%. Accent is for a limited foreground or actor focal region. Air is for distant forms. The absolute differences between their 8-bit red, green and blue channels must sum to at least 90. Motif is a concrete original silhouette/material echo across the character and sets, not a rating, genre label, template or text to draw. Retain any user-specified colors. Keep a validated originalLook unchanged in storyboard revisions. Correct rejected fields before commissioning any assets.
-        Choose the main light from the story in screen space. For example, a high lantern at screen right gives upperRight, noon sun directly above gives overhead, and a broad overcast sky gives diffuse. Keep the same source on faces and scenery. Turning a character does not move the lamp. Preserve the character's actual skin and hair colors in the design. The engine adds facial shadows and catchlights from originalLook.
-        Each cast[].design is sent to a separate artist without the novel. In at most 180 characters retain the story's specific face, body proportions, posture, hair and costume details including footwear. For humans give one stable facial cue and one body silhouette cue. Keep the person’s occupation, stated age and identity clear. Choose a plausible silhouette, fit and grooming from the story. Preserve the period. An ink painting can show contemporary work clothes. Do not add robes, armour, long hair or uniforms on style alone. Carry explicit age cues into the design, including a stated age or an older version of a character. Keep the stated hair colour independent of age. If the story explicitly specifies a strict side profile for the actor's main view, retain that one-eye profile in the design. Do not infer it from a glance or a head turn. Retain explicit clothing fit separately from body build, even for people in matching uniforms. Preserve intentional resemblance or disguise. Keep passing expressions in the shots.
+        Choose the light from the story in screen space. Keep the source consistent across the actors, props and location including changes of view. Preserve the character's actual skin and hair colours. The artist will use your choices to draw the shadow shapes, highlights and reflected light.
+        Each cast[].design is the approved design brief for that actor. The novel remains the source for physical traits. In at most 180 characters retain the story's specific face, body proportions, posture, hair and costume details including footwear. For humans give one stable facial cue and one body silhouette cue. Keep the person’s occupation, stated age and identity clear. Choose a plausible silhouette, fit and grooming from the story. Preserve the period. An ink painting can show contemporary work clothes. Do not add robes, armour, long hair or uniforms on style alone. Carry explicit age cues into the design, including a stated age or an older version of a character. Keep the stated hair colour independent of age. If the story explicitly specifies a strict side profile for the actor's main view, retain that one-eye profile in the design. Do not infer it from a glance or a head turn. Retain explicit clothing fit separately from body build, even for people in matching uniforms. Preserve intentional resemblance or disguise. Keep passing expressions in the shots.
         For an important emotional change in a quiet shot, optionally add shot "faceBeat":{"actor":0,"mood":"惊讶","settle":"开心","peak":32}. Choose one visible actor in focus, with move 表情, 静候, 点头 or 摇头. Use only when supported by the story. mood must be 惊讶, 担心, 开心 or 生气. Optional settle is a DIFFERENT one of those or 平静. Required peak is an integer percentage 20–50 of the shot. When the character looks at a specific partner, optionally set "toward" to that OTHER actor's zero-based index. The partner must be at a different end position and stationary (静候, 表情, 点头 or 摇头). For a deliberate single blink after the peak, optionally set "blink":true on a shot of at least 24 frames. Omit both when unsupported. Allow at least 12 frames. Omit on listenerReaction, propAction, handoff, duel, turns, rear views and interactions. For a stationary facial reaction while holding an established prop, omit prop and carry on this shot. The grip persists. An explicitly requested static front view can carry a faceBeat for the same silent actor. Never add a view just to get a facial beat. For explicitly described acting only, optional faceBeat.detail may be 含泪 (wet eyes), 落泪 (a tear explicitly rolls down a cheek, allow at least 24 frames) or 强忍 (holding back tears) with mood 担心, or 爆发 (an outburst) with mood 生气. Leave detail out for ordinary worry or anger. Do not put dialogue or voice settings here.
         For visible joy in the text, distinguish a restrained smile from a full laugh. When mood or settle is 开心, choose faceBeat.smile to fit the prose. 浅笑 keeps the lips together, 露齿 reveals the upper teeth, 开怀 opens the jaw in a laugh. Read the degree of release in the story. Do not add speech, sound, a wider grin or a laugh unless the passage supports it. Omit smile without a happy beat.
         """
@@ -1989,6 +1975,23 @@ struct DirectorBoard: Codable, Equatable {
     func needsTurnPalm(_ actor:Int) -> Bool {
         anglePalmCues.contains { $0.view.actor == actor && $0.continuous }
     }
+    /// A single insert still needs a real hand. Turning, shooting the
+    /// object in close-up and cutting back all use the same distal joint.
+    func needsPropPalm(_ actor:Int) -> Bool {
+        needsTurnPalm(actor) || (actor==0 && heldInsert != nil)
+    }
+    func needsContactPalm(_ actor:Int) -> Bool {
+        needsHandoff || needsHandshakeBeat || throwsOrCatches(actor) || needsPropPalm(actor)
+    }
+
+    func palmBrief(_ actor:Int) -> String {
+        if needsHandoff { return DirectorStage.handoffArmInstruction }
+        if needsHandshakeBeat { return DirectorStage.handshakeArmInstruction }
+        if throwsOrCatches(actor) { return DirectorStage.throwArmInstruction }
+        if needsPropPalm(actor) { return DirectorStage.anglePalmInstruction }
+        return ""
+    }
+
     private static let walkingTurns = ["边走边","走动中","走动时","行走中","行走时","前行中","前行时","一边走一边"]
         .flatMap { [$0+"连续转身",$0+"转身"] }
 
@@ -2125,7 +2128,7 @@ struct DirectorBoard: Codable, Equatable {
         originalLook?.style != nil && !omitsLinework(actor,brief:"") && !portraitShots(actor).isEmpty
     }
 
-    private func portraitShots(_ actor:Int) -> [Int] {
+    func portraitShots(_ actor:Int) -> [Int] {
         shots.indices.filter { i in
             let shot=shots[i]
             guard shot.moves.indices.contains(actor) else { return false }
@@ -2138,9 +2141,6 @@ struct DirectorBoard: Codable, Equatable {
     /// relevant beats, even for a 24-shot story. Pose and props are staged
     /// separately, so a dramatic beat must not become the neutral drawing.
     func figureBrief(_ actor:Int) -> String {
-        figureBrief(actor,measurementsOnly:false)
-    }
-    func figureBrief(_ actor:Int,measurementsOnly:Bool) -> String {
         guard let style=originalLook?.style,cast.indices.contains(actor) else { return "" }
         let relevant=shots.indices.filter { shots[$0].moves.indices.contains(actor) }
         let close=portraitShots(actor)
@@ -2156,39 +2156,6 @@ struct DirectorBoard: Codable, Equatable {
         let cues=selected.sorted().map { i in
             let s=shots[i]
             return "\(i+1) \(s.lens) · \(s.moves[actor]) · \(s.beat)"
-        }
-        if measurementsOnly {
-            var brief="\n"+style.rawValue+" · "+cues.joined(separator:" / ")
-            if heldInsert != nil {
-                brief+="\nThe engine will pose the measured arm, hand and separate prop. Provide a complete figure with two arms. Keep the garment and hands clear of the object itself."
-            }
-            if footwear != nil {
-                brief+="\nThe audience sees the actor's own shoes or boots. Include footwear inside garment (boot for tall boots, workboot for short work boots), with the exact style, upper, sole and trim (laces or piping) from the text. Keep the complete body record."
-            }
-            if zipShot != nil {
-                brief+="\nThe actor pulls their own jacket zip up. Include the complete figure and garment, closure \"zip\", collar stand, rib, spread or hood. Leave the placket clear of neckwear. Keep the measured arm at rest. The engine will pose the fingers and fasten the jacket."
-            }
-            if fastening != nil {
-                brief+="""
-
-                衣扣特写 photographs the actor's own placket. Return the full measurement record including all required figure fields. Use closure "buttons". Add this one nested object inside figure.garment alongside fabric, wear, collar and closure:
-                "button":{"position":"<upper|middle|lower>","face":"<RGB>","thread":"<RGB>"}
-                All three keys are required. Replace each placeholder with one choice from the story. RGB is a string of six hex digits without #. Do not drop coat, trousers, accent, metal, build, stance or hem from figure.
-                """
-            }
-            let motions=shots.compactMap { $0.originalPerformance?.first { $0.actor==actor && $0.requiresLegs } }
-            if !motions.isEmpty {
-                // A moving actor is still drawn at rest. Supply only the
-                // range, never the path list or performance keyframes.
-                let poses=motions.flatMap { $0.body ?? [] }
-                let rise=max(0,-(poses.map(\.y).min() ?? 0))
-                let lift=motions.flatMap { $0.steps ?? [] }.map(\.lift).max() ?? 0
-                brief+="\nKeep a balanced resting stance with knee flexion. The engine checks both leg chains against the motion (rise \(rise), foot lift \(lift) in stage units). Do not draw a step."
-                if motions.contains(where:{ $0.automaticWalk || ($0.travel ?? 0) != 0 }) {
-                    brief+=" For travel choose a strict walking profile with one visible eye. Omit threeQuarter."
-                }
-            }
-            return brief
         }
         let priority=close.isEmpty
             ? "Prioritize the read at full length: negative space between limbs, tapered joints and one recognizable contour break."
@@ -2506,7 +2473,7 @@ struct DirectorBoard: Codable, Equatable {
             var actors = Set<Int>()
             // The walk the marks give: from the previous shot's position, or the
             // opening one in the first shot.
-            let previous = i == 0 ? FilmSceneContinuity.initial(cast.count) : shots[i - 1].end
+            let previous = i == 0 ? FilmSceneContinuity.opening(self,brief:brief) : shots[i - 1].end
             let protected = lockedShots.contains(i) || walkShots.contains(i) ||
                 Self.hasPerformanceContact(shots[i]) || shots[i].actorView != nil
             let kept:[OriginalPerformance] = protected ? [] : performances.filter { performance -> Bool in
@@ -3188,7 +3155,7 @@ struct DirectorBoard: Codable, Equatable {
                 throw DirectionFailure("\(shot) 的站位超出范围。只修正该镜头的 end，使用 12–88 的整数百分比，如 \(sample)。")
             }
             for perf in s.originalPerformance ?? [] {
-                let previous=i==0 ? FilmSceneContinuity.initial(cast.count) : shots[i-1].end
+                let previous=i==0 ? FilmSceneContinuity.opening(self,brief:brief) : shots[i-1].end
                 guard previous.indices.contains(perf.actor),s.end[perf.actor]-previous[perf.actor]==(perf.travel ?? 0) else {
                     throw DirectionFailure("\(shot) 的原创表演与站位不一致：原地表演的演员须与上一镜站在同一位置，走位须恰好等于两镜的站位差。请核对 end 和 travel，或删去这段 originalPerformance。")
                 }
@@ -3271,13 +3238,13 @@ struct DirectorBoard: Codable, Equatable {
     Use moves:["腾空前扑"] for a solo original biped ONLY when the same sentence explicitly requests an airborne dive (飞扑, 腾空前扑 or 跃起向前扑), both palms breaking the fall on the ground and a rise to standing, in this order. Use 全景, 3–4 seconds. For 向左飞扑 or 纵身向左扑去, decrease end by 5–10 points (34 to 26, for example), keeping both marks in 20–80. For a rightward or unspecified dive increase end by 5–10 points within 20–68. A camera pan does not specify actor direction. Do not add props, contact with another actor, a roll or any other action.
     For a clear two-footed jump use 扑跃 with a full-body wide shot, ideally 1.5–3 seconds. Keep end unchanged for a vertical jump or give a modest signed displacement via end for a travelling jump (usually 4–15 stage percentage points). Keep room above the head and ahead of the landing. Do not combine the jumper with held props, contact or originalPerformance. Leave takeoff, tuck and landing to the engine.
     Direct acting from the character's intention. In originalPerformance.curves use optional "phrasing" per joint. Choose "fluid" for linked movement (shoulder leads, elbow follows, wrist trails within each interval), "accented" for a single emphatic three-key stroke with room for a small counter-move and settling, "precise" for literal linear timing. Omission gives smooth interpolation without added poses. Preserve specified angles and times. For subtle acting use a look or head turn before a weight shift, then the arm, with distinct peak times and a readable pause (repeat the angle). For complex beats author preparation and recovery explicitly. Avoid moving every joint in unison. Do not add secondary movement to locked cues.
-    For an original stationary upper-body performance not adequately described by the move list (e.g. explaining, hesitating, saluting, defensive arm gestures), use moves:"表情" for that actor and optional shot "originalPerformance":[{"actor":0,"curves":[{"joint":"nearShoulder","keys":[{"at":0,"degrees":0},{"at":30,"degrees":-65},{"at":65,"degrees":-35},{"at":100,"degrees":0}]}]}]. Compose story-specific curves, never copy this example mechanically. Joint names head, nearShoulder, nearElbow, nearWrist, farShoulder, farElbow, farWrist are local bind rotations in degrees. Limits respectively 35,125,100,55,125,100,55. Each unique joint has 3–9 integer percent keys, minimum gap 8, first 0%/0 degrees and last 100%/0 degrees, at least one nonzero rotation or finger pose; max 360 degrees/sec. Keep the actor stationary and visible. Use articulated arms only; no ground-bearing arms, prop/contact or cross-shot choreography. Omit if unsuitable. Do not combine with gestureTiming. Omit originalPerformance in the shot with a prop, carry or contact. Other shots may retain originalPerformance, including walking before a pickup or after a decorative reveal. Omit travelling originalPerformance while the actor still holds an item from an earlier shot, even if carry is omitted. For 动作接切 omit originalPerformance on the matched pair only. For 切回【 or 接回原场 omit it on the returning shot only. Preserve independent acting in other shots, especially hesitation and reactions. For a grounded biped only, the same originalPerformance entry may include "body":[{"at":0,"x":0,"y":0,"lean":0},{"at":50,"x":15,"y":20,"lean":-6},{"at":100,"x":0,"y":0,"lean":0}]. Body offsets are stage pixels (x right, y down), lean degrees, 3–9 keys with neutral endpoints, x -36..36, y -12..48, lean -16..16; minimum gap 8%, peak linear speed 120 px/sec, angular speed 90 deg/sec. Use gentle feasible shifts, both feet remain planted via coupled IK, no flight, walking or kneeling. Curves may be [] with body or native travel. Prefer slower motion and complete articulated biped art. Body and upper-body curves may coexist. Optional originalPerformance "steps":[{"foot":"near","start":15,"end":38,"x":24,"lift":16},{"foot":"near","start":62,"end":85,"x":0,"lift":16}] adds a deliberate step-out/return or alternating foot steps in the same stationary shot. 2–6 non-overlapping swings; foot near/far, start/end 8–92%, at least 12% duration and 4% between swings, x is absolute offset from original foot (-64..64px), lift 12..40px. Each foot returns to x=0 before cut. Body curves are required and must shift the centre over the supporting foot during each swing. Other foot is planted; no running, jumping, crossing legs or net travel. Allow adequate duration (at least 6 frames per swing, 2-frame gaps; max 240 frames per shot), use grounded double support between swings. Do not request steps unless they fit the story and the biped anatomy. Exception for a single original biped walking a short distance in a wide shot: set moves:["前行"], originalPerformance.travel to a signed integer stage percentage -5..-1 or 1..5 exactly equal to end minus the preceding end (first start 34). Prefer native steps: use "originalPerformance":[{"actor":0,"travel":2}] for a 2% rightward walk. Omit body and steps together. Optional head or arm curves can play over the walk. For hesitation add "stride":{"start":8,"plant":38,"resume":62,"end":94} with integer shot percentages: first foot lands at plant, both feet stay down until resume, second foot lands at end. Allow 2–10 seconds, at least 1.25 seconds per moving step for larger travel. No stride with manual body or steps. If the story specifies individual foot goals, supply BOTH body and steps instead. In manual mode both body final x and both feet final x must equal round(travel*19.2) pixels, with y/lean zero; use 2–6 successive same-direction foot swings of at most 64 px, no crossing or flight, with double support gaps and no imported actors. Body x keys may range from min(0,goal)-12 to max(0,goal)+12. Both modes describe a short planted step-together walk. Reserve action matches and runs for separate shots. Never use for an actor that should stay in place. Optional originalPerformance.avoidSelfOverlap=true ONLY for an action intentionally keeping all articulated limbs separate in the 2D projection, with no arm across the torso, crossed arms, crossed legs or intentional silhouette overlap. It requires both arms and both legs to have explicit three-bone chains and rejects new deep projected overlap beyond the neutral pose. Omit for normal occlusion or intended overlapping poses; the native audit will still report projected overlap when available. Optional allowOverlapRepair=true only with avoidSelfOverlap=true and authored arm curves, for non-prescribed arm amplitudes that may be slightly reduced (90% or 85%) to pass separation. Do not use when the story prescribes an exact pose, angle, arm amplitude, reach or timing. The native solver preserves head, body, feet, step destinations and key times and reports any actual adjustment. This is not a 3D collision solver. In a non-contact wide/two shot with 2–3 original stationary actors, optional shot.avoidActorOverlap=true requires every character to have four explicit three-segment limbs and rejects absolute inter-actor projected overlap above 4px. Use only when the story calls for separate silhouettes; omit for intentional occlusion or contact.
+    For independent, stationary upper-body acting described by the story, author the actual trajectory yourself. Use 表情 in that actor's moves slot and originalPerformance, an array of {actor,curves}. The actor number starts at 0. Each curve has joint and keys. Each key has integer at (percent) and degrees. Use separate joint timing and a readable change of intention if called for. Never substitute a wave for an unrelated hand movement. Joint names head, nearShoulder, nearElbow, nearWrist, farShoulder, farElbow, farWrist are local bind rotations in degrees. Limits respectively 35,125,100,55,125,100,55. Each unique joint has 3–9 integer percent keys, minimum gap 8, first 0%/0 degrees and last 100%/0 degrees, at least one nonzero rotation or finger pose; max 360 degrees/sec. Keep the actor stationary and visible. Use articulated arms only; no ground-bearing arms, prop/contact or cross-shot choreography. Omit if unsuitable. Do not combine with gestureTiming. Omit originalPerformance in the shot with a prop, carry or contact. Other shots may retain originalPerformance, including walking before a pickup or after a decorative reveal. Omit travelling originalPerformance while the actor still holds an item from an earlier shot, even if carry is omitted. For 动作接切 omit originalPerformance on the matched pair only. For 切回【 or 接回原场 omit it on the returning shot only. Preserve independent acting in other shots, especially hesitation and reactions. For a grounded biped only, the same originalPerformance entry may include "body":[{"at":0,"x":0,"y":0,"lean":0},{"at":50,"x":15,"y":20,"lean":-6},{"at":100,"x":0,"y":0,"lean":0}]. Body offsets are stage pixels (x right, y down), lean degrees, 3–9 keys with neutral endpoints, x -36..36, y -12..48, lean -16..16; minimum gap 8%, peak linear speed 120 px/sec, angular speed 90 deg/sec. Use gentle feasible shifts, both feet remain planted via coupled IK, no flight, walking or kneeling. Curves may be [] with body or native travel. Prefer slower motion and complete articulated biped art. Body and upper-body curves may coexist. Optional originalPerformance "steps":[{"foot":"near","start":15,"end":38,"x":24,"lift":16},{"foot":"near","start":62,"end":85,"x":0,"lift":16}] adds a deliberate step-out/return or alternating foot steps in the same stationary shot. 2–6 non-overlapping swings; foot near/far, start/end 8–92%, at least 12% duration and 4% between swings, x is absolute offset from original foot (-64..64px), lift 12..40px. Each foot returns to x=0 before cut. Body curves are required and must shift the centre over the supporting foot during each swing. Other foot is planted; no running, jumping, crossing legs or net travel. Allow adequate duration (at least 6 frames per swing, 2-frame gaps; max 240 frames per shot), use grounded double support between swings. Do not request steps unless they fit the story and the biped anatomy. Exception for a single original biped walking a short distance in a wide shot: set moves:["前行"], originalPerformance.travel to a signed integer stage percentage -5..-1 or 1..5 exactly equal to end minus the preceding end (first start 34). Prefer native steps: use "originalPerformance":[{"actor":0,"travel":2}] for a 2% rightward walk. Omit body and steps together. Optional head or arm curves can play over the walk. For hesitation add "stride":{"start":8,"plant":38,"resume":62,"end":94} with integer shot percentages: first foot lands at plant, both feet stay down until resume, second foot lands at end. Allow 2–10 seconds, at least 1.25 seconds per moving step for larger travel. No stride with manual body or steps. If the story specifies individual foot goals, supply BOTH body and steps instead. In manual mode both body final x and both feet final x must equal round(travel*19.2) pixels, with y/lean zero; use 2–6 successive same-direction foot swings of at most 64 px, no crossing or flight, with double support gaps and no imported actors. Body x keys may range from min(0,goal)-12 to max(0,goal)+12. Both modes describe a short planted step-together walk. Reserve action matches and runs for separate shots. Never use for an actor that should stay in place. Optional originalPerformance.avoidSelfOverlap=true ONLY for an action intentionally keeping all articulated limbs separate in the 2D projection, with no arm across the torso, crossed arms, crossed legs or intentional silhouette overlap. It requires both arms and both legs to have explicit three-bone chains and rejects new deep projected overlap beyond the neutral pose. Omit for normal occlusion or intended overlapping poses; the native audit will still report projected overlap when available. Optional allowOverlapRepair=true only with avoidSelfOverlap=true and authored arm curves, for non-prescribed arm amplitudes that may be slightly reduced (90% or 85%) to pass separation. Do not use when the story prescribes an exact pose, angle, arm amplitude, reach or timing. The native solver preserves head, body, feet, step destinations and key times and reports any actual adjustment. This is not a 3D collision solver. In a non-contact wide/two shot with 2–3 original stationary actors, optional shot.avoidActorOverlap=true requires every character to have four explicit three-segment limbs and rejects absolute inter-actor projected overlap above 4px. Use only when the story calls for separate silhouettes; omit for intentional occlusion or contact.
     For expressive finger acting in the story, add "fingers" directly to nearWrist or farWrist keys in originalPerformance. Six integers 0..100: curl of thumb, index, middle, ring, little (0 straight, 100 folded), then spread (0 relaxed to 100 wide). Point [66,0,95,98,100,0], two raised fingers [75,0,0,94,100,90], open palm [0,0,0,0,0,76]. Adapt values and timing to the scene. A relaxed half-open hand groups the middle and ring fingers, with the little finger curling further. For hesitation before a reach, draw the fingertips in a little first, then lead with the index as the wrist lifts. Keep the other hand quieter unless both are acting. Coordinate the shoulder and elbow to aim the hand. Keep wrist degrees at 0 for finger-only acting. First and last hands neutral, use interior keys to shape the action. Missing fingers on an interior key continues the interpolation. Repeat to hold. Only on free hands of original drawn actors with five digits. A previously held item occupies nearWrist until released. Avoid contact shots.
     Optional shot "listenerReaction":{"actor":1,"toward":0} gives one stationary drawn actor a subtle editable head tilt toward a specific acting partner during a quiet reaction beat. Use only if the listener is visible and reacting to another named cast member. Both roles are zero-based, distinct. For a silent reaction you may add "expression" inside listenerReaction, one of 平静, 惊讶, 担心, 开心, 生气. Use 静候 or 表情 for the listener. In 全景/双人 only, the partner (toward) may simultaneously have a stationary originalPerformance with 表情 OR a gestureTiming with its corresponding move. Other actors stay quiet. The listener reacts automatically to a timed gesture. For story-specific beats use optional nested "listenerReaction":{"actor":1,"toward":0,"timing":{"start":36,"peak":52,"release":74,"end":95,"strength":75}}. Design the onset, rise, pause and return for this story, not a fixed rhythm. Integers 0–100 percent, three gaps >= 10,5,10 percent and at least 3,2,3 frames respectively. Strength 40–100 percent. Keep all actors stationary for at least one second. Omit for attachments, travel, props, contact, scene recalls, action matches or turns.
     For staggered reactions, optional shot "gestureTiming":[{"actor":0,"start":0,"end":55,"strength":85},{"actor":1,"start":45,"end":100,"strength":65}]. Only for stationary 挥手/点头/摇头/鞠躬, zero-based original drawn cast; keep each timed actor in frame and x unchanged (initial [34], [19,84] or [16,50,84]). Integer start/end 0..100% of this shot (gap >=25, >=8 frame intervals); optional strength 40..100%. For a stationary 挥手, strength controls both arm sweep and palm turn. Use 40–60 for a restrained farewell, 85–100 for an enthusiastic greeting. Keep explicit finger signs on originalPerformance instead. One entry per timed actor; omit for props, contact, 动作接切 and imported actors. Do not synchronize reactions unless requested.
     Only for a timed 推进 or 拉远 lens, optional "cameraTiming":{"start":25,"end":80,"curve":"easeInOut"} holds before and after zoom, without retiming action. Use integer percentages 0..100, end-start >=25; curve linear/easeIn/easeOut/easeInOut. Omit for automatic camera, horizontal moves, fixed, dialogue reverse shots or set recalls.
     Optional per-shot music above a continuous bed: cue="felt" (discovery), "pulse" (tension), "strings" (release) or "bed" (leave space under speech; not silence). For felt/strings/pulse only, optional cueAt integer 0..75 delays its entry by that percentage of the shot, e.g. "cue":"pulse","cueAt":50 for a midpoint impact. Follow the brief; omit both for automatic scoring or no music. Never request speech, audio files or permission.
-    Preserve the story order, including the subject of each action. Vary wide establishing shots, reactions and closing shots. Only use travel for deliberate displacement. For dialogue the speaker should face their partner. Include all 1-3 distinct actors in original cast, never substitute a default avatar. For >3 essential roles or impossible requests return {}.
+    Preserve the story order, including the subject of each action. Frame the relevant action or reaction. Let the text determine the first and final image. Only use travel for deliberate displacement. For dialogue the speaker should face their partner. Include all 1-3 distinct actors in original cast, never substitute a default avatar. For >3 essential roles or impossible requests return {}.
     Write the exact first scene name once in top-level "setting". Omit "location" on shot 1. The engine assigns setting to that shot. Use the story to design this place. On later shots supply "location" only when the place changes. For a return, copy the earlier scene name exactly, including setting when returning to the first scene. Preserve explicit 【场景名】 exactly. At most six distinct places. 3-8 shots with distinct anticipation, interaction and resolution. lens from \(lenses), moves from \(moves).
     For a close-up choose 主角 (cast index 0), 对手 (last cast index), or 中间角色 (index 1, only when there are exactly three actors). Never replace a named middle actor's reaction with a wide push.
     Use 前行挥手 for walking and waving simultaneously; do not overwrite either action. For screen-left walking end x must decrease, and for screen-right it must increase.
@@ -3644,8 +3611,8 @@ extension DirectorBoard {
     }
 }
 
-/// The text provider receives only the brief and the approved role description.
-/// No project layer names, images, paths or document are transmitted.
+/// Art passes see the brief, approved design, and, when refining, the
+/// model's own current drawing. No unrelated project layers are attached.
 struct DirectorService {
     let provider: CloudProvider
     let url:String
@@ -3665,6 +3632,7 @@ struct DirectorService {
     /// Called for each accepted proposal with the one-based shots that lost an optional original
     /// performance on the machine, so the production record says what went.
     var performancesOmitted: (@MainActor ([Int]) -> Void)? = nil
+    var inkReport: (@MainActor (String) -> Void)? = nil
 
     /// `amend` may drop optional model extras from a storyboard before it is
     /// validated. It returns the board it produced and the shots it touched;
@@ -3676,9 +3644,7 @@ struct DirectorService {
     /// spent the first of two attempts a drawing that then broke a real rule on
     /// the second had no chance left (2026-12-19, a leg with two packed contours).
     func ask<T:Decodable>(_ type:T.Type, system:String, input:String, reviewPNGs:[Data] = [],
-                         groundFeet:Bool = false,
-                         fixtureSpace:DirectorSetDrawing.FixtureSpace? = nil,
-                         portrait:DirectorPortrait.Request? = nil,
+                         groundFeet:Bool = false,finishInk:Bool = false,
                          revision:DirectorStoryReview.LocalRevision? = nil,
                          amend: (@MainActor (DirectorBoard) -> (board:DirectorBoard, omitted:[Int], revisit:Int?))? = nil,
                          validate:@MainActor (T)throws -> Void,
@@ -3690,58 +3656,41 @@ struct DirectorService {
         let prop = type == DirectorPropDrawing.self
         let visual = type == DirectorVisualReview.self
         guard reviewPNGs.isEmpty || visual else { throw DirectionFailure("仅视觉审片允许发送生成帧。") }
-        let artwork = visual || scenery || prop || type == DirectorDrawing.self || type == DirectorDrawing.Speaking.self
+        let gestures=type == DirectorGestures.self
+        let finishing=type == DirectorFinish.self
+        let artwork = visual || finishing || scenery || prop || type == DirectorDrawing.self || type == DirectorDrawing.Speaking.self
         let budget:FilmCloudPlanner.Budget = artwork ? .artwork : .storyboard
-        let stage = visual ? "视觉审片" : type == DirectorStoryReview.self ? "剧情语义审查" : scenery ? "原创场景绘制" : prop ? "原创道具绘制" : artwork ? "角色绘制" : "分镜"
+        let stage = gestures ? "动作原画" : finishing ? "原画精描" : visual ? "视觉审片" : type == DirectorStoryReview.self ? "剧情语义审查" : scenery ? "原创场景绘制" : prop ? "原创道具绘制" : artwork ? "角色绘制" : "分镜"
         var hint = ""
-        // A GLM scenery reply can spend the first request on the
-        // brush/custom choice or hit the output cutoff. Leave room for
-        // the complete drawing to receive one measured correction too.
         let drawing = type == DirectorDrawing.self || type == DirectorDrawing.Speaking.self
         let glm=CloudWire.GLM54Messages.matches(wire,url,model)
-        let attempts = type == DirectorBoard.self || drawing || (glm && scenery) ? 3 : 2
-        var brushBrief=scenery && glm ? DirectorSetDrawing.brushBrief(system:system,input:input) : nil
-        var brushCorrections=DirectorSetDrawing.BrushCorrections()
-        // An original body curve needs tested legs. The native figure
-        // already has a knee, ankle and toe on both sides. Try it only
-        // when the caller can test reach against the actual shot clock
-        // and still commission custom anatomy on a failed trial.
-        var measurements=drawing && portrait?.figureTrial==true && glm &&
-            (!groundFeet || allButLastAttempt != nil)
-        // A fresh figure can pass every drawing rule but miss an
-        // optional support curve. Keep it only inside this commission
-        // while asking the artist to improve it. A returned correction
-        // always wins when usable. The caller checks motion per shot.
-        var measured:T?
+        let ink=DirectorInk.medium(for:type)
+        let attempts = type == DirectorBoard.self || ink != nil ? 3 : 2
         var instructions=system
+        if let ink { instructions += ink.instructions }
         if glm,type==DirectorBoard.self {
             instructions += "\nReturn a compact JSON object with every required field. Preserve the original order, dialogue and actions. Describe shared designs once at the top level. Keep each beat to its visible change. Omit unused optional fields, repeated instructions and commentary."
         }
         if glm,type==DirectorBoard.self,system.contains(DirectorBoard.OriginalLook.instructions) {
-            let options=DirectorBoard.lenses+DirectorBoard.DetailLens.choices
+            let active:[DirectorBoard.DetailLens]=[.eyes,.face,.fixture,.held]
+            let options=DirectorBoard.lenses+active.map(\.rawValue)
             instructions=instructions.replacingOccurrences(of:"lens from \(DirectorBoard.lenses)",with:"lens from \(options)")
             instructions += """
 
-            In each shot write one literal lens label from \(options.joined(separator:" / ")). Keep camera angles, subject names and movement descriptions in beat. For ordinary medium or close framing of one person use 主角. A visual insert must name a supported subject.
-            For one original actor with originalLook.style, direct cuts by what the audience learns. Establish the place, isolate a meaningful detail on the revelation, show its consequence in the actor, return to context when useful. Choose lens 眼神特写 for a decisive silent change of gaze or a story beat about a reflection in the eyes, 面部特写 for a facial reaction where the mouth matters (including speech). For a reflected clock, hanging lamp or distant light, name the object being watched in beat. Keep that moment distinct from looking away. Give these a story-specific faceBeat. Use 表盘特写 only to read the fixed station or wall clock, 吊灯特写 only when a hanging lamp itself changes or matters in this beat. Name that specific subject in beat. These inserts isolate the object (静候, no faceBeat, no speech). One location supports one such fixture.
-            For a lasting mark on a surface that carries a memory, a clue or a reveal, isolate the mark itself for a beat when appropriate. Use 焊痕特写 for a weld on a metal railing, 刻痕特写 for a score or gouge in a rail, 裂纹特写 for a fracture in stone paving. Describe the actual surface and mark in beat. Keep the same location and use 静候 without faceBeat or speech. This is independent of the clock or lamp. Only one such mark per location. Never use a surface mark without support in the story. For a particular sewn button on the closed coat or jacket of a single standing adult, use 衣扣特写 on the beat when the audience needs to see the button itself to understand the story (e.g. a clue, repair or memory). Keep its position and colours in cast.design and name it in beat. This shows the actual garment. Use 静候, no prop, speech or hand gesture. A downward look already established can continue with 垂眼. Place the character's reaction on a visible face shot. Omit this lens for ordinary costume descriptions, manipulating a button, or a loose button. For a small object carried by a solo actor see 手持物特写 below. For other objects keep the actor and surroundings visible with an ordinary lens. Never substitute a different object mentioned elsewhere in the story. Do not invent objects or extra beats for these lenses. All detail lenses require stationary acting (静候/表情/点头/摇头), unchanged x, no actorView, originalPerformance or camera/focus timing. Omit prop except on 手持物特写. Use ordinary lenses for travel, physical action and groups of three. Respect explicit framing.
-            For a solo adult, if seeing what is on their own feet carries a clue or a memory in the text, you may choose 鞋子特写. Keep the exact shoes or boots, soles and fastenings in cast.design and beat. The actor must be standing still with both feet down. Use moves ["静候"], unchanged end, no dialogue, faceBeat, gestures, carry or prop. Show any downward look and facial response in their own visible shots. Use this lens only for a story detail of the shoes or boots the actor is wearing. Exclude loose objects, routine costume descriptions and walking.
-            With TWO stationary actors, keep both in moves and end even for a close-up. For a reaction you can isolate the acting character with 眼神特写 or 面部特写 and the REQUIRED faceBeat.actor (zero-based index of the visible actor). Choose the face when the smile matters. Use toward for an explicit look at the other stationary actor, omit toward when looking down. Keep their marks distinct and unchanged, no gestureTiming or actorView. Without faceBeat choose 主角 (actor 0), 对手 (actor 1) or a shared view. All object and hand inserts are solo only.
-            For a small hand-held object central to a solo standing actor's discovery, use 手持物特写 when the audience needs to read it. Keep the same short prop name, "carry":0 and moves ["静候"] on its inserts and on its establishing shot in hand. Include the object's design in propDesigns. For a hinged pocket watch, locket, compact or keepsake case put "propAction":"open" / "close" ONLY on the actual opening / closing shot. Separate the two actions. An intervening shot showing the object does not repeat an action. Preserve any stated dial time, shape, decoration and colour. On a carried item use 手持物特写 even to read the dial or its decoration. 表盘特写 is only for a wall clock in the SET. Never turn a held watch into a wall clock or lamp. Use prop and carry on the establishing shot in hand and on shots of the object. For a facial reaction the grip continues automatically. You may omit prop and carry, or repeat the SAME prop with carry:0 and a stationary pose. Omit propAction and handBeat on the reaction. On an object insert omit handBeat, faceBeat, actorView, gestureTiming, transfer and dialogue. Do not add a carried item or mechanical action absent from the story.
-            "wind" means WEATHER only. Ask whether the trees would still move without the vehicle. 列车带起的风、衣角翻动及车尾离开后的发梢余动都由引擎从列车的位置计算。若只有车风而无自然风，每一镜都写 "wind":0，包括过车和余动的镜头。 For independent wind in the story, put a signed integer "wind" (-10...10) on the affected SHOT. Positive blows toward screen right (从左吹来), negative toward screen left (从右吹来). Choose strength from the story. Repeat on consecutive shots for a continuing breeze, use 0 when it dies down. Omit for unrelated stories. Keep the hair design independent of the gust.
-            Match the acting controls to the visible change. A silent look, a smile or a pause can be played with faceBeat alone. For a visible weight transfer, knee yielding or dip while both feet remain planted, use originalPerformance with body and curves:[] on a wide stationary shot. Show the transfer within that shot, including the recovery. Use moves 表情 or 静候. Keep the same end mark. Omit travel and steps. For actual footwork preserve the other travel rules. Keep the feet planted when only the expression changes.
-            For a solo standing adult with a free hand, use the optional SHOT field "handBeat" for physical gestures explicitly present in the story. Use "抚胸" when a hand comes to rest against their own chest, "握拳" when they clench a fist at their side, "松开" when they unclench or lower the hand. Put the event on the matching source beat. The pose persists across quiet cuts until changed. For an already clenched hand, establish 握拳 on an earlier quiet shot at this location, even if only the later release is emphasized. Never start with 松开. Only with moves 静候, 表情, 点头 or 摇头, no prop, gestureTiming, actorView or originalPerformance. It may accompany faceBeat. When the fingers closing, opening or resting against cloth carry a silent beat, choose lens 手部特写 to isolate that gesture. Pair it with handBeat or cut to the held gesture in the same scene. Use 推进 when the face and hand need to be seen together. Omit for ordinary emotion, touching someone else, holding an object, or actions that require two hands.
-            When a solo actor explicitly zips up their own jacket, preserve that action on a separate quiet shot with handBeat 拉上拉链. Normally the hand reaches, pulls and drops within one shot. If the character holds the slider at the collar before letting go, place handBeat 松开 on the actual release. The grip continues through intervening quiet shots at this location. Omit handBeat and handPace during that hold. An intervening hand insert can show the held grip once, without a second pull. Do not precede 拉上拉链 with 握拳 or 抚胸. Keep the jacket with a visible front zipper and no neckwear. Use it once, without props or actorView in the sequence. 镜头中还捏着拉片时，保持同一地点，省略 handBeat 和 handPace，想看手指就用手部特写。拉片是衣服的一部分，不用握拳、手持物特写、prop、propDesigns、carry 或 propAction。 Mention the fastener material in the costume design when specified. Do not use for an unzip, a bag, buttons or a static costume detail.
-            Only on the shot where a handBeat changes the hand pose, use optional "handPace" for a specific quality of motion in the prose. 试探 starts, checks back and tries again when the character hesitates or tests a painful movement. 迅速 for sudden action, 缓慢 for an unbroken slow gesture. 逐指 is for expressly curling or opening the fingers one by one, only into or out of a fist. Read repeated actions separately and reflect any change in effort or speed. Omit for ordinary movement or a pose already held.
-            Distinguish wet eyes from a tear that actually rolls down the cheek. When the prose explicitly describes either, use faceBeat mood 担心 and choose detail 含泪 for pooling or 落泪 for release. Both can be performed with a three-quarter face. For a tear leaving the eye, include the cheek in the shot. Use blink only if supported. Never add tears just because a character is sad. Leave settle absent when the expression persists. If the emotion changes within the same beat, put the resulting mood in settle. A smile is 开心, an explicit return to calm is 平静. Preserve the final expression in the story instead of inventing a release.
-            When the story explicitly describes one of one or two stationary actors looking down, distinguish the action. For the eyes alone choose faceBeat.detail "垂眼". For lowering the head (e.g. 低下头, 垂首, 低头看) choose faceBeat.detail "低头" with move 静候 or 表情 for that actor, no originalPerformance or gestureTiming. The gaze leads a single downward head turn followed by the shoulders. Keep enough of the actor visible to read the change. Neither is a repeated nod or a greeting bow. Omit toward and actorView. Never infer downward gaze from worry or a stare alone.
-            For any faceBeat, mood MUST be 惊讶/担心/开心/生气. 平静 is allowed only as settle. Omit settle for a sustained mood. Never repeat mood in settle. A final camera pullback on the same stationary actor retains the preceding smile. Use one detail at a time. Example for lowering the head in concern: {"actor":0,"mood":"担心","detail":"低头","peak":36}. A quiet pause with no change of expression needs no faceBeat.
-            If the actor keeps looking down at the same thing over a cut, mark the motion once with "低头" and each immediately following shot of that same downward fixation with "垂眼". This holds the lowered head and eyes across the edit, even as the expression changes. Keep location, position, facing and a stationary move unchanged. End the hold when attention shifts. Do not add shots just for this rule.
-
-            Keep the stated age group, distinctive facial traits (including eye shape and lashes when given), exact garment type, trousers and footwear in cast.design using the story's words. Separate permanent traits from momentary expressions. Describe only visible features there. Do not list absent items or infer facial hair, headwear or equipment from an occupation. Leave architecture, fixtures, rails, full-size trains and ferries in the location design and shot beats. The scenery engine animates vehicles. Describe direction, arrival, stop or departure in the relevant beats. Establish motion in a wide shot and leave space behind the actor where appropriate. For a vehicle already gone at the opening, show only its aftermath. Never duplicate a scenic vehicle as a prop or cast member. Only use prop for a separately staged object. Preserve explicit object actions and close-ups.
+            Choose lens from \(options.joined(separator:" / ")). Choose staging, duration, order, subject and expression from the text. Support explicit dialogue and changes of state without adding events. For unsupported inserts keep the subject visible in context. Reserve a close view for a change that matters. Never add content merely because a control exists.
+            For one or two stationary actors you can isolate one face with 眼神特写 or 面部特写. Set faceBeat.actor to the visible zero-based actor. Use faceBeat.mood 惊讶/担心/开心/生气, optional peak 15–85 and optional settle only for a subsequent change (including 平静). Choose detail 垂眼 for a change of gaze alone and 低头 for an actual downward head turn. Use toward for looking at the other actor. Keep both actors in moves and end, with unchanged marks. Keep physical actions, speech and expressions in the shots where the text places them.
+            With one stationary actor, choose 主景特写 for a story-significant detail in the location. Name the exact target in beat. This can be ANY visible object or mark. Keep it in the original set. Use ["静候"], no faceBeat, dialogue, carry, prop, originalPerformance or actorView on that insert. No extra action or new object just for the sake of a shot.
+            Use 手持物特写 when a small object carried by a single actor matters. Name it consistently in prop and propDesigns with carry:0 from the establishing shot in hand. Keep moves ["静候"] and end unchanged, no actorView, dialogue or faceBeat on inserts. If it has a moving lid, use propAction "open" or "close" only where the action happens, once per change. Preserve any stated design and reading. A held object persists during intervening reactions. Leave scenery in the set, never duplicate it as cast or a carried object.
+            For natural wind give signed wind (-10...10, positive toward screen right) on each affected shot. For a shift of weight with planted feet use originalPerformance with body, curves:[] and unchanged end marks on a stationary wide shot. Preserve any consecutive actions with their own timing. Preserve all specific appearance details and the age in cast.design, distinct from temporary expressions. Describe places and motion precisely in the relevant beats. Use ordinary lenses for motion and groups.
             """
         }
         if let revision { instructions+=revision.contract }
+        var correction:DirectorInk.Correction?
+        var previous:T?
+        var reference=""
+        #if ANIMUSE_GLM_LIVE
+        var receipts=[Data]()
+        #endif
         for attempt in 1...attempts {
             try Task.checkCancellation()
             let label=type==DirectorNovelAdaptation.self ? "改编小说" : stage
@@ -3750,17 +3699,11 @@ struct DirectorService {
                 activity?(attempt==1 ? label : "\(label) · 第 \(attempt) 次请求")
             }
             trace.step("\(T.self) · \(wire.rawValue) · \(ProductionTrace.token(model)) · 第 \(attempt) 次")
-            // Do not ask GLM to plan hundreds of individual curves before
-            // it has chosen between a measured figure and free drawing.
-            let compact=measurements
-            measurements=false
-            let directions = compact ? DirectorPortrait.Request.figureDirections : instructions+(portrait?.instructions ?? "")
-            let contract=brushBrief==nil ? directions : DirectorSetDrawing.brushCommission
-            let brief=compact ? (portrait?.measuredInput ?? input) : (brushBrief ?? input)
+            let contract=correction?.contract(speaking:type==DirectorDrawing.Speaking.self) ?? instructions
             var request = CloudWire.ChatInput(provider:wire,baseURL:url,apiKey:key,model:model,
-                                               system:contract+hint,user:brief)
+                                               system:contract+hint,user:input+reference)
             request.generation = generation
-            request.drawingJSON = drawing
+            request.drawingJSON = drawing || finishing
             // A drawing is judged by its validation, not by how long it was
             // pondered. With glm-5.4 on 2026-12-19 the 深入 and 最强 levels spent
             // three minutes on a scene and more than five on an actor, past
@@ -3792,7 +3735,8 @@ struct DirectorService {
             let raw:String
             do {
                 raw = try await FilmCloudPlanner.text(request,budget:pondered ? .artwork : budget,
-                                                      protocolClass:protocolClass,directorBoard:type == DirectorBoard.self)
+                                                      protocolClass:protocolClass,directorBoard:type == DirectorBoard.self,
+                                                      artStage:gestures ? "gestures" : finishing ? "finish" : ink?.rawValue)
                 await activity?(nil)
             }
             catch {
@@ -3801,13 +3745,6 @@ struct DirectorService {
                 // Only fixed classifications reach the trace or interface. Never
                 // forward NSError.userInfo, headers, endpoint or a provider body.
                 let diagnostic = Self.diagnose(error,stage:stage)
-                if let measured,diagnostic.code=="timeout" || diagnostic.code=="output-limit" {
-                    trace.step("\(stage)动作返修 · \(diagnostic.code)",failed:true)
-                    try await validate(measured)
-                    try Task.checkCancellation()
-                    trace.step("角色绘制 · 沿用本次已验收量体并逐镜检查动作")
-                    return measured
-                }
                 // A truncated board, set or figure can still use its last
                 // commissioned correction. Keep the same request budget,
                 // authorization checks and per-response token ceiling.
@@ -3821,19 +3758,9 @@ struct DirectorService {
                         if let revision { hint+=revision.contract }
                         else if boardRetry {
                             hint += "\n分镜请直接给出紧凑 JSON。按原文顺序保留所有指定镜头、必填字段、对白和动作。共用设计只在顶层写一次，beat 只写本镜可见的变化。省略无关的可选字段、分析和备选方案。"
-                        } else if brushBrief != nil {
-                            hint += "\n上次布景超出长度。直接提交一份紧凑布景 JSON。共用 layout，只写有用的 paint 参数。保留剧情物件、动作、指定特写、三层景深和一件中景地标，删掉额外装饰。现场放样、轮廓、阴影、动画和验收都由本机处理，无需枚举镜头或计算路径。"
+                        } else if ink != nil {
+                            hint += "\nKeep the complete design. Use concise numeric strokes and fewer secondary accents. One path per row. No prose."
                         }
-                    }
-                    // A truncated measurement record says nothing about
-                    // whether the costume needs custom paths. Keep this
-                    // correction small. A deliberate custom reply still
-                    // switches to full drawing on the next attempt.
-                    measurements=compact
-                    if compact {
-                        hint += "\nOnly the single measurement record. Omit commentary, individual curves and keyframes."
-                    } else if drawing && glm && portrait != nil && portrait?.source==nil && !groundFeet {
-                        hint += "\nUse the native figure or portrait measurements wherever the role permits, compact brush commands for the remaining shapes, and no prose."
                     }
                     continue
                 }
@@ -3841,57 +3768,43 @@ struct DirectorService {
                 throw DirectionFailure(diagnostic.message)
             }
             try Task.checkCancellation()
-            var passedDrawing=false
-            var previousFigure:String?
             var cutReminder=""
-            var shortRecord=compact,decodedMeasurements=false
+            var baseAccepted=false
+            var decoded=false
             do {
                 guard let a = raw.firstIndex(of:"{"), let b = raw.lastIndex(of:"}"), a < b else {
                     throw DirectionFailure("模型未返回完整 JSON。")
                 }
-                var document=Data(raw[a...b].utf8)
-                if brushBrief != nil,attempt<attempts,
-                   let answer=try? JSONSerialization.jsonObject(with:document) as? [String:Bool],
-                   answer==["custom":true] {
-                    brushBrief=nil
-                    trace.step("场景 · 特殊景物改用完整路径说明")
-                    continue
-                }
-                if compact {
-                    if let fields=try? JSONSerialization.jsonObject(with:document) as? [String:Any] {
-                        shortRecord=fields["pieces"]==nil
-                    }
-                    guard let expanded=try DirectorPortrait.Request.figureDocument(document) else {
-                        trace.step("角色绘制 · 特殊造型改用完整路径说明")
-                        hint=""
-                        continue
-                    }
-                    // Only a typed, checked character record may accompany a
-                    // correction. Never echo raw output or a complete drawing.
-                    decodedMeasurements=shortRecord
-                    if shortRecord,attempt==1,
-                       let fields=try? JSONSerialization.jsonObject(with:document) as? [String:Any],
-                       let record=try? DirectorPortrait.Request.measurement(fields),
-                       let data=try? JSONEncoder().encode(record),data.count<=4096 {
-                        previousFigure=String(data:data,encoding:.utf8)
-                    }
-                    document=expanded
-                }
+                let document=Data(raw[a...b].utf8)
                 var value:T
-                let decoder=JSONDecoder()
-                if scenery,let fixtureSpace {
-                    decoder.userInfo[DirectorSetDrawing.FixtureSpace.key]=fixtureSpace
-                }
-                do {
-                    if let revision, type==DirectorBoard.self,let board=try revision.board(from:document) as? T {
+                if let correction,let previous {
+                    value=try correction.apply(document,to:previous)
+                    #if ANIMUSE_GLM_LIVE
+                    receipts.append(document)
+                    #endif
+                } else {
+                    let decoder=JSONDecoder()
+                    if let ink { try ink.prepare(decoder,document:document) }
+                    if drawing { decoder.userInfo[DirectorInk.allowRedraw]=true }
+                    if let revision,type==DirectorBoard.self,let board=try revision.board(from:document) as? T {
                         value=board
-                    } else { value = try decoder.decode(T.self,from:document) }
-                } catch DecodingError.dataCorrupted(let context) where drawing && context.codingPath.isEmpty {
-                    guard let repaired=DirectorDrawing.correctedJSON(document) else {
-                        throw DecodingError.dataCorrupted(context)
+                    } else { value=try decoder.decode(T.self,from:document) }
+                    #if ANIMUSE_GLM_LIVE
+                    receipts=[document]
+                    #endif
+                }
+                if drawing { previous=value }
+                decoded=true
+                let issued=try ink?.proof(value)
+                if let fit=issued?.registration {
+                    if var actor=value as? DirectorDrawing {
+                        actor.pieces=actor.pieces.map(fit.registered)
+                        if let result=actor as? T { value=result }
+                    } else if var actor=value as? DirectorDrawing.Speaking {
+                        actor.register(fit)
+                        if let result=actor as? T { value=result }
                     }
-                    value = try decoder.decode(T.self,from:repaired)
-                    trace.step("角色原画 · 已在本机修复 JSON 格式，继续校验")
+                    trace.step("角色原画 · 整体等比例适配画布 \(Int((fit.scale*100).rounded()))% · 保留原有路径和顺序")
                 }
                 var corrected: [Int] = [], omitted: [Int] = [], repaired: [String] = []
                 // Only normalize fresh provider data. Saved drawings, manual
@@ -3899,12 +3812,8 @@ struct DirectorService {
                 if drawing {
                     var repairs=0
                     func prepare(_ pieces:inout [DirectorDrawing.Piece]) throws {
-                        if let portrait { try portrait.apply(to:&pieces) }
-                        else if pieces.contains(where:{ $0.portrait != nil }) { throw DirectorPortrait.invalid }
+                        try DirectorInk.check(pieces)
                         repairs=DirectorDrawing.repairBindingHints(&pieces,groundFeet:groundFeet)
-                        if let amount=DirectorDrawing.alignSkirt(&pieces) {
-                            trace.step("角色原画 · 裙腰向上对齐 \(amount) 单位，已复核腰部接缝")
-                        }
                     }
                     if var actor=value as? DirectorDrawing {
                         try prepare(&actor.pieces)
@@ -3914,13 +3823,6 @@ struct DirectorService {
                         if let adjusted=actor as? T { value=adjusted }
                     }
                     if repairs>0 { trace.step("角色原画 · 本机修正 \(repairs) 个部件的绑定标记，继续校验") }
-                }
-                if let scenery = value as? DirectorScenery {
-                    // Details the model got wrong are dropped or demoted here, so
-                    // the scene is judged on what a film needs, not on each detail.
-                    let settled = scenery.settled()
-                    if !settled.report.isEmpty { trace.step("场景 · 本机清理 · " + settled.report) }
-                    if let adjusted = settled.scene as? T { value = adjusted }
                 }
                 if var board = value as? DirectorBoard {
                     if glm,attempt<attempts,system.contains(DirectorBoard.OriginalLook.instructions) {
@@ -3952,9 +3854,7 @@ struct DirectorService {
                     if let adjusted = board as? T { value = adjusted }
                 }
                 try await validate(value)
-                passedDrawing=true
                 if attempt < attempts, let allButLastAttempt {
-                    if compact,groundFeet { measured=value }
                     try await allButLastAttempt(value)
                 }
                 try Task.checkCancellation()
@@ -3969,23 +3869,65 @@ struct DirectorService {
                     trace.step("分镜 · 本机校正站位 · 镜头 \(corrected)")
                     await boardRepair?(corrected.count)
                 }
+                if let proof=issued {
+                    trace.step("\(stage) · 模型直接绘制 \(proof.rows.count) 层 \(proof.count) 条路径")
+                    #if ANIMUSE_GLM_LIVE
+                    try await GLM54LiveTest.shared.confirm(document,proof:proof,receipts:receipts)
+                    #endif
+                    if drawing || scenery || prop {
+                        await inkReport?("\(stage) · 已核对 \(proof.rows.count) 层，\(proof.count) 条模型路径")
+                    }
+                    if finishInk,let canvas=DirectorFinish.Canvas(value) {
+                        baseAccepted=true
+                        return try await finish(value,on:canvas,input:input,proof:proof,validate:validate)
+                    }
+                }
+                #if ANIMUSE_GLM_LIVE
+                if let issue=value as? DirectorGestures {
+                    try await GLM54LiveTest.shared.confirmAction(document,issue:issue)
+                }
+                if let extra=value as? DirectorFinish {
+                    try await GLM54LiveTest.shared.confirmPass(document,extra:extra)
+                }
+                #endif
                 return value
             } catch {
+                if baseAccepted { throw error }
                 if Task.isCancelled || error is CancellationError { throw CancellationError() }
                 let reason = (error as? DirectionFailure)?.message ?? Self.unreadable(error)
                 trace.step("校验失败 · "+reason,failed:true)
-                if attempt == attempts {
-                    guard let measured,error is DirectionFailure || error is DecodingError else {
-                        throw DirectionFailure(reason)
-                    }
-                    // Restore any checks captured by the caller, including
-                    // the quality report for the drawing actually staged.
-                    try await validate(measured)
-                    try Task.checkCancellation()
-                    trace.step("角色绘制 · 沿用本次已验收量体并逐镜检查动作")
-                    return measured
-                }
                 hint = "\nCorrect this validation error and return the whole JSON again: "+reason+cutReminder
+                if let ink,let a=raw.firstIndex(of:"{"),let b=raw.lastIndex(of:"}"),a<b {
+                    let notes=ink.failureNote(document:Data(raw[a...b].utf8))
+                    hint+=notes
+                    #if ANIMUSE_GLM_LIVE
+                    GLM54LiveTest.drawingFailure(reason,notes:notes)
+                    #endif
+                }
+                if attempt == attempts {
+                    if finishing || gestures { throw DirectorFinish.Rejected(note:reason) }
+                    throw DirectionFailure(reason)
+                }
+                if drawing,let previous {
+                    // A malformed patch doesn't consume its predecessor.
+                    // A new, unrelated structural fault can still request a
+                    // whole sheet within the original three-response limit.
+                    let site=(error as? DirectionFailure)?.correction ?? (decoded ? nil : correction)
+                    if let site,let data=site.input(previous) {
+                        correction=site
+                        reference=data
+                        hint="\nCorrect only the requested unit. Validation feedback: "+reason
+                        let note="模型局部重画 · "+site.label
+                        trace.step(note)
+                        await inkReport?(note)
+                        continue
+                    }
+                    correction=nil
+                    reference=""
+                }
+                if ink != nil || finishing,error is DecodingError || reason.contains("JSON") {
+                    hint += "\n严格输出完整的单个 JSON 对象。每条路径只写在一个双引号字符串内。对象之间、路径之间必须有英文逗号，最后一项不要多写逗号，不要省略号或注释。"
+                }
                 if let revision {
                     hint="\nCorrect this validation error: "+reason+revision.contract
                 } else if glm,type==DirectorBoard.self {
@@ -4005,26 +3947,11 @@ struct DirectorService {
                         hint += "faceBeat 仅随表情、静候、点头或摇头。全身动作与面部特写分镜处理。物件特写保留演员站位，省略 faceBeat。"
                     }
                 }
-                if glm,scenery { hint += brushCorrections.note(reason) }
-                if brushBrief != nil,reason.contains("实际可见远/中/近景格数") {
-                    hint += "\n根据上面的远、中、近景实测格数，三层分别至少要 24、24、8。保留原场景与分镜，扩大不足那一层的可见主体，留出前后景的间隙。透明亮点和细线不够支撑一整层。若中景有水面，保留 lake 和主景为 mid，将脚下的铺地 paving 作为 near，放在最后一件 mid 后面。近景用完整的面，不能只放栏杆和碎光。只返回完整的短布景 JSON。"
+                if finishing {
+                    hint += "\nResubmit all runs. Keep the same design. Use plain closed M L Q C Z colour shapes for any unreliable marks. Do not use T or R on this retry when a pressure or tracing instruction was invalid. Keep unchanged layers out of the response."
                 }
-                // A failed drawing check can also be a small measurement
-                // error. Spend the first correction on the same contract.
-                // Preserve the separate custom and motion-support routes.
-                // A malformed field is not evidence that the figure needs
-                // hundreds of hand-authored paths. Keep a final correction
-                // on the same schema unless the model asked for custom art
-                // or the complete figure actually failed a drawing check.
-                if shortRecord,!passedDrawing,attempt==1 || (!decodedMeasurements && !groundFeet),
-                   error is DecodingError || error is DirectionFailure {
-                    measurements=true
-                    trace.step("角色绘制 · 先校正量体")
-                    hint += "\nReturn one complete measurement object. Use size 76–88. The figure and threeQuarter fields belong at the top level. Use exactly 14 features, each -10..10. Fringe must be sweep, curtain or wisps, including cropped hair. No paths or rig."
-                    if let previousFigure {
-                        hint += "\nKeep the identity, wardrobe and palette. Revise the measurements involved in the error. Previous checked measurement data: "+previousFigure
-                    }
-                    continue
+                if scenery,reason.contains("实际可见远/中/近景格数") {
+                    hint += "\n远、中、近景合成后的可见格数分别至少达到 24、24、8。保留剧情、演员站位与主景，减小遮挡，扩大不足那一层的可见色面，细线和亮点不能独自支撑整层。"
                 }
                 if drawing {
                     if error is DecodingError {
@@ -5279,7 +5206,8 @@ extension DirectorService {
             let design=marks == nil ? "" : "\n"+DirectorScenery.productionInstructions
             let revised = try await ask(DirectorScenery.self,system:DirectorScenery.instructions+correction+depth+design,
                 input:DirectorScenery.input(name:name,brief:brief,board:board,focus:required,places:locations,marks:marks ?? []),
-                fixtureSpace:.init(board:board,places:locations,location:name,marks:marks)) {
+                finishInk:marks != nil) {
+                try $0.checkSetCues(shots:locations.filter { $0==name }.count)
                 try $0.checkSurfaceCues(board,places:locations,location:name)
                 if let marks {
                     _ = try $0.productionEvidence(marks:marks,requiresFocusForeground:needsForeground,focus:required)
@@ -5291,7 +5219,7 @@ extension DirectorService {
         }
         for name in propNames.sorted() {
             let artRule=board.originalLook == nil ? "" : "\n" + DirectorPropDrawing.originalArtInstructions
-            let commission=board.caseAction(for:name) ? DirectorPropDrawing.Casework.instructions :
+            let commission=board.caseAction(for:name) ? DirectorPropDrawing.lidInstructions :
                 DirectorPropDrawing.instructions+artRule
             let revised = try await ask(DirectorPropDrawing.self,system:commission+"\nVisual review rejected the prop. Preserve its identity, design, mechanical action, contact point and any time on its dial.",
                                          input:DirectorPropDrawing.input(name:name,brief:brief,board:board)) {
@@ -5379,7 +5307,6 @@ extension DirectorService {
         let request = (patch == nil ? directions+pairing+legs+hands+eyeLine+(palm ? DirectorStage.anglePalmInstruction : "")
             : DirectorDrawing.Retouch.instructions+"\nCurrent view: "+viewText+eyeLine) + qualityRequest
         let reference = input+(patch.map { "\nOnly replace these pieces:\n"+$0.sheet } ?? "")
-        let portrait = patch == nil ? DirectorPortrait.Request(board,actor:view.actor,angle:view.angle,previous:original) : nil
         func validateAngleInk(_ parts:[DirectorPart]) throws {
             try DirectorWardrobe.requirePalette(wardrobe,in:parts)
             if view.angle == .front,let rejected { try DirectorPart.preserveEyes(rejected,in:parts) }
@@ -5398,26 +5325,6 @@ extension DirectorService {
                 try board.requireTurnLegArt(view.actor,view:view,parts:parts)
             }
         }
-        // A measured actor already contains the complete design for all
-        // plates. Project the approved measurements locally and run the
-        // same identity, attachment, performance and speech checks.
-        if let portrait,portrait.source?.figure != nil,patch==nil,rejected==nil,
-           wardrobe.isEmpty,modelParts==nil,!paired {
-            try Task.checkCancellation()
-            var pieces=[DirectorDrawing.Piece(part:"头",x:0,y:-416,paths:[])]
-            try portrait.apply(to:&pieces)
-            var result=try DirectorDrawing(pieces:pieces).parts(speaking:speaking)
-            if speaking {
-                guard view.angle == .front,let i=result.firstIndex(where:{ $0.joint=="头" }),
-                      let face=result[i].portrait else { throw DirectorFigure.invalid }
-                result[i].frontMouths=try face.speech(at:result[i].pivot)
-                try DirectorDrawing.Speaking.requireFrontMouths(true,in:result)
-            }
-            try validateAngleInk(result)
-            try validateTurnLegInk(result)
-            trace.step(role.name+" · 本机按已确认的体型和服装绘制"+view.angle.label)
-            return result
-        }
         if speaking {
             guard view.angle == .front,patch == nil,rejected == nil else {
                 throw DirectionFailure("定时递出者对白只使用已绑定的正面原画口型，不自动重画已定稿的正面头部。")
@@ -5431,13 +5338,11 @@ extension DirectorService {
             }
             let response = try await ask(DirectorDrawing.Speaking.self,
                 system:request+"\n"+DirectorDrawing.Speaking.frontAngleMouthInstructions+frontInstruction,input:reference,
-                portrait:portrait,
                 validate:{ try validateAngleInk(takeFront($0)) },
                 allButLastAttempt:{ try validateTurnLegInk(takeFront($0)) })
             return try takeFront(response)
         }
         let response = try await ask(DirectorDrawing.self,system:request+"\n"+scope.directions,input:reference,
-            portrait:portrait,
             validate:{ try validateAngleInk(take($0)) },allButLastAttempt:{ try validateTurnLegInk(take($0)) })
         return try take(response)
     }
@@ -5467,7 +5372,7 @@ extension DirectorService {
         if scope.joints.isEmpty { patch = nil }
         else { patch = try .init(original:parts,targets:scope.joints,paired:paired) }
         let full = DirectorDrawing.instructions + board.performanceArtInstruction(i) + (arm ? DirectorDrawing.timedArmInstruction : "") +
-            (board.needsHandoff ? DirectorStage.handoffArmInstruction : board.needsHandshakeBeat ? DirectorStage.handshakeArmInstruction : board.throwsOrCatches(i) ? DirectorStage.throwArmInstruction : board.needsTurnPalm(i) ? DirectorStage.anglePalmInstruction : "") +
+            board.palmBrief(i) +
             board.turnArtHint(i) + DirectorBoard.hingeArtInstruction +
             purpose + " Preserve the SAME character and costume. For travelling characters use strict side profile and articulated near/far arms and legs."
         let pairing = paired ? "\nContinuous turn: preserve exact contour counts and order. " +
@@ -5523,7 +5428,7 @@ extension DirectorService {
                 }
             }
             try board.requirePerformanceArt(i,parts:parts,trial:trial)
-            if board.needsHandoff || board.needsHandshakeBeat || board.throwsOrCatches(i) || board.needsTurnPalm(i) { try DirectorStage.requireHandshakeArm(true,in:parts) }
+            if board.needsContactPalm(i) { try DirectorStage.requireHandshakeArm(true,in:parts) }
             else { try DirectorDrawing.requireArm(arm,in:parts) }
         }
         let keepFace = patch != nil && !scope.joints.contains("头")
@@ -5548,8 +5453,7 @@ extension DirectorService {
                 let guide = art.guide == nil ? nil : drawing.fittedGuide(parts:fitted.parts,poses:fitted.mouths,transform:fitted.transform)
                 return (fitted.parts,fitted.mouths,guide)
             }
-            let drawing = try await ask(DirectorDrawing.Speaking.self,system:specification+"\n"+DirectorDrawing.Speaking.instructions+"\n"+DirectorDrawing.Speaking.actingInstructions,input:description,
-                portrait:patch == nil ? DirectorPortrait.Request(board,actor:i,previous:parts) : nil) {
+            let drawing = try await ask(DirectorDrawing.Speaking.self,system:specification+"\n"+DirectorDrawing.Speaking.instructions+"\n"+DirectorDrawing.Speaking.actingInstructions,input:description,finishInk:board.originalLook != nil && patch==nil && !paired) {
                 try validateParts(take($0).parts)
             }
             let art = try take(drawing)
@@ -5563,8 +5467,7 @@ extension DirectorService {
             if board.originalLook != nil { try DirectorDrawing.requireHandDeclarations(drawing.pieces,in:result) }
             return result
         }
-        let drawing = try await ask(DirectorDrawing.self,system:specification,input:description,
-            portrait:patch == nil ? DirectorPortrait.Request(board,actor:i,previous:parts) : nil) {
+        let drawing = try await ask(DirectorDrawing.self,system:specification,input:description,finishInk:board.originalLook != nil && patch==nil && !paired) {
             try validateParts(takeInk($0))
         }
         return (try takeInk(drawing),speaking ? retainedMouths : nil,speaking ? retainedGuide : nil)
@@ -5685,5 +5588,82 @@ struct DirectorShotRepair: Codable, Sendable {
                 } else if blocking[i].start[actor] != blocking[i].end[actor] || !gain.isAmplitude || !["挥手","点头","摇头","鞠躬"].contains(shot.moves[actor]) { throw bad }
             }
         }
+    }
+}
+
+extension DirectorFinish {
+    struct Rejected:Error { let note:String }
+}
+
+extension DirectorService {
+    // Keep a complete validated drawing while a separately authenticated
+    // request adds ink. A malformed detail pass cannot trigger a new actor,
+    // alter the previous commission, or make an unrelated replacement.
+    private func finish<T:Decodable>(_ base:T,on canvas:DirectorFinish.Canvas,input:String,
+                                     proof:DirectorInk.Proof,
+                                     validate:@MainActor (T)throws -> Void) async throws -> T {
+        let label=canvas.ink == .character ? "角色精描" : "场景精描"
+        let extra:DirectorFinish
+        do {
+            extra=try await ask(DirectorFinish.self,system:canvas.prompt(),input:canvas.input(input)) { proposal in
+                let edition=try proposal.compile(on:canvas)
+                let combined=try edition.applying(to:base)
+                try validate(combined)
+            }
+        } catch let rejected as DirectorFinish.Rejected {
+            // Only content failures of this *additional* pass reach this
+            // branch. Never absorb cancellation, provider or document errors.
+            try Task.checkCancellation()
+            try await authorize?()
+            try await validate(base)
+            let message=label+"未通过，保留已验收的模型初稿 · "+rejected.note
+            trace.step(message,failed:true)
+            await inkReport?(message)
+            return base
+        }
+        try Task.checkCancellation()
+        let edition=try extra.compile(on:canvas)
+        let combined=try edition.applying(to:base)
+        #if ANIMUSE_GLM_LIVE
+        let output=try canvas.ink.proof(combined)
+        try await GLM54LiveTest.shared.checkAddition(canvas,base:proof,final:output)
+        #endif
+        let message=label+" · 模型在 \(edition.additions.count) 层添加 \(edition.count) 笔"
+        trace.step(message)
+        await inkReport?(message)
+        return combined
+    }
+}
+
+extension DirectorService {
+    /// Keep the approved story and the clock frozen while commissioning
+    /// performance keys. An empty list is a deliberate hold by the artist.
+    func directGestures(_ board:DirectorBoard,brief:String,cuts:[Range<Int>],
+                        validate:@MainActor (DirectorBoard)throws -> Void) async throws -> DirectorBoard {
+        guard let pass=try DirectorGestures.Commission(board,brief:brief,cuts:cuts) else { return board }
+        let issue:DirectorGestures
+        do {
+            issue=try await ask(DirectorGestures.self,system:DirectorGestures.Commission.instructions,
+                                input:pass.input(brief)) { proposal in
+                let revised=try pass.applied(proposal,to:board,brief:brief)
+                try validate(revised)
+            }
+        } catch let rejected as DirectorFinish.Rejected {
+            try Task.checkCancellation()
+            try await authorize?()
+            let message="补充动作未通过，保留原分镜 · "+rejected.note
+            trace.step(message,failed:true)
+            await inkReport?(message)
+            return board
+        }
+        try Task.checkCancellation()
+        let revised=try pass.applied(issue,to:board,brief:brief)
+        if !issue.actions.isEmpty {
+            let count=issue.actions.reduce(0){ $0+$1.curves.count }
+            let message="模型补充动作 · \(issue.actions.count) 组，\(count) 条关节曲线"
+            trace.step(message)
+            await inkReport?(message)
+        }
+        return revised
     }
 }

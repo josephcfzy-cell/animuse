@@ -3341,7 +3341,7 @@ enum FilmAgentStory {
                                slots:[VoicePlan.Slot], roles:[Int:Int], shots:[DirectorBoard.Shot] = [],
                                refined:Bool=false,repair:DirectorShotRepair? = nil,
                                measuredHead:DirectorPart? = nil,look:DirectorBoard.OriginalLook? = nil,
-                               fixtures:[Int:Vec2]=[:],in p:inout Project) throws -> Int {
+                               fixtures:[Int:Vec2]=[:],tracking:[Int:DirectorStage.InkTarget]=[:],in p:inout Project) throws -> Int {
         var pupilKeys = 0
         let invalid = DirectionFailure("原画面部结构已改变，未覆盖已有角色绑定。")
         guard let owner = p.layerIndex(target), let parent = p.layers[owner].parentID,
@@ -3507,7 +3507,7 @@ enum FilmAgentStory {
             }
             if let count = guide.pupilInk {
                 var fixation:DirectorStage.ProfileFixation?
-                if profile != nil,let measuredHead,!fixtures.isEmpty {
+                if let measuredHead,(profile != nil && !fixtures.isEmpty) || !tracking.isEmpty {
                     // The face group has inherited the head transform.
                     // Use the posed skull before extracting the eye into
                     // its own switch. Explicit eye direction wins. A
@@ -3515,13 +3515,18 @@ enum FilmAgentStory {
                     let available=fixtures.filter { i,_ in
                         cues.indices.contains(i) && !cues[i].contains("抬眼") && !cues[i].contains("垂眼")
                     }
-                    rays=try DirectorStage.sightLines(measuredHead,head:p.layers[h],cuts:cuts,targets:available,in:p)
+                    let tracked=tracking.filter { i,_ in
+                        cues.indices.contains(i) && !cues[i].contains("抬眼") && !cues[i].contains("垂眼")
+                    }
+                    rays=try DirectorStage.sightLines(measuredHead,head:p.layers[h],cuts:cuts,
+                                                      targets:available,tracking:tracked,in:p)
                     if !rays.isEmpty { fixation=DirectorStage.ProfileFixation(measuredHead) }
                 }
                 try keyDrawnPupil(&eye,count:count,facing:facing,cuts:cuts,cues:cues,moods:moods,
                                   listeners:listeners,duelGaze:duelGaze,phrases:phrases,root:root,project:p,
                                   fixation:fixation,rays:rays)
                 if fixation != nil { eye.tags.append("director:profile-fixation") }
+                if fixation != nil,!tracking.isEmpty,eye.pointAnimation != nil { eye.tags.append("director:ink-gaze") }
                 pupilKeys = eye.pointAnimation?.keys.count ?? 0
                 if let profile {
                     try profile.blink(&eye,closures:closures,cuts:cuts,clock:p.frameClock)
