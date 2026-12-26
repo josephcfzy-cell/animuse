@@ -1449,6 +1449,88 @@ actor GLM54LiveTest {
         guard count>0,hidden==0,detached==0 else { throw FilmRequestError.failed }
     }
 
+    /// Read assembled tracks, including the optional speaker group.
+    /// Compare to the registered coat in posed coordinates, not to the
+    /// motion sampler. Check the joints halfway between keys as well.
+    static func inspectReactions(_ p:Project,cuts:[Range<Int>],board:DirectorBoard) throws {
+        guard let root=p.layers.first(where:{ $0.tags.contains(where:{ $0.hasPrefix("director:reaction:") }) }) else { return }
+        let parts=p.layers.filter { $0.parentID==root.id }
+        let arms=parts.filter { $0.tags.contains("director:body:近臂") || $0.tags.contains("director:body:远臂") }
+        guard arms.count==2,
+              let coat=parts.first(where:{ $0.tags.contains("director:body:躯干") }),
+              let collar=parts.first(where:{ $0.name.hasSuffix(" · 衣领") }),
+              let skull=p.layers.first(where:{ $0.tags.contains("director:body:头") }),
+              let parent=p.layer(skull.parentID) else { throw FilmRequestError.failed }
+        let head=parent.id==root.id ? skull : parent
+        let clock=p.frameClock
+        for (i,cut) in cuts.enumerated() where root.tags.contains("director:reaction:\(i+1)") {
+            let held=root.tags.contains("director:reaction-hold:\(i+1)")
+            let start=cut.lowerBound,end=cut.upperBound-1
+            let a=clock.seconds(start),b=clock.seconds(end)
+            if held {
+                guard i>0,let previous=cuts[i-1].last else { throw FilmRequestError.failed }
+                for layer in [head,coat] {
+                    for track in [layer.anim.x,layer.anim.y,layer.anim.rotation,layer.anim.scaleY] {
+                        let last=track.value(at:clock.seconds(previous))
+                        guard abs(last-track.value(at:a))<0.001,abs(last-track.value(at:b))<0.001 else {
+                            throw FilmRequestError.failed
+                        }
+                    }
+                }
+            } else {
+                guard let beat=board.shots[i].faceBeat,!beat.lowersGaze,beat.actor==0,
+                      abs(head.anim.rotation.value(at:a))<0.001,
+                      abs(coat.anim.scaleY.value(at:a)-1)<0.0001 else { throw FilmRequestError.failed }
+                if i+1<cuts.count,!root.tags.contains("director:reaction-hold:\(i+2)") {
+                    guard abs(head.anim.rotation.value(at:b))<0.001,
+                          abs(coat.anim.scaleY.value(at:b)-1)<0.0001 else { throw FilmRequestError.failed }
+                }
+            }
+            var gap=0.0,bend=0.0,breath=0.0,lean=0.0,neckTime:Int?,bodyTime:Int?
+            let ticks=2*start...2*end
+            for tick in ticks {
+                try Task.checkCancellation()
+                let t=Double(tick)/(clock.rate*2)
+                let pose=Pose(project:p,time:t)
+                guard let torso=pose.layerTransform[coat.id],let face=pose.layerTransform[skull.id],
+                      let band=pose.layerTransform[collar.id] else { throw FilmRequestError.failed }
+                let seat=torso.apply(skull.pivot)
+                gap=max(gap,face.apply(skull.pivot).distance(to:seat),band.apply(skull.pivot).distance(to:seat))
+                for arm in arms {
+                    guard let joint=p.bone(arm.boundBoneIDs.first),let m=pose.layerTransform[arm.id] else {
+                        throw FilmRequestError.failed
+                    }
+                    gap=max(gap,m.apply(pose.boneHead(joint)).distance(to:torso.apply(arm.pivot)))
+                }
+                let angle=coat.anim.rotation.value(at:t)
+                let nod=abs(head.anim.rotation.value(at:t)-angle)
+                let rise=abs(coat.anim.scaleY.value(at:t)-1)
+                if neckTime==nil,nod>0.00001 { neckTime=tick }
+                if bodyTime==nil,rise>0.0000001 { bodyTime=tick }
+                bend=max(bend,nod)
+                breath=max(breath,rise)
+                lean=max(lean,abs(angle))
+            }
+            guard let neckTime,let bodyTime else { throw FilmRequestError.failed }
+            let lag=Double(bodyTime-neckTime)/2
+            print("Online reaction · shot \(i+1) · \(board.shots[i].faceBeat?.mood ?? "held") · \(ticks.count) samples · nod \(bend) · lean \(lean) · breath \(breath) · lag \(lag) · gap \(gap)")
+            guard gap<0.10,bend>0.05,lean>0.02,breath>0.001,
+                  held || (lag>0 && lag<=5) else { throw FilmRequestError.failed }
+            if !held,let beat=board.shots[i].faceBeat,
+               let marks=DirectorBoard.Shot.FaceBeat.landmarks(cut,peak:beat.peak),
+               let path=ProcessInfo.processInfo.environment["ANIMUSE_GLM54_PREVIEWS"],!path.isEmpty {
+                let folder=URL(fileURLWithPath:path,isDirectory:true).appendingPathComponent("reaction")
+                try FileManager.default.createDirectory(at:folder,withIntermediateDirectories:true)
+                let hit=marks.peak
+                for f in Set([start,hit-1,hit,hit+1,hit+Int(lag),marks.settle,end]).sorted() where cut.contains(f) {
+                    let data=try StandaloneSVG.encode(p,time:clock.seconds(f))
+                    let file=folder.appendingPathComponent("frame-\(f)-\(UUID().uuidString).svg")
+                    try data.write(to:file,options:.withoutOverwriting)
+                }
+            }
+        }
+    }
+
     // Recover the new fringe from the paint actually delivered to the
     // editor. For each half frame compare its highlight with its outline
     // and its lowest point with the opening of the two animated eyes.
@@ -3379,6 +3461,7 @@ actor GLM54LiveTest {
         try inspectWetRim(project,board:board,cuts:cuts)
         try inspectCornea(project,board:board,cuts:cuts,places:places,sets:sets)
         try inspectRestArms(project,cuts:cuts)
+        try inspectReactions(project,cuts:cuts,board:board)
         try inspectShoulders(project,cuts:cuts)
         try inspectGarments(project,cuts:cuts)
         try inspectTemples(project)

@@ -284,6 +284,65 @@ extension DirectorFigure {
         }
     }
 
+    /// Sample from the director's expression landmarks. The gaze acquires
+    /// its target first. The head answers, the rib cage catches up, and
+    /// the weight of the arm arrives at the wrist last. No phase is
+    /// integrated from a previous render, so seeking is deterministic.
+    struct Reaction {
+        typealias Mood=FilmAgentStory.DrawnMood
+        let beat:FilmAgentStory.FacePhrase
+        let gain:Double
+        let resting:Bool
+
+        struct Accent {
+            let nod,lean,breath,open:Double
+            init(_ mood:Mood) {
+                switch mood {
+                case .neutral:   (nod,lean,breath,open) = (0,0,0,0)
+                case .surprised: (nod,lean,breath,open) = (-6.8,-2.8,0.026,2.8)
+                case .worried:   (nod,lean,breath,open) = (6.0,1.7,-0.024,0.5)
+                case .happy:     (nod,lean,breath,open) = (-3.6,1.1,-0.020,1.3)
+                case .angry:     (nod,lean,breath,open) = (3.1,3.2,0.015,2.2)
+                }
+            }
+        }
+        struct Sample {
+            let nod,lean,stretch,shoulder,elbow,wrist:Double
+        }
+        func sample(_ f:Int) -> Sample {
+            let start=beat.cut.lowerBound,end=beat.cut.upperBound-1
+            let length=beat.peak-start
+            let delay=min(4,max(1,length/4))
+            let lead=min(4,max(0,length/3))
+            let a=Accent(beat.first),b=Accent(beat.last)
+            func ease(_ l:Int,_ r:Int) -> Double {
+                let x=min(1,max(0,Double(f-l)/Double(max(1,r-l))))
+                return x*x*(3-2*x)
+            }
+            func channel(_ first:Double,_ last:Double,_ lag:Int,_ prep:Double) -> Double {
+                let hit=min(beat.settle-2,beat.peak+lag)
+                let lift=min(hit-1,start+lead+lag)
+                let wait=min(beat.settle-2,max(hit,beat.hold+lag))
+                let rest=min(end-1,beat.settle+lag)
+                let load=lead>=3 ? prep*ease(start+lag,lift) : 0
+                let target=ease(lift,hit)
+                let answer=ease(wait,rest)
+                let release=resting ? 1 : 1-ease(rest,end)
+                let intensity=beat.first==beat.last ? 0.52 : 0.77
+                let arrive=first*(target-load*(1-target))
+                return gain*release*(arrive*(1-answer)+last*intensity*answer)
+            }
+            let nod=channel(a.nod,b.nod,0,0.14)
+            let lean=channel(a.lean,b.lean,delay,0.08)
+            let rise=channel(a.breath,b.breath,delay,0.08)
+            let arm=channel(a.open,b.open,delay+1,0)
+            let elbow=channel(a.open,b.open,delay+2,0)
+            let wrist=channel(a.open,b.open,delay+3,0)
+            return Sample(nod:nod,lean:lean,stretch:1+rise,
+                          shoulder:arm,elbow:elbow,wrist:wrist)
+        }
+    }
+
     /// The far sleeve passes behind the coat. Measure the exposed edge
     /// over the wrist and cuff, in the same coordinates as the bind pose.
     /// A wider hem needs a slightly more open resting shoulder.

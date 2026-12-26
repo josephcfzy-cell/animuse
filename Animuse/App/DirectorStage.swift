@@ -1878,6 +1878,94 @@ enum DirectorStage {
         }
     }
 
+    /// Registered head and sleeve pivots all belong to the same coat.
+    /// Move their origins first, before solving a palm or a held object.
+    /// Leave scripted curves, turns, head drops and target fixations alone.
+    private static func react(_ rig:Rig,portrait:DirectorPortrait?,board:DirectorBoard,cuts:[Range<Int>],
+                              places:[String],in p:inout Project) throws {
+        guard board.cast.count==1,board.originalLook?.style != nil,
+              let portrait,portrait.threeQuarter != nil,let chest=rig.joints["躯干"],
+              let skull=rig.joints["头"],let near=rig.joints["近臂"],let far=rig.joints["远臂"],
+              let a=rig.drawnLimbs["近臂"],let b=rig.drawnLimbs["远臂"],a.count==3,b.count==3,
+              p.layers[rig.base].tags.contains(DirectorFigure.Wave.tag) else { return }
+        let root=p.layers[rig.base],clock=p.frameClock
+        let waist=p.layers[chest].pivot,neck=p.layers[skull].pivot
+        guard waist.y>neck.y+50 else { return }
+        let side=portrait.view == .left ? -1.0 : 1.0
+        let hinge=side*portrait.inclinationProjection.x
+        let sockets=[(p.layers[near].pivot,a),(p.layers[far].pivot,b)]
+        let rest=(a+b).map { p.bones[$0].anim.rotation }
+        func quiet(_ i:Int) -> Bool {
+            let s=board.shots[i]
+            guard root.tags.contains("director:rest-arms:\(i+1)"),
+                  s.moves==["静候"] || s.moves==["表情"],s.actorView==nil,s.turnIntoView != true,
+                  s.propAction==nil,s.prop==nil || board.continuesGrip(at:i),
+                  s.handBeat==nil,s.originalPerformance?.isEmpty != false,s.gestureTiming==nil,
+                  s.faceBeat?.lowersGaze != true else { return false }
+            if let lens=DirectorBoard.DetailLens(rawValue:s.lens),lens != .face && lens != .eyes { return false }
+            return !["raise-head","lower-head","head-hold","head-recovery"].contains {
+                root.tags.contains("director:"+$0+":\(i+1)")
+            }
+        }
+        var beats=[Int:FilmAgentStory.FacePhrase]()
+        for (i,cut) in cuts.enumerated() where cut.count>=16 && quiet(i) {
+            beats[i]=FilmAgentStory.FacePhrase(actor:0,shot:board.shots[i],cut:cut,cue:"")
+        }
+        guard !beats.isEmpty else { return }
+        var holds=FilmAgentStory.SmileHold.plan(board.shots,cuts:cuts,phrases:beats)
+        FilmAgentStory.SmileHold.finish(&holds,shots:board.shots,cuts:cuts,beats:beats,glances:[:])
+        for i in beats.keys.sorted() {
+            guard let beat=beats[i],let last=cuts[i].last,beat.first != .neutral else { continue }
+            let s=board.shots[i]
+            let lens=DirectorBoard.DetailLens(rawValue:s.lens)
+            let gain:Double=lens == .eyes ? 0.42 : (lens == .face ? 0.76 : 1)
+            // A terminal camera withdrawal must not reset the torso on
+            // the same cut where the lips and jaw keep the smile.
+            let tail=cuts.count-1
+            let stay=holds[i]?.last==cuts[tail].last && holds[i]?.fade==0 &&
+                (i...tail).allSatisfy { j in
+                    quiet(j) && places[j]==places[i] && (j==i || board.shots[j].faceBeat==nil) &&
+                    root.anim.scaleX.value(at:clock.seconds(cuts[j].lowerBound)) *
+                    root.anim.scaleX.value(at:clock.seconds(last))>0
+                }
+            let end=stay ? tail : i
+            let motion=DirectorFigure.Reaction(beat:beat,gain:gain,resting:stay)
+            for j in i...end {
+                p.layers[rig.base].tags.append("director:reaction:\(j+1)")
+                if j>i { p.layers[rig.base].tags.append("director:reaction-hold:\(j+1)") }
+                for f in cuts[j] {
+                    try Task.checkCancellation()
+                    let t=clock.seconds(f)
+                    let easing:Easing=f==cuts[j].upperBound-1 ? .segmentStep : .linear
+                    let pose=motion.sample(f)
+                    let turn=pose.lean*hinge
+                    func move(_ site:Vec2) -> Vec2 {
+                        let v=site-waist
+                        return Vec2(v.x,v.y*pose.stretch).rotated(by:turn*Angle.deg2rad)-v
+                    }
+                    let seat=move(neck)
+                    p.layers[chest].anim.rotation.setKey(time:t,value:turn,easing:easing)
+                    p.layers[chest].anim.scaleY.setKey(time:t,value:pose.stretch,easing:easing)
+                    p.layers[skull].anim.x.setKey(time:t,value:seat.x,easing:easing)
+                    p.layers[skull].anim.y.setKey(time:t,value:seat.y,easing:easing)
+                    p.layers[skull].anim.rotation.setKey(time:t,value:turn+pose.nod*hinge,easing:easing)
+                    for (n,socket) in sockets.enumerated() {
+                        let (pivot,bones)=socket,d=move(pivot)
+                        p.bones[bones[0]].anim.x.setKey(time:t,value:d.x,easing:easing)
+                        p.bones[bones[0]].anim.y.setKey(time:t,value:d.y,easing:easing)
+                        let outside=(n==0 ? -1.0 : 0.74)*(sockets[1].0.x>sockets[0].0.x ? 1 : -1)
+                        let offset=[0.46*turn-outside*pose.shoulder,
+                                    outside*0.68*pose.elbow,-outside*0.39*pose.wrist]
+                        for (k,index) in bones.enumerated() {
+                            let value=rest[n*3+k].value(at:t)+offset[k]
+                            p.bones[index].anim.rotation.setKey(time:t,value:value,easing:easing)
+                        }
+                    }
+                }
+            }
+        }
+    }
+
     /// Solve after the head and torso pass. A palm on the sternum must
     /// travel with the jacket even while the shoulders drop. The near
     /// forearm recedes in depth; restore the palm's model-sheet scale
@@ -2604,14 +2692,15 @@ enum DirectorStage {
                 }
                 if acquire { fixed.insert(min(cut.upperBound-1,cut.lowerBound+3)) }
             }
+            let acting=body.tags.contains("director:reaction:\(i+1)")
             if focus != nil,let axes=part.portrait?.inclinationProjection,
-               lowered || continuing || lifted || body.tags.contains("director:head-recovery:\(i+1)") {
+               acting || lowered || continuing || lifted || body.tags.contains("director:head-recovery:\(i+1)") {
                 for j in poses.indices {
                     let angle=head.anim.rotation.value(at:clock.seconds(cut.lowerBound+j))
                     let depth=angle*axes.y/max(0.01,axes.x)
-                    if lifted {
+                    if lifted || acting {
                         let turn=part.portrait?.view == .left ? -depth : depth
-                        poses[j].pitch=max(-0.69,min(0,turn/20))
+                        poses[j].pitch=max(-0.69,min(acting ? 0.86 : 0,turn/20))
                     } else { poses[j].pitch=min(0.86,max(0,depth/20)) }
                 }
             }
@@ -9608,6 +9697,7 @@ enum DirectorStage {
                                board:board,cuts:cuts,places:locations,in:&p)
                 if let head=parts.first(where:{ $0.joint=="头" }) {
                     try raiseHead(rig,part:head,board:board,cuts:cuts,places:locations,targets:fixtures,in:&p)
+                    try react(rig,portrait:head.portrait,board:board,cuts:cuts,places:locations,in:&p)
                 }
                 try placeHand(rig,board:board,cuts:cuts,in:&p)
                 try syncDetails(rig,in:&p)
