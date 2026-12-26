@@ -2280,6 +2280,45 @@ actor GLM54LiveTest {
     // Read the actual staged districts. Check the return, the dark glazing,
     // parapets and lit rooms separately against the roof that supports them.
     // Do not test the transparent retraces between distinct buildings as ink.
+    static func inspectForecourt(_ p:Project,sets:[String:DirectorScenery]) throws {
+        for (place,set) in sets {
+            for (index,stone) in set.pieces.enumerated() where stone.name.hasSuffix(" · 近处铺石") {
+                guard let base=set.pieces[..<index].last(where:{ $0.pavingWetness != nil }),
+                      String(base.name.prefix(40))+" · 近处铺石"==stone.name else { continue }
+                let restored=try JSONDecoder().decode(DirectorScenery.self,from:JSONEncoder().encode(set))
+                guard let layer=p.layers.first(where:{ $0.name==place+" · "+stone.name }),
+                      let deck=p.layers.first(where:{ $0.name==place+" · "+base.name }),layer.order>deck.order,
+                      stone.foreground != true,stone.depth == .near,stone.pavingWetness==nil,
+                      let paint=layer.art,let fresh=try restored.layers().first(where:{ $0.name==stone.name })?.art,
+                      fresh.pointTopology==paint.pointTopology,
+                      PointEditing.points(in:fresh).map(\.position)==PointEditing.points(in:paint).map(\.position)
+                else { throw FilmRequestError.failed }
+                let all=paint.shapes.flatMap(LiveCloth.polygon)
+                guard let back=all.map(\.y).min(),back>900 else { throw FilmRequestError.failed }
+                var faces=0,rows=Set<Double>()
+                // Bevelled faces come before the three- and four-sided
+                // chips. Five corners followed by a retrace per tile.
+                for shape in paint.shapes {
+                    let points=LiveCloth.polygon(shape)
+                    guard (points.count+2)%7==0 else { break }
+                    let count=(points.count+2)/7
+                    guard points[1].x>points[0].x,points[0].y==points[1].y,points[2].y>points[0].y+5 else { break }
+                    for i in 0..<count {
+                        let k=i*6
+                        guard points[k].y==points[k+1].y,points[k+2].y==points[k+3].y,
+                              points[k+3].y>points[k+4].y,points[k+4].y>points[k].y else {
+                            throw FilmRequestError.failed
+                        }
+                        rows.insert(points[k].y)
+                        faces+=1
+                    }
+                }
+                guard faces>0 else { throw FilmRequestError.failed }
+                print("Online forecourt · \(faces) stones · \(rows.count) rows · back \(back) · \(paint.shapes.count) paths · reopened")
+            }
+        }
+    }
+
     static func inspectWaterfront(_ p:Project,sets:[String:DirectorScenery],places:[String],cuts:[Range<Int>]) throws {
         for (place,set) in sets {
             for (index,water) in set.pieces.enumerated() where water.motion == .cityWater {
@@ -3300,6 +3339,7 @@ actor GLM54LiveTest {
             try inspectDialMotion(project,cuts:cuts,places:places,sets:sets)
             try inspectTowers(project,sets:sets)
             try inspectWaterfront(project,sets:sets,places:places,cuts:cuts)
+            try inspectForecourt(project,sets:sets)
             try inspectPortraitSet(project,board:board,cuts:cuts,places:places,sets:sets)
         }
         try inspectGlances(project,board:board,cuts:cuts)

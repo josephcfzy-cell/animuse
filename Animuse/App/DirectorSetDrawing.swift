@@ -1086,6 +1086,34 @@ enum DirectorSetDrawing {
                     lights:old.lights,cutouts:old.cutouts,opacity:old.opacity,depth:old.depth)
             }
         }
+        // A long pavement can span more than one depth plane. Reserve
+        // all authored details first. Place its nearest stones underneath
+        // weather and reflections and outside the actors' footing.
+        if space != nil,let deck,let paving,let road,paving.mark==nil,deck<=824,
+           let base=decks.first?.piece,base.cutouts?.isEmpty != false,result.count<16,
+           let edge=result.firstIndex(where:{ $0.depth == .near }),
+           planes.contains(where:{ $0.paint?.kind == .lake || $0.paint?.kind == .tracks }),
+           !planes.contains(where:{ $0.paint?.kind == .arcade || $0.paint?.source==base.name }),
+           planes.dropFirst(road+1).allSatisfy({ row in
+               guard row.piece.paths.isEmpty,row.piece.cutouts?.isEmpty != false,let item=row.paint else { return false }
+               if item.kind == .rail {
+                   return item.mark==nil && (item.y ?? layout.horizon+110)+14<=870
+               }
+               if item.kind == .pine { return row.piece.depth == .near }
+               return [.rain,.shimmer,.glow].contains(item.kind)
+           }) {
+            let title=String(base.name.prefix(40))+" · 近处铺石"
+            let draw=Pen(layout,paving)
+            draw.forecourt(deck)
+            let count=result.reduce(0) { $0+$1.paths.count }
+            let insert:Int? = base.depth == .mid ? edge : result.firstIndex(where:{ $0.name==base.name }).map { $0+1 }
+            if let insert,draw.paths.count>=3,draw.paths.count<=40,draw.lights.count<=8,
+               count+draw.paths.count<=320,!result.contains(where:{ $0.name==title }) {
+                let stone=Piece(name:title,paths:draw.paths,foreground:nil,
+                                lights:draw.lights.isEmpty ? nil : draw.lights,opacity:88,depth:.near)
+                result.insert(stone,at:insert)
+            }
+        }
         // Fit only a newly commissioned brush, after every silhouette
         // is painted. Gaze reads the final halo. A reflection retains
         // the authored x and its own waterline throughout the edit.
@@ -2874,13 +2902,86 @@ enum DirectorSetDrawing {
             }
         }
 
+        // The same projective grid drives the large ground wash, its
+        // seams and the foreshortening of each individual stone face.
+        private struct PavingGrid {
+            let h:Int,v:Int,back:Int
+            let front=1190
+            func edge(_ row:Int) -> Int {
+                if row>=7 { return front }
+                let depth=max(1048,back+78)-h
+                return h+(back-h)*depth*6/(depth*(6-row)+(back-h)*row)
+            }
+            func joint(_ n:Int,_ z:Int) -> Int {
+                let x=960+350*n
+                return v+(x-v)*(z-h)/(front-h)
+            }
+        }
+
+        func forecourt(_ y:Int) {
+            guard y>h,y<=824 else { return }
+            let grid=PavingGrid(h:h,v:v,back:y+16)
+            let stone=b.tint ?? air
+            let cool=mix(stone,lit,wetness/5),toe=mix(dark,stone,4)
+            let bounce=mix(lit,air,28)
+            var chips=[[String]](),edges=[[String]](),cores=[[String]]()
+            for row in 1...6 {
+                let top=grid.edge(row)+max(4,(grid.edge(row)-y+70)/88+2)
+                let bottom=grid.edge(row+1)-2
+                guard top>=901,top<=1078,bottom-top>=10 else { continue }
+                let middle=(top+bottom)/2
+                let base=mix(cool,toe,min(100,(middle-y)*100/(1170-y)))
+                var faces=[[[String]]](repeating:[],count:3)
+                for n in -5...5 {
+                    let l=grid.joint(n,top)+5,r=grid.joint(n+1,top)-2
+                    let a=grid.joint(n,bottom)+6,d=grid.joint(n+1,bottom)-3
+                    guard r>0,l<1920,r-l>=68,d-a>=68 else { continue }
+                    let center=(l+r)/2
+                    let tone=min(2,pick(0...2)+(abs(center-keyX)<380 ? 1 : 0))
+                    let k=pick(2...11),cut=pick(2...6)
+                    faces[tone].append([point(l+k,top),point(r,top),point(d,bottom),
+                                        point(a,bottom),point(l,top+cut)])
+                    let edge=keyX>center ? l+k : r
+                    let side=keyX>center ? 1 : -1
+                    if top<1070 {
+                        let w=min((r-l)*3/4,pick(42...186))
+                        edges.append([point(edge,top),point(edge+side*w,top),
+                                      point(edge+side*w/3,top+1),point(edge+side*6,top+2)])
+                        if k>5 {
+                            chips.append([point(l,top),point(l+k,top),point(l+1,top+cut)])
+                            cores.append([point(l+1,top+cut),point(l+k,top),point(l+k+5,top+1)])
+                        }
+                    }
+                }
+                for (i,group) in faces.enumerated() where !group.isEmpty {
+                    // Small changes in reflection vary along the direction
+                    // of the key. Never tessellate in screen-space squares.
+                    let amount=6+i*6+wetness/20
+                    let pigment=mix(base,bounce,amount)
+                    let tint=mix(base,dark,13)
+                    let end=mix(tint,bounce,amount/2)
+                    for start in stride(from:0,to:group.count,by:6) {
+                        shapes(pigment,Array(group[start..<min(start+6,group.count)]))
+                        if lights.count<lightBudget,pigment != end { fade(end) }
+                    }
+                }
+            }
+            for (ink,groups) in [(mix(toe,bounce,34+wetness/4),edges),
+                                 (mix(toe,dark,60),chips),(mix(toe,bounce,52),cores)] {
+                for start in stride(from:0,to:groups.count,by:8) {
+                    shapes(ink,Array(groups[start..<min(start+8,groups.count)]))
+                }
+            }
+        }
+
         func paving(_ y:Int) throws {
             guard y>h else { throw DirectionFailure("铺装的远端必须低于地平线") }
             let c=b.tint ?? air
             let ink=mix(c,dark,85)
             let horizon=railing==nil ? mix(c,lit,wetness/5) : mix(c,mix(fire,lit,28),31)
             let toe=mix(dark,c,4)
-            let back=y+16,front=1190
+            let grid=PavingGrid(h:h,v:v,back:y+16)
+            let back=grid.back,front=grid.front
             let spread=max(1,front-back)
             func ground(_ z:Int) -> String {
                 mix(horizon,toe,min(100,max(0,100*(z-y)/max(1,1170-y))))
@@ -2923,15 +3024,14 @@ enum DirectorSetDrawing {
             // Equal intervals in reciprocal depth. A chipped highlight
             // follows only part of a bevel, never the entire width.
             for n in -5...6 {
-                let x=960+350*n
-                let start=v+(x-v)*(back-h)/(front-h)
+                let x=grid.joint(n,front)
+                let start=grid.joint(n,back)
                 let t=pick(2...4)
                 poly(mix(ground(back),dark,51),start,back,x,front,x+t,front,start+1,back)
                 if lights.count<lightBudget { fade(ink) }
             }
             for row in 1...6 {
-                let depth=max(1048,back+78)-h
-                let z=h+(back-h)*depth*6/(depth*(6-row)+(back-h)*row)
+                let z=grid.edge(row)
                 let t=max(1,(z-back+86)/88)
                 let x=pick(240...1680)
                 let base=ground(z)
