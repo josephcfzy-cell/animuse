@@ -4463,7 +4463,7 @@ struct DirectorScenery: Codable, Sendable {
             let angle: Int
             enum Field: String, Codable, Sendable {
                 case glow, vertical, pool, glass, reflection, mountain, terrace
-                case burnished, dial, skyMirror, lantern, beacon, towers
+                case burnished, dial, skyMirror, lantern, beacon, towers, auditorium
             }
             var field: Field? = nil
         }
@@ -4897,7 +4897,7 @@ struct DirectorScenery: Codable, Sendable {
                     let centre=Vec2(0.5,0.5)
                     shapes[light.path].gradient=Gradient(stops:[.init(offset:0,hex:source),
                         .init(offset:1,hex:"#"+light.to+"00")],start:centre,end:centre,radial:true,radius:0.5)
-                } else if light.field == .vertical || light.field == .mountain || light.field == .terrace || light.field == .towers {
+                } else if light.field == .vertical || light.field == .mountain || light.field == .terrace || light.field == .towers || light.field == .auditorium {
                     // A free-angle gradient spans the diagonal. These bands
                     // must meet exactly even on an extremely wide canvas.
                     shapes[light.path].gradient=Gradient(stops:[.init(offset:0,hex:source),
@@ -4947,6 +4947,9 @@ struct DirectorScenery: Codable, Sendable {
             if lights.first?.field == .lantern { layer.tags.append("film-design-lantern") }
             if lights.first?.field == .beacon { layer.tags.append("film-design-beacon") }
             if lights.first?.field == .mountain { layer.tags.append("film-design-mountain") }
+            if lights.first?.field == .auditorium,piece.depth == .far,piece.paths.count==40 {
+                layer.tags.append("film-design-auditorium")
+            }
             if lights.first?.field == .terrace { layer.tags.append("film-design-terrace") }
             if towers {
                 layer.tags.append("film-design-towers")
@@ -5504,9 +5507,23 @@ extension DirectorScenery {
                     }
                 }
             }
-            let subject=pieces.first(where:{ $0.name==landmark })?.transit
-            if (box.width>=960 && box.width>=5*box.height) || subject?.kind == .tracks {
+            let featured=pieces.first(where:{ $0.name==landmark })
+            let subject=featured?.transit
+            let fixture=featured?.lights?.first?.field
+            // A lantern's tapered edge can miss several grid centres.
+            // Count partial cells on the actual projection, including
+            // occlusion, without changing its size or lowering the quota.
+            let closeCall=(8...11).contains(iconSamples) && (fixture == .lantern || fixture == .dial)
+            if (box.width>=960 && box.width>=5*box.height) || subject?.kind == .tracks || closeCall {
+                #if ANIMUSE_FILM_HOST
+                let coarse=iconSamples
+                #endif
                 try resample(offstage:[])
+                #if ANIMUSE_FILM_HOST
+                if closeCall,GLM54LiveTest.enabled {
+                    print("Online fixture area · \(coarse) · integrated \(Double(iconSamples)/Double(unit))")
+                }
+                #endif
             }
             // A moving car can hide the whole platform at its stop.
             // Test a fixed landmark at the two actual journey endpoints

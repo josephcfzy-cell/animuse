@@ -1732,7 +1732,8 @@ struct DirectorBoard: Codable, Equatable {
                 }
                 return moods.contains(mood) && (20...50).contains(peak) &&
                     (toward.map { $0>=0 && $0 != actor } ?? true) &&
-                    (settle.map { $0 != mood && (moods.contains($0) || $0=="平静") } ?? true)
+                    // Returning to the same mood explicitly is a hold.
+                    (settle.map { moods.contains($0) || $0=="平静" } ?? true)
             }
 
             // Sample the same retimed landmarks in both playback and review.
@@ -2777,9 +2778,6 @@ struct DirectorBoard: Codable, Equatable {
                     throw DirectionFailure("\(shot) 的 faceBeat.toward 必须指向站位不同的另一名静候、表情、点头或摇头演员。没有明确注视对象时请省略 toward。")
                 }
                 if !face.valid {
-                    if face.settle==face.mood {
-                        throw DirectionFailure("\(shot) 的 faceBeat.settle 和 mood 相同。表情持续只需省略 settle，保留 mood 和 20–50 的整数 peak。")
-                    }
                     throw DirectionFailure("\(shot) 的 faceBeat 需要演员下标 actor、mood 和 20–50 的整数 peak。mood 只用惊讶、担心、开心或生气。settle 只写发生变化后的情绪，可另选平静。detail 只用垂眼、低头、含泪、落泪、强忍或爆发中的一个。含泪、落泪、强忍搭配担心，爆发搭配生气，垂眼和低头不写 toward。smile 仅用于 mood 或 settle 为开心时，取浅笑、露齿或开怀。")
                 }
                 guard originalLook != nil,cast.indices.contains(face.actor),
@@ -3845,6 +3843,18 @@ struct DirectorService {
                     return measured
                 }
                 hint = "\nCorrect this validation error and return the whole JSON again: "+reason+cutReminder
+                if glm,type==DirectorBoard.self {
+                    // A rejected board can contain the right action but
+                    // an incomplete second draft. Repeat only the contract
+                    // and the checked shot index, never the raw reply.
+                    if error is DecodingError || reason.contains("完整 JSON") {
+                        hint += "\n重新生成单个可解析的 JSON 对象。只用英文双引号包围键和字符串，文字内引号请转义。每镜是 shots 数组内的一个对象，镜与镜用逗号分隔。不要加行内注释、省略号、尾逗号或第二份答案。"
+                    }
+                    hint += "\n保留原文情节与先后次序。顶层含 title、setting、artDirection、cast、shots。每位演员写 name 与 design。每镜先写 beat、lens、moves、end、weight，按剧情需要补充可选字段。moves 与 end 都是按演员顺序排列的数组。每个 beat 只描述这一镜的变化。"
+                    if system.contains(DirectorBoard.OriginalLook.instructions) {
+                        hint += "\n顶层保留 originalLook 与其风格、光源及五色。faceBeat 仅随表情、静候、点头或摇头。全身动作与面部特写分镜处理。物件特写保留演员站位，省略 faceBeat。"
+                    }
+                }
                 if brushBrief != nil,reason.contains("实际可见远/中/近景格数") {
                     hint += "\n根据上面的远、中、近景实测格数，三层分别至少要 24、24、8。保留原场景与分镜，扩大不足那一层的可见主体，留出前后景的间隙。透明亮点和细线不够支撑一整层。若中景有水面，保留 lake 和主景为 mid，将脚下的铺地 paving 作为 near，放在最后一件 mid 后面。近景用完整的面，不能只放栏杆和碎光。只返回完整的短布景 JSON。"
                 }

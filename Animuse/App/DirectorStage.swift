@@ -6459,7 +6459,7 @@ enum DirectorStage {
                   let place=places.first(where:{ layer.tags.contains("film-set:"+$0) }),
                   let item=sets[place]?.pieces.first(where:{ layer.name==place+" · "+$0.name }) else { continue }
             let far=layer.tags.contains("film-design-mountain") || layer.tags.contains("film-design-terrace") ||
-                layer.tags.contains("film-design-towers")
+                layer.tags.contains("film-design-towers") || layer.tags.contains("film-design-auditorium")
             let arcade=item.depth == .mid && item.paths.count>=36 &&
                 item.lights?.filter({ $0.field == .glass }).count==4
             guard let art=layer.art else { continue }
@@ -9996,6 +9996,7 @@ enum DirectorStage {
                 }
             }
         }
+        finishStageLap("ensemble")
         let light = try lightProgram(board,seconds:seconds)
         p.layers.append(contentsOf:light.layers)
         let actorWinds=rigs.map { rig in
@@ -10029,11 +10030,13 @@ enum DirectorStage {
                 try bakeBowHem(rig,cuts:bows,in:&p,wind:wind,visible:visible,joins:continuous,
                                flight:figure.cut == .flight,garment:figure.garment)
             }
+            finishStageLap("costume")
             try applyHair(parts,rig:rig,cuts:visible.filter { !$0.isEmpty },continuingAt:continuous,wind:wind,in:&p)
+            finishStageLap("hair")
             try applyEyes(parts,rig:rig,actor:actor,board:board,cuts:visible,repair:shotRepair,
                           matches:matched,walks:walks,release:release,fixtures:fixtures,in:&p)
+            finishStageLap("eyes and acting")
         }
-        finishStageLap("rig")
         let lockedCamera = FilmSceneContinuity.cameraLocks(blocking)
         var inserts=[Int:UUID]()
         var portraits=Set<Int>()

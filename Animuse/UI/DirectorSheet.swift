@@ -732,7 +732,8 @@ private struct DirectorShotEditor:View {
 
     private var actingSummary:String? {
         guard let beat=shot.faceBeat,cast.indices.contains(beat.actor) else { return nil }
-        var pieces=[cast[beat.actor].name,beat.mood+(beat.settle.map { " → "+$0 } ?? "")]
+        let change=beat.settle==beat.mood ? "" : (beat.settle.map { " → "+$0 } ?? "")
+        var pieces=[cast[beat.actor].name,beat.mood+change]
         if let smile=beat.smile { pieces.append(smile.rawValue) }
         if let detail=beat.detail { pieces.append(detail) }
         if let index=beat.toward,cast.indices.contains(index) { pieces.append("看向"+cast[index].name) }

@@ -377,10 +377,11 @@ extension DirectorFigure {
     /// A wider hem needs a slightly more open resting shoulder.
     struct RestArms {
         let side,open:Double
+        let flex:Double
         init?(_ parts:[DirectorPart]) {
-            guard parts.contains(where:{ $0.joint=="头" && $0.portrait?.figure != nil }),
+            guard let face=parts.first(where:{ $0.joint=="头" })?.portrait,let person=face.figure,
                   let far=parts.first(where:{ $0.joint=="远臂" }),let limb=far.limb,
-                  let near=parts.first(where:{ $0.joint=="近臂" }),near.limb != nil,
+                  let near=parts.first(where:{ $0.joint=="近臂" }),let leading=near.limb,
                   let cuff=parts.first(where:{ $0.joint=="远袖口" })?.art.bounds,
                   abs(far.pivot.x-near.pivot.x)>10 else { return nil }
             let outward=far.pivot.x>near.pivot.x ? 1.0 : -1.0
@@ -410,6 +411,18 @@ extension DirectorFigure {
             let target=asin(min(1,max(-1,(ray.x*outward+goal)/ray.length)))
             side=outward
             open=min(9,max(0,(target-angle)*Angle.rad2deg))
+
+            // Measure the flexion that the artist has already drawn.
+            // Rotate the near elbow away from the jacket, letting the
+            // palm overlap the near thigh. Leave the far cuff exposed.
+            let upper=leading.hinge-near.pivot,lower=leading.tip-leading.hinge
+            if face.threeQuarter != nil,let form=person.form,upper.y>20,lower.y>20 {
+                let a=atan2(outward*upper.x,upper.y),b=atan2(outward*lower.x,lower.y)
+                let weight=Double(abs(person.stance)),tilt=Double(abs(form.lean ?? 0))
+                let bend=(person.stance==0 ? 18.0 : 31.0)+min(11,1.1*weight+0.7*tilt)
+                let slack=person.cut == .wrap ? 15.0 : 31.0
+                flex=min(slack,max(0,bend-(b-a)*Angle.rad2deg))
+            } else { flex=0 }
         }
 
         /// A small change of weight reaches the elbow and then the hand.
@@ -426,6 +439,13 @@ extension DirectorFigure {
             let shoulder=(lookingBack ? (near ? 6.4 : 2.9) : (near ? 0.82 : 0.68))*ease(0)
             let elbow=(lookingBack ? (near ? 7.2 : 2.2) : (near ? 0.97 : 0.62))*ease(0.10)
             let wrist=(lookingBack ? 2.3 : 0.47)*ease(0.21)
+            if near,flex>0 {
+                let bias=lookingBack ? 0 : min(1,flex/9)
+                let carry=0.32*flex+shoulder+0.7*bias*ease(0)
+                let forearm=flex+elbow+2.1*bias*ease(0.10)
+                let hand=0.46*flex+wrist+1.4*bias*ease(0.21)
+                return [side*carry,-side*forearm,side*hand]
+            }
             return [-outward*((near ? 0 : open)+shoulder),outward*elbow,-outward*wrist]
         }
     }

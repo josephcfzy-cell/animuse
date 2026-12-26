@@ -294,9 +294,25 @@ struct VectorPointPose {
     let world: AffineTransform
     private let bindings: [PointRef: AffineTransform]
     private let corrective: [PointRef: Vec2]
+    // Whole drawings bound to a single transform need no grid or
+    // per-control dictionary. Keep the transform for point-tool drags.
+    private var uniform:AffineTransform?
+    private var slots:[AffineTransform]?
     fileprivate let field: CurverField
 
     init?(layer: Layer, pose: Pose) {
+        self.init(layer:layer,pose:pose,direct:true)
+    }
+
+    #if ANIMUSE_FILM_HOST
+    // Compare the two solvers on the live film, including inverse edits.
+    static func reference(_ layer:Layer,in pose:Pose) -> VectorPointPose? {
+        VectorPointPose(layer:layer,pose:pose,direct:false)
+    }
+    var directBinding:Bool { uniform != nil || slots != nil }
+    #endif
+
+    private init?(layer: Layer, pose: Pose, direct:Bool) {
         let tween = pose.switchDrawings[layer.id]
         guard layer.kind == .vector, let base = layer.art,
               let keyed = tween ?? layer.vectorArt(at: pose.time) else { return nil }
@@ -323,12 +339,34 @@ struct VectorPointPose {
             let skin = pose.skinMatrix(forBone:id)
             return layer.bindInverse(slot:index).map { skin * $0 } ?? skin
         }
-        let grid = layer.meshSpec()
-        let lengths = Dictionary(bones.map { ($0, pose.project.bone($0)?.length ?? 0) }, uniquingKeysWith: { a, _ in a })
         let flexible = Array(bones.prefix(max(0, layer.flexibleBoneCount ?? bones.count)))
-        let mesh = MeshBuilder.build(bounds: grid.bounds, columns: grid.columns, rows: grid.rows,
-                                     bones: flexible, mode: layer.bindingMode, rest: pose.boneRest,
-                                     lengths: lengths, overrides: layer.weightOverrides)
+        if direct,tween==nil,pins.entries.isEmpty {
+            if flexible.count==1,!base.shapes.contains(where:{ $0.pointRig != nil }) {
+                bindings=[:]
+                uniform=transforms[0]
+                posed=sample.transformed(by:transforms[0])
+                return
+            }
+            if let art=Self.boundByCommand(sample,transforms:transforms) {
+                bindings=[:]
+                slots=transforms
+                posed=art
+                return
+            }
+        }
+        let grid = layer.meshSpec()
+        // Build a flexible mesh only when an actual anchor needs
+        // barycentric weights. A pin-only layer can use the identity.
+        var cache:SkinMesh?
+        func meshForSkinning() -> SkinMesh {
+            if let cache { return cache }
+            let lengths = Dictionary(bones.map { ($0, pose.project.bone($0)?.length ?? 0) }, uniquingKeysWith: { a, _ in a })
+            let mesh = MeshBuilder.build(bounds: grid.bounds, columns: grid.columns, rows: grid.rows,
+                                         bones: flexible, mode: layer.bindingMode, rest: pose.boneRest,
+                                         lengths: lengths, overrides: layer.weightOverrides)
+            cache=mesh
+            return mesh
+        }
         func affine(at point: Vec2) -> AffineTransform {
             if flexible.isEmpty { return .identity }
             if flexible.count == 1 { return transforms[0] }
@@ -336,6 +374,7 @@ struct VectorPointPose {
             let v = (point.y - grid.bounds.minY) / max(0.000001, grid.bounds.height)
             guard u.isFinite, v.isFinite else { return .identity }
             let triangle = MeshBuilder.triangle(at:point,bounds:grid.bounds,columns:grid.columns,rows:grid.rows)
+            let mesh=meshForSkinning()
             var values = Array(repeating: 0.0, count: 6)
             for (index, factor) in triangle where factor > 0 {
                 let vertex = mesh.vertices[index]
@@ -349,6 +388,9 @@ struct VectorPointPose {
             }
             return AffineTransform(array: values)
         }
+        #if ANIMUSE_FILM_HOST
+        if !direct { _=meshForSkinning() }
+        #endif
         var table: [PointRef: AffineTransform] = [:]
         for p in PointEditing.points(in: base) {
             let ref = p.ref, shape = base.shapes[ref.shape]
@@ -374,8 +416,51 @@ struct VectorPointPose {
         return (posed.replacingPositions(anchors) ?? posed).transformed(by: world)
     }
 
+    private static func matrix(_ slot:Int,_ transforms:[AffineTransform]) -> AffineTransform {
+        transforms.indices.contains(slot) ? transforms[slot] : .identity
+    }
+
+    /// Explicit command slots already describe the complete skin of a
+    /// drawn limb. As with PointEditing, the first cubic handle travels
+    /// with the preceding anchor. A -2 slot requests the flexible solver.
+    private static func boundByCommand(_ art:VectorArt,transforms:[AffineTransform]) -> VectorArt? {
+        guard art.shapes.allSatisfy({ shape in
+            guard let rig=shape.pointRig,rig.count==shape.commands.count,
+                  case .move? = shape.commands.first else { return false }
+            return !rig.contains(-2)
+        }) else { return nil }
+        var shapes=art.shapes
+        for i in shapes.indices {
+            guard let rig=shapes[i].pointRig else { return nil }
+            var commands=shapes[i].commands
+            for j in commands.indices {
+                let m=matrix(rig[j],transforms)
+                switch commands[j] {
+                case .move(let p): commands[j] = .move(m.apply(p))
+                case .line(let p): commands[j] = .line(m.apply(p))
+                case .quad(let c,let p): commands[j] = .quad(control:m.apply(c),to:m.apply(p))
+                case .cubic(let c1,let c2,let p):
+                    let from=matrix(rig[j-1],transforms)
+                    commands[j] = .cubic(c1:from.apply(c1),c2:m.apply(c2),to:m.apply(p))
+                case .close: break
+                }
+            }
+            shapes[i].commands=commands
+        }
+        return VectorArt(shapes:shapes)
+    }
+
+    private func pointBinding(_ ref:PointRef) -> AffineTransform {
+        if let uniform { return uniform }
+        if let slots,local.shapes.indices.contains(ref.shape),let rig=local.shapes[ref.shape].pointRig {
+            let anchor=ref.command-(ref.role == .controlOut ? 1 : 0)
+            if rig.indices.contains(anchor) { return Self.matrix(rig[anchor],slots) }
+        }
+        return bindings[ref] ?? .identity
+    }
+
     func localTarget(_ point: Vec2, for ref: PointRef) -> Vec2? {
-        let binding = bindings[ref] ?? .identity
+        let binding = pointBinding(ref)
         let m = world * binding
         guard abs(m.a * m.d - m.b * m.c) > 1e-9 else { return nil }
         if field.isIdentity { return m.inverted.apply(point) - (corrective[ref] ?? .zero) }

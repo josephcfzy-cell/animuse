@@ -15,7 +15,7 @@ enum DirectorSetDrawing {
     Choose paint.clouds on sky for the story, e.g. "paint":{"kind":"sky","clouds":"veil","rise":24}. Use "cumulus" for sunlit billows, "storm" for a dark ceiling, "veil" for high thin streaks or "clear" for open sky. Omit clouds to infer storm with rain or cumulus otherwise. Use layout.accent for the horizon hue. Optional size controls cloud height, rise for wind shear (negative drifts left, positive right, 0 holds still, omit to follow rain).
     Landscape brushes for any depth: pine (33, x,y root, size height, rise signed sideways lean), pagoda (up to 39, x,y base, size height, tiers 2..7), lake (35, y waterline, reflects the last ridge by default or name a previous ridge in source). Mid and near pines of size 160+ sway with rain drift or, in dry weather, cloud drift. Set rise on the pine for its resting lean. A wash, sun or other custom shape can be its own paths piece. Set field:"vertical" on a light to span the exact contour height.
     mid: paving (37, horizon<y<840), arcade (36, x,y near outside foot, y>horizon, x at least 320 from vanish on either side, size height), rail (y base, size height, metal by default, use stone:true for a stone balustrade, size 48..240), eave (26, y lower edge at left, rise signed change at right), clock (22, x,y centre, size radius, minute 0..719 since twelve), lamp (14, x,y lit centre, size half-width), beacon (5, distant light point near horizon, x,y centre, size 8..24 diameter, independent of landmark, optional watch and ignite), glow (1, x,y centre, size radius, own layer opacity 20–65).
-    For actual stages, halls and prosceniums use curtain (mid or near, 38 paths, two gathered wings and a valance, x opening centre, y hem height, size 420–840 half opening, tint the cloth, trim the cord). Open-air stages can show distant scenery between the wings. For a wooden deck use boards:true on paving and tint the wood. Use neither for ordinary stone.
+    For a view into an indoor theatre use a single far auditorium (40 paths, x aisle, tint seat upholstery, trim brass details, no sky or town). For actual stages, halls and prosceniums use curtain (mid or near, 38 paths, two gathered wings and a valance, x opening centre, y hem height, size 420–840 half opening, tint the cloth, trim the cord). Open-air stages can show distant scenery between the wings. For a wooden deck use boards:true on paving and tint the wood. Use neither for ordinary stone.
     For railway platforms, place mid tracks (rails and overhead line, optional x for first pole) before paving. Only for an actual visible car add mid train after tracks and before paving. For a visible ferry add mid ferry after lake and before paving. train and ferry take x (centre at rest), size (560..1100, half the length of a train car or full length of a ferry), tint (body colour), optional trim (train stripe or ferry funnel colour), optional travel with action arrive, depart or pass, direction left or right, first and optional last (one-based local shot numbers). Omit travel if stationary.
     near: shimmer (20, moving glints, x aligned to light, y start on paving or water, size width), rain (32, one animated curtain, opacity 25–50, rise horizontal drift per 100 down, optional y first wet ground for splashes), or custom framing paths. For wet surfaces add {"name":"wet stone","depth":"mid","opacity":45,"paint":{"kind":"reflection","source":"exact earlier arcade name"}} (13 paths) after the arcade. Rain breaks the window reflections into moving ripples. glow and shimmer can take source naming an earlier lamp to align automatically. Integers x -100..2020, y 0..1080, size 8..1100, rise -500..500. Optional paint.tint overrides local colour. Omit layout for fully freehand sets.
     """
@@ -30,7 +30,7 @@ enum DirectorSetDrawing {
     pieces 按远中近顺序，三种深度都要清楚可见，宜用 6–9 件。展开后总计最多 320 条轮廓，town、pine、arcade、paving、rail、train、rain 每件按 40 条预留。画面合成后远、中景各至少占画幅约 6%，近景约 2% 以上。透明碎光、雨丝或小光点单独作为一层景深常常太弱。水边有大块中景 lake 时，优先把演员脚下的 paving 放在 near，排在 lake、水上交通及 mid 栏杆之后，地面上缘和水线之间留出能看清的水域。薄栏杆、雨丝、shimmer 或 glow 都不能单独构成 near。广场或廊下同一层石地只用一次 paving，放在有足够面积的 mid 建筑之后，可作 near。已有一整片地面时不要再叠第二块，也不要为补足面积添加屋檐。每件格式 {"name":"独立名称","depth":"far","paint":{"kind":"笔刷名"}}。从中景中选一件有辨识度的地标，只在该件上加 "landmark":true，与 name、depth 和 paint 并列，depth 必须是 "mid"。每件都有 depth，名称不可重复。画面 1920×1080，向下为正，用整数。地标在合成后应露出多块明暗面，避开演员头脸和近景遮挡。地面要覆盖所给站位的 y=880。按剧情选笔刷，省略无关参数。paint 中 x 为 -100 至 2020，y 为 0 至 1080，size 为 8 至 1100，rise 为 -500 至 500。可用 paint.tint 指定局部色。
     far 远景 sky（paint.clouds 选 cumulus 积云、storm 雨云、veil 薄云、clear 无云，rise 正数右漂负数左漂，size 云高 16–150），ridge 山脉（y 山脚，size 山高）、town 城镇（y 底线，size 高度，只有 town 的 roofs 可选 gables 坡屋顶或 towers 楼群）。
     mid 中景 paving 地面（y 在地平线和 840 之间）、arcade 拱廊（x 靠边，距消失点至少 320，y 为近端地面，size 高）、rail 栏杆（y 底杆，size 高，设在站台远端时 y 取 paving.y 减 14。石栏、石栏杆在 paint 内选 \"stone\":true，size 48–240。金属栏杆省略 stone，焊痕和刻痕只用金属栏杆）、clock 钟（仅剧情涉及时使用，x,y 中心，主景半径 size 96–140，minute 为从上一个十二点起算的分钟数 0–719）、lamp 吊灯（x,y 发光中心，size 半宽，做主景时用 62–84，灯身避开屋檐，paint.tint 指灯光颜色，默认用 layout.light，自带散光，无需另加 glow）、lake 水面（y 水线）。
-    剧场、戏台等演出空间可选 curtain 台口帷幕（mid 或 near，x 为台口中心，y 下摆，size 开口半宽 420–840，tint 布色，trim 绳色，左右侧幕和顶幔共用一层）。露天演出场地的远景可从台口看出去。地面按材质设计，木舞台或木栈道用 paving 并在 paint 内写 boards:true、tint 木色，石地省略 boards。地点特有的形状优先。
+    室内剧场可选独立 far 远景 auditorium 观众厅（40 条，楼座、壁灯、空座椅和过道，不画观众，x 过道中心，tint 座椅，trim 饰带）。远景跟随剧情，室内不要叠 sky、town 或 ridge。在室内剧院看向观众席时按远景 auditorium、中景台口和近景舞台地板构图。剧场、戏台等演出空间可选 curtain 台口帷幕（mid 或 near，x 为台口中心，y 下摆，size 开口半宽 420–840，tint 布色，trim 绳色，左右侧幕和顶幔共用一层）。露天演出场地的远景可从台口看出去。地面按材质设计，木舞台或木栈道用 paving 并在 paint 内写 boards:true、tint 木色，石地省略 boards。地点特有的形状优先。
     先从原文判断地点。铁路站台在中景单独画 tracks（铁轨、接触网，x 可定第一根电杆），听到火车但看不见时保留空轨道。只有看得见列车才另画 train。按 tracks、可选 train、paving 的顺序，paving.y 选 740–836，作为安全线边缘。rail 只代表栏杆。站台边缘有安全线，除非原文明确有栏杆，不要再放 rail 挡住上下车的位置。码头、渡口若看得见船，依次画 lake、ferry 渡轮、paving。水面和地面之间留至少 100 像素。交通工具和轨道各占一个 mid 层。停靠的车船或 tracks 可当主景。运动的车船另配固定地标。别用灯、拱窗代替剧情物件。
     train 和 ferry 的 paint 用 x 指定停靠时的车船中心，size 取 560–1100（train 表示建议的半节车长，近站台按车门高度放大，ferry 表示整船长度），tint 是车身或船壳的主色，trim 是车身色带或船上烟囱的颜色，都用六位十六进制。按原文分别保留主色与局部颜色。y 自动对准铁轨或水面。若本场看得到运动，再在 paint 内写 travel 对象。action 选 arrive 进站或靠岸、depart 驶离、pass 从画外驶过全幅。direction 选 left 或 right 表示行驶方向。first、last 两个整数分别写运动开始、结束的本场镜号，从 1 起，可相同，横跨切镜也只写一次。判断运动从哪一句开始。若开篇已经是车船离开后的情景，即使分镜提到刚走的末班车，也只画空的轨道或水面。回忆里或只有声音的车船不画。静止停靠省略 travel。
     watch 只用于原文明写人物在看主钟、吊灯或远处的光点。其余注视直接画出原文对象，省略 watch。不要用额外的灯暗示声源、方向或车船。看不清灯具的遥远光点用 beacon，能看清悬吊灯具才用 lamp。beacon 用单独一层 far 或 mid，在绘制列表中排在远山之后，x,y 是光心，靠近地平线且避开遮挡，水面远灯要在水线上方留出光心的半径，size 为亮芯直径 8–24，tint 为灯色。光点很小，不能当 landmark，请另选有大块明暗面的中景地标，例如 lake 水面。人物注视远灯时可在 beacon 内写 watch。
@@ -110,7 +110,7 @@ enum DirectorSetDrawing {
         let branches:[[Int]]?
     }
     private struct Brush:Decodable {
-        enum Kind:String,Decodable { case sky,ridge,pine,pagoda,lake,town,paving,arcade,reflection,rail,eave,curtain,clock,lamp,beacon,glow,shimmer,rain,tracks,train,ferry }
+        enum Kind:String,Decodable { case sky,ridge,pine,pagoda,lake,town,paving,arcade,reflection,rail,eave,curtain,auditorium,clock,lamp,beacon,glow,shimmer,rain,tracks,train,ferry }
         let kind:Kind
         var x,y,size,rise,minute,tiers,opacity,ignite:Int?
         var watch:[Int]?
@@ -494,8 +494,11 @@ enum DirectorSetDrawing {
                 if let rise=b.rise,!(-500...500).contains(rise) { issues.append("paint.rise 应在 -500 至 500") }
                 if let minute=b.minute,!(0...719).contains(minute) { issues.append("paint.minute 是 12 小时制钟面分钟数，应在 0 至 719") }
                 if let tiers=b.tiers,!(2...7).contains(tiers) { issues.append("paint.tiers 应在 2 至 7") }
-                if let trim=b.trim,(!pigment(trim) || ![Brush.Kind.ferry,.train,.curtain].contains(b.kind)) {
-                    issues.append("paint.trim 仅用于列车色带、渡轮烟囱或幕绳，使用六位十六进制")
+                if let trim=b.trim,(!pigment(trim) || ![Brush.Kind.ferry,.train,.curtain,.auditorium].contains(b.kind)) {
+                    issues.append("paint.trim 仅用于列车色带、渡轮烟囱、幕绳或观众厅饰带，使用六位十六进制")
+                }
+                if b.kind == .auditorium && (plane.piece.depth != .far || plane.piece.foreground==true) {
+                    issues.append("观众厅 auditorium 只用于远景 far，不作前景")
                 }
                 if b.boards==true && (b.kind != .paving || b.mark != nil) {
                     issues.append("木板 boards:true 只用于 paving，石地裂痕另用普通铺地")
@@ -855,7 +858,7 @@ enum DirectorSetDrawing {
                 if b.kind == .tracks || b.kind == .train || b.kind == .ferry || b.kind == .curtain {
                     pen.portraitMarks=space?.marks ?? []
                 }
-                if b.kind == .curtain { pen.pavingEdge=edge }
+                if b.kind == .curtain || b.kind == .auditorium { pen.pavingEdge=edge }
                 if b.kind == .tracks {
                     pen.longestCar=planes.compactMap { row -> Int? in
                         guard let brush=row.paint,brush.kind == .train else { return nil }
@@ -1523,6 +1526,7 @@ enum DirectorSetDrawing {
             var field:Piece.Light.Field? = angle==90 ? .vertical : nil
             if brushOnly,lights.isEmpty,angle==90 {
                 if b.kind == .ridge { field = .mountain }
+                if b.kind == .auditorium { field = .auditorium }
                 if b.kind == .town { field = lowRise ? .terrace : .towers }
             }
             lights.append(.init(path:paths.count-1,to:c,angle:angle,field:field))
@@ -1541,6 +1545,7 @@ enum DirectorSetDrawing {
             case .lake: lake(b.y ?? h+40)
             case .town: town(b.y ?? h+90,b.size ?? 100)
             case .rail: rail(railing ?? Rail(b,horizon:h))
+            case .auditorium: auditorium()
             case .paving: try paving(b.y ?? h+114)
             case .tracks: tracks(b.y ?? h+93)
             case .train,.ferry: vehicle(b.y ?? h+93)
@@ -3706,6 +3711,124 @@ enum DirectorSetDrawing {
                 // A cast-iron pier has a broad foot and a flared capital.
                 path(ink,"\(p(0,6)) L \(p(25,6)) L \(p(25,68)) L \(p(19,83)) L \(p(15,112)) L \(p(15,556)) Q \(p(16,646)) \(p(54,712)) L \(p(54,732)) L \(p(29,732)) L \(p(29,763)) L \(p(0,763))")
                 path(rim,"\(p(3,17)) L \(p(21,17)) L \(p(21,26)) L \(p(9,29)) L \(p(9,75)) L \(p(7,85)) L \(p(6,561)) Q \(p(7,686)) \(p(44,719)) L \(p(4,713))")
+            }
+        }
+
+        /// A view from the stage. The boxes and balcony follow one
+        /// curved wall. The seat banks fan out towards the apron, with
+        /// a single uninterrupted aisle down to the orchestra pit.
+        /// 1 wall + 2 coves + 5×3 boxes + 2 sconces + 4 fasciae +
+        /// 4×2×2 banks. The whole plate fits in one 40-path layer.
+        func auditorium() {
+            let edge=max(400,min(930,pavingEdge ?? h+114))
+            let middle=min(1090,max(830,b.x ?? v))
+            let line=edge*41/100
+            let rise=max(34,line/4)
+            let cloth=b.tint ?? mix(fire,dark,36)
+            let brass=b.trim ?? mix(lit,fire,45)
+            let bulb=windowLight ?? lit
+            let velvet=mix(cloth,dark,24),wood=mix(cloth,dark,70)
+            let pit=mix(dark,"100F19",38)
+            let aged=mix(brass,wood,58),rim=mix(brass,bulb,24)
+            let plaster=mix(wood,air,22)
+            func y(_ x:Int,_ base:Int) -> Int {
+                let d=x-middle
+                return base-rise*d*d/(1120*1120)
+            }
+            // For a quadratic cap, recover the control ordinate
+            // from the sag at its midpoint and the two endpoints.
+            func cove(_ ink:String,_ base:Int,_ width:Int) {
+                let a=y(-100,base),b=y(2020,base),control=2*y(960,base)-(a+b)/2
+                path(ink,"\(point(-100,a)) Q \(point(960,control)) \(point(2020,b)) L \(point(2020,b+width)) Q \(point(960,control+width)) \(point(-100,a+width))")
+            }
+            bar(plaster,-182,-172,2284,1450)
+            if lights.count<lightBudget { fade(pit) }
+            cove(wood,line/4-56,47)
+            if lights.count<lightBudget { fade(aged) }
+            cove(mix(aged,rim,46),line/4-8,4)
+            var lamps=[[String]](),rays=[[String]]()
+            // Each box has a rim, a dark opening and one continuous
+            // drape. The hems of the wings run behind the gallery.
+            let pitch=404
+            for i in -2...2 {
+                let x=960+pitch*i+(middle-960)/3
+                let top=y(x,line/4+17),foot=y(x,line)
+                let pad=159+abs(i)*6
+                func opening(_ ink:String,_ radius:Int,_ lift:Int) {
+                    let apex=top+lift,shoulder=apex+max(24,(foot-apex)*38/100)
+                    path(ink,"\(point(x-radius,foot+18)) L \(point(x-radius,shoulder)) C \(point(x-radius,apex)) \(point(x-radius/2,apex)) \(point(x,apex)) C \(point(x+radius/2,apex)) \(point(x+radius,apex)) \(point(x+radius,shoulder)) L \(point(x+radius,foot+18))")
+                }
+                opening(mix(aged,wood,17+abs(i)*12),pad,0)
+                opening(pit,pad-10,8)
+                if abs(i)==1,lights.count<lightBudget { fade(mix(wood,brass,18)) }
+                let l=x-pad+13,r=x+pad-13,m=top+(foot-top)*48/100
+                let a=top+18,k=max(19,(foot-top)/4)
+                let cut=mix(velvet,wood,16+abs(i)*12)
+                path(cut,"\(point(l,foot+20)) L \(point(l,m)) Q \(point(l,a)) \(point(x,a)) Q \(point(r,a)) \(point(r,m)) L \(point(r,foot+20)) L \(point(r-k,foot+20)) Q \(point(r-16,foot-22)) \(point(r-17,m+5)) Q \(point(x+k,m-12)) \(point(x,a+13)) Q \(point(x-k,m-12)) \(point(l+17,m+5)) Q \(point(l+16,foot-22)) \(point(l+k,foot+20))")
+                if i<2 {
+                    let cx=x+pitch/2,cy=y(cx,line*65/100)
+                    let w=max(7,line/29),t=max(14,line/12)
+                    rays.append([point(cx-2,cy-t-18),point(cx+w+4,cy),point(cx+4,cy+t),
+                                 point(cx,cy+t+28),point(cx-4,cy+t),point(cx-w-4,cy)])
+                    lamps.append([point(cx,cy-t),point(cx+w,cy-6),point(cx+4,cy+t/2),
+                                  point(cx,cy+t/2+3),point(cx-4,cy+t/2),point(cx-w,cy-6)])
+                }
+            }
+            shapes(mix(aged,brass,14),rays)
+            shapes(mix(brass,bulb,70),lamps)
+            // Keep the fascia below the box openings dark. Break the
+            // polished edge into short, directional glints.
+            let depth=max(34,line/4)
+            cove(wood,line-4,depth)
+            if lights.count<lightBudget { fade(mix(plaster,brass,16)) }
+            cove(aged,line-6,8)
+            cove(mix(wood,brass,39),line+depth-12,5)
+            var glints=[[String]]()
+            for i in -3...3 {
+                let x=960+i*278+pick(-56...56),size=pick(36...99)
+                glints.append([point(x-size,y(x-size,line-5)),point(x+size,y(x+size,line-5)),
+                               point(x,y(x,line-2)),point(x-size/2,y(x-size/2,line-3))])
+            }
+            shapes(mix(rim,aged,17),glints)
+
+            let top=line+depth+max(20,(edge-line)/11)
+            for row in 0..<4 {
+                let offset=[0,17,38,65][row]
+                let y0=top+(edge-top)*offset/100
+                let seat=max(25,(edge-top)*(17+3*row)/100)
+                let left=middle-42-24*row,right=middle+42+24*row
+                for side in 0...1 {
+                    let l=side==0 ? -40 : right,r=side==0 ? left : 1960
+                    let seats=min(14,max(6,(r-l)/(63+18*row)))
+                    let key=keyX<960 ? 0 : 1
+                    let shadow=mix(velvet,pit,70-2*row)
+                    let cover=mix(velvet,pit,54-row*9)
+                    let facing=mix(cover,brass,side==key ? 10 : 5)
+                    // The gap between two rounded cushions reveals the
+                    // row behind it. Keep both sides of the aisle
+                    // open even when the vanishing point is off centre.
+                    func bank(_ ink:String,_ inset:Int) {
+                        let foot=row==3 ? edge+32 : top+(edge-top)*[17,38,65][row]/100+max(8,seat/5)
+                        var outline=point(l,foot+8)
+                        func arc(_ x:Int) -> Int {
+                            let d=x-middle
+                            return y0+inset-(16+row*5)*d*d/1_250_000
+                        }
+                        for j in 0..<seats {
+                            let a=l+(r-l)*j/seats+3,b=l+(r-l)*(j+1)/seats-3
+                            let centre=(a+b)/2
+                            let dx=max(5,(b-a)/5),dy=max(9,seat/3)
+                            outline+=" L \(point(a,arc(a)+dy))"
+                            outline+=" C \(point(a+1,arc(a)+3)) \(point(a+dx,arc(a))) \(point(centre,arc(centre)))"
+                            outline+=" C \(point(b-dx,arc(b))) \(point(b-1,arc(b)+3)) \(point(b,arc(b)+dy))"
+                        }
+                        outline+=" L \(point(r,foot+8))"
+                        path(ink,outline)
+                    }
+                    bank(facing,0)
+                    bank(cover,3+row)
+                    if row==3,lights.count<lightBudget { fade(shadow) }
+                }
             }
         }
 

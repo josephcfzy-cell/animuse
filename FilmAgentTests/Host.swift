@@ -117,7 +117,7 @@ actor GLM54LiveTest {
             for row in pieces {
                 guard let paint=row["paint"] as? [String:Any],let kind=paint["kind"] as? String else { continue }
                 let selected=row["landmark"] as? Bool==true || (landmark != nil && row["name"] as? String==landmark)
-                if ["lake","paving","rail","town","eave","shimmer","rain","pine","curtain"].contains(kind),
+                if ["lake","paving","rail","town","eave","shimmer","rain","pine","curtain","auditorium"].contains(kind),
                    let raw=row["depth"] as? String,let depth=DirectorScenery.Piece.Depth(rawValue:raw) {
                     if kind=="paving",paint["boards"] as? Bool==true { print("Online floor · boards") }
                     let y=paint["y"] as? Int ?? -1
@@ -287,6 +287,9 @@ actor GLM54LiveTest {
                    "头缺少相接的宽亮暗面","躯干缺少相接的宽亮暗面","缺少相接的宽亮暗面","缺少必选角色","players","人物反应","手持物","propAction","faceBeat.settle","faceBeat","originalLook","标记的眼睛或可动瞳孔","颈部在轴点","肢体轴点","骨节之间","没有可核对的体积","原画精制","眼眉分组","头身","发型分层","角色绘制",
                    "paint.travel","车船运动","渡轮需要","站台需要","轨道、列车","先画 lake","handPace","handBeat","逐指动作","手部特写","视角切换","静候角色","保持站位","局部特写","机位 lens","cameraTiming","gestureTiming","原创动作","时长权重","片名、场景","句号分镜","分镜缺少","总帧数","描述 beat","原创场景名","镜头长度","演员数量",
                    "移焦","景层核验","图层、路径或画幅","台词角色未在分镜中找到","镜头数量与对白不一致",
+                   "局部特写","物件特写","手部特写","道具互动","需要按角色顺序","机位 lens","角色顺序",
+                   "机位仅支持","站位不能","时长权重","分镜需要","镜头需要","不能改变","角色人数","每个镜头",
+                   "分镜与","镜头必须","actorView","turnIntoView","listenerReaction","originalPerformance","镜头顺序",
                    "台词角色与表演提示有歧义","分镜讲的是另一个故事","没有可说台词的角色","请在对白前写明说话角色","校验失败"]
         if let marker=detail.range(of:"当前约 "),detail.contains("中景标志") {
             let digits=detail[marker.upperBound...].prefix(6).prefix { $0.isASCII && $0.isNumber }
@@ -1467,14 +1470,26 @@ actor GLM54LiveTest {
     // Sample the actual posed sleeve against the jacket, including the
     // middle of the gesture where a resting hand used to vanish.
     static func inspectRestArms(_ p:Project,cuts:[Range<Int>]) throws {
-        guard let root=p.layers.first(where:{ $0.tags.contains(where:{ $0.hasPrefix("director:rest-arms:") }) }) else { return }
+        let roots=p.layers.filter { $0.tags.contains(where:{ $0.hasPrefix("director:rest-arms:") }) }
+        for (actor,root) in roots.enumerated() {
+            try inspectCuffs(p,root:root,actor:actor,cuts:cuts)
+        }
+    }
+
+    private static func inspectCuffs(_ p:Project,root:Layer,actor:Int,cuts:[Range<Int>]) throws {
         let children=p.layers.filter { $0.parentID==root.id }
         guard let far=children.first(where:{ $0.tags.contains("director:body:远臂") }),
               let hand=p.bone(far.boundBoneIDs.last),hand.tags.contains("director:hand"),
               let coat=children.first(where:{ $0.tags.contains("director:body:躯干") }),
               let cuff=children.first(where:{ $0.name.hasSuffix(" · 远袖口") }),
-              cuff.boundBoneIDs==far.boundBoneIDs else { throw FilmRequestError.failed }
+              cuff.boundBoneIDs==far.boundBoneIDs,
+              let near=children.first(where:{ $0.tags.contains("director:body:近臂") }),
+              let hem=children.first(where:{ $0.name.hasSuffix(" · 近袖口") }),
+              let palm=p.bone(near.boundBoneIDs.last),palm.tags.contains("director:hand"),
+              let lower=p.bone(palm.parentID),let upper=p.bone(lower.parentID),
+              near.order>coat.order,hem.boundBoneIDs==near.boundBoneIDs else { throw FilmRequestError.failed }
         var count=0,hidden=0,detached=0,holds=0,performed=0
+        var gap=0.0,quiet=[Double](),nearLoose=0
         var shift=0.0
         for (i,cut) in cuts.enumerated() where root.tags.contains("director:rest-arms:\(i+1)") {
             holds+=1
@@ -1491,11 +1506,21 @@ actor GLM54LiveTest {
                 if let first { shift=max(shift,first.distance(to:wrist)) } else { first=wrist }
                 if DirectorDrawing.Retouch.paintCoverage(jacket,tolerance:0)(wrist) { hidden+=1 }
                 if !DirectorDrawing.Retouch.paintCoverage(band,tolerance:0)(wrist) { detached+=1 }
+                guard pose.isVisible(near),pose.isVisible(hem),let world=pose.layerTransform[near.id],
+                      let paint=VectorPointPose(layer:hem,pose:pose)?.canvas else { throw FilmRequestError.failed }
+                let s=world.apply(pose.boneHead(upper)),e=world.apply(pose.boneHead(lower)),w=world.apply(pose.boneHead(palm))
+                if !DirectorDrawing.Retouch.paintCoverage(paint,tolerance:0)(w) { nearLoose+=1 }
+                gap=max(gap,w.distance(to:world.apply(pose.boneTail(lower))),e.distance(to:world.apply(pose.boneTail(upper))))
+                if !root.tags.contains(where:{ $0.hasPrefix("director:hand-act:\(i+1):") || $0=="director:cradle:\(i+1)" }) {
+                    quiet.append(acos(min(1,max(-1,(e-s).normalized.dot((w-e).normalized))))*Angle.rad2deg)
+                }
                 count+=1
             }
         }
         print("Online cuffs · \(holds) holds · \(performed) authored · \(count) wrist samples · \(hidden) covered · \(detached) outside cuff · \(shift) px travel")
-        guard count>0,hidden==0,detached==0 else { throw FilmRequestError.failed }
+        let flex=quiet.isEmpty ? 0 : quiet.sorted()[quiet.count/2]
+        print("Online leading wrist · actor \(actor) · \(nearLoose) loose · gap \(gap) · median bend \(flex) degrees · \(quiet.count) at rest")
+        guard count>0,hidden==0,detached==0,nearLoose==0,gap<0.3 else { throw FilmRequestError.failed }
     }
 
     /// Read assembled tracks, including the optional speaker group.
@@ -2588,6 +2613,43 @@ actor GLM54LiveTest {
                 }
                 print("Online waterfront · \(fronts) aligned · y \(line) · \(samples) samples · \(joins) cuts · peak \(peak) · half-step \(step)")
                 guard fronts==52,roots.count>=104,peak>0.01,step>0,step<3 else { throw FilmRequestError.failed }
+            }
+        }
+    }
+
+    static func inspectHouse(_ p:Project,sets:[String:DirectorScenery]) throws {
+        for (place,set) in sets {
+            for item in set.pieces where item.lights?.first?.field == .auditorium {
+                let copy=try JSONDecoder().decode(DirectorScenery.self,from:JSONEncoder().encode(set))
+                let mark="film-design-auditorium"
+                guard item.depth == .far,item.paths.count==40,
+                      let house=p.layers.first(where:{ $0.name==place+" · "+item.name && $0.tags.contains(mark) }),
+                      let art=house.art,art.shapes.count==40,
+                      let saved=try copy.layers().first(where:{ $0.tags.contains(mark) && $0.name==item.name })?.art,
+                      saved.pointTopology==art.pointTopology,
+                      PointEditing.points(in:saved).map(\.position)==PointEditing.points(in:art).map(\.position)
+                else { throw FilmRequestError.failed }
+                var seats=0,aisles=[Int](),last=0.0
+                for row in 0..<4 {
+                    let index=24+row*4
+                    let left=VectorArt(shapes:[art.shapes[index]]).bounds
+                    let right=VectorArt(shapes:[art.shapes[index+2]]).bounds
+                    let width=right.minX-left.maxX
+                    guard width>last,left.minX<=0,right.maxX>=p.canvasWidth else { throw FilmRequestError.failed }
+                    last=width
+                    aisles.append(Int(width))
+                    for part in [index,index+2] {
+                        let arches=art.shapes[part].commands.filter {
+                            if case .cubic = $0 { return true }
+                            return false
+                        }.count
+                        guard (12...28).contains(arches),arches.isMultiple(of:2),
+                              art.pointTopology[part]==art.pointTopology[part+1] else { throw FilmRequestError.failed }
+                        seats+=arches/2
+                    }
+                }
+                let soft=house.effects?.keys?.count ?? 0
+                print("Online auditorium · \(seats) seats · aisle widths \(aisles) · \(soft) focus keys · reopened")
             }
         }
     }
@@ -3696,11 +3758,13 @@ actor GLM54LiveTest {
     static func inspectActing(_ project:Project,board:DirectorBoard,cuts:[Range<Int>],places:[String],
                               sets:[String:DirectorScenery]?) throws {
         try inspectAccessories(project)
+        if let sets { try inspectHouse(project,sets:sets) }
         if ProcessInfo.processInfo.environment["ANIMUSE_GLM54_STORY"]=="reunion",board.cast.count != 2 {
             print("Online two actors missing")
             throw FilmRequestError.failed
         }
         if board.cast.count>1 {
+            try inspectRestArms(project,cuts:cuts)
             try inspectWind(project,board:board,cuts:cuts)
             try inspectPartners(project,board:board,cuts:cuts)
             try inspectReactions(project,cuts:cuts,board:board)
@@ -4055,6 +4119,51 @@ actor GLM54LiveTest {
 
     /// Only inspect the fresh production preview. The host and iOS use
     /// exactly the same presentation clock and immutable project.
+    /// Use the actual posed drawings, not an independent set of joint
+    /// measurements. Compare every anchor and forward/backward handle
+    /// of a directly skinned layer, then check the point-tool inverse.
+    static func inspectDirectSkin(_ p:Project,cuts:[Range<Int>]) throws {
+        var layers=0,points=0,inverted=0
+        var quick:UInt64=0,slow:UInt64=0
+        for cut in cuts where !cut.isEmpty {
+            try Task.checkCancellation()
+            let frame=(cut.lowerBound+cut.upperBound-1)/2
+            let pose=Pose(project:p,time:p.frameClock.seconds(frame))
+            for layer in p.layers where layer.kind == .vector && !layer.boundBoneIDs.isEmpty && pose.isVisible(layer) {
+                guard VectorPointPose(layer:layer,pose:pose)?.directBinding==true else { continue }
+                var revised:VectorPointPose?,prior:VectorPointPose?
+                for direct in (layers.isMultiple(of:2) ? [true,false] : [false,true]) {
+                    let start=DispatchTime.now().uptimeNanoseconds
+                    if direct {
+                        revised=VectorPointPose(layer:layer,pose:pose)
+                        quick+=DispatchTime.now().uptimeNanoseconds-start
+                    } else {
+                        prior=VectorPointPose.reference(layer,in:pose)
+                        slow+=DispatchTime.now().uptimeNanoseconds-start
+                    }
+                }
+                guard let a=revised,let b=prior,a.posed==b.posed,a.world==b.world,
+                      a.local==b.local else {
+                    print("Online skin mismatch · geometry · F\(frame)")
+                    throw FilmRequestError.failed
+                }
+                layers+=1
+                let drawing=PointEditing.points(in:a.posed)
+                points+=drawing.count
+                for point in drawing where !layer.hasCurvers {
+                    let v=a.world.apply(point.position)
+                    guard a.localTarget(v,for:point.ref)==b.localTarget(v,for:point.ref) else {
+                        print("Online skin mismatch · handle · F\(frame)")
+                        throw FilmRequestError.failed
+                    }
+                    inverted+=1
+                }
+            }
+        }
+        let reference=Double(slow)/1_000_000,fast=Double(quick)/1_000_000
+        print("Online direct skin · \(layers) layers · \(points) points · \(inverted) inverses · \(reference) to \(fast) ms")
+    }
+
     static func inspectTimeline(_ reel:FilmPreviewReel) throws {
         guard let film=reel.timeline,film.rate==reel.rate,film.cuts.count==reel.shots,
               film.clamp(-1)==0,film.clamp(film.frames)==film.frames-1,
@@ -4062,6 +4171,7 @@ actor GLM54LiveTest {
             print("Online timeline · invalid cut list")
             throw FilmRequestError.failed
         }
+        try inspectDirectSkin(film.project,cuts:film.cuts)
         let end=film.frames-1
         for speed in [0.25,0.5,1.0] {
             for frame in 0...end {
@@ -4139,7 +4249,7 @@ actor GLM54LiveTest {
         struct Story:Decodable { let brief:String }
         let env=ProcessInfo.processInfo.environment
         let example=env["ANIMUSE_GLM54_STORY"] ?? "returnhome"
-        guard ["summit","recognition","nightwatch","lasttrain","returnhome","seaside","gallery","courtyard","farewell","headwind","pier","breakwater","minutehand","glasslight","ridgeline","clockglass","ferryman","windbreak","clockwork","rewind","heartbeat","resolve","respite","pulse","recovery","stevedore","violinist","courier","alarm","localtrain","outbound","express","landing","railwind","concourse","crossing","tidepool","shorecall","westbank","glassbay","inheritance","otaru","redthread","seaglass","cornflower","losttime","encore","reunion","usher","evergreen","afterwork"].contains(example) else { throw FilmRequestError.notConfigured }
+        guard ["summit","recognition","nightwatch","lasttrain","returnhome","seaside","gallery","courtyard","farewell","headwind","pier","breakwater","minutehand","glasslight","ridgeline","clockglass","ferryman","windbreak","clockwork","rewind","heartbeat","resolve","respite","pulse","recovery","stevedore","violinist","courier","alarm","localtrain","outbound","express","landing","railwind","concourse","crossing","tidepool","shorecall","westbank","glassbay","inheritance","otaru","redthread","seaglass","cornflower","losttime","encore","reunion","usher","evergreen","afterwork","house"].contains(example) else { throw FilmRequestError.notConfigured }
         let url=URL(fileURLWithPath:"FilmAgentTests/sets/glm54-\(example).json")
         let story=try JSONDecoder().decode(Story.self,from:Data(contentsOf:url))
         let brief:String
