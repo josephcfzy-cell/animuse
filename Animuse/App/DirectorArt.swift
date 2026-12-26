@@ -1920,7 +1920,10 @@ struct DirectorDrawing:Decodable {
             // Low shoes replace the tall shaft with a folded trouser
             // cuff and a laced instep on each of the two original legs.
             let footwear=figure.garment?.footwear.map { (1...2).contains($0.laceRevision ?? 0) ? 80 : 24 } ?? 0
-            return 352 + accessory + footwear + ((1...2).contains(figure.zipRevision ?? 0) ? 14 : 0) + (figure.garment?.button == nil ? 0 : 72)
+            // A short pair of cast rails every eight teeth, plus the
+            // woven flanks and box stop of a fine visible zipper.
+            let zip=figure.zipRevision==3 ? 40 : (1...2).contains(figure.zipRevision ?? 0) ? 14 : 0
+            return 352 + accessory + footwear + zip + (figure.garment?.button == nil ? 0 : 72)
         }
         let count=parts.first(where:{ $0.joint=="头" && $0.portrait != nil })?.art.shapes.count ?? 0
         return mostContours+min(48,max(0,count-80))
@@ -4465,7 +4468,7 @@ struct DirectorScenery: Codable, Sendable {
             let to: String
             let angle: Int
             enum Field: String, Codable, Sendable {
-                case glow, vertical, pool, glass, reflection, mountain, terrace
+                case glow, vertical, pool, glass, reflection, mountain, terrace, district
                 case burnished, dial, skyMirror, lantern, beacon, towers, auditorium, pendant, sconces, inlay, stationBeam
             }
             var field: Field? = nil
@@ -4918,7 +4921,7 @@ struct DirectorScenery: Codable, Sendable {
                     let centre=Vec2(0.5,0.5)
                     shapes[light.path].gradient=Gradient(stops:[.init(offset:0,hex:source),
                         .init(offset:1,hex:"#"+light.to+"00")],start:centre,end:centre,radial:true,radius:0.5)
-                } else if light.field == .vertical || light.field == .mountain || light.field == .terrace || light.field == .towers || light.field == .auditorium || light.field == .pendant ||
+                } else if light.field == .vertical || light.field == .mountain || light.field == .terrace || light.field == .district || light.field == .towers || light.field == .auditorium || light.field == .pendant ||
                             light.field == .sconces || light.field == .inlay || light.field == .stationBeam {
                     // A free-angle gradient spans the diagonal. These bands
                     // must meet exactly even on an extremely wide canvas.
@@ -4997,7 +5000,11 @@ struct DirectorScenery: Codable, Sendable {
                     if inlay?.field == .sconces { layer.tags.append("film-design-sconces") }
                 }
             }
-            if lights.first?.field == .terrace { layer.tags.append("film-design-terrace") }
+            if lights.first?.field == .terrace || lights.first?.field == .district { layer.tags.append("film-design-terrace") }
+            if lights.first?.field == .district,piece.depth == .far,foreground==false,
+               piece.motion==nil,!towers,piece.cutouts?.isEmpty != false,[35,40].contains(piece.paths.count) {
+                layer.tags.append("film-design-district")
+            }
             if towers {
                 layer.tags.append("film-design-towers")
             }
@@ -5110,7 +5117,7 @@ extension DirectorScenery {
     /// Compose depth on large, opaque planes only. Keep the small props,
     /// lamps, windows, cutouts and the artist's explicit lights intact.
     /// The visibility check samples both plain washes and painted stops.
-    static func lightSet(_ layers:[Layer],look:DirectorBoard.OriginalLook,marks:[Int]) -> [Layer] {
+    static func lightSet(_ layers:[Layer],look:DirectorBoard.OriginalLook,marks:[Int],night:Bool=false) -> [Layer] {
         guard let style=look.style,let light=DirectorCelPaint.rgb(look.light),
               let air=DirectorCelPaint.rgb(look.air),let shadow=DirectorCelPaint.rgb(look.shadow) else { return layers }
         var result=aerialPerspective(layers,look:look)
@@ -5122,6 +5129,20 @@ extension DirectorScenery {
         case .upperLeft: angle=42
         case .upperRight: angle=138
         default: angle=90
+        }
+        // Keep the same production budget for an optional district
+        // pass as for grading. Straight inlay polygons have a known
+        // point cost. Reserve the original art, including mask holes.
+        var streetRoom=0
+        if result.contains(where:{ $0.tags.contains("film-design-district") }) {
+            streetRoom=24_000
+            for plate in result {
+                if let art=plate.art {
+                    for shape in art.shapes {
+                        for path in HTMExport.flatten(shape.commands) { streetRoom-=path.count }
+                    }
+                }
+            }
         }
         for i in result.indices {
             let layer=result[i]
@@ -5174,6 +5195,13 @@ extension DirectorScenery {
                 }
                 DirectorSetDrawing.finishLandscape(&art,tags:layer.tags,look:look,distance:distance)
                 DirectorSetDrawing.finishClouds(&art,look:look)
+                if layer.tags.contains("film-design-district"),streetRoom>0 {
+                    let added=DirectorSetDrawing.finishDistrict(&art,look:look,night:night,marks:marks,room:streetRoom)
+                    if added>0 {
+                        streetRoom-=added
+                        result[i].tags.append("film-district-ink")
+                    }
+                }
             } else if DirectorSetDrawing.separatePine(&art,marks:marks,look:look) {
                 result[i].tags.append("film-design-pine-haze")
             }

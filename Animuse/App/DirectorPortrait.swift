@@ -364,7 +364,7 @@ struct DirectorPortrait: Codable, Equatable {
                     spec.figure?.kneeReserve=reserve
                 }
                 if spec.figure?.garment?.closure == .open { spec.figure?.liningRevision=1 }
-                if spec.figure?.garment?.closure == .zip { spec.figure?.zipRevision=2 }
+                if spec.figure?.garment?.closure == .zip { spec.figure?.zipRevision=3 }
                 spec.figure?.garment?.footwear?.laceRevision=2
                 if spec.figure?.garment?.neckwear?.kind == .scarf {
                     spec.figure?.garment?.neckwear?.knitRevision=1

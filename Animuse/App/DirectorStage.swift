@@ -221,7 +221,7 @@ enum DirectorStage {
                         look.light=HexColor.mix(night,"#FFFFFF",0.18)
                         look.shadow=HexColor.mix(night,"#070818",0.62)
                     }
-                    let graded = DirectorScenery.lightSet(scene.layers,look:look,marks:marks)
+                    let graded = DirectorScenery.lightSet(scene.layers,look:look,marks:marks,night:drawing.nightAir != nil)
                     do {
                         _ = try drawing.measureProduction(graded,marks:marks)
                         scene.layers = graded
@@ -1231,7 +1231,7 @@ enum DirectorStage {
         let closes=directed || samples.contains { $0.pose.curl>HandPose.grip.curl }
         let folded=closes ? DirectorFigure.foldedHand(part,head:head) : nil
         var pinched:[Vec2]?
-        if head?.figure?.zipRevision==2,samples.contains(where:{ $0.pose.pinch>0 }) {
+        if (2...3).contains(head?.figure?.zipRevision ?? 0),samples.contains(where:{ $0.pose.pinch>0 }) {
             guard let shape=DirectorFigure.foldedHand(part,head:head,pinch:true) else {
                 throw DirectorFigure.Fastening.failure
             }

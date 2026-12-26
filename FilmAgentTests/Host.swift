@@ -1592,13 +1592,66 @@ actor GLM54LiveTest {
         }
     }
 
+    /// Sample the actual teeth after all bone and point animation.
+    /// Their spacing belongs to the tape, never to the moving slider.
+    static func inspectTape(_ p:Project,coat:Layer,arm:Layer,band:Layer,frames:ClosedRange<Int>) throws {
+        guard let id=coat.tags.first(where:{ $0.hasPrefix("director:teeth:") }) else { return }
+        let pair=id.split(separator:":").compactMap { Int($0) }
+        guard pair.count==2,pair[0]>=0,pair[0]<pair[1],let rest=coat.art,
+              pair[1]+3<rest.shapes.count else { throw FilmRequestError.failed }
+        func centres(_ art:VectorArt) throws -> [Vec2] {
+            var out=[Vec2]()
+            for i in pair[0]..<pair[1] {
+                let path=art.shapes[i].commands
+                guard path.count>=7,(path.count-3).isMultiple(of:4) else { throw FilmRequestError.failed }
+                for j in stride(from:1,to:path.count-2,by:4) {
+                    guard case .line(let a)=path[j],case .line(let b)=path[j+1],
+                          case .line(let c)=path[j+2],case .line(let d)=path[j+3] else { throw FilmRequestError.failed }
+                    out.append((a+b+c+d)*0.25)
+                }
+            }
+            return out
+        }
+        let base=try centres(rest)
+        var drift=0.0,start=0,last=0,best=0,least=Int.max,backward=0
+        let anchor=rest.bounds.minY+0.32*rest.bounds.height
+        var samples=0
+        for f in frames {
+            try Task.checkCancellation()
+            let pose=Pose(project:p,time:p.frameClock.seconds(f))
+            guard let m=pose.layerTransform[coat.id],
+                  let ink=VectorPointPose.reference(coat,in:pose)?.canvas,
+                  let fingers=VectorPointPose.reference(arm,in:pose)?.canvas,
+                  let cuff=VectorPointPose.reference(band,in:pose)?.canvas else { throw FilmRequestError.failed }
+            let current=try centres(ink)
+            let cover=DirectorDrawing.Retouch.paintCoverage(.init(shapes:Array(ink.shapes[(pair[1]+3)...])),tolerance:0)
+            let hand=DirectorDrawing.Retouch.paintCoverage(.init(shapes:fingers.shapes+cuff.shapes),tolerance:0)
+            var fixed=0,clear=0
+            for (q,s) in zip(current,base) {
+                if s.y<anchor {
+                    drift=max(drift,s.distance(to:m.inverted.apply(q)))
+                    samples+=1
+                }
+                if !cover(q) {
+                    fixed+=1
+                    if !hand(q) { clear+=1 }
+                }
+            }
+            if f==frames.lowerBound { start=fixed }
+            backward=max(backward,last-fixed)
+            last=fixed;best=max(best,clear);least=min(least,clear)
+        }
+        print("Online teeth · \(base.count) cast · uncovered \(start) to \(last) · hands clear \(least)...\(best) · back \(backward) · \(samples) anchors · \(drift) px")
+        guard best>0,last>start,backward<=2,samples>0,drift<0.005 else { throw FilmRequestError.failed }
+    }
+
     // Follow the staged near hand in jacket coordinates. Inspect the
     // exposed knuckles rather than the bone length, which is identical
     // in a fist and an open palm. Cut boundaries include the release.
     static func inspectHandAct(_ p:Project,board:DirectorBoard,cuts:[Range<Int>]) throws {
         let plan=DirectorFigure.HandAct.plan(board,cuts)
         let story=ProcessInfo.processInfo.environment["ANIMUSE_GLM54_STORY"] ?? ""
-        let jacket=["fasten","platformnote","sailcloth"].contains(story)
+        let jacket=["fasten","platformnote","sailcloth","relaycoat"].contains(story)
         if jacket,plan.values.filter({ $0.end == .zipUp }).count != 1 {
             print("Online zip mismatch · novel's jacket action missing")
             throw FilmRequestError.failed
@@ -1629,11 +1682,12 @@ actor GLM54LiveTest {
             var castGap=0.0,freeGap=0.0
             var lengths=[[Double]]()
             let fastening=act.end == .zipUp
+            let lettingGo=act.start == .zipUp
             let locator=coat.tags.first(where:{ $0.hasPrefix(DirectorFigure.Fastening.tag) })
             let slots=locator?.split(separator:":").compactMap { Int($0) } ?? []
             var slide=[(frame:Int,pos:Vec2)](),gap=0.0,width=Double.greatestFiniteMagnitude
             var readable=0,exposed=0,closest=Double.greatestFiniteMagnitude
-            let samples=act.pace == nil && !fastening ? Set((0...18).map { first+($0*(end-first)+9)/18 }).sorted() : Array(cut)
+            let samples=act.pace == nil && !fastening && !lettingGo ? Set((0...18).map { first+($0*(end-first)+9)/18 }).sorted() : Array(cut)
             for f in samples {
                 try Task.checkCancellation()
                 let t=p.frameClock.seconds(f),pose=Pose(project:p,time:t)
@@ -1680,7 +1734,7 @@ actor GLM54LiveTest {
                         if pressure==0 { freeGap=max(freeGap,offset.length) }
                     }
                 }
-                if fastening {
+                if fastening || lettingGo {
                     guard slots.count==3,chest.shapes.indices.contains(slots[0]),
                           ink.shapes.count>=15,let motion=coat.pointAnimation,!motion.keys.isEmpty else {
                         print("Online zip mismatch · missing tab or track")
@@ -1743,6 +1797,17 @@ actor GLM54LiveTest {
             // The thumb crosses that axis, so its apparent length isn't
             // monotonic. Compare finger order independently of arm motion.
             var detailFrames=[Int]()
+            if lettingGo {
+                guard let a=slide.first,let b=slide.last,locked>0,locked<cut.count,
+                      act.sample(first).press==1,act.sample(end).press==0,travel>20,
+                      slide.allSatisfy({ a.pos.distance(to:$0.pos)<0.1 }),
+                      plan[i-1]?.keepGrip==true,readable==locked,closest>0.5,gap<0.1 else {
+                    print("Online release mismatch · \(locked) grip samples · \(readable) readable · \(gap) px")
+                    throw FilmRequestError.failed
+                }
+                print("Online release · shot \(i+1) · seam \(seam) · \(locked) held · reach \(travel) · tab \(a.pos.distance(to:b.pos))")
+                detailFrames=[first,first+locked,min(end,first+locked+2)]
+            }
             if fastening {
                 guard let drop=slide.first,let collar=slide.last,slots.count==3,
                       let rest=coat.art,rest.shapes.indices.contains(slots[0]),
@@ -1775,6 +1840,7 @@ actor GLM54LiveTest {
                 guard dy>16,backtrack<0.01,loose==0,moved>=6,locked>=moved,
                       gap<width*0.5,drift<0.1,target.distance(to:collar.pos)<0.1 else { throw FilmRequestError.failed }
                 detailFrames=[slots[1],(slots[1]+slots[2])/2,slots[2],min(end,slots[2]+5)]
+                try inspectTape(p,coat:coat,arm:arm,band:band,frames:slots[1]...slots[2])
             }
             if let pace=act.pace,let a=lengths.first,let b=lengths.last {
                 var crossings=[Int]()
@@ -3360,6 +3426,84 @@ actor GLM54LiveTest {
         }
     }
 
+    /// Compare the graded district with the actual archived brush
+    /// silhouettes, not with the numbers reported by the paint pass.
+    static func inspectDistrict(_ p:Project,sets:[String:DirectorScenery],cuts:[Range<Int>],places:[String]) throws {
+        for (place,set) in sets {
+            for item in set.pieces where item.lights?.first?.field == .district {
+                let copy=try JSONDecoder().decode(DirectorScenery.self,from:JSONEncoder().encode(set))
+                guard let native=try copy.layers().first(where:{ $0.name==item.name })?.art,
+                      let layer=p.layers.first(where:{ $0.name==place+" · "+item.name }),
+                      let art=layer.art,[35,40].contains(native.shapes.count),
+                      layer.tags.contains("film-design-district") else { throw FilmRequestError.failed }
+                guard layer.tags.contains("film-district-ink") else {
+                    guard native.shapes.map(\.commands)==art.shapes.map(\.commands) else { throw FilmRequestError.failed }
+                    print("Online neighborhood · retained unembellished skyline")
+                    continue
+                }
+                var cursor=0,patches=0,inside=0,owner=0,points=0,centres=[(Int,Vec2)]()
+                let pitch=native.shapes.count==40 ? 4 : 3
+                let owners=Set(Array(0..<7)+(0..<6).map{7+2*$0}+(0..<5).map{19+pitch*$0})
+                var blocked=[Int:(Vec2)->Bool]()
+                var coverage=DirectorDrawing.Retouch.paintCoverage(VectorArt(shapes:[]),tolerance:0.02)
+                for (i,shape) in art.shapes.enumerated() {
+                    if cursor<native.shapes.count,shape.commands==native.shapes[cursor].commands {
+                        if owners.contains(cursor) {
+                            owner=cursor
+                            coverage=DirectorDrawing.Retouch.paintCoverage(VectorArt(shapes:[shape]),tolerance:0.02)
+                            blocked[i]=coverage
+                        }
+                        cursor+=1
+                        continue
+                    }
+                    let inset=cursor-owner
+                    guard cursor<native.shapes.count,inset==(owner<7 ? 1 : owner<19 ? 2 : pitch-1),
+                          shape.opacity>0,shape.opacity<=1 else { throw FilmRequestError.failed }
+                    for ring in HTMExport.flatten(shape.commands) {
+                        guard (5...6).contains(ring.count),ring.first==ring.last else { throw FilmRequestError.failed }
+                        for (a,b) in zip(ring,ring.dropFirst()) {
+                            guard coverage(a),coverage(a.lerp(b,0.5)) else {
+                                print("Online neighborhood · outside roof panel \(owner) near \(a)")
+                                throw FilmRequestError.failed
+                            }
+                            inside+=2
+                        }
+                        let box=Rect.bounding(points:ring)
+                        if box.width>=2,box.height>=2 { centres.append((i,box.center)) }
+                        points+=ring.count
+                        patches+=1
+                    }
+                }
+                guard cursor==native.shapes.count,blocked.count==18,patches>0 else { throw FilmRequestError.failed }
+                // Conservative geometric sample. Drop centres hidden by
+                // closer roofs, opaque scenery or the animated actors.
+                // This cannot predict optical blur or pixel colour.
+                let clear=centres.filter { i,q in !blocked.contains { $0.key>i && $0.value(q) } }
+                var exposed=0,frame=0
+                for (i,cut) in cuts.enumerated() where places.indices.contains(i) && places[i]==place {
+                    try Task.checkCancellation()
+                    let f=cut.lowerBound+cut.count/2,t=p.frameClock.seconds(f)
+                    let pose=Pose(project:p,time:t)
+                    guard pose.isVisible(layer),let m=pose.layerTransform[layer.id] else { continue }
+                    let half=Vec2(p.canvasWidth,p.canvasHeight)/(2*pose.camera.zoom)
+                    var queries=clear.map { m.apply($0.1) }.filter { q in
+                        let v=q-pose.camera.center
+                        return abs(v.x)<half.x && abs(v.y)<half.y
+                    }
+                    for other in p.layers where other.id != layer.id && !queries.isEmpty &&
+                        (other.order>layer.order || other.parentID != nil) && pose.isVisible(other) &&
+                        pose.effectiveOpacity(other)>0.96 && other.art != nil {
+                        guard let plate=VectorPointPose.reference(other,in:pose)?.canvas else { continue }
+                        let cover=DirectorDrawing.Retouch.paintCoverage(VectorArt(shapes:plate.shapes.filter { $0.opacity>0.96 }),tolerance:0)
+                        queries.removeAll(where:cover)
+                    }
+                    if queries.count>exposed { exposed=queries.count;frame=f }
+                }
+                print("Online neighborhood · \(cursor) masters · \(patches) facets · \(inside) inside · \(points) controls · \(exposed)/\(clear.count) clear centres at F\(frame)")
+            }
+        }
+    }
+
     static func inspectHouse(_ p:Project,sets:[String:DirectorScenery]) throws {
         for (place,set) in sets {
             for item in set.pieces where item.lights?.first?.field == .auditorium {
@@ -4736,6 +4880,7 @@ actor GLM54LiveTest {
         try inspectStanding(project,board:board,cuts:cuts,primary:primary)
         if let sets {
             try inspectHouse(project,sets:sets)
+            try inspectDistrict(project,sets:sets,cuts:cuts,places:places)
             try inspectWindows(project,sets:sets,places:places,cuts:cuts)
         }
         if ProcessInfo.processInfo.environment["ANIMUSE_GLM54_STORY"]=="reunion",board.cast.count != 2 {
@@ -5490,7 +5635,7 @@ actor GLM54LiveTest {
         struct Story:Decodable { let brief:String }
         let env=ProcessInfo.processInfo.environment
         let example=env["ANIMUSE_GLM54_STORY"] ?? "returnhome"
-        guard ["summit","recognition","nightwatch","lasttrain","returnhome","seaside","gallery","courtyard","farewell","headwind","pier","breakwater","minutehand","glasslight","ridgeline","clockglass","ferryman","windbreak","clockwork","rewind","heartbeat","resolve","respite","pulse","recovery","stevedore","violinist","courier","alarm","localtrain","outbound","express","landing","railwind","concourse","crossing","tidepool","shorecall","westbank","glassbay","inheritance","otaru","redthread","seaglass","cornflower","losttime","encore","reunion","usher","evergreen","afterwork","house","platformnote","gymdoor","shoemaker","shoelace","fasten","lastbutton","sailcloth","homeport","sundays"].contains(example) else { throw FilmRequestError.notConfigured }
+        guard ["summit","recognition","nightwatch","lasttrain","returnhome","seaside","gallery","courtyard","farewell","headwind","pier","breakwater","minutehand","glasslight","ridgeline","clockglass","ferryman","windbreak","clockwork","rewind","heartbeat","resolve","respite","pulse","recovery","stevedore","violinist","courier","alarm","localtrain","outbound","express","landing","railwind","concourse","crossing","tidepool","shorecall","westbank","glassbay","inheritance","otaru","redthread","seaglass","cornflower","losttime","encore","reunion","usher","evergreen","afterwork","house","platformnote","gymdoor","shoemaker","shoelace","fasten","lastbutton","sailcloth","homeport","sundays","overtime","relaycoat","rooftops"].contains(example) else { throw FilmRequestError.notConfigured }
         let url=URL(fileURLWithPath:"FilmAgentTests/sets/glm54-\(example).json")
         let story=try JSONDecoder().decode(Story.self,from:Data(contentsOf:url))
         let brief:String

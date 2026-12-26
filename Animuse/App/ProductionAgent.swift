@@ -2220,16 +2220,22 @@ struct DirectorBoard: Codable, Equatable {
     var handTransitions:[Int:(start:Shot.HandBeat,end:Shot.HandBeat)] {
         guard cast.count==1,shots.contains(where:{ $0.handBeat != nil }) else { return [:] }
         var result=[Int:(Shot.HandBeat,Shot.HandBeat)]()
-        var active=Shot.HandBeat.release,place:String?
+        var active=Shot.HandBeat.release,place=setting
         for (i,shot) in shots.enumerated() {
-            if let change=shot.location {
-                if let place,change != place { active = .release }
-                place=change
-            }
+            let destination=shot.location ?? place
+            let same=destination==place
+            if !same { active = .release }
+            place=destination
             guard shot.freeHandHold else { active = .release;continue }
+            // A cut may show the hand leaving the closed slider. Only
+            // an explicit release in the immediately following quiet
+            // shot at the same location can postpone the usual drop.
+            if same,shot.handBeat == .release,result[i-1]?.1 == .zipUp {
+                active = .zipUp
+            }
             let next=shot.handBeat ?? active
             if active != .release || next != .release { result[i]=(active,next) }
-            // Fastening leaves the jacket closed and the hand free.
+            // All other cuts leave the jacket closed and the hand free.
             active=next == .zipUp ? .release : next
         }
         return result
@@ -2784,7 +2790,7 @@ struct DirectorBoard: Codable, Equatable {
                     }
                 }
                 if s.handBeat == .release,gestures[i]==nil {
-                    throw DirectionFailure("\(shot) 的松开缺少之前的手势。若原文写手一直攥紧，请在同一地点前面的静候镜头写 handBeat 握拳，保持到松开。若没有需要放下的手，请省略松开和相关手部特写。")
+                    throw DirectionFailure("\(shot) 的松开缺少之前的手势。松开拉片只接在同一地点拉上拉链的下一镜，前面不可添握拳。若原文明写拳头一直攥紧，前面才用握拳并保持。若没有需要放下的手，请省略松开和相关手部特写。")
                 }
             }
             if let pace=s.handPace {
@@ -3673,7 +3679,7 @@ struct DirectorService {
             "wind" means WEATHER only. Ask whether the trees would still move without the vehicle. 列车带起的风、衣角翻动及车尾离开后的发梢余动都由引擎从列车的位置计算。若只有车风而无自然风，每一镜都写 "wind":0，包括过车和余动的镜头。 For independent wind in the story, put a signed integer "wind" (-10...10) on the affected SHOT. Positive blows toward screen right (从左吹来), negative toward screen left (从右吹来). Choose strength from the story. Repeat on consecutive shots for a continuing breeze, use 0 when it dies down. Omit for unrelated stories. Keep the hair design independent of the gust.
             Match the acting controls to the visible change. A silent look, a smile or a pause can be played with faceBeat alone. Reserve originalPerformance.body and steps for a weight shift or footwork the audience needs to see. Keep the feet planted when only the expression changes.
             For a solo standing adult with a free hand, use the optional SHOT field "handBeat" for physical gestures explicitly present in the story. Use "抚胸" when a hand comes to rest against their own chest, "握拳" when they clench a fist at their side, "松开" when they unclench or lower the hand. Put the event on the matching source beat. The pose persists across quiet cuts until changed. For an already clenched hand, establish 握拳 on an earlier quiet shot at this location, even if only the later release is emphasized. Never start with 松开. Only with moves 静候, 表情, 点头 or 摇头, no prop, gestureTiming, actorView or originalPerformance. It may accompany faceBeat. When the fingers closing, opening or resting against cloth carry a silent beat, choose lens 手部特写 to isolate that gesture. Pair it with handBeat or cut to the held gesture in the same scene. Use 推进 when the face and hand need to be seen together. Omit for ordinary emotion, touching someone else, holding an object, or actions that require two hands.
-            When a solo actor explicitly zips up their own jacket, preserve that action on a separate quiet shot with handBeat 拉上拉链. The empty hand reaches, pulls, then drops in this one shot. No extra 松开. Keep the jacket with a visible front zipper and no neckwear. Use it once, without props or actorView in the sequence. A zip pull or slider is part of this jacket and never gets prop, propAction or 手持物特写. Mention the fastener material in the costume design when specified. Do not use for an unzip, a bag, buttons or a static costume detail.
+            When a solo actor explicitly zips up their own jacket, preserve that action on a separate quiet shot with handBeat 拉上拉链. The empty hand reaches, pulls, then drops within one shot. If the next shot shows the hand letting go at the collar, put handBeat 松开 in that immediately adjacent quiet shot at the same place to carry the grip across the cut. Do not precede 拉上拉链 with 握拳 or 抚胸. Keep the jacket with a visible front zipper and no neckwear. Use it once, without props or actorView in the sequence. A zip pull or slider is part of this jacket and never gets prop, propAction or 手持物特写. Mention the fastener material in the costume design when specified. Do not use for an unzip, a bag, buttons or a static costume detail.
             Only on the shot where a handBeat changes the hand pose, use optional "handPace" for a specific quality of motion in the prose. 试探 starts, checks back and tries again when the character hesitates or tests a painful movement. 迅速 for sudden action, 缓慢 for an unbroken slow gesture. 逐指 is for expressly curling or opening the fingers one by one, only into or out of a fist. Read repeated actions separately and reflect any change in effort or speed. Omit for ordinary movement or a pose already held.
             Distinguish wet eyes from a tear that actually rolls down the cheek. When the prose explicitly describes either, use faceBeat mood 担心 and choose detail 含泪 for pooling or 落泪 for release. Both can be performed with a three-quarter face. For a tear leaving the eye, include the cheek in the shot. Use blink only if supported. Never add tears just because a character is sad. Leave settle absent when the expression persists. If the emotion changes within the same beat, put the resulting mood in settle. A smile is 开心, an explicit return to calm is 平静. Preserve the final expression in the story instead of inventing a release.
             When the story explicitly describes one of one or two stationary actors looking down, distinguish the action. For the eyes alone choose faceBeat.detail "垂眼". For lowering the head (e.g. 低下头, 垂首, 低头看) choose faceBeat.detail "低头" with move 静候 or 表情 for that actor, no originalPerformance or gestureTiming. The gaze leads a single downward head turn followed by the shoulders. Keep enough of the actor visible to read the change. Neither is a repeated nod or a greeting bow. Omit toward and actorView. Never infer downward gaze from worry or a stare alone.
