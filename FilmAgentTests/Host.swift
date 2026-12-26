@@ -193,6 +193,9 @@ actor GLM54LiveTest {
                 print("Online hair design · hairline \(q.hairline ?? -1) · temple silver \(q.templeSilver ?? -1)")
                 print("Online structure · jaw \(model.features[0]) · cheek \(q.cheek ?? 0) · chin \(q.chin ?? 0) · midface \(q.midface ?? 0) · bridge \(q.bridge ?? 0)")
                 print("Online proportions · face \(model.anatomy?.faceWidth ?? 0) · eye \(model.anatomy?.eyeWidth ?? 0) · brow \(model.anatomy?.browWeight ?? 0) · mouth \(model.anatomy?.mouthWidth ?? 0)")
+                if let curve=model.lidCurve {
+                    print("Online eye design · opening \(model.features[1]) · tilt \(model.features[2]) · iris \(model.irisSize) · weight \(model.lashWeight) · curve \(curve) · fan \(model.lashFan)")
+                }
                 print("Online haircut · \(style.rawValue) · length \(model.features[4]) · wind \(model.features[5]) · wave \(q.hairWave ?? 0)")
             }
         }
@@ -1561,12 +1564,21 @@ actor GLM54LiveTest {
                                  $0.art?.shapes.count==4 && $0.pointAnimation != nil }) else { throw FilmRequestError.failed }
         let sockets=art.shapes.indices.filter { art.shapes[$0].gradient?.stops?.map(\.offset)==DirectorPortrait.archedLid }
         guard sockets.count==2 else { throw FilmRequestError.failed }
-        var ratios=[Int]()
+        var ratios=[Int](),coverageRatios=[Int]()
         for i in sockets {
             guard i>=3,i+3<art.shapes.count else { throw FilmRequestError.failed }
             let disk=Rect.bounding(points:LiveCloth.polygon(art.shapes[i+1]))
             guard disk.width>0,disk.height>0 else { throw FilmRequestError.failed }
             ratios.append(Int((disk.width/disk.height*1000).rounded()))
+            let ink=VectorArt(shapes:Array(art.shapes[(i-1)...(i+3)]))
+            typealias Travel=DirectorDrawing.Speaking.PupilTravel
+            guard let window=Travel.Aperture(art:ink,count:3),let travel=Travel(art:ink,count:3),
+                  window.bounds.height>0,travel.radius>=window.measuredTravel,
+                  window.edges.allSatisfy({ $0.room+1e-8>=window.fittedInset+travel.radius }) else {
+                print("Online iris · inadequate clearance for a moving disc")
+                throw FilmRequestError.failed
+            }
+            coverageRatios.append(Int((disk.height/window.bounds.height*1000).rounded()))
             if board.originalLook?.style != .comic {
                 guard art.shapes[i+1].gradient?.stops?.count==8,art.shapes[i+3].gradient?.stops?.count==4 else {
                     print("Online tear film · missing iris paint")
@@ -1575,6 +1587,7 @@ actor GLM54LiveTest {
             }
         }
         print("Online iris · rest width / height × 1000 \(ratios)")
+        print("Online iris · rest height per 1000 opening \(coverageRatios)")
         let clock=p.frameClock
         let coverage=DirectorDrawing.Retouch.paintCoverage(art,tolerance:0)
         var contacts=0,released=0,travel=0.0,worst=0.0
@@ -2037,6 +2050,27 @@ actor GLM54LiveTest {
             let chin=try point(4).distance(to:point(6))
             let inside=DirectorDrawing.Retouch.paintCoverage(.init(shapes:[skin]),tolerance:0)
             let boxes=eyes.map { Rect.bounding(points:LiveCloth.polygon(art.shapes[$0])) }
+            // Measure final projected geometry, independent of the prompt.
+            // Endpoints define a signed span even on a mirrored view.
+            for (i,box) in zip(eyes,boxes) {
+                let path=art.shapes[i].commands
+                guard types[i]=="MCCCCZ",i>0,
+                      case .move(let root)=path[0],
+                      case .cubic(_,_,let peak)=path[1],
+                      case .cubic(_,_,let corner)=path[2],
+                      case .cubic(_,_,let trough)=path[3] else { continue }
+                let span=corner.x-root.x
+                guard abs(span)>0.001,box.height>0.001 else { throw FilmRequestError.failed }
+                let crest=(peak.x-root.x)/span,low=(trough.x-root.x)/span
+                let fan=LiveCloth.polygon(art.shapes[i-1]).map { ($0.x-corner.x)/span }.max() ?? 0
+                guard crest>0,crest<1,low>0,low<1,
+                      peak.y<min(root.y,corner.y),trough.y>max(root.y,corner.y) else {
+                    print("Online eye outline · folded aperture")
+                    throw FilmRequestError.failed
+                }
+                let marks=[box.height/abs(span),crest,low,(root.y-corner.y)/abs(span),fan]
+                print("Online eye outline · height, crest, trough, rise, wing per 1000 span \(marks.map { Int(($0*1000).rounded()) })")
+            }
             guard cheek>jaw,jaw>chin,chin>0,flow>0.9999,
                   eyes.allSatisfy({ LiveCloth.polygon(art.shapes[$0]).allSatisfy(inside) }) else {
                 print("Online construction failed · cheek \(cheek) · jaw \(jaw) · chin \(chin) · tangent \(flow)")
@@ -2825,7 +2859,7 @@ actor GLM54LiveTest {
         struct Story:Decodable { let brief:String }
         let env=ProcessInfo.processInfo.environment
         let example=env["ANIMUSE_GLM54_STORY"] ?? "returnhome"
-        guard ["summit","recognition","nightwatch","lasttrain","returnhome","seaside","gallery","courtyard","farewell","headwind","pier","breakwater","minutehand","glasslight","ridgeline","clockglass","ferryman","windbreak","clockwork","rewind","heartbeat","resolve","respite","pulse","recovery","stevedore","violinist","courier","alarm","localtrain","outbound","express","landing","railwind","concourse"].contains(example) else { throw FilmRequestError.notConfigured }
+        guard ["summit","recognition","nightwatch","lasttrain","returnhome","seaside","gallery","courtyard","farewell","headwind","pier","breakwater","minutehand","glasslight","ridgeline","clockglass","ferryman","windbreak","clockwork","rewind","heartbeat","resolve","respite","pulse","recovery","stevedore","violinist","courier","alarm","localtrain","outbound","express","landing","railwind","concourse","crossing","tidepool"].contains(example) else { throw FilmRequestError.notConfigured }
         let url=URL(fileURLWithPath:"FilmAgentTests/sets/glm54-\(example).json")
         let story=try JSONDecoder().decode(Story.self,from:Data(contentsOf:url))
         let brief:String

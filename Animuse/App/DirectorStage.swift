@@ -2031,7 +2031,7 @@ enum DirectorStage {
     // keeping each iris, pupil and glint together at the original scale.
     private struct RaisedLid {
         let white:VectorArt
-        let outline,fold,rim,pigment:Range<Int>
+        let outline,fold,rim,pigment,disc:Range<Int>
         let height:Double
 
         init?(_ group:DirectorPart.EyeGroup,art:VectorArt,points:[ArtPoint]) {
@@ -2040,7 +2040,8 @@ enum DirectorStage {
                   art.shapes[first+1].gradient?.stops?.map(\.offset)==DirectorPortrait.archedLid else { return nil }
             func slot(_ shape:Int) -> Int? { points.firstIndex(where:{ $0.ref.shape==shape }) }
             guard let start=slot(first-2),let lash=slot(first),let paper=slot(first+1),
-                  let iris=slot(first+2),let brow=slot(first+5) else { return nil }
+                  let iris=slot(first+2),let edge=slot(first+3),let brow=slot(first+5) else { return nil }
+            disc=iris..<edge
             fold=start..<lash
             outline=lash..<iris
             rim=paper..<iris
@@ -2063,7 +2064,13 @@ enum DirectorStage {
             // The exposed top edge curves away near the tear duct.
             // Translate only as far as all three fills fit, including
             // their curved handles. Never shrink a glint to make room.
-            let requested=0.082*box.height*amount
+            // A smiling cheek raises the lower lid before the skull
+            // finishes turning. Aim relative to the *visible* opening,
+            // paying back only the part of the lift lost to that motion.
+            // Use the rim of the iris, excluding the off-axis glint.
+            let centre=Rect.bounding(points:Array(q[disc])).center.y
+            let loss=min(0.08*box.height,max(0,centre-mid))
+            let requested=0.082*box.height*amount+loss*min(1,4*amount)
             func fits(_ travel:Double) -> Bool {
                 pigment.allSatisfy { inside(q[$0]-Vec2(0,travel)) }
             }
@@ -2098,6 +2105,7 @@ enum DirectorStage {
             guard part.portrait?.threeQuarter != nil,let groups=part.eyeGroups,
                   groups.count==2 else { return nil }
             typealias Opening=DirectorDrawing.Speaking.PupilTravel.Aperture
+            let fitted=part.portrait?.lidCurve != nil
             var windows=[Opening]()
             for group in groups {
                 guard group.eye==5,group.pupil==3,let range=group.range(in:part.art) else { return nil }
@@ -2106,7 +2114,7 @@ enum DirectorStage {
                 let size=Vec2(window.bounds.width,window.bounds.height)
                 guard size.x>0,size.y>0 else { return nil }
                 for edge in window.edges where abs(edge.inward.y)>1e-8 {
-                    let dy=(edge.room-0.5)/abs(edge.inward.y)
+                    let dy=(edge.room-(fitted ? window.fittedInset : 0.5))/abs(edge.inward.y)
                     vertical=min(vertical,0.8*dy/size.y)
                     // A tight upper lid limits a rise, but a pupil falling
                     // straight down only approaches lower-facing chords.
@@ -2129,7 +2137,7 @@ enum DirectorStage {
             // also covers diagonal glances and interpolated blink frames.
             for window in windows {
                 for edge in window.edges where abs(edge.inward.x)>1e-8 {
-                    let room=edge.room-0.5-vertical*window.bounds.height*abs(edge.inward.y)
+                    let room=edge.room-(fitted ? window.fittedInset : 0.5)-vertical*window.bounds.height*abs(edge.inward.y)
                     let width=room/(abs(edge.inward.x)*window.bounds.width)
                     if edge.inward.x>0 { left=min(left,width) }
                     else { right=min(right,width) }
@@ -2293,6 +2301,7 @@ enum DirectorStage {
             // as its last fill. Preserve the motion of older drawings.
             let cornea=direction != nil && art.shapes[group.first+1].gradient?.stops?.map(\.offset)==DirectorPortrait.archedLid
             let shutter=cornea ? DirectorPortrait.IrisShutter(art:art,eye:group) : nil
+            let margin=part.portrait?.lidCurve == nil ? 0.5 : (shutter?.opening.fittedInset ?? 0.5)
             let lidInk=shutter.flatMap { DirectorPortrait.LidContact(art:art,group:group,shutter:$0) }
             let clearance=cornea ? browClearance(art.shapes[group.first+group.eye],under:art.shapes[hairStart...]) : nil
             // Tilt both lids around the socket, with the brow leading the
@@ -2368,9 +2377,8 @@ enum DirectorStage {
                             glance.x -= max(-x,min(x,glance.x*0.37))
                             glance.y -= max(-y,min(y,glance.y*0.37))
                         }
-                        // Reserve 0.5 stage units in PairedGaze for the
-                        // moving iris. Use at most 0.32 of that inset to
-                        // hold its roundness while the lids converge.
+                        // Spend at most 64% of the inset reserved by
+                        // PairedGaze to hold the iris round on a squeeze.
                         let v=point.y-centreY
                         let contour:Double
                         if sweep==nil { contour=0 }
@@ -2378,7 +2386,7 @@ enum DirectorStage {
                             // A single strain for all three fills keeps
                             // small glints inside the limbal ring, even
                             // at a half frame next to a full closure.
-                            let cap=0.32*scale/(iris.height*0.5)
+                            let cap=0.64*margin*scale/(iris.height*0.5)
                             // Opening a surprised eye exposes more white.
                             // Never stretch the pigment with it. On a
                             // squeeze, preserve the certified inset.
@@ -2387,7 +2395,7 @@ enum DirectorStage {
                         let closure=inkBlink ? pose.lids.closure : 0
                         var lift=contour
                         if closure>0,let shutter,let iris,sweep != nil {
-                            let ink=shutter.exposed(point,layer:local,iris:iris,travel:glance,closure:closure)
+                            let ink=shutter.exposed(point,layer:local,iris:iris,travel:glance,closure:closure,margin:margin)
                             glance.x=ink.x-point.x
                             lift+=(ink.y-point.y-glance.y-contour/scale)*scale*min(1,closure*3)
                         }
@@ -2530,7 +2538,7 @@ enum DirectorStage {
                         let world=ray.rotated(by:head.anim.rotation.value(at:time)*Angle.deg2rad)
                         let strength=min(1,max(0,-world.y*4.5))*t*t*(3-2*t)
                         let open=max(0,1-poses[j].lids.closure*3)
-                        poses[j].elevation=strength*open*open*(1-0.46*poses[j].lids.smile)
+                        poses[j].elevation=strength*open*open*(1-0.22*poses[j].lids.smile)
                     }
                 }
                 if acquire { fixed.insert(min(cut.upperBound-1,cut.lowerBound+3)) }

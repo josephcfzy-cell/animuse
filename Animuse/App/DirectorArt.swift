@@ -1330,6 +1330,11 @@ struct DirectorDrawing:Decodable {
                 // a fraction of the smaller projected dimension.
                 var measuredTravel:Double { min(0.5,min(bounds.width,bounds.height)*0.022) }
 
+                // The same half unit on each lid can erase a quarter
+                // of a very narrow eye. Scale the safety strip with the
+                // aperture, leaving a positive floor at every camera size.
+                var fittedInset:Double { min(0.5,max(0.16,min(bounds.width,bounds.height)*0.035)) }
+
                 init?(art:VectorArt, count:Int) {
                     guard (1...3).contains(count), count < art.shapes.count else { return nil }
                     let first = art.shapes.count-count
@@ -1393,9 +1398,15 @@ struct DirectorDrawing:Decodable {
                 let white=art.shapes[art.shapes.count-count-1]
                 let projected=count==3 && white.gradient?.stops?.map(\.offset)==DirectorPortrait.archedLid
                 let required=projected ? aperture.measuredTravel : 0.5
+                // Keep the original travel for older drawings and
+                // profiles. Only close fitting, four-arc portrait eyes
+                // can use the tighter strip reserved by fitGaze.
+                let fitted=projected && art.pointTopology[art.shapes.count-count-1]=="MCCCCZ"
+                    && aperture.edges.contains { $0.room<0.5+required }
+                let inset=fitted ? aperture.fittedInset : 0.5
                 var travel = min(6,bounds.width*0.14,bounds.height*0.18)
                 for edge in aperture.edges {
-                    travel=min(travel,edge.room-0.5)
+                    travel=min(travel,edge.room-inset)
                     guard travel >= required else { return nil }
                 }
                 firstShape=art.shapes.count-count
