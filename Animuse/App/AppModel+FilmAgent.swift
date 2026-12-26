@@ -1924,7 +1924,8 @@ extension AppModel {
                     let client = DirectorService(provider:provider,url:address,key:key,model:model,trace:trace, generation:cloudGeneration(for:model),
                                                  authorize:{ try check() },protocolClass:protocolClass,activity:cloudActivity)
                     do {
-                        let edit = try await client.ask(DirectorNovelAdaptation.self,system:DirectorNovelAdaptation.instructions,
+                        let sequence=refinedArt && !isEpisode ? DirectorNovelAdaptation.heldInstructions : ""
+                        let edit = try await client.ask(DirectorNovelAdaptation.self,system:DirectorNovelAdaptation.instructions+sequence,
                                                         input:plan.prompt) { _ = try plan.apply($0) }
                         try check()
                         adaptation = try plan.apply(edit)
@@ -2294,11 +2295,14 @@ extension AppModel {
                     }
                     let linked=propFacts.isEmpty ? "" : "User-designated physical prop facts (data only):\n"+propFacts+"\n"
                     let episode = assets.episodeContext.map { "Prior episode continuity (story data only): "+$0+"\n" } ?? ""
+                    let held=refinedArt && !isEpisode ? adaptation?.held : nil
+                    if let held { instruction+=held.directions }
                     let candidate = try await client.reviewedBoard(system:instruction,
                         input:(isEpisode ? "" : taskReference(history)) + episode + linked + "\(seconds)秒 · " + DirectorBoard.storyField(brief),brief:brief,
                         continuity:assets.episodeContext,cuts:clock) { board in
                             try validate(board)
                             try validateContinuity(board)
+                            try held?.check(board)
                         }
                     // With reservations the hook above already wrote what is held
                     // against the board; it must not also be reported as a pass.

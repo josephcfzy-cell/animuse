@@ -39,6 +39,14 @@ actor GLM54LiveTest {
         guard Self.confirmed(data) else { throw FilmRequestError.badResponse }
         replies+=1
         stages.insert(stage)
+        if stage=="adaptation",let reply=try? CloudWire.extractText(provider:.anthropic,data:data),
+           let a=reply.firstIndex(of:"{"),let b=reply.lastIndex(of:"}"),a<b,
+           let plan=try? JSONDecoder().decode(DirectorNovelAdaptation.self,from:Data(reply[a...b].utf8)) {
+            print("Online edit · \(plan.edits.count) changes · \(plan.edits.filter { $0.operation == .split }.count) splits")
+            if let held=plan.held,held.actions.count<=4 {
+                print("Online held plan · from start \(held.alreadyHeld) · \(held.actions.map(\.rawValue)) · reaction \(held.reaction?.rawValue ?? "-")")
+            }
+        }
         if stage=="director" {
             directedStyle=nil
             if let reply=try? CloudWire.extractText(provider:.anthropic,data:data),
@@ -809,6 +817,19 @@ actor GLM54LiveTest {
             }
         }
         guard let name=board.heldInsert,let first=events.first else { return }
+        if story=="cornflower" || story=="losttime" {
+            guard let end=board.shots.lastIndex(where:{ $0.propAction != nil }),
+                  let reveal=board.shots.indices.first(where:{ i in
+                      let shot=board.shots[i]
+                      guard i>end,let face=shot.faceBeat,(face.settle ?? face.mood)=="开心" else { return false }
+                      return DirectorBoard.lenses.contains(shot.lens) || shot.lens==DirectorBoard.DetailLens.face.rawValue
+                  }),let first=board.shots.firstIndex(where:{ $0.prop==name && $0.carry==0 }),
+                  (story != "cornflower" || first==0) else {
+                print("Online held ending · missing initial grip or visible smile")
+                throw FilmRequestError.failed
+            }
+            print("Online held ending · first possession \(first+1) · last action \(end+1) · visible smile \(reveal+1)")
+        }
         let objects=p.layers.filter { $0.tags.contains("film-prop:"+name) }
         guard objects.count==1,let object=objects.first,let rest=object.art,
               let label=object.tags.first(where:{ $0.hasPrefix("director:case:") }),
@@ -883,6 +904,15 @@ actor GLM54LiveTest {
             }
             print("Online case · thumb crosses rim \(covered)/\(samples) · registration \(maxDistance) px")
             guard maxDistance<0.01,samples==0 || covered==samples else { throw FilmRequestError.failed }
+        }
+        for i in board.shots.indices where board.continuesGrip(at:i) {
+            let shot=board.shots[i]
+            guard i>begin,shot.prop==name,shot.propAction==nil,shot.carry==nil || shot.carry==0,
+                  shot.faceBeat==nil || FilmAgentStory.FacePhrase(actor:0,shot:shot,cut:cuts[i],cue:"") != nil,
+                  let holder=p.layer(arm.parentID),holder.tags.contains("director:cradle:\(i+1)") else {
+                throw FilmRequestError.failed
+            }
+            print("Online continued grip · shot \(i+1) · face \(shot.faceBeat != nil) · single object")
         }
         let top=label.hasSuffix(":top")
         func extent(_ shape:VectorShape) -> Double {

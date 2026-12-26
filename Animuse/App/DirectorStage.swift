@@ -6420,7 +6420,7 @@ enum DirectorStage {
                                      cut:Range<Int>,in p:inout Project) throws -> Bool {
         guard shot.lens=="推进",shot.faceBeat?.actor==0 || shot.moves==["回望"] || shot.handBeat != nil,shot.actorView==nil,
               shot.focusTiming==nil,shot.originalPerformance?.isEmpty != false,
-              shot.prop==nil,shot.listenerReaction==nil,shot.duel==nil,shot.handoff==nil,
+              (shot.prop==nil || shot.passiveGrip),shot.listenerReaction==nil,shot.duel==nil,shot.handoff==nil,
               let lens=try portraitLens(head:head,root:root,cut:cut,in:p) else { return false }
         // The model's timing defines when to push, not the size of the
         // actor. Replace only the values of the existing hold/travel keys.

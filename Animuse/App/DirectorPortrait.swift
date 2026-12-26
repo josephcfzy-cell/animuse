@@ -290,7 +290,7 @@ struct DirectorPortrait: Codable, Equatable {
             spec.style=style
             spec.view=view
             if source==nil {
-                spec.paintRevision=spec.threeQuarter != nil && spec.lidCurve != nil ? 2 : nil
+                spec.paintRevision=spec.threeQuarter != nil && spec.lidCurve != nil ? 3 : nil
             }
             if source != nil && spec.figure==nil {
                 // A view request owns the body projection. It cannot silently
@@ -308,6 +308,7 @@ struct DirectorPortrait: Codable, Equatable {
 private final class PortraitPen {
     let comic,ink,side,back,mirror:Bool
     let projectedFeatures:Bool
+    let turnedLight:Bool
     let jaw,opening,tilt,part,length,curl,smile,brow,spacing,gaze:Int
     let irisSize,lashWeight:Int
     let lidCurve:Int?,lashFan:Int
@@ -378,7 +379,8 @@ private final class PortraitPen {
         let comic=p.style == .comic,ink=p.style == .ink
         self.comic=comic
         self.ink=ink
-        projectedFeatures=p.paintRevision==2
+        projectedFeatures=p.paintRevision==2 || p.paintRevision==3
+        turnedLight=p.paintRevision==3
         mirror=p.view == .left
         side=p.view == .right || p.view == .left
         back=p.view == .back
@@ -836,11 +838,28 @@ private final class PortraitPen {
         let turnUnder="L \(centre-62) 292 L \(centre-33) \(z-41) L \(centre+6) \(z-37) "
         switch lamp {
         case .upperLeft:
-            let outside=farCheek(d)+(comic ? underJaw+turnUnder : farJaw(d))
+            let curved=turnedLight && !comic && lidCurve != nil
+            let outside=farCheek(d)+(comic ? underJaw+turnUnder : (curved ? jawline(d) : farJaw(d)))
             let inner:String
             if comic {
                 inner="L \(centre+farWidth/2) 302 L \(rim-6) 269 L \(centre-6) 254 " +
                     "L \(arch+5) 236 L \(centre-11) 216 L \(centre-4) 170 L \(arch+17) 160 "
+            } else if curved {
+                // In three-quarter view a light behind the near temple
+                // illuminates the long cheek. Carry one shadow from the
+                // far brow around the jaw, with a shelf for the bounced
+                // light under the chin and a turn at the cheekbone. The
+                // rim follows the actual jaw, including a broad chin.
+                let under=z-depth-16
+                let ledge=max(centre+8,farAngle-d-7)
+                let lip=min(ledge,centre+Int(lipSpan)+3)
+                let cheekX=max(centre+7,min(lip-4,centre+farWidth*(ink ? 22 : 18)/100+fullness/3))
+                let orbit=centre+max(0,farWidth/13-bridge/3)
+                let cornerY=min(under-9,low+6)
+                inner="Q \(a-7) \(under+8) \(centre-6) \(under) " +
+                    "C \(centre+7) \(under-6) \(lip) \(cornerY+8) \(lip) \(cornerY) " +
+                    "C \(lip) \(cornerY-19) \(cheekX-5) \(high+17) \(cheekX) \(high) " +
+                    "C \(cheekX+3) \(high-10) \(orbit) 218 \(orbit) 204 Q \(orbit-5) 171 \(arch+3) 158 "
             } else if lidCurve != nil && !ink {
                 // Leave a cap of reflected light under the receding
                 // eye. Round the turn at the zygoma without erasing

@@ -2305,7 +2305,7 @@ enum FilmAgentStory {
         static func eligible(actor:Int,shot:DirectorBoard.Shot,frontDrawing:Bool=false) -> Bool {
             guard shot.handoff==nil,shot.duel==nil,shot.listenerReaction==nil,
                   shot.actorView==nil || (frontDrawing && shot.permitsFaceView && shot.actorView?.actor==actor),
-                  shot.turnIntoView != true,shot.prop==nil,shot.handshakeBeat==nil,
+                  shot.turnIntoView != true,(shot.prop==nil || shot.passiveGrip),shot.handshakeBeat==nil,
                   !shot.moves.contains(where:DirectorBoard.contactMoves.contains),
                   shot.moves.indices.contains(actor),
                   ["静候","表情","点头","摇头"].contains(shot.moves[actor]) else { return false }
@@ -3723,6 +3723,62 @@ struct DirectorNovelAdaptation: Decodable {
     enum Operation: String, Decodable { case mergeNext, split }
     let edits: [Edit]
 
+    // An object close-up hides the owner's face. Ask the adapting
+    // model to carry the visible sequence across the story / board
+    // boundary. Neither props nor expressions are inferred from names.
+    struct HeldSequence:Codable {
+        enum Mood:String,Codable { case joy="开心",surprise="惊讶",worry="担心",anger="生气" }
+        let noun:String
+        let alreadyHeld:Bool
+        let actions:[DirectorBoard.Shot.PropAction]
+        var reaction:Mood? = nil
+
+        var directions:String {
+            let events=actions.map(\.rawValue).joined(separator:" → ")
+            var text="\n改编阶段确认的手持物顺序为 \(events)。在操作镜头写 propAction。至少一镜能看清物件。各镜只用同一个 prop 标识。"
+            if alreadyHeld {
+                text+="原文人物一开始已持有物品。第一镜就写这个 prop 和 carry:0，保持同一个人的握持。"
+            }
+            if let reaction {
+                text+="最后一次操作完成后，原文还有人物反应。保留独立可见人物镜，写 faceBeat，最后的情绪为 \(reaction.rawValue)。表情必须在物件动作之后实际可见，不能只在 beat 中说明。"
+            }
+            return text
+        }
+
+        func check(_ board:DirectorBoard) throws {
+            // Only the single-actor hinged-object rig can make this
+            // guarantee. Never add an owner or alter the cast.
+            guard board.cast.count==1 else { return }
+            let shots=board.shots
+            guard let item=board.heldInsert,shots.compactMap(\.propAction)==actions,
+                  let end=shots.lastIndex(where:{ $0.propAction != nil }) else {
+                throw DirectionFailure("手持物事件顺序不完整。"+directions)
+            }
+            if alreadyHeld,shots.first?.prop != item || shots.first?.carry != 0 {
+                throw DirectionFailure("手持物没有从第一镜开始。"+directions)
+            }
+            if let reaction {
+                let visible=shots.indices.contains { i in
+                    let shot=shots[i]
+                    guard i>end,let beat=shot.faceBeat,beat.actor==0,shot.actorView?.angle != .back,
+                          (beat.settle ?? beat.mood)==reaction.rawValue else { return false }
+                    if let detail=DirectorBoard.DetailLens(rawValue:shot.lens) {
+                        return detail == .face || (detail == .eyes && reaction != .joy)
+                    }
+                    return DirectorBoard.lenses.contains(shot.lens)
+                }
+                guard visible else { throw DirectionFailure("手持物操作后看不到结尾反应。"+directions) }
+            }
+        }
+    }
+    var held:HeldSequence? = nil
+
+    static let heldInstructions = """
+
+    Decide the last change the audience must SEE. An object insert cannot also show the actor's expression. When an operation on an object and the actor's subsequent facial reaction share a sentence, split immediately before the reaction at its numbered comma. Preserve the final reaction even when only a few words long. Never merge that reaction into the operation.
+    Only for one on-screen actor actually opening or closing a small hinged object in their own hand, add one top-level "held" object beside edits. Its keys are noun (copy the short item name exactly from the text, up to 16 characters), alreadyHeld (boolean, true if possession predates the first operation), actions (chronological array, 1–4 entries, each "open" or "close", no repetitions of the same state), reaction (optional final facial change AFTER the last operation, use 开心/担心/惊讶/生气 as supported by the text). Opening the hand or eyes, folding clothes, doors, windows and stationary objects do not qualify. Omit held entirely for all other stories. Never add an action absent from the text.
+    """
+
     static let instructions = """
     Adapt these ordered events into screen beats. Return JSON only: {"edits":[]}.
     Use at most four edits: {"event":2,"operation":"mergeNext"} joins an adjacent beat when it is the same scene and one dramatic action.
@@ -3734,6 +3790,7 @@ struct DirectorNovelAdaptation: Decodable {
         let text: String
         /// Per authored shot, UTF-16 ranges in the preserved original brief.
         let source: [[Project.ProductionSource.Span]]
+        var held:HeldSequence? = nil
     }
 
     struct Source {
@@ -3894,7 +3951,16 @@ struct DirectorNovelAdaptation: Decodable {
                   zip(oldSpeech,newSpeech).allSatisfy({ $0.0.speaker == $0.1.speaker && $0.0.dialogue == $0.1.dialogue }),
                   baseline.cloudVoice == proposed.cloudVoice, baseline.preview == proposed.preview, baseline.localOnly == proposed.localOnly,
                   baseline.visualReview == proposed.visualReview else { throw Self.invalid }
-            return .init(text:text,source:spans)
+            if let held=plan.held {
+                guard (1...16).contains(held.noun.count),!held.noun.trimmingCharacters(in:.whitespacesAndNewlines).isEmpty,
+                      baseline.rows.contains(where:{ $0.text.contains(held.noun) }),
+                      (1...4).contains(held.actions.count),
+                      zip(held.actions,held.actions.dropFirst()).allSatisfy({ $0 != $1 }),
+                      spans.count>=held.actions.count+(held.reaction==nil ? 0 : 1) else {
+                    throw DirectionFailure("held 只记录原文中明确的手持物名称和依次开合的动作。若有后续反应请保留独立事件。")
+                }
+            }
+            return .init(text:text,source:spans,held:plan.held)
         }
 
         private static func span(_ span:NSRange) -> Project.ProductionSource.Span {

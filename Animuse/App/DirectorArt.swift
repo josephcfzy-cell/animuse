@@ -2410,7 +2410,7 @@ struct DirectorDrawing:Decodable {
         guard seen>=96*scale*scale,maxSilhouette*100 >= seen*72 else {
             throw DirectionFailure("原画精制 · \(part.joint)可见填色过碎或被遮挡。请用连贯大形保留清晰的头部／衣服轮廓，不要以散点、碎边代替。")
         }
-        if scale==1,part.joint=="头",part.portrait?.paintRevision==2,!proof.adjoining {
+        if scale==1,part.joint=="头",(part.portrait?.paintRevision ?? 0)>=2,!proof.adjoining {
             // A cell centre can land on the eyelash or a thin strand,
             // breaking a broad continuous cheek into separate runs.
             // Double both axes together. Keep the same area fraction,
