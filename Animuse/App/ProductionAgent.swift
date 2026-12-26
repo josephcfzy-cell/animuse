@@ -2204,6 +2204,29 @@ struct DirectorBoard: Codable, Equatable {
         shots.contains { $0.prop==name && $0.propAction != nil }
     }
 
+    /// Only validated enum labels, counts and shot indices leave here.
+    /// A repair has a fresh request, so a bare "fix shot N" would refer
+    /// to a cut the planner can no longer see. Never quote the response.
+    fileprivate var cutReminder:String {
+        guard (1...24).contains(shots.count),(1...3).contains(cast.count) else { return "" }
+        let known=Self.lenses+DetailLens.choices
+        let draft=shots.enumerated().map { i,shot -> String in
+            var fields=[String(i+1),known.contains(shot.lens) ? shot.lens : "?"]
+            if let action=shot.propAction { fields.append(action.rawValue) }
+            else if shot.prop != nil { fields.append("prop") }
+            if shot.faceBeat != nil { fields.append("faceBeat") }
+            if shot.handBeat != nil { fields.append("handBeat") }
+            return fields.joined(separator:" ")
+        }
+        var note="\n上版镜号对应关系，仅用于定位错误，其他符合原文的动作与身份应保持。"+draft.joined(separator:" / ")
+        if let art=originalLook {
+            note+="\n完整返回顶层 originalLook，保留已经选出的光向 "+art.key.rawValue
+            if let style=art.style { note+=" 和风格 "+style.rawValue }
+            note+="。保留 cast、shots 及其他所有必填字段。"
+        }
+        return note
+    }
+
     func checkHeldInserts() throws {
         guard shots.contains(where:{ $0.propAction != nil || $0.lens==DetailLens.held.rawValue }) else { return }
         guard let item=heldInsert,shots.contains(where:{ DetailLens(rawValue:$0.lens)?.isInsert != true }) else {
@@ -2213,11 +2236,18 @@ struct DirectorBoard: Codable, Equatable {
         for (i,s) in shots.enumerated() {
             let insert=s.lens==DetailLens.held.rawValue
             if s.prop != nil || s.propAction != nil || insert {
+                if (s.faceBeat != nil || DetailLens(rawValue:s.lens).map({ !$0.isInsert })==true) &&
+                    !insert && s.propAction==nil {
+                    throw DirectionFailure("镜头 \(i+1) 是人物反应。道具仍在手中。只从这镜省略 prop、carry，保留人物反应，并保留其他镜的手持物特写和开合动作。")
+                }
+                if s.faceBeat != nil {
+                    throw DirectionFailure("镜头 \(i+1) 中道具动作与 faceBeat 冲突。手持物特写只写同名 prop、carry:0、静候和本次实际发生的开或合。faceBeat 放回人物反应镜，反应镜不写 prop、carry、propAction。")
+                }
                 guard s.prop==item,s.carry==0,s.moves==["静候"],s.faceBeat==nil,s.actorView==nil,
                       s.originalPerformance?.isEmpty != false,s.gestureTiming==nil,s.handoff==nil,
                       s.turnIntoView != true,s.duel==nil,s.listenerReaction==nil,
                       insert || DetailLens(rawValue:s.lens)==nil else {
-                    throw DirectionFailure("第 \(i+1) 镜请用同一道具 prop、carry:0、静候。独立的表情反应镜省略 prop 和 carry，物件会留在手中。")
+                    throw DirectionFailure("第 \(i+1) 镜手持物请用同名 prop、carry:0、静候，省略 actorView、originalPerformance、gestureTiming、handoff、turnIntoView、duel、listenerReaction。人物反应镜省略 prop 和 carry，物件会留在手中。")
                 }
             }
             if let action=s.propAction {
@@ -2697,7 +2727,13 @@ struct DirectorBoard: Codable, Equatable {
                 if let partner=face.toward,!cast.indices.contains(partner) || face.gazeSide(in:s)==nil {
                     throw DirectionFailure("\(shot) 的 faceBeat.toward 必须指向站位不同的另一名静候、表情、点头或摇头演员。没有明确注视对象时请省略 toward。")
                 }
-                guard originalLook != nil,face.valid,cast.indices.contains(face.actor),
+                if !face.valid {
+                    if face.settle==face.mood {
+                        throw DirectionFailure("\(shot) 的 faceBeat.settle 和 mood 相同。表情持续只需省略 settle，保留 mood 和 20–50 的整数 peak。")
+                    }
+                    throw DirectionFailure("\(shot) 的 faceBeat 需要演员下标 actor、mood 和 20–50 的整数 peak。mood 只用惊讶、担心、开心或生气。settle 只写发生变化后的情绪，可另选平静。detail 只用垂眼、低头、含泪、落泪、强忍或爆发中的一个。含泪、落泪、强忍搭配担心，爆发搭配生气，垂眼和低头不写 toward。")
+                }
+                guard originalLook != nil,cast.indices.contains(face.actor),
                       s.moves.indices.contains(face.actor),["表情","静候","点头","摇头"].contains(s.moves[face.actor]),
                       Self.focusIndex(s.lens,count:cast.count).map({ $0==face.actor }) ?? true,
                       !face.lowersGaze || (cast.count==1 && s.actorView==nil),
@@ -3510,14 +3546,14 @@ struct DirectorService {
 
             For one original actor with originalLook.style, direct cuts by what the audience learns. Establish the place, isolate a meaningful detail on the revelation, show its consequence in the actor, return to context when useful. Choose lens 眼神特写 for a decisive silent change of gaze or a story beat about a reflection in the eyes, 面部特写 for a facial reaction where the mouth matters (including speech). For a reflected clock, hanging lamp or distant light, name the object being watched in beat. Keep that moment distinct from looking away. Give these a story-specific faceBeat. Use 表盘特写 only to read the fixed station or wall clock, 吊灯特写 only when a hanging lamp itself changes or matters in this beat. Name that specific subject in beat. These inserts isolate the object (静候, no faceBeat, no speech). One location supports one such fixture.
             For a lasting mark on a surface that carries a memory, a clue or a reveal, isolate the mark itself for a beat when appropriate. Use 焊痕特写 for a weld on a metal railing, 刻痕特写 for a score or gouge in a rail, 裂纹特写 for a fracture in stone paving. Describe the actual surface and mark in beat. Keep the same location and use 静候 without faceBeat or speech. This is independent of the clock or lamp. Only one such mark per location. Never use a surface mark without support in the story. For a particular sewn button on the closed coat or jacket of a single standing adult, use 衣扣特写 on the beat when the audience needs to see the button itself to understand the story (e.g. a clue, repair or memory). Keep its position and colours in cast.design and name it in beat. This shows the actual garment. Use 静候, no prop, speech or hand gesture. A downward look already established can continue with 垂眼. Place the character's reaction on a visible face shot. Omit this lens for ordinary costume descriptions, manipulating a button, or a loose button. For a small object carried by a solo actor see 手持物特写 below. For other objects keep the actor and surroundings visible with an ordinary lens. Never substitute a different object mentioned elsewhere in the story. Do not invent objects or extra beats for these lenses. All detail lenses require stationary acting (静候/表情/点头/摇头), unchanged x, no actorView, originalPerformance or camera/focus timing. Omit prop except on 手持物特写. Use ordinary lenses for travel, physical action and ensembles. Respect explicit framing.
-            For a small hand-held object central to a solo standing actor's discovery, use 手持物特写 when the audience needs to read it. Keep the same short prop name, "carry":0 and moves ["静候"] on its inserts and on its establishing shot in hand. Include the object's design in propDesigns. For a hinged pocket watch, locket, compact or keepsake case put "propAction":"open" / "close" ONLY on the actual opening / closing shot. Separate the two actions. An intervening shot showing the object does not repeat an action. Preserve any stated dial time, shape, decoration and colour. Never turn a held watch into a wall clock or lamp. For a reaction, omit prop, carry and propAction, the object stays in hand. No handBeat, transfer, dialogue or faceBeat during an insert. Do not add a carried item or mechanical action absent from the story.
+            For a small hand-held object central to a solo standing actor's discovery, use 手持物特写 when the audience needs to read it. Keep the same short prop name, "carry":0 and moves ["静候"] on its inserts and on its establishing shot in hand. Include the object's design in propDesigns. For a hinged pocket watch, locket, compact or keepsake case put "propAction":"open" / "close" ONLY on the actual opening / closing shot. Separate the two actions. An intervening shot showing the object does not repeat an action. Preserve any stated dial time, shape, decoration and colour. Never turn a held watch into a wall clock or lamp. Only the establishing shot in hand and shots of the object include prop and carry. 面部特写 and 眼神特写 NEVER include prop, carry, propAction or handBeat, even during continued possession. The hand stays posed off camera. On an object insert omit handBeat, faceBeat, actorView, gestureTiming, transfer and dialogue. Do not add a carried item or mechanical action absent from the story.
             "wind" means WEATHER only. Ask whether the trees would still move without the vehicle. 列车带起的风、衣角翻动及车尾离开后的发梢余动都由引擎从列车的位置计算。若只有车风而无自然风，每一镜都写 "wind":0，包括过车和余动的镜头。 For independent wind in the story, put a signed integer "wind" (-10...10) on the affected SHOT. Positive blows toward screen right (从左吹来), negative toward screen left (从右吹来). Choose strength from the story. Repeat on consecutive shots for a continuing breeze, use 0 when it dies down. Omit for unrelated stories. Keep the hair design independent of the gust.
             Match the acting controls to the visible change. A silent look, a smile or a pause can be played with faceBeat alone. Reserve originalPerformance.body and steps for a weight shift or footwork the audience needs to see. Keep the feet planted when only the expression changes.
             For a solo standing adult with a free hand, use the optional SHOT field "handBeat" for physical gestures explicitly present in the story. Use "抚胸" when a hand comes to rest against their own chest, "握拳" when they clench a fist at their side, "松开" when they unclench or lower the hand. Put the event on the matching source beat. The pose persists across quiet cuts until changed. For an already clenched hand, establish 握拳 on an earlier quiet shot at this location, even if only the later release is emphasized. Never start with 松开. Only with moves 静候, 表情, 点头 or 摇头, no prop, gestureTiming, actorView or originalPerformance. It may accompany faceBeat. When the fingers closing, opening or resting against cloth carry a silent beat, choose lens 手部特写 to isolate that gesture. Pair it with handBeat or cut to the held gesture in the same scene. Use 推进 when the face and hand need to be seen together. Omit for ordinary emotion, touching someone else, holding an object, or actions that require two hands.
             Only on the shot where a handBeat changes the hand pose, use optional "handPace" for a specific quality of motion in the prose. 试探 starts, checks back and tries again when the character hesitates or tests a painful movement. 迅速 for sudden action, 缓慢 for an unbroken slow gesture. 逐指 is for expressly curling or opening the fingers one by one, only into or out of a fist. Read repeated actions separately and reflect any change in effort or speed. Omit for ordinary movement or a pose already held.
             Distinguish wet eyes from a tear that actually rolls down the cheek. When the prose explicitly describes either, use faceBeat mood 担心 and choose detail 含泪 for pooling or 落泪 for release. Both can be performed with a three-quarter face. For a tear leaving the eye, include the cheek in the shot. Use blink only if supported. Never add tears just because a character is sad. Leave settle absent when the expression persists. If the emotion changes within the same beat, put the resulting mood in settle. A smile is 开心, an explicit return to calm is 平静. Preserve the final expression in the story instead of inventing a release.
             When the story explicitly describes a solo actor looking down, distinguish the action. For the eyes alone choose faceBeat.detail "垂眼". For lowering the head (e.g. 低下头, 垂首, 低头看) choose faceBeat.detail "低头" with moves ["静候"] or ["表情"], no originalPerformance or gestureTiming. The gaze leads a single downward head turn followed by the shoulders. Keep enough of the actor visible to read the change. Neither is a repeated nod or a greeting bow. Omit toward and actorView. Never infer downward gaze from worry or a stare alone.
-            For any faceBeat, mood MUST be 惊讶/担心/开心/生气. 平静 is allowed only as settle. Omit settle for a sustained mood. Use one detail at a time. Example for lowering the head in concern: {"actor":0,"mood":"担心","detail":"低头","peak":36}. A quiet pause with no change of expression needs no faceBeat.
+            For any faceBeat, mood MUST be 惊讶/担心/开心/生气. 平静 is allowed only as settle. Omit settle for a sustained mood. Never repeat mood in settle. A final camera pullback on the same stationary actor retains the preceding smile. Use one detail at a time. Example for lowering the head in concern: {"actor":0,"mood":"担心","detail":"低头","peak":36}. A quiet pause with no change of expression needs no faceBeat.
             If the actor keeps looking down at the same thing over a cut, mark the motion once with "低头" and each immediately following shot of that same downward fixation with "垂眼". This holds the lowered head and eyes across the edit, even as the expression changes. Keep location, position, facing and a stationary move unchanged. End the hold when attention shifts. Do not add shots just for this rule.
 
             Keep the stated age group, distinctive facial traits (including eye shape and lashes when given), exact garment type, trousers and footwear in cast.design using the story's words. Separate permanent traits from momentary expressions. Describe only visible features there. Do not list absent items or infer facial hair, headwear or equipment from an occupation. Leave architecture, fixtures, rails, full-size trains and ferries in the location design and shot beats. The scenery engine animates vehicles. Describe direction, arrival, stop or departure in the relevant beats. Establish motion in a wide shot and leave space behind the actor where appropriate. For a vehicle already gone at the opening, show only its aftermath. Never duplicate a scenic vehicle as a prop or cast member. Only use prop for a separately staged object. Preserve explicit object actions and close-ups.
@@ -3623,6 +3659,7 @@ struct DirectorService {
             try Task.checkCancellation()
             var passedDrawing=false
             var previousFigure:String?
+            var cutReminder=""
             var shortRecord=compact
             do {
                 guard let a = raw.firstIndex(of:"{"), let b = raw.lastIndex(of:"}"), a < b else {
@@ -3697,6 +3734,9 @@ struct DirectorService {
                     if let adjusted = settled.scene as? T { value = adjusted }
                 }
                 if var board = value as? DirectorBoard {
+                    if glm,attempt<attempts,system.contains(DirectorBoard.OriginalLook.instructions) {
+                        cutReminder=board.cutReminder
+                    }
                     // A provider may suggest relative weights, never a locked
                     // delivery clock. Only the user's parsed header can set it.
                     board.lockedShotFrames = nil
@@ -3749,7 +3789,7 @@ struct DirectorService {
                     trace.step("角色绘制 · 沿用本次已验收量体并逐镜检查动作")
                     return measured
                 }
-                hint = "\nCorrect this validation error and return the whole JSON again: "+reason
+                hint = "\nCorrect this validation error and return the whole JSON again: "+reason+cutReminder
                 if brushBrief != nil,reason.contains("实际可见远/中/近景格数") {
                     hint += "\n根据上面的远、中、近景实测格数，三层分别至少要 24、24、8。保留原场景与分镜，扩大不足那一层的可见主体，留出前后景的间隙。透明亮点和细线不够支撑一整层。若中景有水面，保留 lake 和主景为 mid，将脚下的铺地 paving 作为 near，放在最后一件 mid 后面。近景用完整的面，不能只放栏杆和碎光。只返回完整的短布景 JSON。"
                 }

@@ -175,8 +175,16 @@ struct FilmPreviewReel {
     private(set) var bytes=0
     private(set) var omitted=0
     var timeline:FilmPreviewTimeline? = nil
+    #if ANIMUSE_FILM_HOST
+    // The live host retains the original bytes for comparison even
+    // when the phone's bounded cache would have evicted the sample.
+    private(set) var issued=[Sample]()
+    #endif
 
     mutating func keep(_ sample:Sample) {
+        #if ANIMUSE_FILM_HOST
+        if GLM54LiveTest.enabled { issued.append(sample) }
+        #endif
         let size=sample.image.count
         guard size>0,size<=Self.limit else { omitted+=1; return }
         if sample.midpoint && bytes+size>Self.limit {

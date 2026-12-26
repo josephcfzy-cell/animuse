@@ -242,7 +242,7 @@ actor GLM54LiveTest {
                    "paint.ticks","paint.minute","paint.tiers","paint.tint","paint.roofs","须引用前面",
                    "倒影需引用","分层过密","透视布景超过","铺装的远端","拱廊近端","绑定","轮廓","景层名称","中景标志","三种景层","中景 landmark",
                    "paint.mark","远灯 beacon 被遮住","远灯 beacon 参数不符","远灯 beacon 要用独立","远灯 beacon","材质细节","痕迹","paint.ignite","主钟的表盘","主景缺少悬挂空间","局部特写只用于","主灯玻璃","主灯需要","可见远/中/近景","手机校核预算","可见承托面","遮住表演区域","光晕需要独立图层",
-                   "头缺少相接的宽亮暗面","躯干缺少相接的宽亮暗面","缺少相接的宽亮暗面","propAction","手持物","faceBeat","标记的眼睛或可动瞳孔","颈部在轴点","肢体轴点","骨节之间","没有可核对的体积","原画精制","眼眉分组","头身","发型分层","角色绘制",
+                   "头缺少相接的宽亮暗面","躯干缺少相接的宽亮暗面","缺少相接的宽亮暗面","人物反应","手持物","propAction","faceBeat.settle","faceBeat","originalLook","标记的眼睛或可动瞳孔","颈部在轴点","肢体轴点","骨节之间","没有可核对的体积","原画精制","眼眉分组","头身","发型分层","角色绘制",
                    "paint.travel","车船运动","渡轮需要","站台需要","轨道、列车","先画 lake","handPace","handBeat","逐指动作","手部特写","视角切换","静候角色","保持站位","局部特写","机位 lens","cameraTiming","gestureTiming","原创动作","时长权重","片名、场景","句号分镜","分镜缺少","总帧数","描述 beat","原创场景名","镜头长度","演员数量",
                    "移焦","景层核验","图层、路径或画幅","台词角色未在分镜中找到","镜头数量与对白不一致",
                    "台词角色与表演提示有歧义","分镜讲的是另一个故事","没有可说台词的角色","请在对白前写明说话角色","校验失败"]
@@ -2317,6 +2317,26 @@ actor GLM54LiveTest {
                         fronts+=1
                     }
                 }
+                var glints=0
+                for i in 0..<4 {
+                    let rooms=LiveCloth.polygon(walls.shapes[(i+3)*5+4])
+                    let streaks=LiveCloth.polygon(art.shapes[first+8+i*2])
+                    guard rooms.count==streaks.count else { throw FilmRequestError.failed }
+                    for k in 0..<(streaks.count+2)/6 {
+                        let offset=k*5
+                        let glint=streaks[offset..<(offset+4)]
+                        let low=glint.map(\.y).min()!,high=glint.map(\.y).max()!
+                        let a=streaks[offset],b=streaks[offset+2]
+                        let light=rooms[offset..<(offset+4)].map(\.x)
+                        let dx=abs(a.x+b.x-light.min()!-light.max()!)/2
+                        guard low>line,high-low<=5,b.x-a.x>=10,dx<=3 else {
+                            print("Online glint mismatch · panel \(i) · offset \(dx) · height \(high-low)")
+                            throw FilmRequestError.failed
+                        }
+                        glints+=1
+                    }
+                }
+                print("Online glints · \(glints) matched to lit windows")
                 let roots=points.indices.filter { (first..<(first+7)).contains(points[$0].ref.shape) && rest[$0].y==line }
                 let free=points.indices.filter { (first..<(first+15)).contains(points[$0].ref.shape) && rest[$0].y>line }
                 var peak=0.0,step=0.0,samples=0,joins=0
@@ -2677,6 +2697,33 @@ actor GLM54LiveTest {
                 let drift=zip(settled,last).map { $0.distance(to:$1) }.max() ?? 0
                 print("Online smile · final lip offset \(lift) · drift after settling \(drift) · F\(phrase.settle)–\(end)")
                 guard lift>0.001,drift<0.001 else { throw FilmRequestError.failed }
+            }
+            if !embedded,let bank,!bank.tags.contains("film-drawn-dialogue"),
+               board.cast.count==1,let tail=cuts.indices.last,tail>0,
+               board.shots[tail].lens=="拉远",let end=cuts[tail].last,
+               let closed=bank.childIDs.first,let cel=p.layer(closed),
+               let track=cel.pointAnimation,let base=cel.art {
+                let phrases=Dictionary(uniqueKeysWithValues:cuts.indices.compactMap { i -> (Int,FilmAgentStory.FacePhrase)? in
+                    guard let phrase=FilmAgentStory.FacePhrase(actor:0,shot:board.shots[i],cut:cuts[i],cue:"") else { return nil }
+                    return (i,phrase)
+                })
+                let holds=FilmAgentStory.SmileHold.plan(board.shots,cuts:cuts,phrases:phrases)
+                if let hold=holds[tail],layer.tags.contains("director:eyes:2") {
+                    let rest=PointEditing.points(in:base).map(\.position)
+                    guard let first=track.positions(at:p.frameClock.seconds(hold.source.settle)),
+                          first.count==rest.count else { throw FilmRequestError.failed }
+                    let lift=zip(rest,first).map { $0.distance(to:$1) }.max() ?? 0
+                    var drift=0.0
+                    for frame in hold.source.settle...end {
+                        guard let points=track.positions(at:p.frameClock.seconds(frame)),
+                              points.count==first.count else { throw FilmRequestError.failed }
+                        drift=max(drift,zip(first,points).map { $0.distance(to:$1) }.max() ?? 0)
+                    }
+                    print("Online pullback · F\(hold.source.settle)–\(end) · lip offset \(lift) · max drift \(drift)")
+                    guard lift>0.001,drift<0.001 else { throw FilmRequestError.failed }
+                } else if phrases[tail-1]?.last == .happy {
+                    print("Online pullback · separate performance")
+                }
             }
             var spans=[Int](),visible=0,checked=0,contacts=0
             var peakCavity=0.0
@@ -3565,7 +3612,8 @@ actor GLM54LiveTest {
             }
         }
         let clock=film.project.frameClock
-        for sample in reel.samples {
+        guard reel.issued.count==reel.samples.count+reel.omitted else { throw FilmRequestError.failed }
+        for sample in reel.issued {
             let shot=film.shot(sample.frame)
             guard shot+1==sample.shot,film.beats[shot]==sample.beat,
                   try StandaloneSVG.encode(film.project,time:clock.seconds(sample.frame))==sample.image else {
@@ -3586,7 +3634,7 @@ actor GLM54LiveTest {
                 }
             }
         }
-        print("Online timeline · \(film.frames) indices × 3 rates · \(reel.samples.count) matched · \(between.count) extra frames · \(generated) saved")
+        print("Online timeline · \(film.frames) indices × 3 rates · \(reel.issued.count) matched including \(reel.omitted) evicted · \(between.count) extra frames · \(generated) saved")
     }
 
     @MainActor static func run() async throws {

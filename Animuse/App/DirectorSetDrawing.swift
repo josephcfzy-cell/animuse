@@ -669,10 +669,45 @@ enum DirectorSetDrawing {
             }
         }
         let space=decoder.userInfo[FixtureSpace.key] as? FixtureSpace
+        // At a single waterfront the deck is the only solid footing
+        // between us and the water. A rail painted after the water and
+        // standing wholly inside its near half cannot rest on a wave.
+        // Keep distant banks, landmarks and custom surfaces untouched.
+        let landing:String? = {
+            guard let deck,deck<=824,galleries.isEmpty,
+                  decks.first?.piece.cutouts?.isEmpty != false,paving?.mark==nil,
+                  planes.filter({ $0.paint?.kind == .rail }).count==1,
+                  planes.filter({ $0.paint?.kind == .lake }).count==1,
+                  let water=planes.firstIndex(where:{ $0.paint?.kind == .lake }),
+                  let edge=planes.firstIndex(where:{ $0.paint?.kind == .rail }),
+                  let floor=planes.firstIndex(where:{ $0.paint?.kind == .paving }),
+                  water<edge,water<floor,planes[water].piece.depth != .near,
+                  planes[water].piece.foreground != true,
+                  let lake=planes[water].paint,let brush=planes[edge].paint,brush.mark==nil,
+                  let y=brush.y,(48...240).contains(brush.size ?? 100) else { return nil }
+            let surface=lake.y ?? layout.horizon+40
+            let base=y+14,depth=deck-surface
+            let row=planes[edge]
+            guard depth>=64,base>=surface+depth/3,base<deck,
+                  row.piece.name != landmark,!row.landmark,
+                  row.piece.lights?.isEmpty != false,row.piece.cutouts?.isEmpty != false,
+                  !planes.contains(where:{ $0.paint?.source==row.piece.name }) else { return nil }
+            return row.piece.name
+        }()
         func supportedRail(_ row:Plane) -> Rail? {
             guard row.piece.depth == .mid,row.piece.foreground != true,
                   row.piece.paths.isEmpty,(row.piece.opacity ?? 100)==100,
-                  let b=row.paint,b.kind == .rail,(48...240).contains(b.size ?? 100) else { return nil }
+                  var b=row.paint,b.kind == .rail,(48...240).contains(b.size ?? 100) else { return nil }
+            if row.piece.name==landing,let y=b.y,let deck {
+                let gap=deck-y-14,size=b.size ?? 100
+                if gap>size/2 {
+                    // Preserve part of the silhouette over the water.
+                    // Overextending the posts alone would make the base
+                    // grow taller than the openings.
+                    b.y=deck-14
+                    b.size=min(240,size+min(size/3,gap/2))
+                }
+            }
             var rail=Rail(b,horizon:layout.horizon,deck:row.piece.lights?.isEmpty != false ? deck : nil,
                           behindActors:pavedOnly)
             if let deck,let wall,row.piece.cutouts?.isEmpty != false,
@@ -823,7 +858,15 @@ enum DirectorSetDrawing {
                 }
                 if b.kind == .rail {
                     pen.railing=supportedRail(row)
-                    if let rail=pen.railing { lastRailFoot=max(lastRailFoot ?? 0,rail.foot) }
+                    if let rail=pen.railing {
+                        lastRailFoot=max(lastRailFoot ?? 0,rail.foot)
+                        #if ANIMUSE_FILM_HOST
+                        if GLM54LiveTest.enabled,landing==piece.name,let deck,let y=b.y {
+                            print("Online quay rail · prior gap \(deck-y-14) · final gap \(deck-rail.foot) · height \(rail.height)")
+                            guard (0...2).contains(rail.foot-deck) else { throw FilmRequestError.failed }
+                        }
+                        #endif
+                    }
                 }
                 // A stack of ridges with no elevation at one horizon must not
                 // retrace the same peaks. Explicit relief still wins.
@@ -2046,10 +2089,17 @@ enum DirectorSetDrawing {
                 }
                 for room in block.lights {
                     let z=y+projection(room.y)
-                    let length=max(3,min(20,room.width/2+z/160))
-                    let width=max(3,room.width)
-                    sparks.append([point(room.x,z),point(room.x+width,z-1),
-                                   point(room.x+3*width/4,z+length),point(room.x+width/3,z+length/2)])
+                    // A point light breaks across the nearest wave
+                    // crests. Stretch along the water, shortening to a
+                    // hairline at the bank. Its centre still belongs to
+                    // the actual window, independent of camera motion.
+                    let distance=z-y
+                    let half=min(24,max(5,room.width*3/4+distance/20))
+                    let centre=room.x+room.width/2+(z%5)-2
+                    let height=min(4,1+distance/47)
+                    let slant=centre<keyX ? -1 : 1
+                    sparks.append([point(centre-half,z),point(centre+half/3,z-1),
+                                   point(centre+half,z+slant),point(centre-half/3,z+height)])
                 }
                 shapes(mix(surface,block.glass,36),panes)
                 shapes(mix(surface,block.rooms,windowLight==nil ? 48 : 76),sparks)

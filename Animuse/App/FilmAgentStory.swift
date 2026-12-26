@@ -2495,8 +2495,8 @@ enum FilmAgentStory {
     }
 
     /// A held expression reuses the exact settled drawing, including the
-    /// cheeks. Only follow an explicit continuation on a solo stationary
-    /// shot. A new expression, speaker or angle owns its own face.
+    /// cheeks. A final widening of the same static pose doesn't end
+    /// the reaction. A new expression, speaker or angle owns its own face.
     struct SmileHold {
         let source:FacePhrase
         let last:Int
@@ -2508,18 +2508,28 @@ enum FilmAgentStory {
             var result=[Int:SmileHold]()
             for (i,source) in phrases {
                 guard shots.indices.contains(i),shots[i].moves.count==1,shots[i].actorView==nil,
-                      shots[i].faceBeat?.mood=="开心",source.first == .happy,source.last == .happy,
+                      let reaction=shots[i].faceBeat,reaction.actor==0,
+                      (reaction.settle ?? reaction.mood)=="开心",source.last == .happy,
+                      (source.cue.isEmpty || source.cue=="垂眼"),
                       !blocked.contains(i),!source.cut.isEmpty else { continue }
                 var j=i+1
                 while j<shots.count {
                     let s=shots[j]
+                    // A quiet cut to a wider view can describe only the
+                    // surroundings. Don't require another description
+                    // of the actor's lips in the camera move.
+                    let pullback=j==shots.count-1 && s.lens=="拉远" && s.moves==["静候"] &&
+                        s.prop==nil && s.propAction==nil && s.faceBeat==nil && s.handBeat==nil &&
+                        s.turnIntoView != true && s.gestureTiming?.isEmpty != false &&
+                        s.beat.range(of:#"恢复|变回|平静|消退|淡去|淡下|淡了|落下|止笑|无表情|合上眼|闭眼|低头|转头|回头|转身|转开|垂下|开口|说话|回答|叫喊|难过|惊讶|担心|生气|哭|沉下|敛去|fade[s]?|stop[s]?|neutral|frown|serious"#,
+                                     options:[.regularExpression,.caseInsensitive])==nil
                     guard !blocked.contains(j),phrases[j]==nil,!cuts[j].isEmpty,
                           s.moves==["挥手"] || s.moves==["静候"],s.end==shots[i].end,
                           s.location==nil || s.location==shots[i].location,
-                          s.carry==nil,s.actorView==nil,s.originalPerformance==nil,s.listenerReaction==nil,
+                          s.carry==nil,s.actorView==nil,s.originalPerformance?.isEmpty != false,s.listenerReaction==nil,
                           s.beat.range(of:#"[“”「」『』\"‘’]|消失|收起|收敛|褪去|不再|没有|强颜|苦笑|冷笑|僵|退去|散去|凝固|止住|泪"#,
                                        options:.regularExpression)==nil,
-                          s.beat.range(of:#"笑意(?:仍|未减|不减|还在|温和|犹在)|(?:依旧|仍然|依然|保持|继续|带着|含着)(?:微笑|笑意|笑容|笑着)|笑容(?:依旧|仍在|未变)"#,
+                          pullback || s.beat.range(of:#"笑意(?:仍|未减|不减|还在|温和|犹在)|(?:依旧|仍然|依然|保持|继续|带着|含着)(?:微笑|笑意|笑容|笑着)|笑容(?:依旧|仍在|未变)"#,
                                        options:.regularExpression) != nil else { break }
                     j+=1
                 }
@@ -2566,11 +2576,13 @@ enum FilmAgentStory {
 
         static func jaw(_ phrases:[Int:FacePhrase],holds:[Int:SmileHold],spoken:Set<Int>,
                         cuts:[Range<Int>]) -> [Int:Vec2] {
-            var samples=DirectorPortrait.JawRig.acting(phrases,spoken:spoken)
+            let original=DirectorPortrait.JawRig.acting(phrases,spoken:spoken)
+            var samples=original
             for (i,hold) in holds {
+                // Retain the intake of breath in surprise → joy. Only
+                // the resolved pose extends across the widening shot.
                 for frame in cuts[i] {
-                    let (a,b)=hold.source.weights(hold.sample(frame))
-                    samples[frame]=Vec2(0,a+b)
+                    samples[frame]=original[hold.sample(frame)]
                 }
             }
             return samples
