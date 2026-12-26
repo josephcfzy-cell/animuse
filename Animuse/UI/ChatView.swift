@@ -1381,13 +1381,24 @@ private struct FilmMotionPreview:View {
         let take=loop ? range : 0..<timeline.frames
         let rate=timeline.rate*speed
         var origin=frame,cursor=frame
-        var start:TimeInterval?
+        var start:TimeInterval?,deadline:TimeInterval?
+        var readback:TimeInterval=0
         do {
             // Coalesce drag events before a full exposure. An obsolete
             // job must never replace a more recent seek.
             if !animate { try await Task.sleep(nanoseconds:32_000_000) }
             while !Task.isCancelled,revision==job,phase == .active {
+                // Draw one picture ahead on the reader. Sleep only for
+                // the time left after readback. A slow frame can arrive
+                // late but a fast one must never replace its predecessor
+                // before the scheduled presentation.
+                let began=ProcessInfo.processInfo.systemUptime
                 let still=try await reader.picture(timeline,frame:cursor,moving:animate)
+                try Task.checkCancellation()
+                let finished=ProcessInfo.processInfo.systemUptime
+                if let deadline,deadline>finished {
+                    try await Task.sleep(for:.seconds(deadline-finished))
+                }
                 try Task.checkCancellation()
                 guard revision==job,phase == .active else { return }
                 image=still
@@ -1395,21 +1406,33 @@ private struct FilmMotionPreview:View {
                 frame=cursor
                 guard animate else { return }
                 let now=ProcessInfo.processInfo.systemUptime
+                // Exclude pipeline setup and asset preparation at entry.
+                if start != nil {
+                    let cost=min(2/rate,max(0,finished-began))
+                    readback=readback==0 ? cost : readback*0.74+cost*0.26
+                }
                 let zero=start ?? now
                 start=zero
-                let due=zero+Double(cursor-origin+1)/rate
-                if due>now { try await Task.sleep(for:.seconds(due-now)) }
-                try Task.checkCancellation()
-                guard revision==job else { return }
+                // A late contact must survive the next refresh even
+                // if readback of the following picture is already done.
+                let linger=now+min(1.0/60.0,1.0/rate)
                 if cursor==take.upperBound-1 {
-                    if !loop { seek(cursor);return }
+                    let due=max(linger,zero+Double(cursor-origin+1)/rate)
+                    if !loop {
+                        if due>now { try await Task.sleep(for:.seconds(due-now)) }
+                        try Task.checkCancellation()
+                        guard revision==job,phase == .active else { return }
+                        seek(cursor)
+                        return
+                    }
                     cursor=take.lowerBound
                     origin=cursor
+                    deadline=due
                     start=nil
                 } else {
-                    let elapsed=ProcessInfo.processInfo.systemUptime-zero
-                    cursor=max(cursor+1,timeline.next(after:cursor,origin:origin,elapsed:elapsed,
-                                                       speed:speed,stop:take.upperBound-1))
+                    cursor=timeline.queued(after:cursor,origin:origin,elapsed:now-zero,speed:speed,
+                                           readback:readback,stop:take.upperBound-1)
+                    deadline=max(linger,zero+Double(cursor-origin)/rate)
                 }
             }
         } catch is CancellationError { return }
@@ -1441,6 +1464,25 @@ private struct FilmMotionPreview:View {
                     .font(.subheadline.monospacedDigit()).foregroundStyle(.secondary)
             }
             Text(timeline.beats[shot])
+            if !timeline.cuts.isEmpty {
+                ScrollView(.horizontal,showsIndicators:false) {
+                    HStack(spacing:8) {
+                        let marks=timeline.accents[shot]
+                        let checks=[range.lowerBound,(range.lowerBound+range.upperBound-1)/2,range.upperBound-1]
+                        Text(marks.isEmpty ? "取景帧" : "动作帧").font(.subheadline).foregroundStyle(.secondary)
+                        ForEach(marks.isEmpty ? Array(Set(checks)).sorted() : marks,id:\.self) { target in
+                            Button { seek(target) } label: {
+                                Text("F\(target)").font(.callout.monospacedDigit())
+                                    .frame(minWidth:44,minHeight:28)
+                            }
+                            .buttonStyle(.bordered)
+                            .tint(target==frame ? Color.accentColor : Color.secondary)
+                            .accessibilityLabel("查看第 \(target) 帧")
+                            .accessibilityIdentifier("chat.preview.acting.\(target)")
+                        }
+                    }
+                }
+            }
             HStack(spacing:16) {
                 Picker("播放速度",selection:$speed) {
                     Text("¼×").tag(0.25)

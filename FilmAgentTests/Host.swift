@@ -255,6 +255,8 @@ actor GLM54LiveTest {
                     print("Online eye design · opening \(model.features[1]) · tilt \(model.features[2]) · iris \(model.irisSize) · weight \(model.lashWeight) · curve \(curve) · fan \(model.lashFan)")
                 }
                 print("Online haircut · \(style.rawValue) · length \(model.features[4]) · wind \(model.features[5]) · wave \(q.hairWave ?? 0)")
+            } else if let a=model.anatomy {
+                print("Online profile design · maturity \(a.profileAge ?? -1) · hairline \(a.profileHairline ?? -1) · silver \(a.profileSilver ?? -1) · length \(model.features[4])")
             }
         }
         // Numeric accounting only. Neither text nor reasoning is logged.
@@ -983,7 +985,8 @@ actor GLM54LiveTest {
         if measured>0,toward*2<measured { throw FilmRequestError.failed }
     }
 
-    static func profileMouth(_ p:Project,head:Layer,art:VectorArt) throws {
+    static func profileMouth(_ p:Project,head:Layer,art:VectorArt,board:DirectorBoard,
+                             cuts:[Range<Int>],fitted:Bool) throws {
         let prefix="director:profile-expression:"
         guard let tag=head.tags.first(where:{ $0.hasPrefix(prefix) }),
               let i=Int(tag.dropFirst(prefix.count)),art.shapes.indices.contains(i),
@@ -1000,6 +1003,62 @@ actor GLM54LiveTest {
             high=max(high,end)
         }
         print("Online profile · lip corner lift \(Int((low*100).rounded()))...\(Int((high*100).rounded())) final \(Int((end*100).rounded())) per 100 px")
+        guard fitted else { return }
+        // The three quadratic bands share the same x and endpoints.
+        // Ordered handles prove containment along the entire arc. With
+        // linear key blending this also holds between adjacent keys.
+        func read(_ sample:VectorArt) throws -> (Double,Double) {
+            var spans=[(Double,Double)](),back=Vec2.zero,centre=0.0
+            for j in i...i+2 {
+                guard sample.shapes.indices.contains(j) else { throw FilmRequestError.failed }
+                let row=sample.shapes[j].commands
+                guard row.count==4,case .move(let a)=row[0],case .quad(let b,let c)=row[1],
+                      case .quad(let d,let e)=row[2],c.distance(to:contact)<1e-6,
+                      e.distance(to:a)<1e-6,b.y<d.y,abs(b.x-d.x)<1e-6 else { throw FilmRequestError.failed }
+                if j==i { back=a;centre=b.x }
+                guard a.distance(to:back)<1e-6,abs(centre-b.x)<1e-6 else { throw FilmRequestError.failed }
+                spans.append((b.y,d.y))
+            }
+            let width=abs(contact.x-back.x)
+            guard width>1,spans[0].0<spans[1].0,spans[1].1<=spans[2].0+1e-6,
+                  spans[2].1<spans[0].1 else { throw FilmRequestError.failed }
+            return ((spans[0].1-spans[0].0)/(2*width),(spans[1].1-spans[1].0)/(2*width))
+        }
+        let resting=try read(art)
+        var count=0
+        for (n,cut) in cuts.enumerated() {
+            var gape=0.0,enamel=0.0
+            for tick in (2*cut.lowerBound)...(2*(cut.upperBound-1)) {
+                let time=Double(tick)/(2*p.frameClock.rate)
+                guard let posed=head.vectorArt(at:time) else { throw FilmRequestError.failed }
+                let v=try read(posed)
+                gape=max(gape,v.0)
+                enamel=max(enamel,v.1)
+                count+=1
+            }
+            if let beat=board.shots[n].faceBeat,let style=beat.smile,
+               !head.tags.contains("director:profile-voice:\(n+1)"),
+               let marks=DirectorBoard.Shot.FaceBeat.landmarks(cut,peak:beat.peak) {
+                let frame=beat.mood=="开心" ? marks.peak : marks.settle
+                let pose=Pose(project:p,time:p.frameClock.seconds(frame))
+                // A keyed but inactive drawing is not a visible smile.
+                if let owner=p.layer(head.parentID),owner.kind == .switchLayer {
+                    guard pose.isVisible(head),pose.activeSwitchChild(owner)?.id==head.id else {
+                        print("Online profile mismatch · closed cel is hidden in shot \(n+1)")
+                        throw FilmRequestError.failed
+                    }
+                }
+                guard let live=head.vectorArt(at:p.frameClock.seconds(frame)) else { throw FilmRequestError.failed }
+                (gape,enamel)=try read(live)
+                print("Online profile grin · shot \(n+1) · \(style.rawValue) · gap \(gape) · enamel \(enamel) · rest \(resting.0)")
+                switch style {
+                case .bright: guard gape>0.10,enamel>0.04 else { throw FilmRequestError.failed }
+                case .laugh: guard gape>0.17,enamel>0.04 else { throw FilmRequestError.failed }
+                case .small: break
+                }
+            }
+        }
+        print("Online profile bands · \(count) half-frame samples inside")
     }
 
     // Inspect the final editable scene, after any detached speaking eyes
@@ -3669,6 +3728,29 @@ actor GLM54LiveTest {
                     guard let art=f<0 ? layer.art : layer.vectorArt(at:t,samplingPaint:false),embedded else { return nil }
                     return PointEditing.points(in:VectorArt(shapes:Array(art.shapes[lip..<(lip+4)]))).map(\.position)
                 }
+                let closed=bank?.childIDs.first.flatMap { p.layer($0) }
+                let source=closed ?? layer
+                for mark in source.tags where mark.hasPrefix("director:lip-lead:") {
+                    let frames=mark.split(separator:":").compactMap { Int($0) }
+                    guard frames.count==2,frames[1]-frames[0]>=5 else { throw FilmRequestError.failed }
+                    let mid=frames[0]+(frames[1]-frames[0]+1)/2
+                    guard let a=drawing(frames[0]),let b=drawing(frames[1]),let m=drawing(mid),
+                          a.count==52,b.count==52,m.count==52 else { throw FilmRequestError.failed }
+                    // Work in the moving lip frame. Subtract the same
+                    // centre from both corners, including a head tilt.
+                    func progress(_ i:Int) throws -> Double {
+                        // In the stored point order the endpoints of
+                        // consecutive cubics are at 1, 4, 7 and 10.
+                        let start=a[i]-a[1],d=b[i]-b[1]-start,p=m[i]-m[1]-start
+                        guard d.length>0.001 else { throw FilmRequestError.failed }
+                        let t=p.dot(d)/d.dot(d)
+                        guard (p-d*t).length<0.015,(0...1).contains(t) else { throw FilmRequestError.failed }
+                        return t
+                    }
+                    let near=try progress(0),far=try progress(4)
+                    print("Online corner lead · F\(frames[0])…\(frames[1]) · F\(mid) · near \(near) · far \(far) · embedded \(embedded)")
+                    guard near-far>0.07,near-far<0.31 else { throw FilmRequestError.failed }
+                }
                 let phrases=Dictionary(uniqueKeysWithValues:cuts.indices.compactMap { i -> (Int,FilmAgentStory.FacePhrase)? in
                     guard let phrase=FilmAgentStory.FacePhrase(actor:0,shot:board.shots[i],cut:cuts[i],cue:"") else { return nil }
                     return (i,phrase)
@@ -3782,6 +3864,14 @@ actor GLM54LiveTest {
                 // Both seams must flow through their centre in posed
                 // space, including half frames across a change of mood.
                 for band in bands {
+                    // This is the actual drawing order (c1, c2, end),
+                    // independent of point animation's storage order.
+                    guard band[0].distance(to:band[12])<0.0001,
+                          band[0].distance(to:bands[0][0])<0.0001,
+                          band[6].distance(to:bands[0][6])<0.0001 else {
+                        print("Online lip corner split · shot \(shot+1) · tick \(tick)")
+                        throw FilmRequestError.failed
+                    }
                     for j in [3,9] {
                         let before=band[j]-band[j-1],after=band[j+1]-band[j]
                         guard before.length>1e-6,after.length>1e-6 else { throw FilmRequestError.failed }
@@ -3797,7 +3887,7 @@ actor GLM54LiveTest {
                     let registration=max(a.distance(to:bands[3][col]),z.distance(to:bands[2][12-col]))
                     let order=[a,enamel,tongue,z].map { ($0-a).dot(axis.normalized) }
                     guard registration<0.0001,zip(order,order.dropFirst()).allSatisfy({ $0.0<=$0.1+0.0001 }) else {
-                        print("Online mouth · crossed interior at column \(col)")
+                        print("Online mouth · shot \(shot+1) · tick \(tick) · crossed interior at column \(col) · offsets \(order) · registration \(registration)")
                         throw FilmRequestError.failed
                     }
                     contacts+=1
@@ -4706,7 +4796,13 @@ actor GLM54LiveTest {
             print(detached == nil ? "Online profile · embedded" : "Online profile · separate")
             if let mouth=project.layers.first(where:{ $0.tags.contains(where:{ $0.hasPrefix("director:profile-expression:") }) }),
                let lips=mouth.art {
-                try profileMouth(project,head:mouth,art:lips)
+                try profileMouth(project,head:mouth,art:lips,board:board,cuts:cuts,
+                                 fitted:primary?.profileRevision==1)
+            } else if primary?.profileRevision==1,board.shots.contains(where:{
+                $0.faceBeat?.smile != nil && FilmAgentStory.FacePhrase.eligible(actor:0,shot:$0)
+            }) {
+                print("Online profile mismatch · no smile track")
+                throw FilmRequestError.failed
             }
         }
         // Compare the iris against its aperture before head rotation.
@@ -5185,14 +5281,61 @@ actor GLM54LiveTest {
         }
         let clock=film.project.frameClock
         guard reel.issued.count==reel.samples.count+reel.omitted else { throw FilmRequestError.failed }
+        var measuredReadback=0.0
         for sample in reel.issued {
+            let began=ProcessInfo.processInfo.systemUptime
             let shot=film.shot(sample.frame)
             guard shot+1==sample.shot,film.beats[shot]==sample.beat,
                   try StandaloneSVG.encode(film.project,time:clock.seconds(sample.frame))==sample.image else {
                 print("Online timeline · preview mismatch at \(sample.frame)")
                 throw FilmRequestError.failed
             }
+            measuredReadback=max(measuredReadback,ProcessInfo.processInfo.systemUptime-began)
         }
+        let protected=Set(film.accents.flatMap { $0 })
+        let issued=Set(reel.issued.map(\.frame))
+        guard protected.isSubset(of:issued) else { throw FilmRequestError.failed }
+        // Replaying an issued late timestamp must still visit both
+        // sides of every cut and every action mark, even when its
+        // poster is no longer present. Check the single-take limit too.
+        let edges=Set(film.cuts.flatMap { [$0.lowerBound,$0.upperBound-1] })
+        let required=edges.union(protected)
+        for speed in [0.25,0.5,1.0] {
+            let duration=clock.seconds(end)/speed
+            var seen:Set<Int>=[0],frame=0
+            while frame<end {
+                let next=film.queued(after:frame,origin:0,elapsed:duration,speed:speed,readback:0,stop:end)
+                guard next>frame,next<=end else { throw FilmRequestError.failed }
+                seen.insert(next)
+                frame=next
+            }
+            guard seen==required else {
+                print("Online queued mismatch · missing \(required.subtracting(seen).sorted())")
+                throw FilmRequestError.failed
+            }
+            for (n,cut) in film.cuts.enumerated() {
+                let first=cut.lowerBound,last=cut.upperBound-1
+                for f in cut {
+                    let elapsed=Double(f-first)/(film.rate*speed)
+                    let step=film.queued(after:f,origin:first,elapsed:elapsed,speed:speed,
+                                         readback:measuredReadback,stop:last)
+                    let mark=film.accents[n].first(where:{ $0>f }) ?? last
+                    guard step>=min(last,f+1),step<=mark,step<=f+2,cut.contains(step)
+                    else { throw FilmRequestError.failed }
+                }
+            }
+        }
+        for layer in film.project.layers {
+            guard let tag=layer.tags.first(where:{ $0.hasPrefix(DirectorFigure.Fastening.tag) }) else { continue }
+            let ends=tag.split(separator:":").compactMap { Int($0) }
+            guard ends.count==3 else { throw FilmRequestError.failed }
+            let a=ends[1],b=ends[2],index=film.shot(a)
+            guard film.accents[index]==[a,(a+b)/2,b] else {
+                print("Online queued mismatch · tab contact timing")
+                throw FilmRequestError.failed
+            }
+        }
+        print("Online queued · \(required.count) mandatory · \(protected.count) acting · \(protected.subtracting(retained).count) evicted actions · \(film.frames) frames × 3 speeds · readback \(Int(measuredReadback*1000)) ms")
         var generated=0
         if let path=ProcessInfo.processInfo.environment["ANIMUSE_GLM54_PREVIEWS"],!path.isEmpty {
             let folder=URL(fileURLWithPath:path,isDirectory:true).appendingPathComponent("timeline")
@@ -5236,7 +5379,7 @@ actor GLM54LiveTest {
         struct Story:Decodable { let brief:String }
         let env=ProcessInfo.processInfo.environment
         let example=env["ANIMUSE_GLM54_STORY"] ?? "returnhome"
-        guard ["summit","recognition","nightwatch","lasttrain","returnhome","seaside","gallery","courtyard","farewell","headwind","pier","breakwater","minutehand","glasslight","ridgeline","clockglass","ferryman","windbreak","clockwork","rewind","heartbeat","resolve","respite","pulse","recovery","stevedore","violinist","courier","alarm","localtrain","outbound","express","landing","railwind","concourse","crossing","tidepool","shorecall","westbank","glassbay","inheritance","otaru","redthread","seaglass","cornflower","losttime","encore","reunion","usher","evergreen","afterwork","house","platformnote","gymdoor","shoemaker","shoelace","fasten","lastbutton","sailcloth"].contains(example) else { throw FilmRequestError.notConfigured }
+        guard ["summit","recognition","nightwatch","lasttrain","returnhome","seaside","gallery","courtyard","farewell","headwind","pier","breakwater","minutehand","glasslight","ridgeline","clockglass","ferryman","windbreak","clockwork","rewind","heartbeat","resolve","respite","pulse","recovery","stevedore","violinist","courier","alarm","localtrain","outbound","express","landing","railwind","concourse","crossing","tidepool","shorecall","westbank","glassbay","inheritance","otaru","redthread","seaglass","cornflower","losttime","encore","reunion","usher","evergreen","afterwork","house","platformnote","gymdoor","shoemaker","shoelace","fasten","lastbutton","sailcloth","homeport","sundays"].contains(example) else { throw FilmRequestError.notConfigured }
         let url=URL(fileURLWithPath:"FilmAgentTests/sets/glm54-\(example).json")
         let story=try JSONDecoder().decode(Story.self,from:Data(contentsOf:url))
         let brief:String

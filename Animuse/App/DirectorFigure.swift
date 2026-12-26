@@ -336,6 +336,16 @@ extension DirectorFigure {
             }
         }
 
+        /// Exact grips on the last fully open and first fully shut
+        /// exposure. The editor and the clothing bake use the same pair.
+        var travel:ClosedRange<Int>? {
+            guard end == .zipUp,
+                  let first=cut.first(where:{ (sample($0).fastened ?? 0)>0 }),
+                  let last=cut.first(where:{ sample($0).fastened==1 }),
+                  first>cut.lowerBound,last>first else { return nil }
+            return (first-1)...last
+        }
+
         func sample(_ frame:Int) -> Sample {
             let rate,cap:Double
             switch pace {
@@ -495,11 +505,10 @@ extension DirectorFigure {
         func bake(_ layer:inout Layer,clock:FrameClock) throws {
             guard let base=layer.art else { throw Self.failure }
             let old=layer.pointAnimation,rest=PointEditing.points(in:base).map(\.position)
-            let cut=act.cut
-            guard let first=cut.first(where:{ (act.sample($0).fastened ?? 0)>0 }),
-                  let last=cut.first(where:{ act.sample($0).fastened==1 }),first>cut.lowerBound else { throw Self.failure }
+            guard let travel=act.travel else { throw Self.failure }
+            let first=travel.lowerBound+1,last=travel.upperBound
             var times=Set(old?.keys.map(\.time) ?? [])
-            for f in (first-1)...last { times.insert(clock.seconds(f)) }
+            for f in travel { times.insert(clock.seconds(f)) }
             guard !rest.isEmpty,times.count<=1_000_000/rest.count else { throw Self.failure }
             var track=VectorPointAnimation(art:base),bounds=layer.bounds
             var previous=0

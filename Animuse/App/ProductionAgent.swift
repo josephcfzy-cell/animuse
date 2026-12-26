@@ -4769,6 +4769,11 @@ extension DirectorVisualReview {
     /// The final MP4 is compared at the same moments, after face and audio work.
     static func actingFrames(_ shot:DirectorBoard.Shot,cut:Range<Int>,index:Int,
                              repair:DirectorShotRepair?) throws -> [Int] {
+        if shot.handBeat == .zipUp {
+            let act=DirectorFigure.HandAct(start:.release,end:.zipUp,cut:cut,pace:shot.handPace)
+            guard let grip=act.travel else { throw DirectorFigure.Fastening.failure }
+            return [grip.lowerBound,(grip.lowerBound+grip.upperBound)/2,grip.upperBound]
+        }
         if let action=shot.propAction {
             guard let span=action.timing(cut) else { throw DirectionFailure("道具开合缺少足够的画格。") }
             let edge=span.start+Int((span.mark*Double(span.end-span.start)).rounded())

@@ -2736,7 +2736,7 @@ struct DirectorDrawing:Decodable {
                 guard segments<=36_000 else { throw DirectionFailure("角色轮廓过密，超出精制原画测量上限。请保留大色面，减少碎细节。") }
                 painter.append(.init(slot:slot,layer:part.joint,owner:DirectorPartLayout.owners[part.joint] ?? part.joint,
                                      ring:ring,bounds:b,field:TonalField(shape),
-                                     pad:(4...9).contains(part.portrait?.paintRevision ?? 0) ? CheekPad(shape) : nil))
+                                     pad:(4...10).contains(part.portrait?.paintRevision ?? 0) ? CheekPad(shape) : nil))
             }
         }
         return painter

@@ -2157,6 +2157,8 @@ enum FilmAgentStory {
         let x,y:Double
         let hold:Bool
         var drawings:(from:[[Vec2]],to:[[Vec2]])?
+        var corners:Vec2 = .zero
+        var arc:Vec2? = nil
 
         func apply(_ points:[Vec2],level:Int,in lip:Rect) -> [Vec2] {
             if x==0 && y==0 { return points }
@@ -2165,7 +2167,13 @@ enum FilmAgentStory {
                 let start=drawings?.from[level][i] ?? a.apply(q,in:lip)
                 if x==1 { return start }
                 let end=drawings?.to[level][i] ?? b.apply(q,in:lip)
-                return q+(start-q)*x+(end-q)*y
+                let value=q+(start-q)*x+(end-q)*y
+                guard level==0,points.count==52,corners != .zero,let drawings else { return value }
+                let edge=FacePhrase.Corners.edge(i)
+                let middle=FacePhrase.Corners.centre
+                let initial=drawings.from[level][edge]-drawings.from[level][middle]
+                let final=drawings.to[level][edge]-drawings.to[level][middle]
+                return value+FacePhrase.Corners.push(edge,corners,initial,final,points[edge]-points[middle])
             }
         }
     }
@@ -2178,7 +2186,7 @@ enum FilmAgentStory {
         let invalid = DirectionFailure("无法保留这位演员的表情口型，请重新制作。")
         let ids = p.layers[owner].childIDs
         let lip=p.layers[owner].bounds
-        var frames=[LipFrame]()
+        var frames=[LipFrame](),intervals=[String]()
         var chart=LipActing(measured,ids:ids,in:p)
         for (k,cut) in cuts.enumerated() {
             let hold=holds[k]
@@ -2191,11 +2199,20 @@ enum FilmAgentStory {
                 var start=drawings
                 if let incoming=phrase.incoming,let closed=chart?.drawing(.happy,silent:true,smile:incoming),
                    let end=drawings?.to { start=(closed,end) }
-                for f in hold?.landmarks(cut) ?? phrase.mouthFrames {
+                let lead=measured?.portrait?.smileLead ?? 0
+                let arc=drawings==nil || spoken.contains(k) ? nil : phrase.corners(cut,lead:lead)
+                if let arc,drawings?.from.first?.count==52 {
+                    intervals.append("director:lip-lead:\(arc.a):\(arc.b)")
+                }
+                let marks=hold?.landmarks(cut) ?? phrase.mouthFrames
+                let samples=Set(marks+(arc?.knots ?? [])).sorted()
+                for (i,f) in samples.enumerated() {
                     let source=hold?.sample(f) ?? f
                     let (x,y)=phrase.weights(source)
                     let poses=source==phrase.cut.lowerBound ? start : drawings
-                    frames.append(LipFrame(frame:f,a:a,b:b,x:x,y:y,hold:f==cut.upperBound-1,drawings:poses))
+                    let interval=i+1<samples.count ? arc?.window(f,samples[i+1]) : nil
+                    frames.append(LipFrame(frame:f,a:a,b:b,x:x,y:y,hold:f==cut.upperBound-1,drawings:poses,
+                                           corners:arc?.offset(source) ?? .zero,arc:interval))
                 }
             } else {
                 let a=moods[k].transform(mouth:lip,in:space,facing:facing)
@@ -2215,12 +2232,15 @@ enum FilmAgentStory {
                 let positions=sample.apply(points,level:level,in:lip)
                 guard let art=base.replacingPositions(positions) else { throw invalid }
                 cel.bounds=cel.bounds.union(art.bounds)
-                track.keys.append(VectorPointKey(time:p.frameClock.seconds(sample.frame),positions:positions,
-                                                 easing:sample.hold ? .linear : .easeInOut,hold:sample.hold))
+                var key=VectorPointKey(time:p.frameClock.seconds(sample.frame),positions:positions,
+                                       easing:sample.hold ? .linear : .easeInOut,hold:sample.hold)
+                key.curveWindow=sample.arc
+                track.keys.append(key)
             }
             if !phrases.isEmpty { cel.tags.append("film-face-phrase") }
             try track.validate(for:base)
             cel.tags.append("film-mouth-expression")
+            if level==0 { cel.tags+=intervals }
             cel.pointAnimation = track
             p.layers[i] = cel
             p.layers[owner].bounds = p.layers[owner].bounds.union(cel.bounds)
@@ -2426,6 +2446,58 @@ enum FilmAgentStory {
         }
 
         var mouthFrames:[Int] { [cut.lowerBound,peak,hold,settle,cut.upperBound-1] }
+
+        /// A quiet smile gathers in the nearer cheek, then the far corner
+        /// catches up. Leave speech, linked smiles, and every authored beat
+        /// endpoint alone. The same clock works on a separate mouth cel.
+        struct Corners {
+            let a,b:Int
+            let delta:Vec2
+            let lead:Double
+            var knots:[Int] {
+                (1...3).map { a+($0*(b-a)+2)/4 }
+            }
+            func offset(_ f:Int) -> Vec2 {
+                guard f>a,f<b else { return .zero }
+                let u=Double(f-a)/Double(b-a)
+                let t=u*u*(3-2*u)
+                return delta*(lead*4*t*(1-t))
+            }
+            func window(_ f:Int,_ next:Int) -> Vec2? {
+                guard f>=a,next<=b,next>f else { return nil }
+                return Vec2(Double(f-a)/Double(b-a),Double(next-a)/Double(b-a))
+            }
+            // PointEditing stores each cubic as [end, c2, c1]. In
+            // each of the four 13-point bands, slots 0 and 10 are the
+            // same corner, 4 is the opposite one, 1 is the upper seam.
+            // Apply extra travel relative to that one common centre
+            // so head translation cannot move one corner early.
+            static let centre=1
+            // Move each handle next to the corner by the same vector
+            // as the corner itself. The opening between enamel, tongue
+            // and cavity keeps its own clock, including during a gasp.
+            static func edge(_ i:Int) -> Int {
+                switch i%13 {
+                case 0,3,10,11: return 0
+                case 4,5,9: return 4
+                default: return centre
+                }
+            }
+            static func push(_ edge:Int,_ offset:Vec2,_ start:Vec2,_ end:Vec2,_ rest:Vec2) -> Vec2 {
+                guard edge != centre,offset != .zero else { return .zero }
+                let advance=(start-rest)*offset.x+(end-rest)*offset.y
+                return edge==0 ? advance : advance*(-0.76)
+            }
+        }
+        func corners(_ cut:Range<Int>,lead:Double) -> Corners? {
+            guard self.cut==cut,lead>0,incoming==nil,smile==nil || smile == .small,
+                  first == .happy || last == .happy else { return nil }
+            let a=first == .happy ? cut.lowerBound : hold
+            let b=first == .happy ? peak : settle
+            guard b-a>=5 else { return nil }
+            let (x,y)=weights(a),(u,v)=weights(b)
+            return Corners(a:a,b:b,delta:Vec2(u-x,v-y),lead:lead)
+        }
 
         func timing(lead:Int) -> (Int,Int,Int) {
             let hit=max(cut.lowerBound+1,peak-lead),release=max(hit+1,hold-lead)
@@ -3484,9 +3556,13 @@ enum FilmAgentStory {
             p.layers[owner].tags.append("director:face-phrases:\(phrases.count)")
         }
         if moods.contains(where:{ $0 != .neutral }) || phrases.values.contains(where:{ $0.first != .neutral }) {
-            // A silent profile can still have an editable mouth bank.
-            // Only its registered closed cel should lift at the corner.
-            let side=guide != nil && !rays.isEmpty && spoken.isEmpty && slots.isEmpty
+            // A profile can have its own mouth bank without a single
+            // fixture in shot. Register it against its reference head,
+            // independently of whether the eyes follow a target. A
+            // spoken phrase retains its own exposure and vowel choice.
+            let registered=measuredHead?.portrait?.profileRevision==1 &&
+                DirectorPortrait.ProfileEye(measuredHead) != nil && !phrases.isEmpty
+            let side=guide != nil && (registered || (!rays.isEmpty && spoken.isEmpty && slots.isEmpty))
             let measured=refined && (guide==nil || side) && measuredHead?.art==ink ? measuredHead : nil
             let blocked=Set(slots.indices.filter { roles[$0]==actor }.compactMap { n in
                 cuts.firstIndex(where:{ $0.overlaps(slots[n].frames) })
@@ -3505,6 +3581,7 @@ enum FilmAgentStory {
                     SmileHold.finish(&holds,shots:shots,cuts:cuts,beats:phrases,glances:rays)
                     if let closed=p.layers[owner].childIDs.first,let i=p.layerIndex(closed) {
                         p.layers[i].tags.append("director:profile-expression:0")
+                        for k in blocked.sorted() { p.layers[i].tags.append("director:profile-voice:\(k+1)") }
                     }
                 } else if guide==nil,actor==0,p.layers[h].tags.contains("director:eyes:2"),
                           let i=cuts.indices.last,!blocked.contains(i),let frame=cuts[i].last,

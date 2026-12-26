@@ -25,17 +25,23 @@ struct DirectorPortrait: Codable, Equatable {
     // Only assign on a new commission. Older mouth banks must still
     // compare exactly to their saved neutral drawing on reopen.
     var paintRevision:Int? = nil
+    // The one-eye view has its own silhouette and registration rules.
+    var profileRevision:Int? = nil
     // Stable construction measurements. These belong to the actor, never
     // to a particular angle, facial expression, garment or motion track.
     struct Anatomy:Codable,Equatable {
         var faceWidth,eyeWidth,browWeight,mouthWidth:Int?
         var legs,reach,hips,shoulderSlope,fingerLength:Int?
+        var profileAge,profileHairline,profileSilver:Int?
 
         static let directions="""
 
         Inside the portrait measurement record design an "anatomy" object for this individual. Optional integers -10..10, 0 neutral. faceWidth (long/narrow to broad), eyeWidth (short to wide lids), browWeight (fine to heavy), mouthWidth (small to wide). With figure also choose legs (short legs / long trunk to long legs / short trunk), reach (short to long arms), hips (narrow to broad pelvis), shoulderSlope (square to sloping), fingerLength (short to long fingers on both hands, independent of clothing). Draw from the occupation, posture, age and description. Keep identity separate from emotion and acting.
         """
         func check() throws {
+            guard [profileAge,profileHairline,profileSilver].allSatisfy({ (0...10).contains($0 ?? 0) }) else {
+                throw DirectionFailure("正侧脸 anatomy 的 profileAge、profileHairline 和 profileSilver 用 0 到 10 的整数。")
+            }
             guard [faceWidth,eyeWidth,browWeight,mouthWidth,legs,reach,hips,shoulderSlope,fingerLength].allSatisfy({
                 (-10...10).contains($0 ?? 0)
             }) else { throw DirectionFailure("角色比例 anatomy 各项需为 -10 到 10 的整数。") }
@@ -71,6 +77,15 @@ struct DirectorPortrait: Codable, Equatable {
         var noseTip:Int?
     }
     var threeQuarter:ThreeQuarter? = nil
+
+    /// The warmth and maturity of this model sheet set the lead between
+    /// corners. Old sheets and the single visible corner in profile do
+    /// not acquire a new move on reopening an existing production.
+    var smileLead:Double {
+        guard paintRevision==10,let model=threeQuarter,features.count>=7 else { return 0 }
+        let age=Double(model.maturity ?? 0)*0.1
+        return 0.135-0.048*age+0.002*Double(features[6])
+    }
 
     // The distance from a neutral model sheet matters most near zero.
     // Preserve the sign, neutral construction and both anatomical limits.
@@ -213,7 +228,7 @@ struct DirectorPortrait: Codable, Equatable {
 
         static let ageDirections="""
 
-        When the story explicitly calls for a strict side profile (one visible eye), omit the whole threeQuarter object, including maturity. Use feature 10 for gaze relative to the face: 0 looks ahead, negative turns back, positive looks farther forward. Do not reverse the number for a left-facing actor.
+        When the story explicitly calls for a strict side profile (one visible eye), omit the whole threeQuarter object. For this one-eye profile only, place three integers in anatomy: profileAge (0 young adult, 5 middle-aged, 9 elderly, range 0..10), profileHairline (0 fringe falling onto the brow to 10 deeply receding, for crops), profileSilver (0..10 visible grey at the temples, independent of the main hair colour, only when present). Use feature 10 for gaze relative to the face: 0 looks ahead, negative turns back, positive looks farther forward. Do not reverse the number for a left-facing actor.
         Otherwise set threeQuarter.maturity for the adult's apparent age in this story. Integer 0..10, e.g. 0 for a young adult, 4 for a mature adult, 6 for middle age, 9 for an elder. This sets the depth of the eye socket, cheek planes and lower face. Design the jaw angle (features[0]), the width of the chin (threeQuarter.chin) and brow weight from the person's own bone structure. A broad jaw may have a short chin, and a mature face can still be slender. Do not reuse the sample's proportions. Keep the actor's own hair colour, build, gaze and resting expression independent. If there is no age cue you may omit it. Never change maturity between angles or to express fatigue.
         """
 
@@ -350,8 +365,9 @@ struct DirectorPortrait: Codable, Equatable {
                 }
                 // Strict profiles have a separate cap. Revision 1
                 // does not opt them into projected facial animation.
+                spec.profileRevision=spec.threeQuarter==nil && spec.lidCurve != nil ? 1 : nil
                 if spec.threeQuarter==nil { spec.paintRevision=1 }
-                else { spec.paintRevision=spec.lidCurve != nil ? 9 : nil }
+                else { spec.paintRevision=spec.lidCurve != nil ? 10 : nil }
             }
             if source != nil && spec.figure==nil {
                 // A view request owns the body projection. It cannot silently
@@ -368,14 +384,14 @@ struct DirectorPortrait: Codable, Equatable {
 /// Every row is a separate opaque Bézier fill, including the pressure lines.
 private final class PortraitPen {
     let comic,ink,side,back,mirror:Bool
-    let profileNape:Bool
+    let profileNape,profileInk:Bool
     let projectedFeatures:Bool
     let turnedLight:Bool
     let nearLight:Bool
     let smoothLips:Bool
     let combedLocks:Bool
     let cheekLight:Bool
-    let wrappedOrbit,modelledPlanes:Bool
+    let wrappedOrbit,modelledPlanes,personalLips:Bool
     let jaw,opening,tilt,part,length,curl,smile,brow,spacing,gaze:Int
     let irisSize,lashWeight:Int
     let lidCurve:Int?,lashFan:Int
@@ -448,14 +464,16 @@ private final class PortraitPen {
         self.ink=ink
         let revision=p.paintRevision ?? 0
         profileNape=revision==1 && p.threeQuarter==nil && (p.view == .left || p.view == .right)
-        projectedFeatures=(2...9).contains(revision)
-        turnedLight=(3...9).contains(revision)
-        nearLight=(4...9).contains(revision)
-        smoothLips=(5...9).contains(revision)
-        cheekLight=(7...9).contains(revision)
-        wrappedOrbit=(8...9).contains(revision)
-        modelledPlanes=revision==9
-        combedLocks=(6...9).contains(revision) && !comic && p.figure?.longHair==nil && (-5...7).contains(p.features[4])
+        profileInk=profileNape && p.profileRevision==1
+        projectedFeatures=(2...10).contains(revision)
+        turnedLight=(3...10).contains(revision)
+        nearLight=(4...10).contains(revision)
+        smoothLips=(5...10).contains(revision)
+        cheekLight=(7...10).contains(revision)
+        wrappedOrbit=(8...10).contains(revision)
+        modelledPlanes=(9...10).contains(revision)
+        personalLips=revision==10
+        combedLocks=(6...10).contains(revision) && !comic && p.figure?.longHair==nil && (-5...7).contains(p.features[4])
         mirror=p.view == .left
         side=p.view == .right || p.view == .left
         back=p.view == .back
@@ -480,7 +498,10 @@ private final class PortraitPen {
         // The age transform below already shortens the whole aperture.
         // Applying a second full squeeze to the wash style leaves only
         // a white slit after the lower lid rises into a smile.
-        if ink,p.threeQuarter != nil {
+        if profileInk {
+            let age=p.anatomy?.profileAge ?? 0
+            opening=max(-4,p.accent(f[1])/2-(ink ? 1 : comic ? 3 : 0)-age/4)
+        } else if ink,p.threeQuarter != nil {
             opening=max(-5,p.accent(f[1])/2-2-adult/3)
         } else { opening=max(-7,p.accent(f[1])/2-(ink ? 4 : comic ? 5 : 0)-adult*3/5) }
         tilt=p.accent(f[2])-adult/2
@@ -1390,15 +1411,25 @@ private final class PortraitPen {
         let happy=silent && level==0 && projectedFeatures && mood == .happy
         let laugh=happy && joy == .laugh,bright=happy && joy == .bright
         let bias=Double(smile)*0.8
+        // Keep the model's resting expression legible at the peak.
+        // A closed, reserved smile can tuck into one cheek without
+        // pulling the whole lip down into a semicircular arc.
+        let quiet=personalLips && happy && !laugh && !bright
+        let age=Double(maturity)/10
+        let lift=Double(smile)/10
+        let fullness=Double(construction?.cheek ?? 0)/10
+        let cornerBias=quiet ? 0.95+0.52*lift-0.63*fullness : 0
         let stretch:Double,near:Double,far:Double,drop:Double
         switch mood {
         case .neutral: (stretch,near,far,drop)=(1,-bias,-bias,0)
         case .happy:
-            let corner=laugh ? 14.0 : (bright ? 12 : 10)
-            stretch=laugh ? 1.39 : (bright ? 1.31 : 1.18)
-            near = -corner-bias*0.22
-            far = -corner+2-bias*0.22
-            drop=laugh || bright ? 0 : 2
+            let rise=quiet ? 11.2-4.6*age+1.6*fullness : 10
+            let corner=laugh ? 14.0 : (bright ? 12 : rise)
+            let reach=quiet ? 1.14+0.046*lift+0.045*fullness : 1.18
+            stretch=laugh ? 1.39 : (bright ? 1.31 : reach)
+            near = -corner-bias*0.22-cornerBias
+            far = -corner+2-bias*0.22+cornerBias*0.55
+            drop=laugh || bright ? 0 : (quiet ? 0.65-1.5*age : 2)
         case .surprised: (stretch,near,far,drop)=(level==0 && silent ? (projectedFeatures ? 0.59 : 0.46) : 0.74,1,1,3)
         case .worried: (stretch,near,far,drop)=(0.90,7-bias*0.25,5-bias*0.25,-2)
         case .angry: (stretch,near,far,drop)=(1.05,5-bias*0.18,2-bias*0.18,-1)
@@ -1428,6 +1459,18 @@ private final class PortraitPen {
             let ease=happy ? 0.41 : 0.49
             seam[1]=near*ease+drop*(1-ease)
             seam[5]=far*(ease+0.05*turnAmount)+drop*(1-ease-0.05*turnAmount)
+            if quiet {
+                // The near corner catches into the cheek. The far
+                // half rounds later, as it runs around the muzzle.
+                let nearArc=0.34+0.26*age+0.06*lift
+                let farArc=0.52+0.19*age-0.06*fullness
+                seam[1]=near*nearArc+drop*(1-nearArc)
+                seam[5]=far*farArc+drop*(1-farArc)
+                axis[1] = -a*(0.84-0.05*age)
+                axis[2] = -a*(0.29+0.14*age)
+                axis[4] = b*(0.37+0.10*age)
+                axis[5] = b*(0.76+0.12*age)
+            }
             seam[2]=drop
             seam[4]=drop
         }
@@ -1503,7 +1546,8 @@ private final class PortraitPen {
                 // a head dip. On contact they close to hairline accents.
                 let roof=gasp ? [0,-3.6,-7.4,-6.5,-7.1,-3.2,0] : arc(-0.4,-1,-0.2)
                 let jaw=gasp ? [0,4.4,8.2,9.0,8.0,4.5,0] : arc(1,1.6,1.3)
-                let top=gasp ? [0,-4.8,-9.1,-8.2,-8.7,-4.3,0] : arc(-0.6,-weight-1,-weight*0.62)
+                let upper:[Double]=quiet ? [0,-1.5-0.7*age,-1,-weight*0.47,-1,-0.68-0.4*age,0] : arc(-0.6,-weight-1,-weight*0.62)
+                let top=gasp ? [0,-4.8,-9.1,-8.2,-8.7,-4.3,0] : upper
                 let low=gasp ? [0,5.8,10.1,11.0,9.9,5.6,0] : arc(1,2.4,1.6)
                 let tongue=gasp ? [0,4.4,4.1,3.2,4.8,4.5,0] : arc(1,1.34,0.93)
                 let teeth=gasp ? [0,-3.6,-5.4,-3.6,-5.3,-3.2,0] : arc(-0.4,-0.98,-0.16)
@@ -1543,9 +1587,49 @@ private final class PortraitPen {
         band(ink ? "CA6261" : "D96670",arc(d*(side-0.11),d-w-rise,d-w-rise*0.91),jaw)
     }
 
+    /// Keep the contact on the lip silhouette at (330,289). Project the
+    /// visible corner into the cheek. The two internal bands use the
+    /// same curvature as the mouth opening, including during a dissolve.
+    private func sideMouth(_ mood:FilmAgentStory.DrawnMood,joy:DirectorBoard.Shot.FaceBeat.Smile?) {
+        let laugh=mood == .happy && joy == .laugh
+        let flash=mood == .happy && joy == .bright
+        let age=anatomy?.profileAge ?? 0
+        var a=287,corner=290-smile*3/5,bend=291,depth=0
+        switch mood {
+        case .happy:
+            a -= laugh ? 15 : (flash ? 11 : 7)
+            corner=290-(laugh ? 18 : flash ? 14 : 10)-smile/4+age/5
+            bend=laugh ? 283 : (flash ? 287 : 290)
+            depth=laugh ? 34 : flash ? 16 : 0
+        case .worried: a+=2;corner=298-smile/4;bend=288
+        case .angry: a-=3;corner=295;bend=286
+        case .surprised: a+=11;corner=290;bend=285;depth=17
+        case .neutral: break
+        }
+        let b=330,c=(a+b)/2
+        let roof=2*bend-(corner+289)/2-2
+        let floor=roof+5+depth
+        func band(_ tint:String,_ u:Int,_ w:Int) {
+            put(tint,"\(a) \(corner) Q \(c) \(u) \(b) 289 Q \(c) \(w) \(a) \(corner)")
+        }
+        band(line,roof,floor)
+        // Upper enamel stays tucked under the line and lit from above.
+        // Fold the two inner slivers back into the seam at rest.
+        let white=flash ? 12 : (laugh ? 11 : 1)
+        band("FFF1DC",roof+2,roof+2+white)
+        band(lip,floor-(laugh ? 11 : 2),floor-1)
+        let y=297+depth/4
+        stroke(pearl,c-9,y+1,c+2,y+4,c+10,y,3)
+        width(anatomy?.mouthWidth,around:b,from:rows.count-4,step:0.018)
+    }
+
     func mouth(_ openness:Int,mood:FilmAgentStory.DrawnMood = .neutral,silent:Bool=false,boundary:[Vec2]?=nil,
                joy:DirectorBoard.Shot.FaceBeat.Smile?=nil) {
         let first=rows.count
+        if profileInk,openness==0 {
+            sideMouth(mood,joy:joy)
+            return
+        }
         let x=construction != nil ? 200+Int(92*across) : side ? 308 : 200
         defer { width(anatomy?.mouthWidth,around:x,from:first,step:0.022) }
         if construction != nil {
@@ -2638,7 +2722,64 @@ private final class PortraitPen {
         put(String(dark.dropFirst()),"\(p(top+0.04,0.39)) Q \(p(0.86,0.47)) \(p(0.95,0.76)) Q \(p(0.85,0.53)) \(p(top+0.04,0.39))")
     }
 
+    /// In profile the part sweeps across the skull and turns under at
+    /// the temple. Follow the actor's cut and hairline, not the outline
+    /// of a frontal fringe. Expose the ear and leave the orbit free.
+    private func profileCrop() {
+        let age=anatomy?.profileAge ?? 0
+        let lift=anatomy?.profileHairline ?? max(0,4+age/3-(length-242)/6)
+        let split=part+19
+        let high=8+lift-(length-231)/3
+        let fringe=min(171,max(96,158-6*lift+(length-247)/2))
+        let low=fringe-18
+        let w=min(20,max(-15,curl/2))
+        let ledge=349+(length-241)/3-lift
+        let seat=198-2*lift+(length-245)/3
+        let temple=171+(part-200)/7+age
+        let carry=split+(280-split)/3
+        // The main clump overlaps the shadow behind the ear. The
+        // forehead turn exposes the receding corner of a high cut.
+        put(edge,"48 185 C 30 87 82 \(high+4) \(split-47) \(high) Q \(split) \(high-8) \(split+13) \(high+1) C \(ledge-20) \(high+7) \(ledge+19) \(low-62) \(ledge) \(fringe-13) L \(ledge-6) \(low) Q \(ledge-9) \(fringe) \(ledge-18) \(fringe+8) Q \(carry+36) \(low-22) \(temple+33) \(low+5) L \(temple) \(seat+10) Q 148 161 125 179 L 96 192 L 92 178 L 70 205 L 67 179")
+        put(hair,"53 183 C 35 91 87 \(high+9) \(split-44) \(high+4) Q \(split+4) \(high-3) \(split+17) \(high+6) C \(ledge-5) \(high+14) \(ledge+9) \(low-43) \(ledge) \(low+1) L \(ledge-9) \(low-19) Q \(ledge-10) \(fringe-6) \(ledge-19) \(fringe-1) Q \(carry+35) \(low-37) \(temple+29) \(low-1) Q \(temple+8) \(low+9) \(temple-1) \(seat-5) Q 154 155 131 166 L 91 181 L 96 160 L 77 179 L 82 156")
+        // Rear planes taper into the sideburn instead of tracing one
+        // thick horizontal stripe all the way over the cranium.
+        put(root,"57 181 Q 73 126 125 91 L 102 126 Q 167 66 \(split+1) \(high+27) Q 164 86 121 155 L 147 143 Q 107 176 78 189 L 89 166")
+        put(sheen,"61 137 Q 86 \(high+19) \(split-17) \(high+6) Q \(split-46) \(high+18) 170 58 L 190 34 Q 116 55 80 136 L 98 89")
+        stroke(edge,68,148,76,96,148,49,3)
+        stroke(root,79,161,135,133,split-4,high+23,4)
+        stroke(edge,160,153,183,99,split+1,high+31,3)
+        stroke(sheen,124,147,153,97,split-3,high+32,5)
+        stroke(shine,91,94,107,59,148,38,ink ? 4 : 5)
+        stroke(shine,119,79,135,55,156,53,3)
+        if lamp != .upperRight {
+            stroke(catchInk,69,104,87,45,158,high+11,3)
+        }
+        // Rolling brush marks follow the front wave across the part.
+        let rootY=high+14
+        let tip=ledge-19+w/3
+        put(root,"\(split-15) \(rootY+9) Q \(carry+50) \(rootY) \(tip) \(fringe-12) Q \(carry+40) \(low-41) \(temple+9) \(low+23) L \(temple+21) \(low-6) Q \(temple+6) \(low+1) 149 147 Q 166 90 \(split-15) \(rootY+9)")
+        put(hair,"\(split-11) \(rootY-3) C \(split+30) \(high+12) \(tip-4) \(low-67) \(tip) \(fringe-7) Q \(carry+42) \(low-52) \(temple+19) \(low+7) L \(temple+29) \(low-16) L 160 131 Q 182 75 \(split-11) \(rootY-3)")
+        put(sheen,"\(split-29) \(rootY+35) Q \(carry+9) \(high+2) \(tip-6) \(low-31) Q \(carry+2) \(rootY+14) \(split-4) \(rootY+38) L \(split+10) \(rootY+19)")
+        stroke(root,split-14,rootY+9,carry+5,rootY-4,tip-4,low-25,3)
+        stroke(shine,split+6,rootY+13,carry+14,rootY+4,tip-20,low-40,ink ? 3 : 5)
+        stroke(edge,temple+2,seat-3,temple+5,low,carry+2,low-21,4)
+        if lift<5 {
+            let end=tip-11-lift
+            put(hair,"\(carry-5) \(low-37) Q \(end+14) \(low-19) \(end) \(fringe+8) Q \(end-9) \(low-8) \(carry-5) \(low-37)")
+            stroke(root,carry+5,low-24,end,low-15,end+1,fringe+5,2)
+            stroke(hair,carry-2,low-19,end-8,low-11,end-11,fringe+10,3)
+        }
+        if let grey=anatomy?.profileSilver,grey>0 {
+            let salt=String(HexColor.mix("#"+hair,"#D9DEE5",0.46+Double(grey)*0.036).dropFirst())
+            for i in 0...min(5,grey/2) {
+                let x=temple-3-i*6,y=min(seat-4,177)-i*3
+                stroke(salt,x,y,x+7,129,x+26+i*2,116-i*3,i%2==0 ? 4 : 2)
+            }
+        }
+    }
+
     func cropped() {
+        if profileInk { profileCrop();return }
         if washStyle {
             inkCrop()
             return
@@ -3248,7 +3389,7 @@ private final class PortraitPen {
         base()
         if !back {
             face()
-            if !speaking { mouth(0) }
+            if !speaking { mouth(0,silent:profileInk) }
             if construction != nil { drawEyes() }
         }
         let start=rows.count
@@ -4725,13 +4866,22 @@ extension DirectorPortrait {
     /// ink still occupies those slots before merging it into the eye track.
     func smilingLips(_ head:DirectorPart,range:Range<Int>,styles:Set<DirectorBoard.Shot.FaceBeat.Smile>)
         -> [DirectorBoard.Shot.FaceBeat.Smile:[Vec2]] {
-        guard threeQuarter != nil,(paintRevision ?? 0)>=2 else { return [:] }
+        let profile=profileRevision==1 && threeQuarter==nil && (view == .left || view == .right)
+        guard profile || (threeQuarter != nil && (paintRevision ?? 0)>=2) else { return [:] }
         let base=VectorArt(shapes:Array(head.art.shapes[range])).pointTopology
         var bank=[DirectorBoard.Shot.FaceBeat.Smile:[Vec2]]()
         for style in styles where style != .small {
-            guard let ink=try? speech(at:head.pivot,mood:.happy,silent:true,levels:0...0,joy:style).first
-                else { continue }
-            let art=VectorArt(shapes:ink)
+            let art:VectorArt
+            if profile {
+                let pen=PortraitPen(self)
+                pen.mouth(0,mood:.happy,silent:true,joy:style)
+                guard let side=try? contours(pen,at:head.pivot) else { continue }
+                art=side
+            } else {
+                guard let ink=try? speech(at:head.pivot,mood:.happy,silent:true,levels:0...0,joy:style).first
+                    else { continue }
+                art=VectorArt(shapes:ink)
+            }
             guard art.pointTopology==base else { continue }
             bank[style]=PointEditing.points(in:art).map(\.position)
         }
@@ -4791,7 +4941,12 @@ extension DirectorPortrait {
         return try levels.map { level in
             let pen=PortraitPen(self)
             pen.mouth(level,mood:mood,silent:silent,boundary:boundary,joy:joy)
-            if level==0,threeQuarter==nil { pen.rows=Array(pen.rows.prefix(2)) }
+            if level==0,threeQuarter==nil {
+                // Keep enamel and tongue in the closed cel even when
+                // this shot has no spoken line. The other three cels
+                // remain registered to the original vowel timing.
+                pen.rows=Array(pen.rows.prefix(pen.profileInk ? 3 : 2))
+            }
             return try contours(pen,at:pivot).shapes
         }
     }

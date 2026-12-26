@@ -2705,13 +2705,18 @@ enum DirectorStage {
         }
         var keys = Dictionary(uniqueKeysWithValues:(hair?.keys ?? []).map { ($0.time,$0) })
         var plan=[(frame:Int,cut:Int,pose:EyePose,hold:Bool)]()
+        var cornerKeys=[String]()
         var fixed=Set<Int>()
         var moved = false
         for (i,cut) in cuts.enumerated() where !cut.isEmpty {
             try Task.checkCancellation()
             let gain = repair?.listenerGain(i,actor:actor) ?? 1
             let smile=holds[i],phrase=smile?.source ?? beats[i]
-            let mouthFrames=smile?.landmarks(cut) ?? phrase?.mouthFrames ?? []
+            var mouthFrames=smile?.landmarks(cut) ?? phrase?.mouthFrames ?? []
+            if let pair=phrase?.corners(cut,lead:part.portrait?.smileLead ?? 0) {
+                mouthFrames+=pair.knots
+                if lipSlots.count==52 { cornerKeys.append("director:lip-lead:\(pair.a):\(pair.b)") }
+            }
             let span=waveSpan(board.shots[i],index:i,actor:actor,cut:cut,matches:matches,walks:walks)
             let recovery=release.flatMap { $0.covers(i) ? $0 : nil }
             let lifted=body.tags.contains("director:raise-head:\(i+1)")
@@ -2892,10 +2897,18 @@ enum DirectorStage {
                 let (x,y)=phrase.weights(frame)
                 let prior=phrase.incoming.flatMap { grins[$0] ?? lips?.poses[.happy] }
                 let share=phrase.carried(frame)
+                let lead=part.portrait?.smileLead ?? 0
+                let accent=phrase.corners(cuts[sample.cut],lead:lead)?.offset(frame) ?? .zero
                 for (n,slot) in lipSlots.enumerated() {
                     let q=rest[slot]
                     let carried=(prior?[n] ?? a[n])-a[n]
                     key.positions[slot]=q+(a[n]-q)*x+(b[n]-q)*y+carried*share
+                    if accent != .zero,lipSlots.count==52 {
+                        let edge=FilmAgentStory.FacePhrase.Corners.edge(n)
+                        let middle=FilmAgentStory.FacePhrase.Corners.centre
+                        let neutral=rest[lipSlots[edge]]-rest[lipSlots[middle]]
+                        key.positions[slot]+=FilmAgentStory.FacePhrase.Corners.push(edge,accent,a[edge]-a[middle],b[edge]-b[middle],neutral)
+                    }
                     if key.positions[slot].distance(to:q)>0.01 { moved=true }
                 }
             }
@@ -2920,7 +2933,7 @@ enum DirectorStage {
         track.keys = keys.values.sorted { $0.time < $1.time }
         try track.validate(for:art)
         head.pointAnimation = track
-        head.tags += [eyeTag,"director:eyes:\(groups.count)"]
+        head.tags += [eyeTag,"director:eyes:\(groups.count)"]+cornerKeys
         if !registered.isEmpty {
             head.tags.append("director:bow-relief")
             for i in registered.sorted() { head.tags.append("director:bow-cel:\(i)") }

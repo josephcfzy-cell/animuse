@@ -122,17 +122,24 @@ struct FilmPreviewTimeline {
     let project:Project
     let cuts:[Range<Int>]
     let beats:[String]
+    /// Keep the checked action frame numbers independently of the
+    /// compressed posters. A poster can be evicted during production.
+    let accents:[[Int]]
     let frames:Int
     var rate:Double { project.frameClock.rate }
 
-    init?(_ project:Project,cuts:[Range<Int>],beats:[String]) {
+    init?(_ project:Project,cuts:[Range<Int>],beats:[String],accents:[[Int]]) {
         guard let count=project.frameClock.count(seconds:project.duration),count>0,
               !beats.isEmpty,beats.count==cuts.count,cuts.first?.lowerBound==0,
+              accents.count==cuts.count,cuts.indices.allSatisfy({ i in
+                  accents[i].count<=3 && accents[i].allSatisfy(cuts[i].contains)
+              }),
               cuts.last?.upperBound==count,cuts.allSatisfy({ !$0.isEmpty }),
               zip(cuts,cuts.dropFirst()).allSatisfy({ $0.upperBound==$1.lowerBound }) else { return nil }
         self.project=project
         self.cuts=cuts
         self.beats=beats
+        self.accents=accents.map { Set($0).sorted() }
         self.frames=count
     }
 
@@ -154,6 +161,19 @@ struct FilmPreviewTimeline {
         guard amount.isFinite,amount>=0 else { return current }
         let ticks=Int(min(Double(frames),amount+1e-7))
         return min(limit,max(current,start+ticks))
+    }
+
+    /// Select the picture to start drawing while the current one is
+    /// visible. Forecast at most two picture periods. No lost time can
+    /// skip over a contact, acting peak, first frame or last frame.
+    func queued(after frame:Int,origin:Int,elapsed:TimeInterval,speed:Double,
+                readback:TimeInterval,stop:Int) -> Int {
+        let last=clamp(stop),current=min(clamp(frame),last)
+        guard current<last,rate>0,speed>0,speed.isFinite else { return current }
+        let ahead=readback.isFinite ? min(max(0,readback),2/(rate*speed)) : 0
+        let due=next(after:current,origin:origin,elapsed:elapsed+ahead,speed:speed,stop:last)
+        let mark=accents[shot(current)].first(where:{ $0>current }) ?? last
+        return min(mark,max(current+1,due))
     }
 }
 
@@ -3795,7 +3815,7 @@ extension AppModel {
                     filmAgent.steps.append(contentsOf:contacts)
                 }
                 if !reel.samples.isEmpty {
-                    reel.timeline=FilmPreviewTimeline(film,cuts:proofCuts,beats:board.shots.map(\.beat))
+                    reel.timeline=FilmPreviewTimeline(film,cuts:proofCuts,beats:board.shots.map(\.beat),accents:actingSamples)
                     filmAgent.reel=reel
                 }
                 update("预演完成",1,"已检查 \(previewCount) 个画面样本")
