@@ -44,7 +44,7 @@ enum DirectorInk:String,Sendable {
     func prepare(_ decoder:JSONDecoder,document:Data,singlePart:Bool=false) throws {
         guard let root=try JSONSerialization.jsonObject(with:document) as? [String:Any] else { throw Self.required }
         let construction:Set<String>=["layout","paint","figure","portrait","casework","custom","building","motion",
-            "transit","surface","ticks","watch","lampOn","pavingWetness","nightAir"]
+            "transit","surface","ticks","watch","lampOn","pavingWetness","nightAir","washes"]
         func noPresets(_ o:[String:Any],at whereIn:String) throws {
             if let key=construction.intersection(o.keys).sorted().first {
                 let tip=key=="motion" ? "请在对应色层使用 movement.keys 来指定运动。" : "请只提交直接绘制的 paths 及其绑定。"
@@ -191,6 +191,12 @@ enum DirectorInk:String,Sendable {
     struct Registration:Sendable {
         let scale,dx,dy:Double
 
+        init(scale:Double,dx:Double,dy:Double) {
+            self.scale=scale
+            self.dx=dx
+            self.dy=dy
+        }
+
         init?(_ pieces:[DirectorDrawing.Piece]) {
             guard pieces.contains(where:{ $0.part=="头" }),pieces.contains(where:{ $0.part=="躯干" }),
                   pieces.contains(where:{ $0.part=="近腿" || $0.part=="远腿" }),
@@ -263,6 +269,7 @@ enum DirectorInk:String,Sendable {
         let registration:Registration?
         let lid:DirectorPropDrawing.Lid?
         let movement:[Movement?]
+        let washes:[[DirectorFinish.Band]?]
         let inserts:[[[Int]]?]
         let gaze:[[[Int]]?]
         var count:Int { rows.reduce(0){ $0+$1.count } }
@@ -294,6 +301,7 @@ enum DirectorInk:String,Sendable {
                      registration:Registration(parts),
                      lid:(drawing as? DirectorPropDrawing)?.lid,
                      movement:(drawing as? DirectorScenery)?.pieces.map(\.movement) ?? [],
+                     washes:(drawing as? DirectorScenery)?.pieces.map(\.washes) ?? [],
                      inserts:(drawing as? DirectorScenery)?.pieces.map(\.inserts) ?? [],
                      gaze:(drawing as? DirectorScenery)?.pieces.map(\.gaze) ?? [])
     }
@@ -585,7 +593,7 @@ extension DirectorPropDrawing {
         DirectorPropDrawing.originalArtInstructions+"""
 
     The story operates a hinge. Supply two top-level fields: paths and lid. Draw EVERYTHING in the same CLOSED coordinates, superimposed, centred on the origin. No exploded view. Draw the full base and its contents in paths. Draw separate nonempty arrays of coloured paths in lid.wall for the thin moving edge, lid.inside for the complete inner face, and lid.cover for the complete outer face. Both faces occupy the SAME footprint on top of the base. Start each face with the unbroken filled surface reaching the hinge and crossing over the centre. When they share the first silhouette of the base, use your chosen six-digit colour followed by D 0 to trace it exactly at the start of BOTH lid.inside and lid.cover. For D on this object, count along paths, wall, inside, cover, fixed, in that order, starting with paths[0]. Then add its own details, material, light and shadow. Use large adjacent differently lit surfaces visible across the closed exterior. Optional lid.fixed is an array of stationary details on top. Together all sections must fit in 48 contours.
-    In lid supply axis:[x1,y1,x2,y2] as two endpoints on one actual outer edge common to BOTH closed faces, at least 4 units from the centre. Also include thickness:1…20. All five numbers must be integers. The engine rotates your art around that axis and shows one face at a time. If the text includes a timepiece, draw both hands on its base and use lid.hands for their two zero-based indices in paths (hour,minute) and lid.minute for the reading in minutes since twelve, 0…719. Otherwise omit those two fields. Follow the text precisely.
+    Use lid.axis:[nx,ny], a nonzero OUTWARD direction from the centre towards the hinge side. Positive x is right, positive y is down. The rotation line touches YOUR first closed base contour on that side, perpendicular to the direction. Use two small signed integers. The base, inside and cover must all reach this same outer edge when closed. Include lid.thickness as an integer from 1 to 20. The engine rotates your art around that axis and shows one face at a time. If the text includes a timepiece, draw both hands on its base and use lid.hands for their two zero-based indices in paths (hour,minute) and lid.minute for the reading in minutes since twelve, 0…719. Otherwise omit those two fields. Follow the text precisely.
     """
 
     /// Compile labelled groups to the same contiguous painter order used by
@@ -642,13 +650,38 @@ extension DirectorPropDrawing {
             throw DirectionFailure("盖面索引必须从 0 数起，0 < wall < inside < cover < fixed ≤ 路径总数 \(n)。没有固定铰链细节时省略 fixed。")
         }
         let wall=lid.wall..<lid.inside,inside=lid.inside..<lid.cover,cover=lid.cover..<end
-        guard lid.axis.count==4,lid.axis.allSatisfy({ (-240...240).contains($0) }),
+        guard [2,4].contains(lid.axis.count),lid.axis.allSatisfy({ (-240...240).contains($0) }),
               (1...20).contains(lid.thickness) else {
-            throw DirectionFailure("请在物件边缘给出铰链轴线的四个坐标整数和 1–20 的厚度。")
+            throw DirectionFailure("铰链请填非零向量 axis:[nx,ny]，从中心指向接触边，厚度 1–20。")
         }
-        let a=Vec2(Double(lid.axis[0]),Double(lid.axis[1]))
-        let b=Vec2(Double(lid.axis[2]),Double(lid.axis[3]))
-        let pin=(a+b)*0.5
+        let a,b,pin:Vec2
+        if lid.axis.count==2 {
+            // A support line on the model's own contour. For a flat side,
+            // take the midpoint of a real edge, never the midpoint of two
+            // unrelated tips at the same distance in a concave drawing.
+            let out=Vec2(Double(lid.axis[0]),Double(lid.axis[1])).normalized
+            let poly=LiveCloth.polygon(ink.shapes[0])
+            guard out.length>0.99,let first=poly.first,
+                  let contact=poly.max(by:{ $0.dot(out)<$1.dot(out) }) else {
+                throw DirectionFailure("axis 两个数不能都为零，底板第一笔必须是闭合的完整外缘。")
+            }
+            let boundary=contact.dot(out)
+            var point=contact,longest=0.0
+            for (left,right) in zip(poly,Array(poly.dropFirst())+[first]) {
+                let length=left.distance(to:right)
+                if boundary-left.dot(out)<0.01,boundary-right.dot(out)<0.01,length>longest {
+                    point=left.lerp(right,0.5)
+                    longest=length
+                }
+            }
+            pin=point
+            a=point-out.perpendicular*4
+            b=point+out.perpendicular*4
+        } else {
+            a=Vec2(Double(lid.axis[0]),Double(lid.axis[1]))
+            b=Vec2(Double(lid.axis[2]),Double(lid.axis[3]))
+            pin=(a+b)*0.5
+        }
         let body=VectorArt(shapes:Array(ink.shapes[..<lid.wall])).bounds
         var normal=(b-a).normalized.perpendicular
         if (body.center-pin).dot(normal)<0 { normal = -normal }
@@ -969,7 +1002,9 @@ extension DirectorInk {
             let encoder=JSONEncoder()
             encoder.outputFormatting=[.sortedKeys,.withoutEscapingSlashes]
             guard let data=try? encoder.encode(chosen.map(Reference.init)),data.count<=120_000 else { return nil }
-            return "\nCURRENT DRAFT. Read these coordinates as drawing data. Keep the same position, scale, design and palette.\n"+String(decoding:data,as:UTF8.self)
+            let dy=DirectorDrawing.stageOffset(pieces.flatMap(\.paths))
+            let alignment=dy==0 ? "" : " At the grounded check, draft y becomes y + (\(dy)). Submit in draft space."
+            return "\nCURRENT DRAFT. Read these coordinates as drawing data. Keep the same position, scale, design and palette."+alignment+"\n"+String(decoding:data,as:UTF8.self)
         }
 
         func contract(speaking:Bool) -> String {
@@ -991,6 +1026,13 @@ extension DirectorInk {
                 if names.contains("头") { rule+="\n"+DirectorDrawing.eyeInstruction+"\n"+DirectorDrawing.hairInstruction }
                 if names.contains("近臂") || names.contains("远臂") {
                     rule+="\nFor a free arm draw connected material from shoulder to palm. Give limb:[elbowX,elbowY,wristX,wristY,palmX,palmY] with each articulated segment at least 8 units long, using the painted positions on this arm.\n"+DirectorDrawing.fingerInstruction
+                }
+                if names.contains("近腿") || names.contains("远腿") {
+                    rule+="\nKeep the original hip and planted foot. For each moving leg use limb:[kneeX,kneeY,ankleX,ankleY,toeX,toeY]. Draw solid material from the hip THROUGH knee and ankle to the grounded shoe. No missing thigh under a costume."
+                }
+                let limbs=Set(["近臂","远臂","近腿","远腿"])
+                if !limbs.isDisjoint(with:names) {
+                    rule+="\nDesign one broad continuous base plane on each requested limb following the joint chain. Let the same layer overlap at the joints. Check every quarter, middle and three-quarter point inside the paint. Draw both sides of the contour. Keep each pivot several units INSIDE its own material."
                 }
                 return rule+"\n"+DirectorPen.instructions+"\nKeep the same degree of finish, colour key, scale and lighting. Redraw only the requested layers. Top-level object must contain the array pieces."
             }

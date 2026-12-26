@@ -2486,6 +2486,7 @@ enum DirectorStage {
         typealias Opening=DirectorDrawing.Speaking.PupilTravel.Aperture
         let window:Opening
         let radius:Double
+        let margin:Double
 
         init?(_ head:DirectorPart) {
             guard let group=head.profileEye ?? head.eyeGroups?.first,let range=group.range(in:head.art) else { return nil }
@@ -2495,6 +2496,7 @@ enum DirectorStage {
                   travel.radius>0 else { return nil }
             window=opening
             radius=travel.radius
+            margin=travel.margin
         }
 
         func fixation(_ ray:Vec2) -> Vec2 {
@@ -2502,7 +2504,7 @@ enum DirectorStage {
             var gain=1.0
             for edge in window.edges {
                 let advance = -shift.dot(edge.inward)
-                if advance>1e-8 { gain=min(gain,(edge.room-0.5)*0.94/advance) }
+                if advance>1e-8 { gain=min(gain,(edge.room-margin)*0.94/advance) }
             }
             // ProfileEye multiplies both coordinates by the same rest
             // radius before bringing the eyelids together.

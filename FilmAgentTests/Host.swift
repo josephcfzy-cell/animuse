@@ -23,7 +23,7 @@ actor GLM54LiveTest {
         if prompt.hasPrefix("PERSPECTIVE PAINT.") || prompt.contains("FULL HUMAN FIGURE") {
             return "preset"
         }
-        if let artStage,["finish","gestures"].contains(artStage) || DirectorInk(rawValue:artStage) != nil { return artStage }
+        if let artStage,["finish","gestures","detail"].contains(artStage) || DirectorInk(rawValue:artStage) != nil { return artStage }
         if prompt.contains("Adapt these ordered events") { return "adaptation" }
         if prompt.contains("continuity editor") { return "review" }
         if prompt.contains("LOCAL SHOT REVISION") { return "revision" }
@@ -122,6 +122,19 @@ actor GLM54LiveTest {
                 }
             }
         }
+        if stage=="detail" {
+            studyBytes=nil
+            approvedDetail=nil
+            if let text=try? CloudWire.extractText(provider:.anthropic,data:data),
+               let a=text.firstIndex(of:"{"),let b=text.lastIndex(of:"}"),a<b {
+                let bytes=Data(text[a...b].utf8)
+                studyBytes=bytes
+                if let proposal=try? JSONDecoder().decode(DirectorDetail.self,from:bytes) {
+                    let n=proposal.eyes.reduce(0){ $0+$1.fixed.count+$1.iris.count+$1.brow.count }
+                    print("Online close drawing · \(proposal.paths.count) head · \(proposal.eyes.count) eyes · \(n) eye paths · \(proposal.mouths.count) cels")
+                }
+            }
+        }
         if stage=="gestures" {
             gestureBytes=nil
             if let text=try? CloudWire.extractText(provider:.anthropic,data:data),
@@ -172,6 +185,46 @@ actor GLM54LiveTest {
         let limit=CloudWire.stoppedAtLimit(provider:.anthropic,data:data)
         print("Online reply \(replies) · \(CloudWire.GLM54Messages.model) · \(stage)" + (limit ? " · output-limit" : ""))
     }
+    private var studyBytes:Data?
+    private var approvedDetail:DirectorDetail?
+
+    func confirmDetail(_ data:Data,detail:DirectorDetail) throws {
+        guard let original=studyBytes,data==original,
+              try JSONDecoder().decode(DirectorDetail.self,from:original)==detail else { throw FilmRequestError.failed }
+        studyBytes=nil
+        approvedDetail=detail
+    }
+
+    func checkDetail(_ area:DirectorDetail.Window,base:DirectorInk.Proof,final:DirectorInk.Proof) throws {
+        guard let issue=approvedDetail,let computed=try area.applied(issue),
+              base.medium == .character,final.medium == .character,
+              accepted[.character]?.contains(where:{ $0.rows==base.rows && $0.mouths==base.mouths })==true,
+              final.registration==nil,computed.pieces.map(\.paths)==final.rows,computed.mouths==final.mouths,
+              final.rows.count==base.rows.count,final.rows.indices.contains(area.index),
+              area.source.pieces[area.index].part=="头",
+              base.backing.map({ rows in rows.map{ base.registration?.path($0) ?? $0 } })==final.backing,
+              final.rows[area.index].count==issue.eyes.reduce(issue.paths.count,{ $0+$1.fixed.count+$1.iris.count+$1.brow.count }) else {
+            print("Online close drawing · registration mismatch")
+            throw FilmRequestError.failed
+        }
+        for i in final.rows.indices where i != area.index {
+            let expected=base.rows[i].map { base.registration?.path($0) ?? $0 }
+            guard expected==final.rows[i] else { throw FilmRequestError.failed }
+        }
+        // Independently compare the unbound head and lip contours with
+        // the raw provider paths through the recorded coordinate map.
+        let head=try DirectorInk.character.layer(issue.paths).map(area.toStage.path)
+        let lips=try issue.mouths.map { try DirectorInk.character.layer($0).map(area.toStage.path) }
+        guard Array(final.rows[area.index].prefix(head.count))==head,lips==final.mouths else { throw FilmRequestError.failed }
+        let actor=try computed.checked()
+        guard let face=actor.parts.first(where:{ $0.joint=="头" }) else { throw FilmRequestError.failed }
+        let groups=face.eyeGroups ?? face.profileEye.map{ [$0] } ?? []
+        guard groups.count==issue.eyes.count,!groups.isEmpty,groups.allSatisfy({ $0.pupil>0 }) else { throw FilmRequestError.failed }
+        approvedDetail=nil
+        accepted[.character,default:[]].append(final)
+        print("Online close drawing · \(final.rows[area.index].count) registered paths · \(groups.count) movable eyes · \(final.rows.count-1) other layers unchanged · exact response")
+    }
+
     private var gestureBytes:Data?
     private var approvedActions:[DirectorGestures.Action]=[]
     static func jointSummary(_ board:DirectorBoard) -> String {
@@ -245,10 +298,13 @@ actor GLM54LiveTest {
         }
         let computed=try issued.compile(on:canvas)
         guard final.rows==computed.compiledRows(),final.count==base.count+computed.count,final.registration==nil,
-              final.medium != .scenery || (final.movement==computed.tracks && final.inserts==base.inserts && final.gaze==base.gaze) else {
+              final.medium != .scenery || (final.washes==computed.washes && final.movement==computed.tracks && final.inserts==base.inserts && final.gaze==base.gaze) else {
             print("Online second pass · compiled geometry mismatch")
             throw FilmRequestError.failed
         }
+        let deposited=computed.bands.values.joined().reduce(0){ $0+$1.count }
+        let tweened=issued.runs.reduce(0){ $0+($1.at?.count ?? 0)*$1.paths.count }
+        print("Online finish operations · \(deposited) glazed · \(tweened) between")
         let edges=issued.runs.flatMap(\.paths).filter { $0.contains(" R ") }.count
         let copies=issued.runs.reduce(0) { $0+($1.offsets?.count ?? 0)*$1.paths.count }
         print("Online second pass · \(canvas.ink.rawValue) · \(base.count)+\(computed.count) paths · \(edges) edges · \(copies) translated · exact response")
@@ -270,6 +326,19 @@ actor GLM54LiveTest {
                   lid.thickness==binding["thickness"] as? Int,
                   lid.minute==(binding["minute"] as? Int),lid.hands==(binding["hands"] as? [Int]),
                   var all=raw["paths"] as? [String] else { throw FilmRequestError.failed }
+            if lid.axis.count==2 {
+                let lines=try medium.layer(all)
+                guard let first=lines.first,let shape=DirectorPart("",0,0,first).art.shapes.first else { throw FilmRequestError.failed }
+                let direction=Vec2(Double(lid.axis[0]),Double(lid.axis[1])).normalized
+                let polygon=LiveCloth.polygon(shape)
+                let prop=DirectorPropDrawing(paths:proof.rows[0],lid:lid)
+                let rig=try prop.mechanism()
+                let at=rig.hinge.dot(direction)
+                guard !polygon.isEmpty,polygon.allSatisfy({ $0.dot(direction)<=at+0.011 }),
+                      polygon.contains(where:{ abs($0.dot(direction)-at)<0.011 }),
+                      direction.dot(rig.normal)<(-0.999) else { throw FilmRequestError.failed }
+                print("Online hinge contact · \(polygon.count) contour samples inside authored axis")
+            }
             if binding["wall"] is [Any] {
                 let order=[("wall",lid.wall),("inside",lid.inside),("cover",lid.cover),("fixed",lid.fixed ?? proof.count)]
                 for (key,start) in order {
@@ -312,7 +381,7 @@ actor GLM54LiveTest {
                 print("Online local redraw · \(changes.count) layers · mouth bank \(bank) · \(groups.count-changes.count) untouched")
             }
         }
-        guard !groups.isEmpty,groups.count==proof.rows.count else { throw FilmRequestError.failed }
+        guard proof.washes.allSatisfy({ $0==nil }),!groups.isEmpty,groups.count==proof.rows.count else { throw FilmRequestError.failed }
         for (i,g) in groups.enumerated() {
             guard g["paint"]==nil,g["portrait"]==nil,let paths=g["paths"] as? [String],!paths.isEmpty,
                   try medium.layer(paths)==proof.rows[i] else { throw FilmRequestError.failed }
@@ -354,7 +423,7 @@ actor GLM54LiveTest {
         for set in scenery {
             guard accepted[.scenery]?.contains(where:{ $0.rows==set.pieces.map(\.paths) &&
                 $0.movement==set.pieces.map(\.movement) && $0.gaze==set.pieces.map(\.gaze) &&
-                $0.inserts==set.pieces.map(\.inserts) })==true else {
+                $0.washes==set.pieces.map(\.washes) && $0.inserts==set.pieces.map(\.inserts) })==true else {
                 print("Online scene provenance mismatch")
                 throw FilmRequestError.failed
             }
@@ -510,7 +579,7 @@ actor GLM54LiveTest {
     static func rejection(_ detail:String) {
         if let opening=detail.range(of:"字段 \""),
            let closing=detail[opening.upperBound...].firstIndex(of:"\"") {
-            let fields=["size","skin","iris","features","hair","degrees","coat","trousers","accent","metal",
+            let fields=["actions","shot","actor","curves","joint","keys","at","fixed","eyes","brow","paths","mouths","runs","to","on","wash","slot","size","skin","iris","features","hair","degrees","coat","trousers","accent","metal",
                         "build","stance","hem","fabric","position","face","thread","shape","length","jaw","noseTip",
                         "cheek","chin","midface","bridge","age","maturity","templeSilver","brows","eyelids",
                         "garment","emblem","collar","neckwear","footwear","upper","sole","kind","tint","boards","form","turn","lean","ease","taper","upperArm","view",
@@ -523,7 +592,7 @@ actor GLM54LiveTest {
                 print("Online \(kind) field · \(field)")
             }
         }
-        let known=["轴长","盖面须","lid.","局部重画","T 参数","R 需要","精描第","精描需要","精描","changes","口型","开口","主景特写","场景 movement","运动色层","T 笔画","请绘制 4 个","请直接逐层绘制","T 须","角色第","笔触指令","x -240","开合动作需要模型","盖面索引","铰链","笔起的盖面","基础形体","肩颈","可见面积","掌面","可见明暗面","头部","重心动作无法执行","拉上拉链，与","拉上拉链","衣物拉片","局部返修","返修必须","首镜 location","手持物","propDesigns","timeout","auth","request-cancelled","configuration","connection","tls","response-limit",
+        let known=["精绘眼白","虹膜移动","精绘需要","精绘不能","精绘眼眉","精绘第","精绘需","特写与已定稿","特写需有","轴长","盖面须","lid.","局部重画","T 参数","R 需要","精描第","精描需要","精描","changes","口型","开口","主景特写","场景 movement","运动色层","T 笔画","请绘制 4 个","请直接逐层绘制","T 须","角色第","笔触指令","x -240","开合动作需要模型","盖面索引","铰链","笔起的盖面","基础形体","肩颈","可见面积","掌面","可见明暗面","头部","重心动作无法执行","拉上拉链，与","拉上拉链","衣物拉片","局部返修","返修必须","首镜 location","手持物","propDesigns","timeout","auth","request-cancelled","configuration","connection","tls","response-limit",
                    "HTTP 400","HTTP 404","HTTP 408","HTTP 413","HTTP 429","HTTP 500","HTTP 502","HTTP 503","HTTP 504",
                    "HTTP 4","HTTP 5","剧情成片的总片长","模型输出参数缺失",
                    "response-format","output-limit","transport","输出上限","合法的 JSON","完整 JSON",

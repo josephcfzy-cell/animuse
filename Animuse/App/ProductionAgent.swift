@@ -1147,7 +1147,7 @@ struct DirectorBoard: Codable, Equatable {
     }
 
     func requirePerformanceArt(_ actor:Int,parts:[DirectorPart],checkTurn:Bool = false,
-                               trial:DirectorStage.SupportTrial? = nil) throws {
+                               trial:DirectorStage.SupportTrial? = nil,detailPending:Bool=false) throws {
         try requireDuelArt(parts)
         if checkTurn { try requireTurnLegArt(actor,parts:parts) }
         // Only request corrections while the artist can retry. A pinned
@@ -1206,7 +1206,7 @@ struct DirectorBoard: Codable, Equatable {
                 }
             }
         }
-        if checkTurn,cast.indices.contains(actor) {
+        if checkTurn,!detailPending,cast.indices.contains(actor) {
             // Give a flat close-up a targeted correction within the existing
             // retry budget. Intentional hidden faces remain valid.
             let notes = DirectorDrawing.detailNotes(parts,style:sharedArtDirection+" "+cast[actor].design,
@@ -3644,7 +3644,7 @@ struct DirectorService {
     /// spent the first of two attempts a drawing that then broke a real rule on
     /// the second had no chance left (2026-12-19, a leg with two packed contours).
     func ask<T:Decodable>(_ type:T.Type, system:String, input:String, reviewPNGs:[Data] = [],
-                         groundFeet:Bool = false,finishInk:Bool = false,
+                         groundFeet:Bool = false,finishInk:Bool = false,detailInk:Bool=false,
                          revision:DirectorStoryReview.LocalRevision? = nil,
                          amend: (@MainActor (DirectorBoard) -> (board:DirectorBoard, omitted:[Int], revisit:Int?))? = nil,
                          validate:@MainActor (T)throws -> Void,
@@ -3658,9 +3658,10 @@ struct DirectorService {
         guard reviewPNGs.isEmpty || visual else { throw DirectionFailure("仅视觉审片允许发送生成帧。") }
         let gestures=type == DirectorGestures.self
         let finishing=type == DirectorFinish.self
-        let artwork = visual || finishing || scenery || prop || type == DirectorDrawing.self || type == DirectorDrawing.Speaking.self
+        let detail=type == DirectorDetail.self
+        let artwork = visual || detail || finishing || scenery || prop || type == DirectorDrawing.self || type == DirectorDrawing.Speaking.self
         let budget:FilmCloudPlanner.Budget = artwork ? .artwork : .storyboard
-        let stage = gestures ? "动作原画" : finishing ? "原画精描" : visual ? "视觉审片" : type == DirectorStoryReview.self ? "剧情语义审查" : scenery ? "原创场景绘制" : prop ? "原创道具绘制" : artwork ? "角色绘制" : "分镜"
+        let stage = detail ? "特写精绘" : gestures ? "动作原画" : finishing ? "原画精描" : visual ? "视觉审片" : type == DirectorStoryReview.self ? "剧情语义审查" : scenery ? "原创场景绘制" : prop ? "原创道具绘制" : artwork ? "角色绘制" : "分镜"
         var hint = ""
         let drawing = type == DirectorDrawing.self || type == DirectorDrawing.Speaking.self
         let glm=CloudWire.GLM54Messages.matches(wire,url,model)
@@ -3703,7 +3704,7 @@ struct DirectorService {
             var request = CloudWire.ChatInput(provider:wire,baseURL:url,apiKey:key,model:model,
                                                system:contract+hint,user:input+reference)
             request.generation = generation
-            request.drawingJSON = drawing || finishing
+            request.drawingJSON = drawing || finishing || detail
             // A drawing is judged by its validation, not by how long it was
             // pondered. With glm-5.4 on 2026-12-19 the 深入 and 最强 levels spent
             // three minutes on a scene and more than five on an actor, past
@@ -3736,7 +3737,7 @@ struct DirectorService {
             do {
                 raw = try await FilmCloudPlanner.text(request,budget:pondered ? .artwork : budget,
                                                       protocolClass:protocolClass,directorBoard:type == DirectorBoard.self,
-                                                      artStage:gestures ? "gestures" : finishing ? "finish" : ink?.rawValue)
+                                                      artStage:detail ? "detail" : gestures ? "gestures" : finishing ? "finish" : ink?.rawValue)
                 await activity?(nil)
             }
             catch {
@@ -3877,12 +3878,24 @@ struct DirectorService {
                     if drawing || scenery || prop {
                         await inkReport?("\(stage) · 已核对 \(proof.rows.count) 层，\(proof.count) 条模型路径")
                     }
-                    if finishInk,let canvas=DirectorFinish.Canvas(value) {
+                    if finishInk {
                         baseAccepted=true
-                        return try await finish(value,on:canvas,input:input,proof:proof,validate:validate)
+                        var ticket=proof,protected=false
+                        if detailInk,let area=DirectorDetail.Window(value),
+                           let study=try await detailPass(value,area:area,input:input,proof:proof,validate:validate) {
+                            value=study.0
+                            ticket=study.1
+                            protected=true
+                        }
+                        if let canvas=DirectorFinish.Canvas(value,protectHead:protected) {
+                            return try await finish(value,on:canvas,input:input,proof:ticket,validate:validate)
+                        }
                     }
                 }
                 #if ANIMUSE_GLM_LIVE
+                if let proposal=value as? DirectorDetail {
+                    try await GLM54LiveTest.shared.confirmDetail(document,detail:proposal)
+                }
                 if let issue=value as? DirectorGestures {
                     try await GLM54LiveTest.shared.confirmAction(document,issue:issue)
                 }
@@ -3905,7 +3918,7 @@ struct DirectorService {
                     #endif
                 }
                 if attempt == attempts {
-                    if finishing || gestures { throw DirectorFinish.Rejected(note:reason) }
+                    if finishing || gestures || detail { throw DirectorFinish.Rejected(note:reason) }
                     throw DirectionFailure(reason)
                 }
                 if drawing,let previous {
@@ -5665,5 +5678,39 @@ extension DirectorService {
             await inkReport?(message)
         }
         return revised
+    }
+}
+
+extension DirectorService {
+    private func detailPass<T:Decodable>(_ base:T,area:DirectorDetail.Window,input:String,
+                                         proof:DirectorInk.Proof,validate:@MainActor (T)throws -> Void)
+        async throws -> (T,DirectorInk.Proof)? {
+        let issue:DirectorDetail
+        do {
+            issue=try await ask(DirectorDetail.self,system:area.prompt,input:area.input(input)) { drawing in
+                if let updated=try area.applied(drawing),let revised=updated as? T { try validate(revised) }
+            }
+        } catch let declined as DirectorFinish.Rejected {
+            try Task.checkCancellation()
+            try await authorize?()
+            try await validate(base)
+            let note="特写精绘未通过，保留模型完整底稿 · "+declined.note
+            trace.step(note,failed:true)
+            await inkReport?(note)
+            return nil
+        }
+        try Task.checkCancellation()
+        guard let drawing=try area.applied(issue),let revised=drawing as? T else {
+            await inkReport?("特写精绘 · 模型选择保留原稿")
+            return nil
+        }
+        let updated=try DirectorInk.character.proof(revised)
+        #if ANIMUSE_GLM_LIVE
+        try await GLM54LiveTest.shared.checkDetail(area,base:proof,final:updated)
+        #endif
+        let note="模型特写精绘 · \(updated.rows[area.index].count) 笔，\(issue.eyes.count) 组眉眼，\(updated.mouths.count) 组口型"
+        trace.step(note)
+        await inkReport?(note)
+        return (revised,updated)
     }
 }

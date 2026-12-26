@@ -2735,13 +2735,14 @@ extension AppModel {
                                 $0.listenerReaction?.actor == i || ($0.faceBeat?.actor == i && $0.actorView == nil)
                             }
                             if needsMouth || reacts {
+                                let detail=board.needsPortraitDetail(i)
                                 var acting = paragraph ? "\n" + DirectorDrawing.Speaking.actingInstructions : ""
                                 if paragraph,board.originalLook != nil {
                                     acting += "\n" + DirectorDrawing.Speaking.expressionInstructions
                                 }
                                 let drawing = try await client.ask(DirectorDrawing.Speaking.self,
                                     system:specification + refined + "\n" + DirectorDrawing.Speaking.instructions + acting,
-                                    input:description,groundFeet:groundFeet,finishInk:board.originalLook != nil,
+                                    input:description,groundFeet:groundFeet,finishInk:board.originalLook != nil,detailInk:detail,
                                     validate:{ drawing in
                                         let parts = try drawing.checked().parts
                                         if board.originalLook != nil {
@@ -2755,7 +2756,7 @@ extension AppModel {
                                     },
                                     // Acting that needs an articulated arm earns the
                                     // drawing a correction on every attempt but the last.
-                                    allButLastAttempt:{ try board.requirePerformanceArt(i,parts:try $0.checked().parts,checkTurn:true,trial:trial) })
+                                    allButLastAttempt:{ try board.requirePerformanceArt(i,parts:try $0.checked().parts,checkTurn:true,trial:trial,detailPending:detail) })
                                 try check()
                                 let art = try drawing.checked()
                                 drawnMouths[i] = art.poses

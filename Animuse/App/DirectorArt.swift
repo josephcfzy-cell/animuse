@@ -1240,8 +1240,8 @@ struct DirectorDrawing:Decodable {
     struct Speaking: Decodable {
         var pieces: [Piece]
         private(set) var mouths: [[String]]
-        private let faceInk: [Int]?
-        private let pupilInk: Int?
+        private var faceInk: [Int]?
+        private var pupilInk: Int?
         private var expressionInk:[String:String]?
         private var jawInk:[Int]?
         var eyeBoundary:Int? {
@@ -1278,6 +1278,25 @@ struct DirectorDrawing:Decodable {
                 expressionInk=try accents?.mapValues(ink.compile)
             } else { expressionInk=accents }
             jawInk = try? box.decode([Int].self,forKey:.jawInk)
+        }
+        /// A new exposure sheet replaces all controls indexed into the
+        /// old head atomically, including skin details and the four cels.
+        mutating func replaceHead(at index:Int,with plate:Piece,eyes:[[Int]],lips:[[String]],
+                                  jaw:[Int]?,expression:[String:String]?) {
+            var revised=plate
+            if eyes.count==1 {
+                faceInk=[eyes[0][1],eyes[0][2]]
+                pupilInk=eyes[0][3]
+                revised.eyeGroups=nil
+            } else {
+                faceInk=nil
+                pupilInk=nil
+                revised.eyeGroups=eyes
+            }
+            jawInk=jaw
+            expressionInk=expression
+            mouths=lips
+            pieces[index]=revised
         }
         mutating func setMouthCels(_ rows:[[String]]) throws {
             mouths=try rows.map { try $0.map(DirectorInk.character.compile) }
@@ -1382,6 +1401,7 @@ struct DirectorDrawing:Decodable {
         struct PupilTravel {
             let firstShape:Int
             let radius:Double
+            let margin:Double
 
             /// Half planes of the visible white. Keep support distances
             /// for every handle, so straight and curved edges use one
@@ -1468,13 +1488,16 @@ struct DirectorDrawing:Decodable {
                 let bounds=aperture.bounds
                 let white=art.shapes[art.shapes.count-count-1]
                 let projected=count==3 && white.gradient?.stops?.map(\.offset)==DirectorPortrait.archedLid
-                let required=projected ? aperture.measuredTravel : 0.5
-                // Keep the original travel for older drawings and
-                // profiles. Only close fitting, four-arc portrait eyes
-                // can use the tighter strip reserved by fitGaze.
-                let fitted=projected && art.pointTopology[art.shapes.count-count-1]=="MCCCCZ"
-                    && aperture.edges.contains { $0.room<0.5+required }
+                // A small but precisely registered eye can have less than
+                // one full stage unit of free space. Use a physical margin
+                // proportional to that actual opening while preserving the
+                // existing conservative margin where there is room.
+                let tight=aperture.edges.contains { $0.room<1 }
+                let required=projected || tight ? aperture.measuredTravel : 0.5
+                let fitted=projected ? art.pointTopology[art.shapes.count-count-1]=="MCCCCZ"
+                    && aperture.edges.contains { $0.room<0.5+required } : tight
                 let inset=fitted ? aperture.fittedInset : 0.5
+                margin=inset
                 var travel = min(6,bounds.width*0.14,bounds.height*0.18)
                 for edge in aperture.edges {
                     travel=min(travel,edge.room-inset)
@@ -2818,6 +2841,9 @@ struct DirectorDrawing:Decodable {
             throw DirectionFailure("原画精制 · 颈部在轴点附近没有与躯干相叠的连续原画。当前头轴点在 (\(Int(head.pivot.x)),\(Int(head.pivot.y)))，请在这一带让头层下缘和躯干层上缘有至少 12×10 的实际重叠。肩颈接缝不能靠饰品遮挡。",redraw:.parts(["躯干","头"]))
         }
         var sites=0
+        // A single delivery may have a gap on more than one limb. Report
+        // all of them in native stage space before asking for fresh ink.
+        var failures=[(name:String,reason:String)]()
         for part in parts where ["近臂","远臂","近腿","远腿"].contains(part.joint) {
             try requireOpenHand(part)
             guard let chain=part.limb else { continue } // No invented anatomical chain.
@@ -2834,16 +2860,27 @@ struct DirectorDrawing:Decodable {
             }
             if !gaps.isEmpty {
                 let addresses=gaps.prefix(6).map { "[\(Int($0.x.rounded())),\(Int($0.y.rounded()))]" }.joined(separator:",")
-                throw DirectionFailure("原画精制 · \(part.joint)的肢体轴点或连线在 \(addresses) 附近缺少实际填色。请检查这一层的 x、y 和 limb，沿本层自己的连续底色设置关节。单独的袖片或鞋子不计入本层。",redraw:.parts([part.joint]))
+                failures.append((part.joint,"肢体轴点或连线在 "+addresses+" 附近缺少实际填色"))
+                continue
             }
             let tissue=painter.filter { $0.layer==part.joint && $0.field != nil }
             // The optional toe or palm can turn sharply at the terminal
             // joint. Keep its existing anchor and interval tests.
             guard try connectedLimb(from:part.pivot,to:chain.hinge,paint:tissue),
                   try connectedLimb(from:chain.hinge,to:chain.tip,paint:tissue) else {
-                throw DirectionFailure("原画精制 · \(part.joint)骨节之间缺少连续底色。请沿骨骼画连贯的肢体，即使衣袖或裙摆遮挡也要补齐。",redraw:.parts([part.joint]))
+                failures.append((part.joint,"骨节之间缺少连续底色"))
+                continue
             }
             sites += art.count
+        }
+        if !failures.isEmpty {
+            #if ANIMUSE_FILM_HOST
+            if GLM54LiveTest.enabled {
+                print("Online joint coverage · "+failures.map(\.name).joined(separator:" / "))
+            }
+            #endif
+            let gaps=failures.map { $0.name+"的"+$0.reason }.joined(separator:"。")
+            throw DirectionFailure("原画精制 · "+gaps+"。按落地后的坐标测量。核对每层的 x、y 和 limb。每一段连线必须落在该部件连续的底色内部，即使衣服会遮住它。单独的袖片或鞋子不计入本层。",redraw:.parts(failures.map(\.name)))
         }
         return .init(headSamples:h,bodySamples:b,articulatedSites:sites)
     }
@@ -4800,7 +4837,8 @@ struct DirectorScenery: Codable, Sendable {
         var inserts:[[Int]]? = nil
         var gaze:[[Int]]? = nil
         var movement:DirectorInk.Movement? = nil
-        private enum CodingKeys: String, CodingKey { case name, paths, foreground, lights, cutouts, opacity, depth, motion, pavingWetness, lampOn, building, watch, ticks, surface, transit, movement, inserts, gaze }
+        var washes:[DirectorFinish.Band]? = nil
+        private enum CodingKeys: String, CodingKey { case name, paths, foreground, lights, cutouts, opacity, depth, motion, pavingWetness, lampOn, building, watch, ticks, surface, transit, movement, inserts, gaze, washes }
         /// A contour the model wrapped in an object is the same contour.
         private enum Contour: Decodable {
             case text(String), wrapped(String?)
@@ -4966,6 +5004,7 @@ struct DirectorScenery: Codable, Sendable {
                 settled.inserts=piece.inserts
                 settled.gaze=piece.gaze
                 settled.movement=piece.movement
+                settled.washes=piece.washes
                 settled.transit=piece.transit
                 settled.lampOn=piece.lampOn
                 settled.building=piece.building
@@ -5178,6 +5217,18 @@ struct DirectorScenery: Codable, Sendable {
             var house=false
             if lights.first?.field == .auditorium,let inlay,piece.depth == .far,piece.paths.count==40 {
                 house=DirectorSetDrawing.finishHouse(&shapes,light:"#"+inlay.to,lit:inlay.field == .sconces)
+            }
+            if let bands=piece.washes {
+                guard bands.count<=32,shapes.count==piece.paths.count else {
+                    throw DirectionFailure("渐变笔组超限或原路径数发生变化。")
+                }
+                var painted=Set<Int>()
+                for band in bands {
+                    for spot in try band.indices(shapes.count) {
+                        guard painted.insert(spot).inserted else { throw DirectionFailure("不能给同一笔重复设置 wash。") }
+                        try band.wash.paint(&shapes[spot])
+                    }
+                }
             }
             var layer = DirectorStage.vector(piece.name,shapes,foreground ? 400+index : -899+index)
             layer.tags.append("film-original-set")
@@ -5525,8 +5576,13 @@ extension DirectorScenery {
         let direction:Vec2
         let radial:Bool
         let stops:[(Double,HexColor.RGBA)]
+        let startPoint,endPoint:Vec2?
+        let radius:Double
 
         init(_ shape:VectorShape) {
+            startPoint=shape.gradient?.start
+            endPoint=shape.gradient?.end
+            radius=shape.gradient?.radius ?? 0.5
             opacity=shape.opacity
             bounds=VectorArt.computeBounds([shape])
             lines=HTMExport.flatten(shape.commands)
@@ -5558,8 +5614,15 @@ extension DirectorScenery {
             // This deliberately does not claim a Metal gradient/pixel match.
             let u=(p.x-bounds.minX)/max(1,bounds.width)-0.5
             let v=(p.y-bounds.minY)/max(1,bounds.height)-0.5
-            let t=radial ? min(1,2*hypot(u,v)) :
-                min(1,max(0,0.5+(u*direction.x+v*direction.y)/max(1,abs(direction.x)+abs(direction.y))))
+            let t:Double
+            if let start=startPoint,let finish=endPoint,!stops.isEmpty {
+                let d=Vec2(u+0.5,v+0.5)-start
+                let axis=finish-start
+                t=radial ? min(1,d.length/max(1e-9,radius)) : min(1,max(0,d.dot(axis)/max(1e-9,axis.dot(axis))))
+            } else {
+                t=radial ? min(1,2*hypot(u,v)) :
+                    min(1,max(0,0.5+(u*direction.x+v*direction.y)/max(1,abs(direction.x)+abs(direction.y))))
+            }
             var a=base,b=end,blend=t
             if stops.count>2,let i=stops.dropFirst().firstIndex(where:{ $0.0>=t }) {
                 let lo=stops[i-1],hi=stops[i]
@@ -5994,6 +6057,7 @@ extension DirectorScenery.Piece {
         let box = try decoder.container(keyedBy: CodingKeys.self)
         inserts=try box.decodeIfPresent([[Int]].self,forKey:.inserts)
         gaze=try box.decodeIfPresent([[Int]].self,forKey:.gaze)
+        washes=try box.decodeIfPresent([DirectorFinish.Band].self,forKey:.washes)
         if let ink=decoder.userInfo[DirectorInk.key] as? DirectorInk {
             name=try box.decode(String.self,forKey:.name)
             movement=try box.decodeIfPresent(DirectorInk.Movement.self,forKey:.movement)
