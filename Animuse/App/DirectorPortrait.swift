@@ -66,6 +66,9 @@ struct DirectorPortrait: Codable, Equatable {
         // or an automatic consequence of apparent age.
         var templeSilver:Int?
         var hairline:Int?
+        // Rotation of the nasal tip relative to the bridge. The same
+        // measurement belongs to this actor in every approved view.
+        var noseTip:Int?
     }
     var threeQuarter:ThreeQuarter? = nil
 
@@ -88,6 +91,9 @@ struct DirectorPortrait: Codable, Equatable {
             guard (18...42).contains(q.degrees),
                   [q.bridge,q.chin,q.cheek,q.midface,q.volume,q.hairWave].allSatisfy({ (-10...10).contains($0 ?? 0) }) else {
                 throw DirectionFailure("斜侧人像的 threeQuarter.degrees 取 18–42，bridge、chin、cheek、midface、volume 和 hairWave 取 -10 至 10。")
+            }
+            guard (-10...10).contains(q.noseTip ?? 0) else {
+                throw DirectionFailure("threeQuarter.noseTip 取 -10 至 10 的整数，由略向下到微翘。")
             }
             guard (0...10).contains(q.maturity ?? 0) else {
                 throw DirectionFailure("threeQuarter.maturity 取 0 至 10 的整数，表示成年角色的外观年龄感。")
@@ -118,7 +124,7 @@ struct DirectorPortrait: Codable, Equatable {
         /// Share only silhouette measurements from the current drawing
         /// pass. Leave expressions, colours and private source art out.
         static func castGuide(_ drawn:[DirectorPortrait]) -> String {
-            let lines=drawn.prefix(4).compactMap { other -> String? in
+            func outlineGuide(_ other:DirectorPortrait) -> String? {
                 guard (try? other.check()) != nil else { return nil }
                 let a=other.anatomy,q=other.threeQuarter
                 var face:[Int]=[other.size,other.features[0],a?.faceWidth ?? 0,a?.eyeWidth ?? 0,
@@ -126,14 +132,15 @@ struct DirectorPortrait: Codable, Equatable {
                 let structure:[Int]=[q?.cheek ?? 0,q?.chin ?? 0,q?.midface ?? 0,q?.bridge ?? 0]
                 face.append(contentsOf:structure)
                 face.append(contentsOf:[other.lidCurve ?? 0,other.lashFan])
-                let outline=String(describing:face)+" hairWave="+String(q?.hairWave ?? 0)
-                    + " maturity="+String(q?.maturity ?? 0)
-                    + " templeSilver="+String(q?.templeSilver ?? 0)+" hairline="+String(q?.hairline ?? 0)
+                var outline=String(describing:face)
+                outline+=" hairWave=\(q?.hairWave ?? 0) maturity=\(q?.maturity ?? 0)"
+                outline+=" noseTip=\(q?.noseTip ?? 0) templeSilver=\(q?.templeSilver ?? 0)"
+                outline+=" hairline=\(q?.hairline ?? 0)"
                 guard let figure=other.figure else { return outline }
-                let body=[figure.build,a?.legs ?? 0,a?.reach ?? 0,a?.hips ?? 0,a?.shoulderSlope ?? 0,a?.fingerLength ?? 0]
+                let body:[Int]=[figure.build,a?.legs ?? 0,a?.reach ?? 0,a?.hips ?? 0,a?.shoulderSlope ?? 0,a?.fingerLength ?? 0]
                 var row=outline+" "+String(describing:body)+" ease="+String(figure.ease ?? 0)
                 if let form=figure.form {
-                    let silhouette=[form.turn ?? q?.degrees ?? 0,form.taper ?? 0,form.upperArm ?? 0,form.lean ?? 0]
+                    let silhouette:[Int]=[form.turn ?? q?.degrees ?? 0,form.taper ?? 0,form.upperArm ?? 0,form.lean ?? 0]
                     row+=" form[turn,taper,upperArm,lean]="+String(describing:silhouette)
                 }
                 if let g=figure.garment {
@@ -146,10 +153,11 @@ struct DirectorPortrait: Codable, Equatable {
                 }
                 return row
             }
+            let lines=drawn.prefix(4).compactMap(outlineGuide)
             guard !lines.isEmpty else { return "" }
             return """
 
-            Earlier cast silhouettes in this drawing pass [size,jaw,faceWidth,eyeWidth,browWeight,mouthWidth,hairLength,irisSize,lashWeight,cheek,chin,midface,bridge,lidCurve,lashFan] hairWave and maturity then optional [build,legs,reach,hips,shoulderSlope,fingerLength] ease and [longHair 1 loose/2 ponytail/3 braid,length,volume,wave].
+            Earlier cast silhouettes in this drawing pass [size,jaw,faceWidth,eyeWidth,browWeight,mouthWidth,hairLength,irisSize,lashWeight,cheek,chin,midface,bridge,lidCurve,lashFan] followed by hairWave, maturity, noseTip, templeSilver and hairline then optional [build,legs,reach,hips,shoulderSlope,fingerLength] ease and [longHair 1 loose/2 ponytail/3 braid,length,volume,wave].
             \(lines.joined(separator:" / "))
             Respect the story first, including matching work clothes, intentional doubles or family resemblance. Use the outfit summaries to distinguish unrelated costumes by construction. For unrelated actors vary both a facial proportion and the overall silhouette. They should read distinctly even in matching uniforms. Keep anatomy consistent across their shots. Compare cheek, chin, midface and bridge separately. Do not copy every face from the example.
             """
@@ -210,9 +218,9 @@ struct DirectorPortrait: Codable, Equatable {
         static let figureDirections="""
         FULL HUMAN FIGURE. Use the approved character and scene to decide if this is an adult human suited to a standing bind pose. If the character is a child, a nonhuman, or otherwise incompatible, reply {"custom":true}. Do not change the character to fit the rig. Unspecified clothing details can be designed from the story. Reply with ONE JSON measurement record. The engine draws the complete actor, hands, face and speech. Omit paths, rig, view and style. Shot text is reference only. If visible face, human anatomy, hair, trousers, boots or one of the cuts below conflicts with the design, or special equipment is required, reply {"custom":true}.
         Required top-level keys are size (integer), skin, hair, iris (three separate six-digit RGB strings without #), features (array of exactly 14 integers), anatomy (object), figure (object), and threeQuarter (object, omitted on a one-eye profile). Do not enclose the record in portrait or pieces.
-        figure must contain cut, coat, trousers, accent, metal, build, stance, hem, ease, form and garment. coat, trousers, accent and metal are individual six-digit RGB strings. Use the named measurements below for anatomy, form and garment. For threeQuarter supply the string field "fringe" using exactly "sweep", "curtain" or "wisps". Use these spellings even for short hair. Supply numeric fields degrees, bridge, chin, cheek, midface, volume, hairWave, hairline, templeSilver and maturity separately.
+        figure must contain cut, coat, trousers, accent, metal, build, stance, hem, ease, form and garment. coat, trousers, accent and metal are individual six-digit RGB strings. Use the named measurements below for anatomy, form and garment. For threeQuarter supply the string field "fringe" using exactly "sweep", "curtain" or "wisps". Use these spellings even for short hair. Supply numeric fields degrees, bridge, noseTip, chin, cheek, midface, volume, hairWave, hairline, templeSilver and maturity separately.
         Ground the design in this one person. Read the role and pronouns, age, era, trade, habitual posture, hair and wardrobe in the original passage. Preserve the specific attributes of this person. Where the text is silent, design a plausible individual whose facial planes, brow weight, eye proportions, hair silhouette and clothing work together. Use the art style for brushwork and colour. Do not infer an era, traditional dress, a uniform, a topknot or long hair from a painting style. A crossed wrap needs a reason in the costume or story. For everyday work choose a practical cut, fastening, material and degree of wear for the occupation. Let the character's age and grooming inform the drawing even in close-up.
-        Choose unique measurements from the character. Size 76–88, colours six hex digits. Use integers -10..10 for features and the other numeric measurements unless specified otherwise. For threeQuarter.degrees use an integer 18..42. Fourteen features in order: jaw width, resting eye opening, eye tilt (-10 drooping to 10 upswept), hair part (-10 deep part at the near temple, 0 centre, 10 by the far temple), length (-10..-6 cropped, -5..7 bob, 8..10 knot), wind (-10 left, 0 still, 10 right), smile, brow determination, eye spacing, gaze (-10 looking back, 0 centred, 10 looking forward), irisSize (-10 small to 10 large), lashWeight (-10 fine upper lash to 10 heavy ink), lidCurve (-10 long angular, 0 almond, 10 round), lashFan (-10 close cropped, 0 short taper, 10 long fanned tips). Design all fourteen for this person. Match their permanent features to the story. Invent remaining details from the character, using the range. Keep the last four stable across expressions and views. For a faceBeat, design relaxed eyes, brows and lips at rest. Keep gaze near 0 when looking at a partner. The engine animates the emotional change from that resting drawing. Use threeQuarter for both eyes, omit for strict profile. For threeQuarter choose cheek (lean to full), chin (tapered to broad), midface (compact to long) and bridge (low to projecting) independently. A full cheek can lead to a narrow chin. Choose the part and fringe together: sweep for a strong diagonal, curtain to open the brow, wisps for broken tips. Distinguish a sleek bob from a tousled one with hairWave, not the wind feature. Set wind to 0 in still air. Optional hairpin RGB only with knot. Figure cut tailored (uniform/coat), flight (jacket) or wrap (crossed tunic). Build slim to broad, stance (-10 braced on the back foot, 0 weight even, 10 poised over the front foot), hem short to long. Choose the stance for the resting beat of the story. Omit emblem unless star, leaf or crescent is appropriate.
+        Choose unique measurements from the character. Size 76–88, colours six hex digits. Use integers -10..10 for features and the other numeric measurements unless specified otherwise. For threeQuarter.degrees use an integer 18..42. Write ONE flat array of 14 integers. Count positions before replying. Positions 1..6: jaw width, resting eye opening, eye tilt (-10 drooping to 10 upswept), hair part (-10 deep part at the near temple, 0 centre, 10 by the far temple), length (-10..-6 cropped, -5..7 bob, 8..10 knot), wind (-10 left, 0 still, 10 right). Positions 7..10: smile, brow determination, eye spacing, gaze (-10 looking back, 0 centred, 10 looking forward). Positions 11..14: irisSize (-10 small to 10 large), lashWeight (-10 fine upper lash to 10 heavy ink), lidCurve (-10 long angular, 0 almond, 10 round), lashFan (-10 close cropped, 0 short taper, 10 long fanned tips). Design all fourteen for this person. Match their permanent features to the story. Invent remaining details from the character, using the range. Keep the last four stable across expressions and views. For a faceBeat, design relaxed eyes, brows and lips at rest. Keep gaze near 0 when looking at a partner. The engine animates the emotional change from that resting drawing. Use threeQuarter for both eyes, omit for strict profile. For threeQuarter choose cheek (lean to full), chin (tapered to broad), midface (compact to long) and bridge (low to projecting) independently. If using threeQuarter, design a distinct noseTip (integer -10 slightly downturned, 0 level, 10 turned up) independent of bridge height, age, and expression. Keep it fixed across views. A full cheek can lead to a narrow chin. Choose the part and fringe together: sweep for a strong diagonal, curtain to open the brow, wisps for broken tips. Distinguish a sleek bob from a tousled one with hairWave, not the wind feature. Set wind to 0 in still air. Optional hairpin RGB only with knot. Figure cut tailored (uniform/coat), flight (jacket) or wrap (crossed tunic). Build slim to broad, stance (-10 braced on the back foot, 0 weight even, 10 poised over the front foot), hem short to long. Choose the stance for the resting beat of the story. Omit emblem unless star, leaf or crescent is appropriate.
         """ + Anatomy.directions + hairDirections + ageDirections + DirectorFigure.easeDirections + DirectorFigure.Form.directions + DirectorFigure.Garment.directions + DirectorFigure.LongHair.directions
 
         /// The director's palette uses #RRGGBB. The pen consumes six
@@ -334,7 +342,7 @@ struct DirectorPortrait: Codable, Equatable {
                 if spec.figure?.garment?.neckwear?.kind == .scarf {
                     spec.figure?.garment?.neckwear?.knitRevision=1
                 }
-                spec.paintRevision=spec.threeQuarter != nil && spec.lidCurve != nil ? 6 : nil
+                spec.paintRevision=spec.threeQuarter != nil && spec.lidCurve != nil ? 7 : nil
             }
             if source != nil && spec.figure==nil {
                 // A view request owns the body projection. It cannot silently
@@ -356,6 +364,7 @@ private final class PortraitPen {
     let nearLight:Bool
     let smoothLips:Bool
     let combedLocks:Bool
+    let cheekLight:Bool
     let jaw,opening,tilt,part,length,curl,smile,brow,spacing,gaze:Int
     let irisSize,lashWeight:Int
     let lidCurve:Int?,lashFan:Int
@@ -427,11 +436,12 @@ private final class PortraitPen {
         self.comic=comic
         self.ink=ink
         let revision=p.paintRevision ?? 0
-        projectedFeatures=(2...6).contains(revision)
-        turnedLight=(3...6).contains(revision)
-        nearLight=(4...6).contains(revision)
-        smoothLips=(5...6).contains(revision)
-        combedLocks=revision==6 && !comic && p.figure?.longHair==nil && (-5...7).contains(p.features[4])
+        projectedFeatures=(2...7).contains(revision)
+        turnedLight=(3...7).contains(revision)
+        nearLight=(4...7).contains(revision)
+        smoothLips=(5...7).contains(revision)
+        cheekLight=revision==7
+        combedLocks=(6...7).contains(revision) && !comic && p.figure?.longHair==nil && (-5...7).contains(p.features[4])
         mirror=p.view == .left
         side=p.view == .right || p.view == .left
         back=p.view == .back
@@ -497,22 +507,25 @@ private final class PortraitPen {
         iris=p.iris
         deep=tint(p.iris,edge,80)
         glow=tint(p.iris,"FFED9E",63)
+        // Keep the bounced cheek in the same value family as the
+        // turning plane. A broad, already diffused key needs no lift.
+        let fill=cheekLight && !comic && light?.key != .diffuse ? (ink ? 13 : 9) : 0
         if let light {
             let diffuse=light.key == .diffuse
             let pigment=tint(shade,String(light.shadow.dropFirst()),comic ? 15 : 12)
             let warm=tint(tint(skin,wash,48),source,10)
             let tones=DirectorPortrait.faceTones(base:skin,pigment:pigment,warm:warm,
                 graphic:comic,diffuse:diffuse,bounce:ink ? 52 : 43)
-            shadowInk=tones.dark
-            bounceInk=tones.reflected
+            shadowInk=tint(tones.dark,skin,fill)
+            bounceInk=tint(tones.reflected,skin,fill)
             catchInk=tint("FFFEF9",source,diffuse ? 51 : 24)
         } else if !comic,p.threeQuarter != nil {
             // The model sheet is drawn before the shot lamp is known.
             // Give its unlit side the same value hierarchy as the final cel.
             let tones=DirectorPortrait.faceTones(base:skin,pigment:shade,warm:wash,
                 graphic:false,diffuse:false,bounce:ink ? 52 : 43)
-            shadowInk=tones.dark
-            bounceInk=tones.reflected
+            shadowInk=tint(tones.dark,skin,fill)
+            bounceInk=tint(tones.reflected,skin,fill)
             catchInk="FFFEF9"
         } else {
             shadowInk=shade
@@ -672,10 +685,96 @@ private final class PortraitPen {
         rows[throat+1]=skin+" M "+arc+" Z"
     }
 
+    /// The upper bridge turns into the socket. A separate lower edge
+    /// describes the soft wing and the short underside of the tip. Keep
+    /// the middle of the bridge open to the actor's own skin colour.
+    private func nasalPlanes(_ x:Int,bridge:Int,cheek:Int,limit:Int) {
+        let rise=construction?.noseTip ?? 0
+        let base=254+bridge*4/5+lengthening*2/3
+        let root=218-bridge
+        let breadth=max(6,(comic ? 16 : ink ? 11 : 9)+jaw/5+cheek/6+maturity/4+structure/3)
+        let projection=Double((comic ? 24 : 21)+bridge+structure/2)
+        let tip=min(limit-7,x+Int((across*projection).rounded()))
+        let front=side ? tip : x+2
+        let foot=base-6-rise/2
+        let wing=x-breadth
+        let septum=x+(tip-x)/3
+        let sideKey=lamp == .upperLeft ? -1 : (lamp == .upperRight ? 1 : 0)
+        let ridge=x+sideKey*2
+        let under=base+max(2,3-rise/4)
+        let height=(lamp == .overhead ? 10 : lamp == .diffuse ? 3 : 6)+structure/4
+        let cast=min(limit-3,septum-sideKey*(comic ? 9 : 5))
+        let returnX=front+(side ? 2 : breadth*2/3)
+        let bridgeX=x+(tip-x)*2/5
+        let dark=lamp == .diffuse ? shade : shadowInk
+        if comic {
+            // The cut on the planar bridge and the triangular underside
+            // share the same bevel. Break the heavy ink at the tip.
+            put(wash,"\(x-4) \(root-6) L \(front+3) \(foot) L \(septum) \(under) L \(wing) \(base) L \(bridgeX-7) \(foot-1)")
+            put(castInk,"\(wing-3) \(base-1) L \(septum-2) \(base+1) L \(returnX) \(foot+2) L \(cast) \(base+height) L \(wing+4) \(base+3)")
+            stroke(line,wing-1,base+2,wing+3,base-3-structure/3,septum-4,base+2,4)
+            stroke(pearl,ridge,base-26,tip-3,foot-1,front,foot,4)
+            stroke(lip,x-4,root-8,x-4,base-20,wing+3,base-6,4)
+            if side { stroke(line,tip-5,foot-7,tip+7,foot+1,septum+2,under,4) }
+            else { stroke(line,x+3,base+3,returnX-2,base-2,returnX+2,base+2,4) }
+            return
+        }
+
+        // The slope and the tip are not outlined twice. One open wash
+        // joins the socket to the lit plane. The other falls below it.
+        let baseTint="#"+(ink ? blush : shade)
+        put(wash,"\(ridge-2) \(root) Q \(bridgeX-3) \(base-17) \(wing+2) \(base-2) " +
+            "Q \(septum) \(base+2) \(returnX) \(foot+1) Q \(tip-1) \(foot-1) \(ridge-2) \(root)")
+        lights[rows.count-1] = .ramp([(0,baseTint+"00"),(0.40,baseTint+(ink ? "20" : "15")),
+                                      (0.92,baseTint+(ink ? "80" : "88")),(1,baseTint+"44")])
+        let colour="#"+dark
+        let lit=lamp == .diffuse
+        let shadeEdge=ink ? "A8" : lit ? "A1" : "C4"
+        put(dark,"\(wing+1) \(base-1) Q \(septum) \(base+1) \(returnX) \(foot+1) " +
+            "Q \(front) \(under-1) \(cast) \(base+height) Q \(x-1) \(under+1) \(wing+1) \(base-1)")
+        lights[rows.count-1] = .ramp([(0,colour+(ink ? "36" : "66")),
+            (0.52,colour+shadeEdge),(0.83,colour+(ink ? "75" : "A2")),(1,colour+(ink ? "00" : "52"))])
+
+        let width=maturity<6 ? 1 : 2
+        let pull=max(3,min(8,breadth*2/3))
+        let nostril=ink ? lip : line
+        // A contour that grows out of the wing, then disappears into
+        // the plane. It must not read as a second, downturned mouth.
+        put(nostril,"\(wing) \(base+1) Q \(wing+1) \(base-2-width) \(wing+pull) \(base) " +
+            "Q \(wing+3) \(base-1+width) \(wing) \(base+1)")
+        let gleam=side ? min(limit-4,front+sideKey-1) : x+sideKey*3
+        let warm=lit ? pearl : catchInk
+        stroke(warm,bridgeX,foot-7,gleam-2,foot-4,gleam,foot,ink ? 1 : 2)
+        if bridge>=4 || maturity>=6 || ink {
+            let c=ink ? lip : shadowInk
+            let k=bridge>=0 ? 2 : -1
+            stroke(c,x-3,root-3,x-4+k,base-21,wing+4,base-9,ink || maturity<6 ? 1 : 2)
+            let trace="#"+c
+            lights[rows.count-1] = .ramp([(0,trace+"00"),(0.47,trace+(ink ? "8C" : "92")),
+                                          (0.79,trace+"60"),(1,trace+"00")])
+        }
+        if side {
+            let top=foot-3
+            let edge=ink ? line : lip
+            // Short return at the far side, away from the near wing.
+            let w=ink || maturity>=6 ? 2 : 1
+            put(edge,"\(front-1) \(top) Q \(front+4+w) \(foot) \(front-3) \(foot+5) " +
+                "Q \(front+2) \(foot) \(front-1) \(top)")
+        } else if breadth>6 {
+            let far=x+breadth
+            put(nostril,"\(far) \(base+1) Q \(far-1) \(base-2-width) \(far-pull) \(base) " +
+                "Q \(far-3) \(base-1+width) \(far) \(base+1)")
+        }
+    }
+
     /// A bridge rises off the face plane. At a turn the tip crosses the
     /// far wing, while the near nostril stays attached to the nose base.
     /// Put the cast on the side away from the screen-space lamp.
     private func nose(_ x:Int,bridge:Int,cheek:Int,limit:Int) {
+        if cheekLight {
+            nasalPlanes(x,bridge:bridge,cheek:cheek,limit:limit)
+            return
+        }
         let base=254+bridge*4/5+lengthening*2/3
         let rootY=219-bridge
         let breadth=(comic ? 17 : ink ? 12 : 11)+jaw/4+cheek/5+maturity/3+structure/2
@@ -853,7 +952,7 @@ private final class PortraitPen {
             let cheekX=min(orbit-6,l+span*((ink ? 69 : 64)+fullness/3+wrap)/100)
             let turnX=min(clearance,l+span*(70+structure/2+wrap/2)/100)
             let turnY=289+lengthening
-            let under=z-depth-(ink ? 15 : 17)
+            let under=z-depth-(cheekLight ? (ink ? 9 : 12) : (ink ? 15 : 17))
             let b=centre+receding-d
             let shelfX=centre-min(14,fillet/2)
             let handle=max(5,(shelfX-turnX)/3)
@@ -923,7 +1022,7 @@ private final class PortraitPen {
                 // far brow around the jaw, with a shelf for the bounced
                 // light under the chin and a turn at the cheekbone. The
                 // rim follows the actual jaw, including a broad chin.
-                let under=z-depth-16
+                let under=z-depth-(cheekLight ? 11 : 16)
                 let ledge=max(centre+8,farAngle-d-7)
                 let lip=min(ledge,centre+Int(lipSpan)+3)
                 let cheekX=max(centre+7,min(lip-4,centre+farWidth*(ink ? 22 : 18)/100+fullness/3))
@@ -976,8 +1075,8 @@ private final class PortraitPen {
                 // A soft lamp has less value separation. Give the
                 // reflected cheek enough width to read past the temple
                 // locks, especially in a narrow three-quarter view.
-                let band=lidCurve != nil ? (hard ? 38 : 34) : (hard ? 36 : 30)
-                let extent=lidCurve != nil ? (hard ? 57 : 54) : (hard ? 33 : 27)
+                let band=cheekLight ? (hard ? 32 : 27) : lidCurve != nil ? (hard ? 38 : 34) : (hard ? 36 : 30)
+                let extent=cheekLight ? (hard ? 53 : 49) : lidCurve != nil ? (hard ? 57 : 54) : (hard ? 33 : 27)
                 let crest=l+d+span*extent/100
                 let fringe="Q \(centre+53) \(126+drop) \(split+31) \(144+drop) L \(split+13) \(133+drop) " +
                     "L \(split+18) \(152+drop) Q \(centre-55) \(128+drop) \(temple+d+26) 178 "
@@ -4271,6 +4370,10 @@ extension DirectorPortrait {
                   head.art.shapes.count>=proof.shapes.count else { continue }
             for (slot,gradient) in pen.lights { proof.shapes[slot].gradient=gradient }
             let neck=(outline-2)..<outline,skin=outline..<(outline+3)
+            let bridge=(outline+3)..<cheeks.lowerBound
+            let wings=pen.cheekLight && bridge.allSatisfy {
+                proof.shapes[$0].commands==head.art.shapes[$0].commands
+            }
             let plates=Array(neck)+Array(skin)+Array(cheeks)
             guard plates.allSatisfy({ proof.shapes[$0]==head.art.shapes[$0] }) else { continue }
             let map=placement(head.pivot)
@@ -4278,8 +4381,26 @@ extension DirectorPortrait {
             var sites=[JawRig.Site]()
             for (slot,p) in PointEditing.points(in:head.art).enumerated() {
                 let shape=p.ref.shape
-                guard neck.contains(shape) || skin.contains(shape) || cheeks.contains(shape) else { continue }
+                let nose=wings && bridge.contains(shape)
+                guard nose || neck.contains(shape) || skin.contains(shape) || cheeks.contains(shape) else { continue }
                 let y=(p.position.y-head.pivot.y)/map.d+400
+                if nose {
+                    // Hold the bony bridge against the eye sockets.
+                    // The wing rides the smile more than the projecting
+                    // tip. Apply one displacement field to all fills.
+                    let x=(p.position.x-head.pivot.x)/map.a+200
+                    let base=254+(pen.construction?.bridge ?? 0)*4/5+pen.lengthening*2/3
+                    let axis=200+Int(pen.across*88)+Int(pen.across*10)
+                    let v=max(0,min(1,(y-Double(base)+27)/28))
+                    let fraction=v*v*(3-2*v)
+                    let lateral=pen.side ? Double(axis)-x : abs(x-Double(axis))
+                    let inside=max(0,min(1,(lateral+6)/12))
+                    if fraction>0 {
+                        let lift=fraction*(0.92+1.36*inside)
+                        sites.append(.init(slot:slot,drop:map.d*0.36*fraction,slide:0,lift:map.d*lift))
+                    }
+                    continue
+                }
                 if neck.contains(shape) {
                     // Cast shadow softens towards the fixed base of the neck.
                     let depth=max(0,1-abs(y-365)/49)

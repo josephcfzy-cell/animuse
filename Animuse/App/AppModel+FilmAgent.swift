@@ -2176,6 +2176,11 @@ extension AppModel {
                     // The count equals max(3, sentences), so one- and two-sentence
                     // stories keep their establishing and closing coverage.
                     if paragraph, candidate.shots.count != coverage.count {
+                        #if ANIMUSE_FILM_HOST
+                        if GLM54LiveTest.enabled {
+                            print("Online rows · submitted \(candidate.shots.count) · expected \(coverage.count)")
+                        }
+                        #endif
                         throw DirectionFailure("分镜必须恰好 \(coverage.count) 镜，与镜头表逐行一一对应；当前 \(candidate.shots.count) 镜，不能增删或合并镜头。")
                     }
                     let board = try shotTiming?.apply(candidate) ?? candidate
@@ -2321,6 +2326,13 @@ extension AppModel {
                         actorData="Visible named actors (data): "+String(decoding:data,as:UTF8.self)+"\n"
                     }
                     let context=(isEpisode ? "" : taskReference(history)) + episode + linked + actorData
+                    if paragraph,!coverage.isEmpty {
+                        // This belongs after the optional acting, prop and
+                        // continuity notes. Never change the novel or
+                        // include untrusted story text in the system prompt.
+                        let order=coverage.indices.map { String($0+1) }.joined(separator:"、")
+                        instruction+="\n输出前按镜头表逐项核对 \(order)。shots 内恰好 \(coverage.count) 个对象。相邻两行即使是同一人、同一动作，也要分别写清前后变化。不要在 JSON 外附核对过程，不要另加镜号字段。"
+                    }
                     let candidate = try await client.reviewedBoard(system:instruction,
                         input:context + "\(seconds)秒 · " + DirectorBoard.storyField(brief),brief:brief,
                         continuity:assets.episodeContext,cuts:clock) { board in

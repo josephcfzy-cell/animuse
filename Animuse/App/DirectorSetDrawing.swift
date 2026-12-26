@@ -14,7 +14,7 @@ enum DirectorSetDrawing {
     far: sky (21, clear costs 5), ridge (8, y crest baseline, size relief), town (35, y base, size building height, roofs "gables" for receding tiled streets or "towers" for a tall skyline).
     Choose paint.clouds on sky for the story, e.g. "paint":{"kind":"sky","clouds":"veil","rise":24}. Use "cumulus" for sunlit billows, "storm" for a dark ceiling, "veil" for high thin streaks or "clear" for open sky. Omit clouds to infer storm with rain or cumulus otherwise. Use layout.accent for the horizon hue. Optional size controls cloud height, rise for wind shear (negative drifts left, positive right, 0 holds still, omit to follow rain).
     Landscape brushes for any depth: pine (33, x,y root, size height, rise signed sideways lean), pagoda (up to 39, x,y base, size height, tiers 2..7), lake (35, y waterline, reflects the last ridge by default or name a previous ridge in source). Mid and near pines of size 160+ sway with rain drift or, in dry weather, cloud drift. Set rise on the pine for its resting lean. A wash, sun or other custom shape can be its own paths piece. Set field:"vertical" on a light to span the exact contour height.
-    mid: paving (37, horizon<y<840), arcade (36, x,y near outside foot, y>horizon, x at least 320 from vanish on either side, size height), rail (y base, size height, metal by default, use stone:true for a stone balustrade, size 48..240), eave (26, y lower edge at left, rise signed change at right), clock (22, x,y centre, size radius, minute 0..719 since twelve), lamp (14, x,y lit centre, size half-width), beacon (5, distant light point near horizon, x,y centre, size 8..24 diameter, independent of landmark, optional watch and ignite), glow (1, x,y centre, size radius, own layer opacity 20–65).
+    mid: paving (37, horizon<y<840), arcade (36, x,y near outside foot, y>horizon, x at least 320 from vanish on either side, size height), rail (y base, size height, metal by default, use stone:true for a stone balustrade, size 48..240), eave (26, y lower edge at left, rise signed change at right), clock (22, x,y centre, size radius, minute 0..719 since twelve), lamp (14–18, x,y lit centre, size half-width 20..34 for an ordinary background pendant, 62..84 for a landmark), beacon (5, distant light point near horizon, x,y centre, size 8..24 diameter, independent of landmark, optional watch and ignite), glow (1, x,y centre, size radius, own layer opacity 20–65).
     For a view into an indoor theatre use a single far auditorium (40 paths, x aisle, tint seat upholstery, trim brass details, no sky or town). Its balcony already includes a curved brass rail. For lit wall sconces set "sconces":true inside auditorium.paint. Keep this rail above the seats. A separate rail crosses the stalls. A lamp hangs from a long overhead cord, use it only for a real pendant. For actual stages, halls and prosceniums use curtain (mid or near, 38 paths, two gathered wings and a valance, x opening centre, y hem height, size 420–840 half opening, tint the cloth, trim the cord). Open-air stages can show distant scenery between the wings. For a wooden deck use boards:true on paving and tint the wood. Use neither for ordinary stone.
     For railway platforms, place mid tracks (rails and overhead line, optional x for first pole) before paving. Only for an actual visible car add mid train after tracks and before paving. For a visible ferry add mid ferry after lake and before paving. train and ferry take x (centre at rest), size (560..1100, half the length of a train car or full length of a ferry), tint (body colour), optional trim (train stripe or ferry funnel colour), optional travel with action arrive, depart or pass, direction left or right, first and optional last (one-based local shot numbers). Omit travel if stationary.
     near: shimmer (20, moving glints, x aligned to light, y start on paving or water, size width), rain (32, one animated curtain, opacity 25–50, rise horizontal drift per 100 down, optional y first wet ground for splashes), or custom framing paths. For wet surfaces add {"name":"wet stone","depth":"mid","opacity":45,"paint":{"kind":"reflection","source":"exact earlier arcade name"}} (13 paths) after the arcade. Rain breaks the window reflections into moving ripples. glow and shimmer can take source naming an earlier lamp to align automatically. Integers x -100..2020, y 0..1080, size 8..1100, rise -500..500. Optional paint.tint overrides local colour. Only train, ferry, curtain and auditorium use trim. Omit it on all other brushes. Only town takes roofs ("gables" or "towers"). Omit layout for fully freehand sets.
@@ -29,7 +29,7 @@ enum DirectorSetDrawing {
     顶层只填 background（底色）、layout、pieces。颜色均为六位十六进制，沿用分镜色板时可保留开头的 #。layout 含 vanish（消失点 x 0–1920）、horizon（地平线 y 380–680）、shadow、air、light、accent（天际色）、lightX（远光 x，-100–2020）、可选 wetness（地面湿度 0–100，雨后可用 65–90）、seed（整数）。已经入夜时在 layout 写 "night":true，air 取夜空环境色，light 只给灯火与窗光。日落、晚霞或黄昏省略 night。
     pieces 按远中近顺序，三种深度都要清楚可见，宜用 6–9 件。展开后总计最多 320 条轮廓，town、pine、arcade、paving、rail、train、rain 每件按 40 条预留。画面合成后远、中景各至少占画幅约 6%，近景约 2% 以上。透明碎光、雨丝或小光点单独作为一层景深常常太弱。水边有大块中景 lake 时，优先把演员脚下的 paving 放在 near，排在 lake、水上交通及 mid 栏杆之后，地面上缘和水线之间留出能看清的水域。薄栏杆、雨丝、shimmer 或 glow 都不能单独构成 near。广场或廊下同一层石地只用一次 paving，放在有足够面积的 mid 建筑之后，可作 near。已有一整片地面时不要再叠第二块，也不要为补足面积添加屋檐。每件格式 {"name":"独立名称","depth":"far","paint":{"kind":"笔刷名"}}。从中景中选一件有辨识度的地标，只在该件上加 "landmark":true，与 name、depth 和 paint 并列，depth 必须是 "mid"。每件都有 depth，名称不可重复。画面 1920×1080，向下为正，用整数。地标在合成后应露出多块明暗面，避开演员头脸和近景遮挡。地面要覆盖所给站位的 y=880。按剧情选笔刷，省略无关参数。paint 中 x 为 -100 至 2020，y 为 0 至 1080，size 为 8 至 1100，rise 为 -500 至 500。可用 paint.tint 指定局部色。trim 只给 train、ferry、curtain、auditorium，其余笔刷一律省略 trim。可选参数不适用就省略。
     far 远景 sky（paint.clouds 选 cumulus 积云、storm 雨云、veil 薄云、clear 无云，rise 正数右漂负数左漂，size 云高 16–150），ridge 山脉（y 山脚，size 山高）、town 城镇（y 底线，size 高度，只有 town 的 roofs 可选 gables 坡屋顶或 towers 楼群）。
-    mid 中景 paving 地面（y 在地平线和 840 之间）、arcade 拱廊（x 靠边，距消失点至少 320，y 为近端地面，size 高）、rail 栏杆（y 底杆，size 高，设在站台远端时 y 取 paving.y 减 14。石栏、石栏杆在 paint 内选 \"stone\":true，size 48–240。金属栏杆省略 stone，焊痕和刻痕只用金属栏杆）、clock 钟（仅剧情涉及时使用，x,y 中心，主景半径 size 96–140，minute 为从上一个十二点起算的分钟数 0–719）、lamp 吊灯（x,y 发光中心，size 半宽，做主景时用 62–84，灯身避开屋檐，paint.tint 指灯光颜色，默认用 layout.light，自带散光，无需另加 glow）、lake 水面（y 水线）。
+    mid 中景 paving 地面（y 在地平线和 840 之间）、arcade 拱廊（x 靠边，距消失点至少 320，y 为近端地面，size 高）、rail 栏杆（y 底杆，size 高，设在站台远端时 y 取 paving.y 减 14。石栏、石栏杆在 paint 内选 \"stone\":true，size 48–240。金属栏杆省略 stone，焊痕和刻痕只用金属栏杆）、clock 钟（仅剧情涉及时使用，x,y 中心，主景半径 size 96–140，minute 为从上一个十二点起算的分钟数 0–719）、lamp 吊灯（x,y 发光中心，size 半宽，做主景时用 62–84，普通中景吊灯用 20–34，挂在屋檐下，高于头顶，避开人物轮廓，paint.tint 指灯光颜色，默认用 layout.light，自带散光，无需另加 glow）、lake 水面（y 水线）。
     室内剧场可选独立 far 远景 auditorium 观众厅（40 条，楼座、壁灯、空座椅和过道，不画观众，x 过道中心，tint 座椅，trim 饰带）。楼座自带黄铜栏板。若壁灯亮着，在观众厅的 paint 里写 "sconces":true，照明贴着墙柱。另画 rail 会拦在观众席前，lamp 代表有长吊线的悬灯，仅在确有该物件时用。远景跟随剧情，室内不要叠 sky、town 或 ridge。在室内剧院看向观众席时按远景 auditorium、中景台口和近景舞台地板构图。剧场、戏台等演出空间可选 curtain 台口帷幕（mid 或 near，x 为台口中心，y 下摆，size 开口半宽 420–840，tint 布色，trim 绳色，左右侧幕和顶幔共用一层）。露天演出场地的远景可从台口看出去。地面按材质设计，木舞台或木栈道用 paving 并在 paint 内写 boards:true、tint 木色，石地省略 boards。地点特有的形状优先。
     先从原文判断地点。铁路站台在中景单独画 tracks（铁轨、接触网，x 可定第一根电杆），听到火车但看不见时保留空轨道。只有看得见列车才另画 train。按 tracks、可选 train、paving 的顺序，paving.y 选 740–836，作为安全线边缘。rail 只代表栏杆。站台边缘有安全线，除非原文明确有栏杆，不要再放 rail 挡住上下车的位置。码头、渡口若看得见船，依次画 lake、ferry 渡轮、paving。水面和地面之间留至少 100 像素。交通工具和轨道各占一个 mid 层。停靠的车船或 tracks 可当主景。运动的车船另配固定地标。别用灯、拱窗代替剧情物件。
     train 和 ferry 的 paint 用 x 指定停靠时的车船中心，size 取 560–1100（train 表示建议的半节车长，近站台按车门高度放大，ferry 表示整船长度），tint 是车身或船壳的主色，trim 是车身色带或船上烟囱的颜色，都用六位十六进制。按原文分别保留主色与局部颜色。y 自动对准铁轨或水面。若本场看得到运动，再在 paint 内写 travel 对象。action 选 arrive 进站或靠岸、depart 驶离、pass 从画外驶过全幅。direction 选 left 或 right 表示行驶方向。first、last 两个整数分别写运动开始、结束的本场镜号，从 1 起，可相同，横跨切镜也只写一次。判断运动从哪一句开始。若开篇已经是车船离开后的情景，即使分镜提到刚走的末班车，也只画空的轨道或水面。回忆里或只有声音的车船不画。静止停靠省略 travel。
@@ -94,6 +94,39 @@ enum DirectorSetDrawing {
             guard lower<=upper else { return x }
             return max(lower,min(upper,x))
         }
+    }
+
+    // Preserve the side of a secondary pendant and the link to wet
+    // pavement. The station canopy sets the lowest visible attachment.
+    // The model can still choose a prominent fixture, foreground object
+    // or an insert, all of which retain their own projection rules.
+    private static func hangPendant(_ b:inout Brush,at marks:[Int],under roof:Brush?) -> Bool {
+        let x=b.x ?? 1400,y=b.y ?? 320
+        guard (40...1880).contains(x),!marks.isEmpty else { return false }
+        let r=b.size ?? 28
+        // Compress only the large end of a background fitting's range.
+        let radius=r<=32 ? r : min(37,32+(r-32)/10)
+        guard radius>=16 else { return false }
+        let extent=radius*14/10+2,margin=extent+119
+        let span=marks.reduce((extent,1920-extent)) { range,point in
+            x<point ? (range.0,min(range.1,point-margin)) : (max(range.0,point+margin),range.1)
+        }
+        let horizontal=span.0<=span.1 ? min(span.1,max(span.0,x)) : x
+        // Keep the story's initial place. If the fitting cannot clear a
+        // moving silhouette there, a short cord can pass over it instead.
+        let mount=abs(horizontal-x)<=200 ? horizontal : x
+        var cap=0
+        if let roof {
+            let rise=roof.rise ?? -130
+            let end=mount+(rise<0 ? -extent : extent)
+            cap=max(0,(roof.y ?? 240)+end*rise/1920)
+        }
+        let bottom=marks.contains(where:{ abs(mount-$0)<margin }) ? 311 : 440
+        let minimum=cap+radius*8/5+10
+        let centre=max(minimum,min(bottom-extent,y))
+        guard centre+extent<840 else { return false }
+        b.x=mount;b.y=centre;b.size=radius
+        return true
     }
 
     private struct Layout:Decodable {
@@ -836,6 +869,13 @@ enum DirectorSetDrawing {
                     b.x=b.x ?? 1400
                     b.y=b.y ?? layout.horizon-18
                 }
+                var fitted=false
+                if b.kind == .lamp,let space,piece.depth == .mid,piece.foreground != true,
+                   !row.landmark,piece.name != landmark,piece.paths.isEmpty,
+                   piece.lights?.isEmpty != false,b.mark==nil,b.ignite==nil,
+                   b.watch?.isEmpty != false,b.overhead != true {
+                    fitted=hangPendant(&b,at:space.marks,under:canopy)
+                }
                 let isClock=b.kind == .clock
                 let radius=b.size ?? (isClock ? 96 : 68)
                 if piece.name==landmark,piece.depth == .mid,piece.paths.isEmpty,piece.lights?.isEmpty != false,
@@ -915,6 +955,10 @@ enum DirectorSetDrawing {
                 sources[piece.name]=b
                 if let contact=contacts[piece.name] { b.y=contact }
                 let pen=Pen(layout,b)
+                pen.fittedPendant=fitted
+                pen.stationRoof=b.kind == .eave && track != nil && space != nil &&
+                    piece.paths.isEmpty && piece.lights?.isEmpty != false && piece.foreground != true &&
+                    piece.depth != .far && piece.cutouts?.isEmpty != false
                 if b.kind == .tracks || b.kind == .train || b.kind == .ferry || b.kind == .curtain {
                     pen.portraitMarks=space?.marks ?? []
                 }
@@ -1051,6 +1095,11 @@ enum DirectorSetDrawing {
                     let height=b.size ?? 820
                     pen.layeredPine(b.x ?? 1800,b.y ?? 980,height,b.rise ?? -min(190,height/3))
                 } else { try pen.draw() }
+                #if ANIMUSE_FILM_HOST
+                if GLM54LiveTest.enabled,pen.stationRoof,!pen.accents.isEmpty {
+                    try GLM54LiveTest.inspectRafters(pen.paths,v:layout.vanish,h:layout.horizon)
+                }
+                #endif
                 if pen.lights.first?.field == .lantern || b.kind == .beacon {
                     // A linked wash or streak inherits the radiance that
                     // was painted, even if the lamp omitted its own tint.
@@ -1523,6 +1572,8 @@ enum DirectorSetDrawing {
         var foothills:MountainRange?
         var lowRise=false
         var brushOnly=false
+        var fittedPendant=false
+        var stationRoof=false
         var valleyGap:Int?
         var canopy:Brush?
         var railing:Rail?
@@ -4012,8 +4063,28 @@ enum DirectorSetDrawing {
             path(edge,"-240 -300 L 2160 -300 L \(p(2160,0)) L \(p(-240,0))")
             fade(c)
             let trim=mix(c,fire,48)
+            // Project each rafter backwards from its seat on the
+            // steel fascia. Intersect the ray with the overscan box
+            // before rounding, keeping even the outside return on its
+            // own line to the common vanishing point.
+            let exposed=stationRoof && max(y,y+rise)>115 && min(y,y+rise)>0 && max(y,y+rise)<h+20
+            func flared(_ x:Int) -> String {
+                let dx=Double(x-v),dy=Double(y-42+x*rise/1920-h)
+                guard dy < -1 else { return point(x,-225) }
+                let scale=Double(-225-h)/dy
+                let factor=dx<0 ? min(scale,Double(-294-v)/dx) :
+                    dx>0 ? min(scale,Double(2214-v)/dx) : scale
+                let q=max(1,factor)
+                return point(v+Int((q*dx).rounded()),h+Int((q*dy).rounded()))
+            }
             for i in -1...8 {
                 let x=i*292-48
+                if exposed,(0...1920).contains(x) {
+                    let top=flared(x),plane=flared(x+26),rim=flared(x+29)
+                    path(c,"\(p(x,-42)) L \(top) L \(plane) L \(p(x+26,-42))")
+                    path(edge,"\(p(x+26,-42)) L \(plane) L \(rim) L \(p(x+29,-42))")
+                    continue
+                }
                 let near=x+(x-v)*2/3
                 path(c,"\(p(x,-42)) L \(point(near,-225)) L \(point(near+64,-225)) L \(p(x+26,-42))")
                 path(edge,"\(p(x+26,-42)) L \(point(near+64,-225)) L \(point(near+70,-225)) L \(p(x+29,-42))")
@@ -4023,6 +4094,41 @@ enum DirectorSetDrawing {
             band(trim,-36,6)
             band(c,-24,24)
             band(mix(c,fire,70),-4,4)
+            guard exposed else { return }
+            let metal=mix(c,air,24),darkEdge=mix(c,dark,48)
+            let bevel=mix(edge,lit,20),under=mix(darkEdge,"181926",24)
+            // Six bearing shoes. Their spacing belongs to the rafters,
+            // not the screen. The lower flange catches the grazing key.
+            let shoes=(1...6).map { $0*292-35 }
+            let start=paths.count
+            band(under,-84,10)
+            band(metal,-74,4)
+            band(under,-25,13)
+            band(edge,-12,3)
+            shapes(under,shoes.map { x in
+                [p(x-25,-87),p(x+27,-87),p(x+19,-68),p(x+14,-9),p(x-14,-9),p(x-20,-68)]
+            })
+            shapes(metal,shoes.map { x in
+                [p(x-19,-84),p(x+18,-84),p(x+12,-69),p(x+9,-10),p(x-9,-10),p(x-13,-69)]
+            })
+            shapes(bevel,shoes.map { x in
+                [p(x-18,-82),p(x+17,-82),p(x+14,-78),p(x-13,-78)]
+            })
+            func bolt(_ x:Int,_ dy:Int) -> [String] {
+                [p(x-5,dy),p(x-3,dy-4),p(x+3,dy-4),p(x+5,dy),p(x+3,dy+5),p(x-3,dy+5)]
+            }
+            for depth in [-62,-20] {
+                shapes(under,shoes.map { bolt($0,depth) })
+                shapes(bevel,shoes.map { x in [p(x-3,depth),p(x,depth-3),p(x+3,depth),p(x,depth+1)] })
+            }
+            let sun=min(1810,max(110,keyX))
+            path(mix(bevel,fire,40),"\(p(sun-182,-5)) L \(p(sun+27,-7)) L \(p(sun+166,-5)) L \(p(sun-43,-2))")
+            // The carried detail can be omitted from dense sets. The
+            // untrimmed canopy still has exactly 26 source contours.
+            closedBase=true
+            accents=Array(paths[start...])
+            paths.removeSubrange(start...)
+
         }
 
         func clock(_ x:Int,_ y:Int,_ r:Int) {
@@ -4363,6 +4469,20 @@ enum DirectorSetDrawing {
             path(dark,"\(q(-86,81)) L \(q(86,81)) L \(q(81,101)) Q \(q(0,134)) \(q(-81,101))")
             path(mix(hue,lit,47),"\(q(-79,82)) L \(q(73,82)) L \(q(22,90)) L \(q(-65,91))")
             oval(dark,x,y+r+thick,r/6,r/4)
+            if fittedPendant {
+                // Turn a rolled metal edge in the same light as the
+                // supporting bar. Two facets return the glass reflection.
+                let pewter=mix(dark,lit,46),silver=mix(trim,lit,57)
+                path(pewter,"\(q(-29,-149)) Q \(q(-61,-113)) \(q(-129,-96)) L \(q(-97,-97)) Q \(q(-54,-113)) \(q(-17,-149))")
+                fade(dark)
+                path(silver,"\(q(27,-148)) Q \(q(63,-112)) \(q(129,-96)) L \(q(90,-99)) Q \(q(37,-115)) \(q(13,-148))")
+                fade(trim)
+                let finial=mix(dark,hue,24)
+                path(finial,"\(q(-39,-161)) Q \(q(0,-174)) \(q(39,-161)) L \(q(34,-144)) L \(q(-34,-144))")
+                fade(pewter)
+                path(mix(lit,"FFFFFF",80),"\(q(-67,-82)) L \(q(-51,-82)) L \(q(-47,-59)) L \(q(-55,-21))")
+                fade(mix("FFFFFF",hue,39))
+            }
         }
 
         func shimmer(_ x:Int,_ y:Int,_ width:Int) {

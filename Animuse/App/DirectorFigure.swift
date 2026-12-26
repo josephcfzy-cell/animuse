@@ -228,6 +228,21 @@ extension DirectorFigure {
                 let a=abs(degrees)*Angle.deg2rad
                 return min(1,atan2(sin(a),yaw*cos(a))/full)
             }
+
+            // Treat the nape as the hinge, the round skull above it as
+            // the uncompressed part. Shortening the visible neck carries
+            // the crown and the whole speech stack closer to the collar.
+            var headHeight:Double { 1-0.43*min(0.30,shortening) }
+
+            /// Remove the in-plane roll already keyed on the parent.
+            /// Only the component towards the camera moves the sockets
+            /// below the ears. A diminishing return at the bottom keeps
+            /// the nasal tip clear of the lip. One relief unit is 23°.
+            static func pitch(_ yaw:Double,progress:Double) -> Double {
+                let z=sin(full*progress)*sqrt(max(0,1-yaw*yaw))
+                let projected=asin(min(1,max(0,z)))
+                return projected*(1-0.30*z*z)/(23*Angle.deg2rad)
+            }
         }
         func drop(_ point:Vec2) -> Double { (hips.y-point.y)*depth }
 

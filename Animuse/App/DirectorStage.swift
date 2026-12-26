@@ -2190,7 +2190,9 @@ enum DirectorStage {
         let advance=lean(min(span.upperBound,frame+lead))
         let fade=min(1,Double(frame-span.lowerBound)/Double(lead))
         let glance=min(1,advance*2.3)*fade
-        return EyePose(height:1-0.59*now,lift:-0.07*now,gazeY:0.94*glance,pitch:now,lids:.init(bias:0.32))
+        let pitch=axis.map { DirectorFigure.Bow.Projection.pitch($0,progress:now) } ?? now
+        let narrow=axis==nil ? 0.59 : 0.74
+        return EyePose(height:1-narrow*now,lift:-0.07*now,gazeY:0.94*glance,pitch:pitch,lids:.init(bias:0.32))
     }
 
     // The lower white of an upward-looking eye becomes visible while
@@ -7570,6 +7572,10 @@ enum DirectorStage {
                 p.layers[i].anim.y.setKey(time:t,value:drop,easing:.linear)
                 if label=="躯干" {
                     p.layers[i].anim.scaleY.setKey(time:t,value:1-draft.depth,easing:.linear)
+                } else if let projection {
+                    // The pivot is still the collar joint. Speaker setup
+                    // transfers this single channel above all four cels.
+                    p.layers[i].anim.scaleY.setKey(time:t,value:projection.headHeight,easing:.linear)
                 }
             }
             switch label {
@@ -7901,7 +7907,10 @@ enum DirectorStage {
             guard keys.count>=3,keys.first?.time==first,keys.last?.time==last else { throw bad }
             for key in keys {
                 let u=(key.time-first)/(last-first)
-                guard abs(abs(key.value)-24*gain*pow(sin(Double.pi*u),2))<1e-6 else { throw bad }
+                let expected=DirectorFigure.Bow.Projection.axis(root).map {
+                    DirectorFigure.Bow.Projection(axis:$0,phase:u,gain:gain).angle
+                } ?? (24*gain*pow(sin(Double.pi*u),2))
+                guard abs(abs(key.value)-expected)<1e-6 else { throw bad }
             }
         }
         guard meaningful else { throw bad }

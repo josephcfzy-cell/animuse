@@ -232,6 +232,7 @@ actor GLM54LiveTest {
             if let q=model.threeQuarter {
                 let style=q.fringe ?? .sweep
                 print("Online age design · maturity \(q.maturity ?? 0) · yaw \(q.degrees)")
+                if let tip=q.noseTip { print("Online nose design · tip \(tip)") }
                 print("Online hair design · hairline \(q.hairline ?? -1) · temple silver \(q.templeSilver ?? -1)")
                 print("Online structure · jaw \(model.features[0]) · cheek \(q.cheek ?? 0) · chin \(q.chin ?? 0) · midface \(q.midface ?? 0) · bridge \(q.bridge ?? 0)")
                 print("Online proportions · face \(model.anatomy?.faceWidth ?? 0) · eye \(model.anatomy?.eyeWidth ?? 0) · brow \(model.anatomy?.browWeight ?? 0) · mouth \(model.anatomy?.mouthWidth ?? 0)")
@@ -260,7 +261,7 @@ actor GLM54LiveTest {
         if let opening=detail.range(of:"字段 \""),
            let closing=detail[opening.upperBound...].firstIndex(of:"\"") {
             let fields=["size","skin","iris","features","hair","degrees","coat","trousers","accent","metal",
-                        "build","stance","hem","fabric","position","face","thread","shape","length","jaw",
+                        "build","stance","hem","fabric","position","face","thread","shape","length","jaw","noseTip",
                         "cheek","chin","midface","bridge","age","maturity","templeSilver","brows","eyelids",
                         "garment","emblem","collar","neckwear","kind","tint","boards","form","turn","lean","ease","taper","upperArm","view",
                         "portrait","threeQuarter","bangs","part","fringe","locks","color","figure",
@@ -290,7 +291,7 @@ actor GLM54LiveTest {
                    "移焦","景层核验","图层、路径或画幅","台词角色未在分镜中找到","镜头数量与对白不一致",
                    "局部特写","物件特写","手部特写","道具互动","需要按角色顺序","机位 lens","角色顺序",
                    "机位仅支持","站位不能","时长权重","分镜需要","镜头需要","不能改变","角色人数","每个镜头",
-                   "分镜与","镜头必须","actorView","turnIntoView","listenerReaction","originalPerformance","镜头顺序",
+                   "分镜必须恰好","分镜与","镜头必须","actorView","turnIntoView","listenerReaction","originalPerformance","镜头顺序",
                    "台词角色与表演提示有歧义","分镜讲的是另一个故事","没有可说台词的角色","请在对白前写明说话角色","校验失败"]
         if let marker=detail.range(of:"当前约 "),detail.contains("中景标志") {
             let digits=detail[marker.upperBound...].prefix(6).prefix { $0.isASCII && $0.isNumber }
@@ -1489,6 +1490,7 @@ actor GLM54LiveTest {
                 let registered=head.tags.contains("director:bow-cel:\(i)")
                 var planted=[UUID:Vec2](),feet=0.0,sleeve=0.0,collar=0.0,drift=0.0
                 var seen=0,depth=0.0,turn=0.0,normal=0.0,shift=0.0,held=0
+                var neck=1.0,projectionError=0.0,eyeDrop=0.0,measuredSockets=0
                 let timed=shot.gestureTiming?.first { $0.actor==actor }
                 let window=timed?.window(cut) ?? cut.lowerBound...(cut.upperBound-1)
                 let mid=(window.upperBound+window.lowerBound)/2
@@ -1508,6 +1510,24 @@ actor GLM54LiveTest {
                     turn=max(turn,a*Angle.rad2deg)
                     if a>1e-4,abs(a-abs(root.anim.rotation.value(at:p.frameClock.seconds(mid)))*Angle.deg2rad)<1e-6 { held+=1 }
                     collar=max(collar,face.apply(head.pivot).distance(to:body.apply(head.pivot)))
+                    let zero=face.apply(.zero)
+                    let localY=face.apply(.unitY).distance(to:zero)
+                    let localX=face.apply(.unitX).distance(to:zero)
+                    guard localX>1e-6 else { throw FilmRequestError.failed }
+                    // Observe the composed transform of the head (and
+                    // any parent mouth switch), not just its own track.
+                    let ratio=localY/localX
+                    neck=min(neck,ratio)
+                    projectionError=max(projectionError,abs(ratio-(1-0.43*min(0.30,1-h))))
+                    if f==mid,let base=head.art,let ink=head.vectorArt(at:t,samplingPaint:false) {
+                        for j in base.shapes.indices where base.shapes[j].gradient?.stops?.map(\.offset)==DirectorPortrait.archedLid {
+                            let initial=Rect.bounding(points:LiveCloth.polygon(base.shapes[j]))
+                            let lowered=Rect.bounding(points:LiveCloth.polygon(ink.shapes[j]))
+                            guard !initial.isEmpty else { continue }
+                            measuredSockets+=1
+                            eyeDrop=max(eyeDrop,(lowered.center.y-initial.center.y)/initial.width)
+                        }
+                    }
                     for leg in [leg,other] {
                         guard let foot=p.bone(leg.boundBoneIDs.last),
                               let m=pose.layerTransform[leg.id] else { throw FilmRequestError.failed }
@@ -1545,7 +1565,10 @@ actor GLM54LiveTest {
                 guard seen>0 else { continue }
                 print("Online bow · shot \(i+1) · \(seen) frames · hold \(held) · peak F\(mid) · angle \(turn) · shortening \(depth) · length error \(normal)")
                 print("Online bow seams · feet \(feet) · shoulders \(sleeve) · collar \(collar) · linked \(registered) · lip shift \(shift) · layer drift \(drift)")
-                guard depth>0,turn>0,normal<0.012,feet<0.75,collar<0.3,sleeve<0.3,
+                print("Online neck projection · height \(neck) · error \(projectionError) · \(measuredSockets) eyes · travel \(eyeDrop) eye widths")
+                guard neck<1,projectionError<0.002,
+                      !registered || measuredSockets==0 || eyeDrop>0.055,
+                      depth>0,turn>0,normal<0.012,feet<0.75,collar<0.3,sleeve<0.3,
                       !registered || (shift>0.05 && drift<1e-5) else { throw FilmRequestError.failed }
             }
         }
@@ -3160,6 +3183,14 @@ actor GLM54LiveTest {
             }
             let widths=([jaw,chin]+boxes.map(\.width)).map { Int((1000*$0/cheek).rounded()) }
             print("Online construction · jaw, chin, eyes per 1000 cheek \(widths) · tangent \(flow) · both eyes inside · sampled discs \(discs)")
+            let nasalPlanes=index+5<eyes[0] && art.shapes[index+2].gradient?.stops?.map(\.offset)==[0,0.40,0.92,1]
+            var nasalSamples=0,nasalPoints=0
+            if nasalPlanes {
+                guard art.shapes[index+3].gradient?.stops?.map(\.offset)==[0,0.52,0.83,1] else { throw FilmRequestError.failed }
+                let underside=Rect.bounding(points:LiveCloth.polygon(art.shapes[index+3]))
+                guard !underside.isEmpty,underside.width<0.33*cheek else { throw FilmRequestError.failed }
+                print("Online nose shadow · width per 1000 cheek \(Int((1000*underside.width/cheek).rounded()))")
+            }
             // Expression cels can own the lips even without dialogue.
             // When they do, the same four paths ahead of the eye can
             // be cheek wash and hatching, also four closed cubics.
@@ -3318,6 +3349,14 @@ actor GLM54LiveTest {
                     else { continue }
                     try inspectBands(mouth,shot:i,tick:tick)
                     let painted=DirectorDrawing.Retouch.paintCoverage(.init(shapes:[face.shapes[index]]),tolerance:0)
+                    if nasalPlanes {
+                        let nose=face.shapes[(index+2)...(index+5)].flatMap { LiveCloth.polygon($0) }
+                        guard !nose.isEmpty,nose.allSatisfy(painted) else {
+                            print("Online nose · outside cheek at tick \(tick)")
+                            throw FilmRequestError.failed
+                        }
+                        nasalSamples+=1;nasalPoints+=nose.count
+                    }
                     let points=mouth.flatMap { LiveCloth.polygon($0) }
                     guard !points.isEmpty,points.allSatisfy(painted) else {
                         print("Online lips · outside posed cheek at half frame \(tick)")
@@ -3359,6 +3398,10 @@ actor GLM54LiveTest {
                     print("Online smile drawing · missing open laugh")
                     throw FilmRequestError.failed
                 }
+            }
+            if nasalPlanes {
+                guard nasalSamples==checked else { throw FilmRequestError.failed }
+                print("Online nose · \(nasalSamples) poses · \(nasalPoints) surface samples inside cheek")
             }
             if visible>0,checked==0 {
                 print("Online lips · no active drawing for visible head")
@@ -4324,21 +4367,52 @@ actor GLM54LiveTest {
         print("Online preview · \(project.layers.count) layers · \(animated) point tracks · \(ranges.count) ranges · \(banks) foothills · \(checked) bank vertices checked · \(extensionHeight) backing extension")
     }
 
-    /// Only inspect the fresh production preview. The host and iOS use
-    /// exactly the same presentation clock and immutable project.
-    /// Use the actual posed drawings, not an independent set of joint
-    /// measurements. Compare every anchor and forward/backward handle
-    /// of a directly skinned layer, then check the point-tool inverse.
+    /// Measure the painted run of the steel and the rim at both
+    /// ends, independent of the set brush's overscan calculation.
+    static func inspectRafters(_ paths:[String],v:Int,h:Int) throws {
+        let art=DirectorPart("",0,0,paths.joined(separator:"\n")).art
+        guard art.shapes.count==26 else { throw FilmRequestError.failed }
+        let vanishing=Vec2(Double(v),Double(h))
+        var peak=0.0,count=0
+        for i in 5...16 {
+            let edges=art.shapes[i].commands
+            guard edges.count>=4,case .move(let start)=edges[0],case .line(let a)=edges[1],
+                  case .line(let b)=edges[2],case .line(let end)=edges[3] else { throw FilmRequestError.failed }
+            for (seat,tip) in [(start,a),(end,b)] {
+                let ray=(seat-vanishing).normalized
+                let offset=tip-seat
+                let mismatch=abs(offset.dot(ray.perpendicular))
+                guard mismatch.isFinite,mismatch<=0.72,offset.dot(ray)>0 else { throw FilmRequestError.failed }
+                peak=max(peak,mismatch);count+=1
+            }
+        }
+        print("Online rafters · \(count) lines · vanish \(v) \(h) · lateral error \(peak) px")
+    }
+
     static func inspectPendants(_ p:Project,cuts:[Range<Int>]) throws {
         let lamps=p.layers.filter { $0.tags.contains("film-design-pendant") }
         guard !lamps.isEmpty else { return }
+        for lamp in lamps {
+            let mounted=lamp.tags.contains("film-design-pendant-mounted")
+            guard let shapes=lamp.art?.shapes,shapes.count==(mounted ? 18 : 14) else { throw FilmRequestError.failed }
+            if !mounted { continue }
+            func box(_ i:Int) -> Rect { Rect.bounding(points:LiveCloth.polygon(shapes[i])) }
+            let width=box(4).width
+            let x=box(4).center.x
+            let hood=box(9)
+            guard (32...74).contains(width),hood.width>=width,hood.width<=102,
+                  abs(hood.center.x-x)<=1,(14...17).allSatisfy({ i in
+                      let face=box(i)
+                      return shapes[i].gradient != nil && !face.isEmpty && face.minX>=hood.minX-1 && face.maxX<=hood.maxX+1
+                  }) else { throw FilmRequestError.failed }
+            print("Online mounts · \(width) px body · \(hood.width) px hood · base \(box(13).maxY) px")
+        }
         var counts=[Int](),highest=0.0,wide=0
         for cut in cuts where !cut.isEmpty {
             var softened=0
             for frame in Set([cut.lowerBound,(cut.lowerBound+cut.upperBound-1)/2,cut.upperBound-1]) {
                 let pose=Pose(project:p,time:p.frameClock.seconds(frame))
                 for lamp in lamps where pose.isVisible(lamp) {
-                    guard lamp.art?.shapes.count==14 else { throw FilmRequestError.failed }
                     let radius=pose.evaluatedEffects(lamp).blur * pose.camera.zoom
                     guard radius.isFinite,radius<=22.5 else { throw FilmRequestError.failed }
                     if pose.camera.zoom<=1.65 {
@@ -4432,6 +4506,11 @@ actor GLM54LiveTest {
         print("Online scan · \(checks) exact rectangles · \(keyed) keyed · \(pens)/\(present) ink · \(skipped) delegated \(reasons.sorted()) · \(before) to \(after) ms")
     }
 
+    /// Only inspect the fresh production preview. The host and iOS use
+    /// exactly the same presentation clock and immutable project.
+    /// Use the actual posed drawings, not an independent set of joint
+    /// measurements. Compare every anchor and forward/backward handle
+    /// of a directly skinned layer, then check the point-tool inverse.
     static func inspectDirectSkin(_ p:Project,cuts:[Range<Int>]) throws {
         var layers=0,points=0,inverted=0
         var quick:UInt64=0,slow:UInt64=0

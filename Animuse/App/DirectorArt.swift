@@ -2733,7 +2733,7 @@ struct DirectorDrawing:Decodable {
                 guard segments<=36_000 else { throw DirectionFailure("角色轮廓过密，超出精制原画测量上限。请保留大色面，减少碎细节。") }
                 painter.append(.init(slot:slot,layer:part.joint,owner:DirectorPartLayout.owners[part.joint] ?? part.joint,
                                      ring:ring,bounds:b,field:TonalField(shape),
-                                     pad:(4...5).contains(part.portrait?.paintRevision ?? 0) ? CheekPad(shape) : nil))
+                                     pad:(4...7).contains(part.portrait?.paintRevision ?? 0) ? CheekPad(shape) : nil))
             }
         }
         return painter
@@ -4951,8 +4951,9 @@ struct DirectorScenery: Codable, Sendable {
             // layout has been expanded. Freehand plates need no inference
             // from a location name, colour or number of contours.
             if lights.first?.field == .lantern { layer.tags.append("film-design-lantern") }
-            if lights.first?.field == .pendant,lights.first?.path==5,piece.paths.count==14 {
+            if lights.first?.field == .pendant,lights.first?.path==5,[14,18].contains(piece.paths.count) {
                 layer.tags.append("film-design-pendant")
+                if piece.paths.count==18 { layer.tags.append("film-design-pendant-mounted") }
             }
             if lights.first?.field == .beacon { layer.tags.append("film-design-beacon") }
             if lights.first?.field == .mountain { layer.tags.append("film-design-mountain") }
