@@ -170,9 +170,17 @@ enum DirectorStage {
     private static func requireSourceInk(_ parts:[DirectorPart],joints:[String:Int],fills:[String:String],project:Project) throws {
         let error=DirectionFailure("绑定后笔画与图稿不一致，请复核原画分层。")
         guard parts.count+fills.count==joints.count else { throw error }
-        for part in parts {
+        let issued=parts.contains { $0.inkIndex != nil }
+        var previous=Int.min
+        for (slot,part) in parts.enumerated() {
             guard let index=joints[part.joint],project.layers.indices.contains(index),
                   project.layers[index].art?.shapes==part.art.shapes else { throw error }
+            if issued {
+                guard part.inkIndex==slot,project.layers[index].order>previous else {
+                    throw DirectionFailure("角色装配改变了绘画指令中的图层顺序。")
+                }
+                previous=project.layers[index].order
+            }
         }
         for (name,owner) in fills {
             guard let index=joints[name],project.layers.indices.contains(index),
@@ -3101,6 +3109,7 @@ enum DirectorStage {
         if profileAim != nil { head.tags.append("director:profile-fixation") }
         if !glances.isEmpty,part.portrait==nil,sockets.contains(where:{ ($0.travel?.radius ?? 0)>0 }) {
             head.tags.append("director:ink-gaze")
+            head.tags.append("director:ink-gaze-owner:\(actor)")
         }
         if lips != nil,let jaw=part.portrait?.jawRig(part,look:board.originalLook) {
             let samples=FilmAgentStory.SmileHold.jaw(beats,holds:holds,spoken:[],cuts:cuts)
@@ -3331,8 +3340,21 @@ enum DirectorStage {
         } else { bind = nil }
         let shadow = reusingShadow ?? p.layers.count
         if reusingShadow == nil {
-            let shape = VectorShape(fillHex:"#1B1E27",commands:Shapes.ellipse(center:.zero,rx:212,ry:22),opacity:0.52)
-            p.layers.append(vector("投影 · "+name,[shape],-300+index))
+            if case .drawing(let parts)=source,DirectorPartLayout.issuedOrder(parts) {
+                // This track carries the floor reference for travel, takeoff
+                // and landings even if the model painted no floor artwork.
+                let plate=parts.first { $0.joint=="躯干" }?.floorInk
+                var floor=Layer(name:"投影 · "+name,kind:.group,order:-300+index)
+                if let plate {
+                    floor=vector(floor.name,plate.shapes,floor.order)
+                    floor.pivot = .zero
+                }
+                floor.tags.append("director:issued-floor:\(index)")
+                p.layers.append(floor)
+            } else {
+                let shape = VectorShape(fillHex:"#1B1E27",commands:Shapes.ellipse(center:.zero,rx:212,ry:22),opacity:0.52)
+                p.layers.append(vector("投影 · "+name,[shape],-300+index))
+            }
         }
         switch source {
         case .drawing(let parts):
@@ -3342,6 +3364,10 @@ enum DirectorStage {
             let order = 30+index*50
             var group = Layer(name:name,kind:.group,order:order,pivot:.zero,bounds:bounds,tags:["animuse:branch-transform",LinkedScene.stackTag])
             if bind != nil { group.tags.append("director:drawn-rig") }
+            if DirectorPartLayout.issuedOrder(parts) {
+                let counts=p.layers[shadow].art?.shapes.count ?? 0
+                group.tags.append("director:issued-floor-count:\(counts)")
+            }
             let head=parts.first { $0.joint=="头" }?.portrait
             let measured=angle==nil && bind?.ids["近臂"]?.count==3 && head?.figure != nil
             if measured { group.tags.append(DirectorFigure.Wave.tag) }
@@ -3358,6 +3384,7 @@ enum DirectorStage {
                 let driver = piece.driver
                 let owner = piece.repair ? driver.joint : DirectorPartLayout.owners[piece.name]
                 var layer = vector(name+" · "+piece.name,piece.art.shapes,order+1+joints.count)
+                if !piece.repair,driver.inkIndex != nil { layer.tags.append("director:issued-layer") }
                 if piece.repair {
                     fills[piece.name] = driver.joint
                     layer.tags.append("director:underpaint")
@@ -11550,6 +11577,10 @@ enum DirectorStage {
                                       cuts:[Range<Int>],allowOverlays:Bool,
                                       gestures:[Int:DirectorFigure.HandAct]=[:],in p:inout Project) throws {
         try look.checked()
+        // Old portrait lighting paints wardrobe-specific overlays, gradients
+        // and a fixed grounding wash. Direct ink has its own authored shadow,
+        // colour bands, clipping and light controls; preserve their pigments.
+        guard !DirectorPartLayout.issuedOrder(parts) else { return }
         let clock=p.frameClock
         guard let total=clock.count(seconds:p.duration),clock.rate==24,(1...1440).contains(total),
               cuts.first?.lowerBound==0,cuts.last?.upperBound==total,cuts.allSatisfy({ !$0.isEmpty }),
@@ -11788,7 +11819,8 @@ enum DirectorStage {
               p.layers[rig.base].tags.contains("director:drawn-rig") else { return nil }
         let root = p.layers[rig.base],ambient = p.layers[rig.shadow]
         let owner = "director:foot-shadow-owner:"+root.id.uuidString
-        guard ambient.parentID==nil,ambient.pivot == .zero,ambient.kind == .vector,
+        guard !ambient.tags.contains(where:{ $0.hasPrefix("director:issued-floor:") }),
+              ambient.parentID==nil,ambient.pivot == .zero,ambient.kind == .vector,
               !p.layers.contains(where:{ $0.tags.contains(owner) }) else { return nil }
         var feet:[(Layer,Bone)] = []
         for label in ["近腿","远腿"] {

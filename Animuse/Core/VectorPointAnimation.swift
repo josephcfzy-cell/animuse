@@ -808,7 +808,7 @@ extension VectorArt {
                                 if source.plainLiquidStroke { output[i].commands = [] }
                                 else { output[i].commands = try LiquidBoundary.compose(contour, source.commands, .intersect, 0) }
                             } else {
-                                output[i].commands = try LiquidBoundary.compose(contour, output[i].commands, .intersect, 0)
+                                output[i].commands = try LiquidBoundary.clipFill(contour, output[i].commands)
                             }
                             // Neither mode draws an outline on a cut boundary.
                             output[i].strokeHex = nil; output[i].strokeWidth = 0
@@ -869,6 +869,7 @@ enum LiquidBoundary {
         var b: Vec2
         var tool: Bool
         var command = -1
+        var lo = 0.0, hi = 1.0
         var delta: Vec2 { b - a }
         var minX: Double { min(a.x, b.x) }
         var maxX: Double { max(a.x, b.x) }
@@ -885,20 +886,22 @@ enum LiquidBoundary {
     private static func segments(_ source: [PathCommand], tool: Bool, tolerance: Double) throws -> [Edge] {
         var result: [Edge] = []
         var here = Vec2.zero, start = Vec2.zero, command = 0
-        func line(_ point: Vec2) throws {
+        func line(_ point: Vec2, _ lo: Double = 0, _ hi: Double = 1) throws {
             let q = snap(point)
             guard q != here else { return }
             guard result.count < 2048 else { throw LiquidShapeError.complexity }
-            result.append(Edge(a: here, b: q, tool: tool, command: command))
+            result.append(Edge(a: here, b: q, tool: tool, command: command,lo:lo,hi:hi))
             here = q
         }
-        func flatten(_ p: Vec2, _ a: Vec2, _ b: Vec2, _ q: Vec2, _ depth: Int) throws {
+        func flatten(_ p: Vec2, _ a: Vec2, _ b: Vec2, _ q: Vec2, _ depth: Int,
+                     _ lo: Double = 0, _ hi: Double = 1) throws {
             if depth >= 10 || (a.distanceToSegment(p, q) <= tolerance && b.distanceToSegment(p, q) <= tolerance) {
-                try line(q); return
+                try line(q,lo,hi); return
             }
             let (left, right) = PointEditing.splitCubic(p, a, b, q, 0.5)
-            try flatten(p, left.0, left.1, left.2, depth + 1)
-            try flatten(left.2, right.0, right.1, q, depth + 1)
+            let middle=(lo+hi)*0.5
+            try flatten(p, left.0, left.1, left.2, depth + 1,lo,middle)
+            try flatten(left.2, right.0, right.1, q, depth + 1,middle,hi)
         }
         for (i, cmd) in source.enumerated() {
             command = i
@@ -1061,7 +1064,175 @@ enum LiquidBoundary {
         return try compose(edges,op,rounding)
     }
 
-    private static func compose(_ edges:[Edge], _ op:LiquidOperation, _ rounding:Double) throws -> [PathCommand] {
+    // Small painted masks can be magnified many times by a camera. The
+    // half-edge arrangement supplies connectivity and the two parameters at
+    // each cut. Restore surviving sections of the artist's Béziers instead
+    // of exporting the broad-phase tessellation as the final outline.
+    private struct Curve {
+        let p,a,b,q:Vec2
+        let straight:Bool
+        func point(_ t:Double) -> Vec2 {
+            let mid=a.lerp(b,t)
+            return p.lerp(a,t).lerp(mid,t).lerp(mid.lerp(b.lerp(q,t),t),t)
+        }
+        func derivative(_ t:Double) -> Vec2 {
+            let v=b-a
+            return (a-p).lerp(v,t).lerp(v.lerp(q-b,t),t)*3
+        }
+        func section(_ start:Double,_ end:Double) -> PathCommand {
+            if straight { return .line(point(end)) }
+            let t0=min(start,end),t1=max(start,end)
+            let left=PointEditing.splitCubic(p,a,b,q,t1).0
+            let right=PointEditing.splitCubic(p,left.0,left.1,left.2,t0/t1).1
+            if end<start { return .cubic(c1:right.1,c2:right.0,to:point(end)) }
+            return .cubic(c1:right.0,c2:right.1,to:left.2)
+        }
+        static func read(_ path:[PathCommand]) -> [Int:Curve]? {
+            guard case let .move(origin)?=path.first,case .close?=path.last else { return nil }
+            var cursor=origin,parts=[Int:Curve]()
+            for i in path.indices.dropFirst() {
+                let curve:Curve
+                switch path[i] {
+                case .move: return nil
+                case .close:
+                    guard i==path.count-1 else { return nil }
+                    curve=Curve(p:cursor,a:cursor.lerp(origin,1.0/3),b:cursor.lerp(origin,2.0/3),q:origin,straight:true)
+                case let .line(to):
+                    curve=Curve(p:cursor,a:cursor.lerp(to,1.0/3),b:cursor.lerp(to,2.0/3),q:to,straight:true)
+                case let .quad(c,to):
+                    curve=Curve(p:cursor,a:cursor.lerp(c,2.0/3),b:to.lerp(c,2.0/3),q:to,straight:false)
+                case let .cubic(a,b,to):
+                    curve=Curve(p:cursor,a:a,b:b,q:to,straight:false)
+                }
+                parts[i]=curve
+                cursor=curve.q
+            }
+            return parts
+        }
+    }
+
+    private struct CurvePair {
+        let mask,paint:[Int:Curve]
+        func original(_ e:Edge) -> Curve? { (e.tool ? paint : mask)[e.command] }
+
+        // The endpoints of two chords bracket a nearby intersection. Only
+        // accept a root on BOTH original segments and near this crossing.
+        // Tangencies, coincident boundaries and unstable roots keep the
+        // fine polygon ring produced by the general solver.
+        func crossing(_ a:Curve,_ b:Curve,_ end:Edge,_ start:Edge) -> (Double,Double)? {
+            var t=end.hi,u=start.lo
+            for _ in 0..<9 {
+                let p=a.point(t),q=b.point(u),offset=p-q
+                if offset.length<=1e-7 {
+                    guard (p-end.b).length<=0.04 else { return nil }
+                    return (t,u)
+                }
+                let da=a.derivative(t),db=b.derivative(u)
+                let d=LiquidBoundary.cross(da,db)
+                guard abs(d)>1e-11 else { return nil }
+                t-=LiquidBoundary.cross(offset,db)/d
+                u-=LiquidBoundary.cross(offset,da)/d
+                guard (-1e-7...1.0000001).contains(t),(-1e-7...1.0000001).contains(u) else { return nil }
+                t=min(1,max(0,t))
+                u=min(1,max(0,u))
+            }
+            return nil
+        }
+
+        func restored(_ ring:[Edge]) -> [PathCommand]? {
+            func continues(_ a:Edge,_ b:Edge) -> Bool {
+                a.command==b.command && a.tool==b.tool && abs(a.hi-b.lo)<1e-8 && (a.hi-a.lo)*(b.hi-b.lo)>0
+            }
+            guard let start=ring.indices.first(where:{ !continues(ring[($0+ring.count-1)%ring.count],ring[$0]) }) else { return nil }
+            var spans=[Edge]()
+            for step in ring.indices {
+                let edge=ring[(step+start)%ring.count]
+                if let prior=spans.last,continues(prior,edge) {
+                    let i=spans.count-1
+                    spans[i].hi=edge.hi
+                    spans[i].b=edge.b
+                } else { spans.append(edge) }
+            }
+            guard spans.count>=2,spans.count<=64 else { return nil }
+            let curves=spans.compactMap(original)
+            guard curves.count==spans.count else { return nil }
+            let directions=spans.map { $0.hi-$0.lo }
+            for i in spans.indices {
+                let j=(i+1)%spans.count
+                guard let (end,begin)=crossing(curves[i],curves[j],spans[i],spans[j]) else { return nil }
+                spans[i].hi=end
+                spans[j].lo=begin
+            }
+            var result=[PathCommand.move(curves[0].point(spans[0].lo))]
+            for i in spans.indices {
+                let a=spans[i].lo,b=spans[i].hi
+                guard (b-a)*directions[i]>0 else { return nil }
+                result.append(curves[i].section(a,b))
+            }
+            result.append(.close)
+            return result
+        }
+    }
+
+    // If the control hull is strictly inside an inscribed convex ring,
+    // the entire painted curve survives. Keep even its original command
+    // types. This also avoids doing an arrangement for each small glint.
+    private static func encloses(_ outer:[Int:Curve],_ inner:[Int:Curve]) -> Bool {
+        guard (2...10).contains(outer.count),inner.count<=12 else { return false }
+        var rim=[Vec2]()
+        for id in outer.keys.sorted() {
+            guard let arc=outer[id] else { return false }
+            if arc.straight { rim.append(arc.p); continue }
+            for j in 0..<6 { rim.append(arc.point(Double(j)/6)) }
+        }
+        guard rim.count>=3 else { return false }
+        let center=rim.reduce(Vec2.zero,+)/Double(rim.count)
+        let moved=inner.values.flatMap { [$0.p,$0.a,$0.b,$0.q] }
+        var last=rim[rim.count-1],direction=0.0
+        for p in rim {
+            let v=p-last
+            if v.length<1e-10 { last=p; continue }
+            let side=cross(v,center-last)
+            if abs(side)<1e-9 { return false }
+            if direction==0 { direction=side>0 ? 1 : -1 }
+            if side*direction<=0 { return false }
+            for point in rim where cross(v,point-last)*direction < -1e-8 { return false }
+            for point in moved where cross(v,point-last)*direction<=1e-6 { return false }
+            last=p
+        }
+        // The control handles of every subarc must be on the
+        // exterior side of its chord for the inscribed test to hold.
+        for arc in outer.values where !arc.straight {
+            for j in 0..<6 {
+                let t=Double(j)/6,u=Double(j+1)/6
+                let start=arc.point(t),delta=arc.point(u)-start
+                if cross(delta,arc.derivative(t))*direction>1e-7 ||
+                   cross(delta,arc.derivative(u))*direction < -1e-7 { return false }
+            }
+        }
+        return direction != 0
+    }
+
+    static func clipFill(_ mask:[PathCommand],_ paint:[PathCommand]) throws -> [PathCommand] {
+        guard mask.count+paint.count<=40,
+              let a=Curve.read(mask),let b=Curve.read(paint),
+              a.values.contains(where:{ !$0.straight }) || b.values.contains(where:{ !$0.straight }) else {
+            return try compose(mask,paint,.intersect,0)
+        }
+        // Bound the additional work for large or elaborate art. For a
+        // simple close-up 1/256 unit is 1/8 pixel at 32x enlargement.
+        let ends=(Array(a.values)+Array(b.values)).flatMap { [$0.p,$0.a,$0.b,$0.q] }
+        let bounds=Rect.bounding(points:ends)
+        if max(bounds.width,bounds.height)<=196,encloses(a,b) { return paint }
+        if max(bounds.width,bounds.height)<=196,
+           let left=try? segments(mask,tool:false,tolerance:1.0/256),
+           let right=try? segments(paint,tool:true,tolerance:1.0/256),left.count+right.count<=640,
+           let shape=try? compose(left+right,.intersect,0,restoring:CurvePair(mask:a,paint:b)) { return shape }
+        return try compose(mask,paint,.intersect,0)
+    }
+
+    private static func compose(_ edges:[Edge], _ op:LiquidOperation, _ rounding:Double,
+                                restoring originals:CurvePair?=nil) throws -> [PathCommand] {
         let ordered = edges.indices.sorted { edges[$0].minX < edges[$1].minX }
         var cuts = edges.map { [$0.a, $0.b] }
         var splitCount = 0
@@ -1091,7 +1262,19 @@ enum LiquidBoundary {
                 let left = winding.filled(mid + normal, op), right = winding.filled(mid - normal, op)
                 if left != right {
                     let key = left ? Link(a: from, b: to) : Link(a: to, b: from)
-                    if seen.insert(key).inserted { boundary.append(Edge(a: key.a, b: key.b, tool: edge.tool)) }
+                    if seen.insert(key).inserted {
+                        var segment=Edge(a:key.a,b:key.b,tool:edge.tool,command:edge.command)
+                        if originals != nil {
+                            let d=direction.dot(direction)
+                            func parameter(_ point:Vec2) -> Double {
+                                let fraction=min(1,max(0,(point-edge.a).dot(direction)/d))
+                                return edge.lo+fraction*(edge.hi-edge.lo)
+                            }
+                            segment.lo=parameter(key.a)
+                            segment.hi=parameter(key.b)
+                        }
+                        boundary.append(segment)
+                    }
                 }
                 from = to
             }
@@ -1119,7 +1302,8 @@ enum LiquidBoundary {
                 cursor = next
             }
             guard ring.count >= 3 else { continue } // collapsed shape: intentionally transparent
-            commands += path(ring, rounding: rounding)
+            if let curved=originals?.restored(ring) { commands+=curved }
+            else { commands += path(ring, rounding: rounding) }
         }
         return commands
     }

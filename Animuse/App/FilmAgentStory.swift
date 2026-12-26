@@ -3549,7 +3549,10 @@ enum FilmAgentStory {
                                   listeners:listeners,duelGaze:duelGaze,phrases:phrases,root:root,project:p,
                                   fixation:fixation,rays:rays)
                 if fixation != nil { eye.tags.append("director:profile-fixation") }
-                if fixation != nil,!tracking.isEmpty,eye.pointAnimation != nil { eye.tags.append("director:ink-gaze") }
+                if fixation != nil,!tracking.isEmpty,eye.pointAnimation != nil {
+                    eye.tags.append("director:ink-gaze")
+                    eye.tags.append("director:ink-gaze-owner:\(actor)")
+                }
                 if let profile {
                     try profile.blink(&eye,closures:closures,cuts:cuts,clock:p.frameClock)
                 } else if root?.tags.contains("director:ink-actor")==true,measuredHead?.portrait==nil {

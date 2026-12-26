@@ -2745,6 +2745,12 @@ extension AppModel {
                                 refined += "\nThis actor carries a close facial performance. Where visible, reserve separate contours for brow, eye white and moving iris with clearance inside the white. Use eyeGroups on 头 for both visible eyes even with a mouth bank. Only a one-eye speaking profile may use faceInk and pupilInk. Keep the rest pose relaxed and the brow clear of the eye. Never invent eyes on a concealed face."
                             }
                             var quality:DirectorDrawing.OriginalArtQuality?
+                            let placesForInk=try FilmAgentStory.locations(brief,board:board)
+                            let tracking=(role.visibleEyes ?? 0)>0 &&
+                                !DirectorStage.inkSelections(board,actor:i,locations:placesForInk,sets:originalSets).isEmpty
+                            if tracking {
+                                refined+="\nYou gave this actor a gaze target in the scenery. Each visible eye needs at least one independent moving iris stroke. Paint the white directly before the moving strokes. For each eyeGroups row E includes the white plus the moving strokes, P counts only the moving strokes (1–3, less than E). In a one-eye speaking profile with faceInk instead of eyeGroups, set pupilInk."
+                            }
                             let details=FilmAgentStory.storyBody(brief).map {
                                 "\nStory data. Preserve the physical details attributed to "+role.name+". Keep other characters separate.\n"+$0
                             } ?? ""
@@ -2765,11 +2771,7 @@ extension AppModel {
                                     input:description,groundFeet:groundFeet,finishInk:board.originalLook != nil,detailInk:detail,
                                     validate:{ drawing in
                                         let parts = try drawing.checked().parts
-                                        try board.requireEyeDesign(i,parts:parts)
-                                        if board.originalLook != nil {
-                                            try DirectorDrawing.requireHandDeclarations(drawing.pieces,in:parts)
-                                            quality = try DirectorDrawing.requireOriginalArtQuality(parts)
-                                        }
+                                        quality=try board.inspectInk(i,parts:parts,pieces:drawing.pieces,tracking:tracking)
                                         try board.requireDuelArt(parts)
                                         if trial.pairedWalk { try DirectorBoard.requirePairLegs(parts) }
                                         if board.needsContactPalm(i) { try DirectorStage.requireHandshakeArm(true,in:parts) }
@@ -2791,11 +2793,7 @@ extension AppModel {
                                     system:specification + refined,input:description,groundFeet:groundFeet,finishInk:board.originalLook != nil,
                                     validate:{ drawing in
                                         let parts = try drawing.parts()
-                                        try board.requireEyeDesign(i,parts:parts)
-                                        if board.originalLook != nil {
-                                            try DirectorDrawing.requireHandDeclarations(drawing.pieces,in:parts)
-                                            quality = try DirectorDrawing.requireOriginalArtQuality(parts)
-                                        }
+                                        quality=try board.inspectInk(i,parts:parts,pieces:drawing.pieces,tracking:tracking)
                                         try board.requireDuelArt(parts)
                                         if trial.pairedWalk { try DirectorBoard.requirePairLegs(parts) }
                                         if board.needsContactPalm(i) { try DirectorStage.requireHandshakeArm(true,in:parts) }
@@ -3501,6 +3499,12 @@ extension AppModel {
                             let formatted=String(format:"%.1f",margin)
                             filmAgent.steps.append("镜 \(shot) · \(role.name) · 估算重心越界 \(outside)/\(support) 接地帧，动态投影越界 \(unstable)/\(dynamic)，最小静态余量 \(formatted) px（二维近似诊断，非受力证明）")
                         } else { filmAgent.steps.append("镜 \(shot) · \(role.name) · 重心诊断不适用当前骨架或采样预算") }
+                    }
+                    let floorPrefix="director:issued-floor-count:"
+                    for tag in root.tags where tag.hasPrefix(floorPrefix) {
+                        if let count=Int(tag.dropFirst(floorPrefix.count)),count>0 {
+                            filmAgent.steps.append("\(role.name) · 模型原画含 \(count) 笔独立地面光影，跟随角色位移")
+                        }
                     }
                     let lightPrefix="director:look-layers:"
                     for tag in root.tags where tag.hasPrefix(lightPrefix) {

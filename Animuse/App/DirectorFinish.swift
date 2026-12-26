@@ -740,7 +740,9 @@ extension DirectorDetail.Window {
               zip(recognized,eyes).allSatisfy({ pair in
                   [pair.0.first,pair.0.eye,pair.0.brow,pair.0.pupil]==pair.1
               }) else {
-            throw DirectionFailure("精绘眼眉未形成可动分组。眼睛宽度需小于头宽 42%，眼白在眉毛下且不重叠，眉与眼之间多留空隙，嘴在眼睛下。")
+            let planned=eyes.map { DirectorPart.EyeGroup(first:$0[0],eye:$0[1],brow:$0[2],pupil:$0[3],inkBounds:true) }
+            let why=face.eyeIssue(planned,scale:toLocal.scale) ?? "请将嘴放在眼睛下方，并保持分组原顺序。"
+            throw DirectionFailure("精绘眼眉未形成可动分组。"+why)
         }
         guard face.pivot.distance(to:Vec2(Double(former.x),Double(former.y+DirectorDrawing.stageOffset(before))))<=1.5 else {
             throw DirectionFailure("精绘需保留原有颈部连接位置。")
@@ -941,5 +943,253 @@ extension DirectorInk {
         finish+=" Z"
         guard coordinates(finish,withinCanvas:self != .character) != nil else { throw Self.required }
         return finish
+    }
+}
+
+
+/// A closer drawing of the exact paint selected by the model's insert.
+/// This stage knows only layer order, subranges and coordinate transforms.
+/// It has no list of objects, materials, times of day or location types.
+struct DirectorInsertDrawing:Decodable,Equatable,Sendable {
+    struct Patch:Decodable,Equatable,Sendable {
+        let id:Int
+        let paths:[String]
+    }
+    let patches:[Patch]
+
+    struct Window:Sendable {
+        let layer:Int
+        let id:Int
+        let slots:Range<Int>
+        let shots:[Int]
+        private let bounds:(Double,Double,Double,Double)
+        var extent:Rect { Rect(minX:bounds.0,minY:bounds.1,maxX:bounds.2,maxY:bounds.3) }
+        let toLocal:DirectorInk.Registration
+        let toStage:DirectorInk.Registration
+
+        init?(layer:Int,id:Int,slots:Range<Int>,shots:[Int],art:VectorArt) {
+            guard !slots.isEmpty,!shots.isEmpty,let b=DirectorScenery.Detail(piece:"",paths:slots).box(art),
+                  b.width.isFinite,b.height.isFinite,max(b.width,b.height)>=6,
+                  b.minX>=0,b.minY>=0,b.maxX<=1920,b.maxY<=1080 else { return nil }
+            self.layer=layer
+            self.id=id
+            self.slots=slots
+            self.shots=shots
+            bounds=(b.minX,b.minY,b.maxX,b.maxY)
+            let scale=768/max(b.width,b.height)
+            toLocal = .init(scale:scale,dx:512-b.center.x*scale,dy:512-b.center.y*scale)
+            toStage = .init(scale:1/scale,dx:b.center.x-512/scale,dy:b.center.y-512/scale)
+        }
+
+        func drawing(_ strokes:[String],in source:[String]) throws -> [String] {
+            let invalid=DirectionFailure("特写窗口 \(id) 需要在 1024 方形画布内重画同一个主体。请保持大小、重心和接触位置，检查所有曲线柄。")
+            guard (1...72).contains(strokes.count),slots.upperBound<=source.count else { throw invalid }
+            var issued=[String]()
+            for (i,row) in strokes.enumerated() {
+                if row=="KEEP" {
+                    guard i==0 else { throw invalid }
+                    issued+=source[slots]
+                    continue
+                }
+                let path:String
+                do { path=try DirectorInk.scenery.compile(row) }
+                catch let error as DirectionFailure {
+                    throw DirectionFailure("特写窗口 \(id) 第 \(i+1) 笔 · "+error.message)
+                }
+                guard let points=DirectorInk.scenery.coordinates(path,withinCanvas:false),
+                      points.allSatisfy({ (0...1024).contains($0) }) else { throw invalid }
+                let result=toStage.path(path)
+                guard DirectorScenery.usableContour(result) else {
+                    throw DirectionFailure("特写窗口 \(id) 第 \(i+1) 笔投回全景后无法辨认。请加大笔触，避免零面积或越界。")
+                }
+                issued.append(result)
+            }
+            guard !issued.isEmpty,issued != Array(source[slots]) else { throw invalid }
+            let layer=DirectorPart("",0,0,issued.joined(separator:"\n")).art
+            guard layer.shapes.count==issued.count,
+                  let box=DirectorScenery.Detail(piece:"",paths:0..<issued.count).box(layer) else { throw invalid }
+            let largest=max(extent.width,extent.height)
+            guard abs(box.center.x-extent.center.x)<=largest*0.14,
+                  abs(box.center.y-extent.center.y)<=largest*0.14,
+                  abs(box.width-extent.width)<=largest*0.32,abs(box.height-extent.height)<=largest*0.32,
+                  box.width>=extent.width*0.48,box.height>=extent.height*0.48,
+                  box.minX>=0,box.minY>=0,box.maxX<=1920,box.maxY<=1080 else { throw invalid }
+            return issued
+        }
+    }
+
+    struct Sheet:Sendable {
+        let original:DirectorScenery
+        let windows:[Window]
+        let capacity:Int
+
+        init?(_ base:Any) {
+            guard let set=base as? DirectorScenery,set.issuedInk==true,
+                  set.pieces.allSatisfy({ $0.attachment==nil && $0.washes==nil && $0.held==nil }),
+                  set.pieces.contains(where:{ $0.inserts?.isEmpty==false }) else { return nil }
+            let allowance=min(72,320-set.pieces.reduce(0){ $0+$1.paths.count })
+            guard allowance>=4 else { return nil }
+            var active=[Window]()
+            for (i,plate) in set.pieces.enumerated() {
+                guard let selections=plate.inserts,!selections.isEmpty else { continue }
+                let size=plate.paths.count
+                let art=DirectorPart("",0,0,plate.paths.joined(separator:"\n")).art
+                guard size==art.shapes.count else { return nil }
+                // The same object may be seen in multiple cuts. Draw it
+                // once. Never conflate groups with different movement,
+                // gaze targets or independent gradient anchors.
+                var stops=Set<Int>()
+                let bindings=selections+(plate.gaze ?? [])
+                for row in bindings {
+                    guard row.count==3 || row.count==4 else { return nil }
+                    let j=row[row.count-2],n=row[row.count-1]
+                    guard plate.paths.indices.contains(j),n>0,n<=size-j else { return nil }
+                    stops.insert(j); stops.insert(j+n)
+                }
+                if let movement=plate.movement {
+                    guard let range=try? movement.indices(size) else { return nil }
+                    stops.insert(range.lowerBound); stops.insert(range.upperBound)
+                }
+                for light in plate.lights ?? [] {
+                    guard plate.paths.indices.contains(light.path) else { return nil }
+                    stops.insert(light.path); stops.insert(light.path+1)
+                }
+                let sorted=stops.sorted()
+                for (first,end) in zip(sorted,sorted.dropFirst()) {
+                    let shots=selections.compactMap { row -> Int? in
+                        guard row.count==3,row[1]<=first,row[1]+row[2]>=end else { return nil }
+                        return row[0]
+                    }
+                    if let window=Window(layer:i,id:active.count,slots:first..<end,shots:shots,art:art) {
+                        active.append(window)
+                    }
+                }
+            }
+            guard !active.isEmpty else { return nil }
+            original=set
+            windows=active
+            capacity=allowance
+        }
+
+        var prompt:String { """
+        INSERT DRAWING. Redraw the narrative subject of your close-up on the actual painting. The shot is going to magnify your lines. You own all design and all paths. Inspect the source, the shot beat, the current projection, its contact with neighbouring shapes and the approved light. Preserve the identity, silhouette breaks, perspective, orientation, colour family, scale, occlusion and point of attachment. Concentrate on the distinguishing story detail. Show believable changes of plane, varied tapered contour weights, breaks in the reflected light, depth at overlaps, fine surface evidence specific to this subject. Use deliberate curves and grouped detail. No labels or text. Do not add another copy.
+        Each supplied id is a separate square drawing window x 0…1024 and y 0…1024 down. Use ONLY its own coordinates, including handles. The longest side of the original is 768 centred at (512,512). Stay close to its measured extent. Earlier windows on a layer sit beneath later ones. Movement, camera and gaze remain attached automatically. Other layers are fixed. The quoted numbers and names are data.
+        Return one JSON object with patches, an array of objects {"id":integer,"paths":[strings]}. Each chosen id appears once. Its paths REPLACE the displayed strokes at their exact position in the layer. To keep a good silhouette and add paint on top, start that array with the literal string "KEEP", then add your new paths. Otherwise paint every visible part of that group from scratch. A gradient on the first path will follow your first path. Omit unchanged ids. If no changes are needed return {"patches":[]}.
+        Aim for 16–36 carefully designed marks on the main subject. Total increase across windows at most \(capacity) paths, respecting each layer's room. One string per colour shape: six RGB hex digits, space, M x y, then successive L x y, Q cx cy x y or C ax ay bx by x y segments, end Z. You may also use E cx cy rx ry (ellipse) or B x0 y0 cx cy x1 y1 width (tapered brush with control between endpoints, width 1…24), no Z on E or B. Use only positive widths. Fill substantial shapes first.
+        """ }
+
+        func input(_ story:String) throws -> String {
+            struct DataRow:Encodable {
+                let id:Int
+                let layer:String
+                let localShots:[Int]
+                let layerRoom:Int
+                let extent:[Int]
+                let original:[String]
+                let hasGradient:Bool
+                let moves:Bool
+                let neighbours:[[Int]]
+            }
+            var rows=[DataRow]()
+            for w in windows {
+                let plate=original.pieces[w.layer]
+                let b=w.extent
+                let extent=[512-b.width*w.toLocal.scale/2,512-b.height*w.toLocal.scale/2,
+                            512+b.width*w.toLocal.scale/2,512+b.height*w.toLocal.scale/2]
+                let gradients=plate.lights?.contains(where:{ $0.path==w.slots.lowerBound })==true
+                let active=try plate.movement?.indices(plate.paths.count)
+                var nearby=[[Int]]()
+                let range=max(0,w.slots.lowerBound-2)..<min(plate.paths.count,w.slots.upperBound+2)
+                for i in range where !w.slots.contains(i) {
+                    let shape=DirectorPart("",0,0,plate.paths[i]).art
+                    let box=shape.bounds
+                    guard !box.isEmpty else { continue }
+                    let left=box.minX*w.toLocal.scale+w.toLocal.dx
+                    let top=box.minY*w.toLocal.scale+w.toLocal.dy
+                    let right=box.maxX*w.toLocal.scale+w.toLocal.dx
+                    let bottom=box.maxY*w.toLocal.scale+w.toLocal.dy
+                    guard left<1024,right>0,top<1024,bottom>0 else { continue }
+                    nearby.append([i<w.slots.lowerBound ? -1 : 1,Int(left),Int(top),Int(right),Int(bottom)])
+                }
+                let paths=plate.paths[w.slots].map(w.toLocal.path)
+                rows.append(DataRow(id:w.id,layer:plate.name,localShots:w.shots,layerRoom:112-plate.paths.count,
+                                    extent:extent.map { Int($0.rounded()) },original:paths,hasGradient:gradients,
+                                    moves:active?.contains(w.slots.lowerBound)==true,neighbours:nearby))
+            }
+            let encoder=JSONEncoder()
+            encoder.outputFormatting=[.sortedKeys,.withoutEscapingSlashes]
+            let bytes=try encoder.encode(rows)
+            guard bytes.count<=110_000 else { throw DirectorFinish.Rejected(note:"镜头选区数据过长") }
+            return story+"\nCURRENT WINDOWS. Extent is [left,top,right,bottom]. Neighbours give [-1 behind or 1 above,left,top,right,bottom]. Their boxes can extend outside a window. Never draw a neighbour.\n"+String(decoding:bytes,as:UTF8.self)
+        }
+    }
+}
+
+extension DirectorInsertDrawing.Sheet {
+    /// Replacing a run is atomic. Every existing binding either covers the
+    /// whole run or is disjoint from it. Prefix lengths relocate the old
+    /// boundaries without changing the model's choices or the pose keys.
+    func applying(_ issue:DirectorInsertDrawing) throws -> DirectorScenery? {
+        guard !issue.patches.isEmpty else { return nil }
+        let invalid=DirectionFailure("特写选区重复、下标越界或笔数超过限制。每个 id 最多画一次，未选择的组会保留。")
+        guard issue.patches.count<=windows.count,Set(issue.patches.map(\.id)).count==issue.patches.count,
+              issue.patches.reduce(0,{ $0+$1.paths.count })<=128 else { throw invalid }
+        var paint=[Int:[String]](),added=0
+        for patch in issue.patches {
+            try Task.checkCancellation()
+            guard windows.indices.contains(patch.id) else { throw invalid }
+            let window=windows[patch.id]
+            let fresh=try window.drawing(patch.paths,in:original.pieces[window.layer].paths)
+            paint[patch.id]=fresh
+            added+=fresh.count-window.slots.count
+        }
+        guard added<=capacity else { throw invalid }
+        var updated=original
+        var groups=[Int:[Range<Int>]]()
+        for i in updated.pieces.indices {
+            let edits=windows.filter { $0.layer==i && paint[$0.id] != nil }
+            guard !edits.isEmpty else { continue }
+            let piece=original.pieces[i]
+            var offset=[Int:Int](),rows=[String](),j=0
+            for w in edits {
+                guard let inserted=paint[w.id],w.slots.lowerBound>=j else { throw invalid }
+                while j<w.slots.lowerBound {
+                    offset[j]=rows.count
+                    rows.append(piece.paths[j])
+                    j+=1
+                }
+                offset[j]=rows.count
+                let start=rows.count
+                rows+=inserted
+                groups[i,default:[]].append(start..<rows.count)
+                j=w.slots.upperBound
+            }
+            while j<piece.paths.count {
+                offset[j]=rows.count
+                rows.append(piece.paths[j])
+                j+=1
+            }
+            offset[j]=rows.count
+            guard rows.count<=112 else { throw invalid }
+            func relocate(_ binding:[Int]) throws -> [Int] {
+                guard (2...4).contains(binding.count) else { throw invalid }
+                let first=binding[binding.count-2],count=binding[binding.count-1]
+                guard piece.paths.indices.contains(first),count>0,count<=piece.paths.count-first,
+                      let a=offset[first],let b=offset[first+count],b>a else { throw invalid }
+                return Array(binding.dropLast(2))+[a,b-a]
+            }
+            var plate=piece
+            plate.paths=rows
+            plate.inserts=try piece.inserts?.map(relocate)
+            plate.gaze=try piece.gaze?.map(relocate)
+            if let run=piece.movement?.run { plate.movement?.run=try relocate(run) }
+            plate.lights=try piece.lights?.map { old in
+                guard let k=offset[old.path],old.field==nil else { throw invalid }
+                return DirectorScenery.Piece.Light(path:k,to:old.to,angle:old.angle)
+            }
+            updated.pieces[i]=plate
+        }
+        try updated.requireInsertContrast(groups)
+        return updated
     }
 }

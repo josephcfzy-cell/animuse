@@ -123,7 +123,7 @@ enum DirectorInk:String,Sendable {
         for (index,group) in groups.prefix(24).enumerated() {
             guard let paths=group["paths"] as? [String],paths.count<=144 else { continue }
             let label=self == .character ? (group["part"] as? String).flatMap {
-                DirectorPartLayout.names.contains($0) ? $0 : nil
+                DirectorPartLayout.valid($0) ? $0 : nil
             } : nil
             var layer="#\(index+1) "+(label ?? "")+" paths=\(paths.count)"
             if let pivotX=group["x"] as? Int,let pivotY=group["y"] as? Int,
@@ -252,6 +252,7 @@ enum DirectorInk:String,Sendable {
             out.y=pivot[1]
             out.paths=part.paths.map(path)
             out.underpaint=part.underpaint?.map(path)
+            out.ground=part.ground?.placed(self)
             out.limb=part.limb.map { anchors($0) }
             out.embrace=part.embrace.map { anchors($0) }
             out.trail=part.trail.map { .init(points:anchors($0.points),flex:$0.flex) }
@@ -274,8 +275,51 @@ enum DirectorInk:String,Sendable {
         }
     }
 
+    /// A separate drawing in the actor's floor space. The origin follows
+    /// the staging track, never a fitted neck or a moving leg. No inferred
+    /// swatch, size or stock mark when the artist omits this plate.
+    struct Ground:Codable,Equatable,Sendable {
+        let paths:[String]
+        let opacity:Int
+
+        func compiled() throws -> Self {
+            guard (1...6).contains(paths.count),(1...100).contains(opacity) else { throw Self.invalid }
+            let ink=Self(paths:try DirectorInk.character.layer(paths),opacity:opacity)
+            _=try ink.art()
+            return ink
+        }
+
+        func placed(_ fit:Registration?) -> Self {
+            guard let fit else { return self }
+            // Coordinates are already relative to the ground. Register the
+            // width and actor centre but do not move the floor with the crown.
+            let move=Registration(scale:fit.scale,dx:fit.dx,dy:0)
+            return Self(paths:paths.map(move.path),opacity:opacity)
+        }
+
+        static var invalid:DirectionFailure {
+            DirectionFailure("ground 只可放在躯干上。用 1–6 笔 paths 和 1–100 整数 opacity 直接绘制地面接触光影，所有控制点 x -240…240，y -96…96。不需地面笔迹时请省略。",redraw:.parts(["躯干"]))
+        }
+        func art() throws -> VectorArt {
+            guard (1...6).contains(paths.count),(1...100).contains(opacity) else { throw Self.invalid }
+            for row in paths {
+                guard let points=DirectorInk.character.coordinates(row,withinCanvas:false),
+                      points.indices.allSatisfy({ abs(points[$0])<=($0%2==0 ? 240.0 : 96.0) }) else { throw Self.invalid }
+            }
+            var ink=DirectorPart("",0,0,paths.joined(separator:"\n")).art
+            guard ink.shapes.count==paths.count,!ink.bounds.isEmpty else { throw Self.invalid }
+            for k in ink.shapes.indices {
+                guard !VectorArt(shapes:[ink.shapes[k]]).bounds.isEmpty else { throw Self.invalid }
+                ink.shapes[k].opacity=Double(opacity)/100
+            }
+            return ink
+        }
+    }
+
     struct Proof:Sendable {
         let medium:DirectorInk
+        let partNames:[String]
+        let ground:[Ground?]
         let rows:[[String]]
         let mouths:[[String]]
         let backing:[[String]]
@@ -304,7 +348,7 @@ enum DirectorInk:String,Sendable {
         let incomplete=parts.filter { $0.inkFailure != nil }
         if let first=incomplete.first,let error=first.inkFailure {
             let index=(parts.firstIndex { $0.part==first.part } ?? 0)+1
-            let safe=DirectorPartLayout.names.contains(first.part) ? first.part : ""
+            let safe=DirectorPartLayout.valid(first.part) ? first.part : ""
             throw DirectionFailure("角色第 \(index) 层 \(safe) "+error,redraw:.parts(incomplete.map(\.part)))
         }
         if drawing is DirectorDrawing.Speaking,cels.count != 4 {
@@ -320,7 +364,7 @@ enum DirectorInk:String,Sendable {
         }
         else if let prop=drawing as? DirectorPropDrawing { rows=[prop.paths] }
         else { rows=parts.map(\.paths) }
-        return Proof(medium:self,rows:rows,mouths:cels,backing:parts.map { $0.underpaint ?? [] },
+        return Proof(medium:self,partNames:parts.map(\.part),ground:parts.map(\.ground),rows:rows,mouths:cels,backing:parts.map { $0.underpaint ?? [] },
                      registration:Registration(parts),
                      lid:(drawing as? DirectorPropDrawing)?.lid,
                      movement:(drawing as? DirectorScenery)?.pieces.map(\.movement) ?? [],
@@ -335,10 +379,17 @@ enum DirectorInk:String,Sendable {
     /// Legacy cutouts are forgiving about bad paths. Never silently discard a
     /// newly issued stroke or change subsequent eye, hair or joint indices.
     static func check(_ pieces:[DirectorDrawing.Piece]) throws {
+        if let issue=DirectorPartLayout.issue(pieces.map(\.part)) { throw DirectionFailure(issue) }
         let offset=DirectorDrawing.stageOffset(pieces.flatMap(\.paths))
         for (i,piece) in pieces.enumerated() {
             guard piece.portrait==nil,piece.inkFailure==nil,!piece.paths.isEmpty else { throw required }
             let contours=piece.paths.map { DirectorDrawing.moved($0,by:offset) }
+            if let ground=piece.ground {
+                guard piece.part=="躯干" else {
+                    throw DirectionFailure("请只在躯干层给出 ground，其他层不能另有地面原画。",redraw:.parts([piece.part]))
+                }
+                _=try ground.art()
+            }
             if let hidden=piece.underpaint {
                 guard (1...4).contains(hidden.count),hidden.allSatisfy({
                     DirectorDrawing.usableContour(DirectorDrawing.moved($0,by:offset))
@@ -1009,16 +1060,16 @@ extension DirectorStage {
         }
     }
 
-    static func inkTargets(_ board:DirectorBoard,actor:Int,locations:[String],
-                           sets:[String:DirectorScenery]?,in p:Project) -> [Int:InkTarget] {
-        guard let sets,board.cast.indices.contains(actor),locations.count==board.shots.count else { return [:] }
-        var targets=[Int:InkTarget]()
+    /// Use identical shot eligibility at drawing time and when binding the
+    /// finished project. A held view or a different acting cue may own the eyes.
+    static func inkSelections(_ board:DirectorBoard,actor:Int,locations:[String],
+                              sets:[String:DirectorScenery]) -> [Int:(String,DirectorScenery.Detail)] {
+        guard board.cast.indices.contains(actor),locations.count==board.shots.count else { return [:] }
+        var selections=[Int:(String,DirectorScenery.Detail)]()
         for (name,set) in sets {
             let indices=locations.indices.filter { locations[$0]==name }
             for piece in set.pieces {
-                guard let rows=piece.gaze,!rows.isEmpty,
-                      let layer=p.layers.first(where:{ $0.name==name+" · "+piece.name &&
-                          $0.tags.contains("film-original-set") && $0.tags.contains("film-set:"+name) }) else { continue }
+                guard let rows=piece.gaze,!rows.isEmpty else { continue }
                 for row in rows where row.count==4 && row[1]==actor {
                     guard (1...indices.count).contains(row[0]),piece.paths.indices.contains(row[2]),
                           row[3]>0,row[3]<=piece.paths.count-row[2] else { continue }
@@ -1027,9 +1078,22 @@ extension DirectorStage {
                           shot.listenerReaction?.actor != actor,shot.handoff==nil,
                           shot.faceBeat?.actor != actor || (shot.faceBeat?.toward==nil && shot.faceBeat?.lowersGaze != true) else { continue }
                     let selection=DirectorScenery.Detail(piece:piece.name,paths:row[2]..<(row[2]+row[3]))
-                    targets[i]=InkTarget(layer:layer.id,detail:selection)
+                    selections[i]=(name,selection)
                 }
             }
+        }
+        return selections
+    }
+
+    static func inkTargets(_ board:DirectorBoard,actor:Int,locations:[String],
+                           sets:[String:DirectorScenery]?,in p:Project) -> [Int:InkTarget] {
+        guard let sets else { return [:] }
+        var targets=[Int:InkTarget]()
+        for (i,selection) in inkSelections(board,actor:actor,locations:locations,sets:sets) {
+            let (name,detail)=selection
+            guard let layer=p.layers.first(where:{ $0.name==name+" · "+detail.piece &&
+                $0.tags.contains("film-original-set") && $0.tags.contains("film-set:"+name) }) else { continue }
+            targets[i]=InkTarget(layer:layer.id,detail:detail)
         }
         return targets
     }
@@ -1103,10 +1167,11 @@ extension DirectorInk {
             let cel:[Int]?
             let hair,fingers,eyeGroups:[[Int]]?
             let underpaint:[String]?
+            let ground:Ground?
             let incomplete:Bool?
             init(_ p:DirectorDrawing.Piece) {
                 part=p.part; x=p.x; y=p.y; paths=p.paths; limb=p.limb; cel=p.cel
-                hair=p.hair; fingers=p.fingers; eyeGroups=p.eyeGroups; underpaint=p.underpaint
+                hair=p.hair; fingers=p.fingers; eyeGroups=p.eyeGroups; underpaint=p.underpaint; ground=p.ground
                 incomplete=p.inkFailure==nil ? nil : true
             }
         }
@@ -1207,7 +1272,7 @@ extension DirectorInk {
             else if let model=source as? DirectorDrawing { pieces=model.pieces }
             else { return nil }
             let names=pieces.map(\.part)
-            guard !names.isEmpty,Set(names).count==names.count,names.allSatisfy(DirectorPartLayout.names.contains),
+            guard !names.isEmpty,Set(names).count==names.count,names.allSatisfy(DirectorPartLayout.valid),
                   names.contains("头"),names.contains("躯干") else { return nil }
             let chosen:[DirectorDrawing.Piece]
             switch self {
@@ -1266,8 +1331,8 @@ extension DirectorInk {
                 """
             case let .parts(names):
                 var rule=top+"""
-                Return "pieces" containing exactly these replacement layer names, one complete piece per name: \(names.joined(separator:", ")). Keep the same part string, order and joint conventions. Include all existing features of those parts. Reconsider their own geometry, skin overlaps, material values, pivot and bindings. Use x,y for the joint on the part itself and a nonempty paths array. Use the unshifted coordinates of the draft. Preserve the articulation needed for the action. Only these pieces will be swapped, in place. If incomplete is true, the reference ends before a bad stroke. Redraw the COMPLETE part including all paint beyond that point. Never return incomplete.
-                Use negative y above the actor's ground. All control points x -240…240, y -520…0. Each path is a string of six hex digits, space, M x y then L, Q or C with 2, 4 or 6 absolute coordinates, ending Z. You may use cel:[pathIndex,angle,edge,depth] on a broad continuous paint surface for a hard shadow division. Angle 0–359 clockwise from right, edge 40–85 percent, depth 8–32 percent. Indices start at zero. For any garment, accessory or hair layer use only part, x, y, paths and optional cel.
+                Return "pieces" containing exactly these replacement layer names, one complete piece per name: \(names.joined(separator:", ")). Keep the same part string, order and joint conventions. Include all existing features of those parts. Reconsider their own geometry, skin overlaps, material values, pivot and bindings. Use x,y for the joint on the part itself and a nonempty paths array. Use the unshifted coordinates of the draft. Preserve the articulation needed for the action. Only these pieces will be swapped, in place. If incomplete is true, the reference ends before a bad stroke. Redraw the COMPLETE part including all paint beyond that point. Never return incomplete. If 躯干 has ground, retain its ground plate including opacity and paths relative to the floor.
+                Use negative y above the actor's ground. All control points x -240…240, y -520…0. Each path is a string of six hex digits, space, M x y then L, Q or C with 2, 4 or 6 absolute coordinates, ending Z. You may use cel:[pathIndex,angle,edge,depth] on a broad continuous paint surface for a hard shadow division. Angle 0–359 clockwise from right, edge 40–85 percent, depth 8–32 percent. Indices start at zero. For any attached layer (including part names with +), keep the same owner and numbered ID, painting order and overlap. Supply only part, x, y, paths and optional cel.
                 """
                 if names.contains("头") && speaking {
                     rule+="\nReturn replacement mouth and facial controls for this head too.\n"+DirectorDrawing.Speaking.instructions+"\n"+DirectorDrawing.Speaking.actingInstructions+"\n"+DirectorDrawing.Speaking.expressionInstructions
@@ -1648,5 +1713,49 @@ extension DirectorScenery {
         }
         landmark=pieces[fix.landmark].name
         pieces=next
+    }
+}
+
+
+extension DirectorInk {
+    /// Exact projection of filled line, quadratic and cubic segments.
+    /// Editor handles and the pick tolerance can overlap when two actual
+    /// painted features have plenty of separation at the camera scale.
+    static func paintBox(_ shapes:[VectorShape]) -> Rect {
+        var extrema=[Vec2]()
+        func roots(_ a:Double,_ b:Double,_ c:Double) -> [Double] {
+            if abs(a)<1e-12 { return abs(b)<1e-12 ? [] : [-c/b] }
+            let d=b*b-4*a*c
+            guard d>=0 else { return [] }
+            let q = -0.5*(b+(b<0 ? -sqrt(d) : sqrt(d)))
+            if abs(q)<1e-12 { return [-b/(2*a)] }
+            return [q/a,c/q]
+        }
+        func consider(_ p:Vec2,_ a:Vec2,_ b:Vec2,_ q:Vec2) {
+            let aa=(a-b)*3+(q-p),bb=(p-a*2+b)*2,cc=a-p
+            let parameters=roots(aa.x,bb.x,cc.x)+roots(aa.y,bb.y,cc.y)
+            for t in parameters where t>0 && t<1 {
+                let m=a.lerp(b,t)
+                let left=p.lerp(a,t).lerp(m,t)
+                let right=m.lerp(b.lerp(q,t),t)
+                extrema.append(left.lerp(right,t))
+            }
+            extrema.append(q)
+        }
+        for shape in shapes where shape.opacity>0 {
+            var cursor=Vec2.zero,start=Vec2.zero
+            for command in shape.commands {
+                switch command {
+                case let .move(p): cursor=p;start=p;extrema.append(p)
+                case let .line(p): cursor=p;extrema.append(p)
+                case let .quad(a,p):
+                    consider(cursor,cursor.lerp(a,2.0/3),p.lerp(a,2.0/3),p)
+                    cursor=p
+                case let .cubic(a,b,p): consider(cursor,a,b,p);cursor=p
+                case .close: cursor=start
+                }
+            }
+        }
+        return extrema.isEmpty ? .zero : Rect.bounding(points:extrema)
     }
 }

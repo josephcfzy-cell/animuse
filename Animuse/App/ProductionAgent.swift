@@ -297,6 +297,47 @@ struct DirectorBoard: Codable, Equatable {
             throw DirectionFailure("分镜设计有 \(count) 组可见眼眉，原画可用 \(actual) 组。"+hint,redraw:.parts(["头"]))
         }
     }
+    /// Group independent paint failures into one ordered local revision.
+    /// An eye group can blink without a pupil, but when the *artist* also
+    /// assigned a gaze target, every exposed eye must be able to track it.
+    func inspectInk(_ actor:Int,parts:[DirectorPart],pieces:[DirectorDrawing.Piece],tracking:Bool) throws -> DirectorDrawing.OriginalArtQuality? {
+        var quality:DirectorDrawing.OriginalArtQuality?
+        var failures=[DirectionFailure]()
+        do {
+            try requireEyeDesign(actor,parts:parts)
+            if tracking,let head=parts.first(where:{ $0.joint=="头" }) {
+                let eyes=head.eyeGroups ?? head.profileEye.map { [$0] } ?? []
+                if eyes.contains(where:{ $0.pupil==0 }) {
+                    throw DirectionFailure("布景上有注视目标。每只露出的眼睛至少需要一笔独立可动的虹膜。先画眼白，紧接着画虹膜、可选瞳孔和高光，眉毛放在后面。移动笔数需小于眼睛总笔数。",redraw:.parts(["头"]))
+                }
+            }
+        } catch let issue as DirectionFailure {
+            let requested=pieces.first { $0.part=="头" }?.eyes()
+            if let requested,let head=parts.first(where:{ $0.joint=="头" }),
+               let detail=head.eyeIssue(requested) {
+                failures.append(DirectionFailure(issue.message+" "+detail,redraw:issue.correction))
+            } else { failures.append(issue) }
+        }
+        if originalLook != nil {
+            do { try DirectorDrawing.requireHandDeclarations(pieces,in:parts) }
+            catch let issue as DirectionFailure { failures.append(issue) }
+            do { quality=try DirectorDrawing.requireOriginalArtQuality(parts) }
+            catch let issue as DirectionFailure { failures.append(issue) }
+        }
+        if let first=failures.first {
+            guard failures.count>1 else { throw first }
+            var names=Set<String>()
+            for error in failures {
+                guard case let .parts(chosen)?=error.correction else { throw first }
+                names.formUnion(chosen)
+            }
+            guard (1...4).contains(names.count) else { throw first }
+            let ordered=pieces.map(\.part).filter(names.contains)
+            throw DirectionFailure(failures.map(\.message).joined(separator:"\n"),redraw:.parts(ordered))
+        }
+        return quality
+    }
+
     /// A model directs only the accent above the continuous local bed.
     /// No file, free-form expression, speech, gain or permission in this schema.
     enum MusicCue: String, Codable, CaseIterable {
@@ -3767,10 +3808,11 @@ struct DirectorService {
         guard reviewPNGs.isEmpty || visual else { throw DirectionFailure("仅视觉审片允许发送生成帧。") }
         let gestures=type == DirectorGestures.self
         let finishing=type == DirectorFinish.self
-        let detail=type == DirectorDetail.self
+        let insert=type == DirectorInsertDrawing.self
+        let detail=type == DirectorDetail.self || insert
         let artwork = visual || detail || finishing || scenery || prop || type == DirectorDrawing.self || type == DirectorDrawing.Speaking.self
         let budget:FilmCloudPlanner.Budget = artwork ? .artwork : .storyboard
-        let stage = detail ? "特写精绘" : gestures ? "动作原画" : finishing ? "原画精描" : visual ? "视觉审片" : type == DirectorStoryReview.self ? "剧情语义审查" : scenery ? "原创场景绘制" : prop ? "原创道具绘制" : artwork ? "角色绘制" : "分镜"
+        let stage = insert ? "布景特写精绘" : detail ? "特写精绘" : gestures ? "动作原画" : finishing ? "原画精描" : visual ? "视觉审片" : type == DirectorStoryReview.self ? "剧情语义审查" : scenery ? "原创场景绘制" : prop ? "原创道具绘制" : artwork ? "角色绘制" : "分镜"
         var hint = ""
         let drawing = type == DirectorDrawing.self || type == DirectorDrawing.Speaking.self
         let glm=CloudWire.GLM54Messages.matches(wire,url,model)
@@ -3850,7 +3892,7 @@ struct DirectorService {
             do {
                 raw = try await FilmCloudPlanner.text(request,budget:pondered ? .artwork : budget,
                                                       protocolClass:protocolClass,directorBoard:type == DirectorBoard.self,
-                                                      artStage:detail ? "detail" : gestures ? "gestures" : finishing ? "finish" : ink?.rawValue)
+                                                      artStage:insert ? "insert" : detail ? "detail" : gestures ? "gestures" : finishing ? "finish" : ink?.rawValue)
                 await activity?(nil)
             }
             catch {
@@ -3995,6 +4037,11 @@ struct DirectorService {
                     if finishInk {
                         baseAccepted=true
                         var ticket=proof,protected=false
+                        if scenery,let sheet=DirectorInsertDrawing.Sheet(value),
+                           let study=try await insertPass(value,sheet:sheet,input:input,proof:proof,validate:validate) {
+                            value=study.0
+                            ticket=study.1
+                        }
                         if detailInk,let area=DirectorDetail.Window(value),
                            let study=try await detailPass(value,area:area,input:input,proof:proof,validate:validate) {
                             value=study.0
@@ -4007,6 +4054,9 @@ struct DirectorService {
                     }
                 }
                 #if ANIMUSE_GLM_LIVE
+                if let patch=value as? DirectorInsertDrawing {
+                    try await GLM54LiveTest.shared.confirmInsert(document,drawing:patch)
+                }
                 if let proposal=value as? DirectorDetail {
                     try await GLM54LiveTest.shared.confirmDetail(document,detail:proposal)
                 }
@@ -4074,6 +4124,9 @@ struct DirectorService {
                         }
                         hint += "faceBeat 仅随表情、静候、点头或摇头。全身动作与面部特写分镜处理。物件特写保留演员站位，省略 faceBeat。"
                     }
+                }
+                if insert {
+                    hint += "\nRedraw in local 1024 coordinates. Prefer closed M L Q C Z shapes. Keep the original when you cannot improve it. Return only patches."
                 }
                 if finishing {
                     hint += "\nResubmit all runs. Keep the same design. Use plain closed M L Q C Z colour shapes for any unreliable marks. Do not use T or R on this retry when a pressure or tracing instruction was invalid. Keep unchanged layers out of the response."
@@ -5832,6 +5885,44 @@ extension DirectorService {
         try await GLM54LiveTest.shared.checkDetail(area,base:proof,final:updated)
         #endif
         let note="模型特写精绘 · \(updated.rows[area.index].count) 笔，\(issue.eyes.count) 组眉眼，\(updated.mouths.count) 组口型"
+        trace.step(note)
+        await inkReport?(note)
+        return (revised,updated)
+    }
+}
+
+
+extension DirectorService {
+    private func insertPass<T:Decodable>(_ base:T,sheet:DirectorInsertDrawing.Sheet,input:String,
+                                          proof:DirectorInk.Proof,validate:@MainActor (T)throws -> Void)
+        async throws -> (T,DirectorInk.Proof)? {
+        let issue:DirectorInsertDrawing
+        do {
+            issue=try await ask(DirectorInsertDrawing.self,system:sheet.prompt,input:sheet.input(input)) { drawing in
+                if let updated=try sheet.applying(drawing) {
+                    guard let revised=updated as? T else { throw DirectorInk.required }
+                    try validate(revised)
+                }
+            }
+        } catch let declined as DirectorFinish.Rejected {
+            try Task.checkCancellation()
+            try await authorize?()
+            try await validate(base)
+            let note="布景特写精绘未通过，保留已验证的模型原稿 · "+declined.note
+            trace.step(note,failed:true)
+            await inkReport?(note)
+            return nil
+        }
+        try Task.checkCancellation()
+        guard let drawing=try sheet.applying(issue),let revised=drawing as? T else {
+            await inkReport?("布景特写精绘 · 模型选择保留原稿")
+            return nil
+        }
+        let updated=try DirectorInk.scenery.proof(drawing)
+        #if ANIMUSE_GLM_LIVE
+        try await GLM54LiveTest.shared.checkInsert(sheet,base:proof,final:updated)
+        #endif
+        let note="布景特写精绘 · 模型重画 \(issue.patches.count) 处，布景 \(proof.count) 笔 → \(updated.count) 笔"
         trace.step(note)
         await inkReport?(note)
         return (revised,updated)
