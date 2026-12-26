@@ -14,7 +14,7 @@ enum DirectorSetDrawing {
     far: sky (21, clear costs 5), ridge (8, y crest baseline, size relief), town (35, y base, size building height, roofs "gables" for receding tiled streets or "towers" for a tall skyline).
     Choose paint.clouds on sky for the story, e.g. "paint":{"kind":"sky","clouds":"veil","rise":24}. Use "cumulus" for sunlit billows, "storm" for a dark ceiling, "veil" for high thin streaks or "clear" for open sky. Omit clouds to infer storm with rain or cumulus otherwise. Use layout.accent for the horizon hue. Optional size controls cloud height, rise for wind shear (negative drifts left, positive right, 0 holds still, omit to follow rain).
     Landscape brushes for any depth: pine (33, x,y root, size height, rise signed sideways lean), pagoda (up to 39, x,y base, size height, tiers 2..7), lake (35, y waterline, reflects the last ridge by default or name a previous ridge in source). Mid and near pines of size 160+ sway with rain drift or, in dry weather, cloud drift. Set rise on the pine for its resting lean. A wash, sun or other custom shape can be its own paths piece. Set field:"vertical" on a light to span the exact contour height.
-    mid: paving (37, horizon<y<840), arcade (36, x,y near outside foot, y>horizon, x at least 320 from vanish on either side, size height), rail (y base, size height, metal by default, use stone:true for a stone balustrade, size 48..240), eave (26, y lower edge at left, rise signed change at right), clock (22, x,y centre, size radius, minute 0..719 since twelve), lamp (14–18, x,y lit centre, size half-width 20..34 for an ordinary background pendant, 62..84 for a landmark), beacon (5, distant light point near horizon, x,y centre, size 8..24 diameter, independent of landmark, optional watch and ignite), glow (1, x,y centre, size radius, own layer opacity 20–65).
+    mid: paving (37, horizon<y<840), arcade (36, x,y near outside foot, y>horizon, x at least 320 from vanish on either side, size height), rail (y base, size height, metal by default, use stone:true for a stone balustrade, size 48..240), eave (26, y from top to lower edge at left, usually 90..275, rise signed change at right), clock (22, x,y centre, size radius, minute 0..719 since twelve), lamp (14–18, x,y lit centre, size half-width 20..34 for an ordinary background pendant, 62..84 for a landmark), beacon (5, distant light point near horizon, x,y centre, size 8..24 diameter, independent of landmark, optional watch and ignite), glow (1, x,y centre, size radius, own layer opacity 20–65).
     For a view into an indoor theatre use a single far auditorium (40 paths, x aisle, tint seat upholstery, trim brass details, no sky or town). Its balcony already includes a curved brass rail. For lit wall sconces set "sconces":true inside auditorium.paint. Keep this rail above the seats. A separate rail crosses the stalls. A lamp hangs from a long overhead cord, use it only for a real pendant. For actual stages, halls and prosceniums use curtain (mid or near, 38 paths, two gathered wings and a valance, x opening centre, y hem height, size 420–840 half opening, tint the cloth, trim the cord). Open-air stages can show distant scenery between the wings. For a wooden deck use boards:true on paving and tint the wood. Use neither for ordinary stone.
     For railway platforms, place mid tracks (rails and overhead line, optional x for first pole) before paving. Only for an actual visible car add mid train after tracks and before paving. For a visible ferry add mid ferry after lake and before paving. train and ferry take x (centre at rest), size (560..1100, half the length of a train car or full length of a ferry), tint (body colour), optional trim (train stripe or ferry funnel colour), optional travel with action arrive, depart or pass, direction left or right, first and optional last (one-based local shot numbers). Omit travel if stationary.
     near: shimmer (20, moving glints, x aligned to light, y start on paving or water, size width), rain (32, one animated curtain, opacity 25–50, rise horizontal drift per 100 down, optional y first wet ground for splashes), or custom framing paths. For wet surfaces add {"name":"wet stone","depth":"mid","opacity":45,"paint":{"kind":"reflection","source":"exact earlier arcade name"}} (13 paths) after the arcade. Rain breaks the window reflections into moving ripples. glow and shimmer can take source naming an earlier lamp to align automatically. Integers x -100..2020, y 0..1080, size 8..1100, rise -500..500. Optional paint.tint overrides local colour. Only train, ferry, curtain and auditorium use trim. Omit it on all other brushes. Only town takes roofs ("gables" or "towers"). Omit layout for fully freehand sets.
@@ -30,13 +30,14 @@ enum DirectorSetDrawing {
     pieces 按远中近顺序，三种深度都要清楚可见，宜用 6–9 件。展开后总计最多 320 条轮廓，town、pine、arcade、paving、rail、train、rain 每件按 40 条预留。画面合成后远、中景各至少占画幅约 6%，近景约 2% 以上。透明碎光、雨丝或小光点单独作为一层景深常常太弱。水边有大块中景 lake 时，优先把演员脚下的 paving 放在 near，排在 lake、水上交通及 mid 栏杆之后，地面上缘和水线之间留出能看清的水域。薄栏杆、雨丝、shimmer 或 glow 都不能单独构成 near。广场或廊下同一层石地只用一次 paving，放在有足够面积的 mid 建筑之后，可作 near。已有一整片地面时不要再叠第二块，也不要为补足面积添加屋檐。每件格式 {"name":"独立名称","depth":"far","paint":{"kind":"笔刷名"}}。从中景中选一件有辨识度的地标，只在该件上加 "landmark":true，与 name、depth 和 paint 并列，depth 必须是 "mid"。每件都有 depth，名称不可重复。画面 1920×1080，向下为正，用整数。地标在合成后应露出多块明暗面，避开演员头脸和近景遮挡。地面要覆盖所给站位的 y=880。按剧情选笔刷，省略无关参数。paint 中 x 为 -100 至 2020，y 为 0 至 1080，size 为 8 至 1100，rise 为 -500 至 500。可用 paint.tint 指定局部色。trim 只给 train、ferry、curtain、auditorium，其余笔刷一律省略 trim。可选参数不适用就省略。
     画面宽度由引擎决定。lake、paving、tracks、eave、auditorium、rain 覆盖画幅，省略 size。所有笔刷都不填画布宽 1920 作为 size。
     far 远景 sky（paint.clouds 选 cumulus 积云、storm 雨云、veil 薄云、clear 无云，rise 正数右漂负数左漂，size 云高 16–150），ridge 山脉（y 山脚，size 山高）、town 城镇（y 底线，size 高度，仅在 town 的 paint 中按需要写 "roofs":"gables" 表示坡屋顶，或 "roofs":"towers" 表示高楼群，普通屋顶省略此项）。
-    mid 中景 paving 地面（y 在地平线和 840 之间）、arcade 拱廊（x 靠边，距消失点至少 320，y 为近端地面，size 高）、rail 栏杆（y 底杆，size 高，设在站台远端时 y 取 paving.y 减 14。石栏、石栏杆在 paint 内选 \"stone\":true，size 48–240。金属栏杆省略 stone，焊痕和刻痕只用金属栏杆）、clock 钟（仅剧情涉及时使用，x,y 中心，主景半径 size 96–140，minute 为从上一个十二点起算的分钟数 0–719）、lamp 吊灯（x,y 发光中心，size 半宽，做主景时用 62–84，普通中景吊灯用 20–34，挂在屋檐下，高于头顶，避开人物轮廓，paint.tint 指灯光颜色，默认用 layout.light，自带散光，无需另加 glow）、lake 水面（y 水线）。
+    mid 中景 paving 地面（y 在地平线和 840 之间）、arcade 拱廊（x 可省略由引擎选远离消失点的画边，指定时距消失点至少 320，y 为地平线下的近端地面，size 高）、rail 栏杆（y 底杆，size 高，设在站台远端时 y 取 paving.y 减 14。石栏、石栏杆在 paint 内选 \"stone\":true，size 48–240。金属栏杆省略 stone，焊痕和刻痕只用金属栏杆）、clock 钟（仅剧情涉及时使用，x,y 中心，主景半径 size 96–140，minute 为从上一个十二点起算的分钟数 0–719）、lamp 吊灯（x,y 发光中心，size 半宽，做主景时用 62–84，普通中景吊灯用 20–34，挂在屋檐下，高于头顶，避开人物轮廓，paint.tint 指灯光颜色，默认用 layout.light，自带散光，无需另加 glow）、lake 水面（y 水线）。
+    建筑门口用独立 mid 中景 entrance（玻璃双门、雨篷、扶手、台阶，球馆门口、校舍或公共建筑入口，size 高 440–780），成排工房或厂房窗户用 mid 中景 workshop（锯齿屋顶及四组窗格，河对岸 size 高 140–300）。二者 x 为中心，y 是建筑底边，放在 paving 或 lake 前面，地点标志可作 landmark。建筑自带门窗，省略 arcade，tint 墙面、trim 饰带。建筑的窗户逐扇亮起时，在该建筑 paint 内写 ignite 为第一组玻璃亮起的本场镜号，从右向左可加 reverse:true。不要用 beacon 代替能看清的窗户。
     室内剧场可选独立 far 远景 auditorium 观众厅（40 条，楼座、壁灯、空座椅和过道，不画观众，x 过道中心，tint 座椅，trim 饰带）。楼座自带黄铜栏板。若壁灯亮着，在观众厅的 paint 里写 "sconces":true，照明贴着墙柱。另画 rail 会拦在观众席前，lamp 代表有长吊线的悬灯，仅在确有该物件时用。远景跟随剧情，室内不要叠 sky、town 或 ridge。在室内剧院看向观众席时按远景 auditorium、中景台口和近景舞台地板构图。剧场、戏台等演出空间可选 curtain 台口帷幕（mid 或 near，x 为台口中心，y 下摆，size 开口半宽 420–840，tint 布色，trim 绳色，左右侧幕和顶幔共用一层）。露天演出场地的远景可从台口看出去。地面按材质设计，木舞台或木栈道用 paving 并在 paint 内写 boards:true、tint 木色，石地省略 boards。地点特有的形状优先。
     先从原文判断地点。铁路站台在中景单独画 tracks（铁轨、接触网，x 可定第一根电杆），听到火车但看不见时保留空轨道。只有看得见列车才另画 train。按 tracks、可选 train、paving 的顺序，paving.y 选 740–836，作为安全线边缘。rail 只代表栏杆。站台边缘有安全线，除非原文明确有栏杆，不要再放 rail 挡住上下车的位置。码头、渡口若看得见船，依次画 lake、ferry 渡轮、paving。水面和地面之间留至少 100 像素。交通工具和轨道各占一个 mid 层。停靠的车船或 tracks 可当主景。运动的车船另配固定地标。别用灯、拱窗代替剧情物件。
     train 和 ferry 的 paint 用 x 指定停靠时的车船中心，size 取 560–1100（train 表示建议的半节车长，近站台按车门高度放大，ferry 表示整船长度），tint 是车身或船壳的主色，trim 是车身色带或船上烟囱的颜色，都用六位十六进制。按原文分别保留主色与局部颜色。y 自动对准铁轨或水面。若本场看得到运动，再在 paint 内写 travel 对象。action 选 arrive 进站或靠岸、depart 驶离、pass 从画外驶过全幅。direction 选 left 或 right 表示行驶方向。first、last 两个整数分别写运动开始、结束的本场镜号，从 1 起，可相同，横跨切镜也只写一次。判断运动从哪一句开始。若开篇已经是车船离开后的情景，即使分镜提到刚走的末班车，也只画空的轨道或水面。回忆里或只有声音的车船不画。静止停靠省略 travel。
-    watch 只用于原文明写人物在看主钟、吊灯或远处的光点。其余注视直接画出原文对象，省略 watch。不要用额外的灯暗示声源、方向或车船。看不清灯具的遥远光点用 beacon，能看清悬吊灯具才用 lamp。beacon 用单独一层 far 或 mid，在绘制列表中排在远山之后，x,y 是光心，靠近地平线且避开遮挡，水面远灯要在水线上方留出光心的半径，size 为亮芯直径 8–24，tint 为灯色。光点很小，不能当 landmark，请另选有大块明暗面的中景地标，例如 lake 水面。人物注视远灯时可在 beacon 内写 watch。
-    仅当剧情中有灯从暗到亮，在一件 lamp 或 beacon 的 paint 内写 ignite，值为亮起时的“本场第几镜”整数，从 1 起。一直亮着的灯省略 ignite。湿地上若画灯的倒影，用 shimmer 指向这盏灯，亮度会同步。
-    near 近景 eave 屋檐（y 左下沿，rise 右侧高差）、rain 雨幕（rise 风向）、shimmer 水面或湿地碎光（x,y 起点，size 取碎光宽 60–520，映照灯具时写 paint.source 为前面那件 lamp 或 beacon 的完整名称，本机跟随灯位）。pine 松树（x,y 根部，size 高，rise 为树梢相对树根的水平偏移，中近景高度 160 以上随雨幕风向摆动，无雨时随云）、pagoda 塔（x,y 根部，size 高，tiers 层数 2–7）、glow 光晕（x,y 中心，size 半径）可选任意深度。雨幕、碎光和光晕可在该件用 opacity 25–60。
+    原文明写人物正看成排窗户，在该 entrance 或 workshop 的 paint 内用 watch 指定注视镜号数组。还可注视主钟、吊灯或远处的光点。其余注视直接画出原文对象，省略 watch。不要用额外的灯暗示声源、方向或车船。看不清灯具的遥远光点用 beacon，能看清悬吊灯具才用 lamp。beacon 用单独一层 far 或 mid，在绘制列表中排在远山之后，x,y 是光心，靠近地平线且避开遮挡，水面远灯要在水线上方留出光心的半径，size 为亮芯直径 8–24，tint 为灯色。光点很小，不能当 landmark，请另选有大块明暗面的中景地标，例如 lake 水面。人物注视远灯时可在 beacon 内写 watch。
+    仅当剧情中有独立灯具从暗到亮，在一件 lamp 或 beacon 的 paint 内写 ignite，值为亮起时的“本场第几镜”整数，从 1 起。一直亮着的灯省略 ignite。湿地上若画灯的倒影，用 shimmer 指向这盏灯，亮度会同步。
+    near 近景 eave 屋檐（y 是左下沿距画面顶端的高度，宜 90 至 275，不能填画布高，rise 右侧高差）、rain 雨幕（rise 风向）、shimmer 水面或湿地碎光（x,y 起点，size 取碎光宽 60–520，映照灯具时写 paint.source 为前面那件 lamp 或 beacon 的完整名称，本机跟随灯位）。pine 松树（x,y 根部，size 高，rise 为树梢相对树根的水平偏移，中近景高度 160 以上随雨幕风向摆动，无雨时随云）、pagoda 塔（x,y 根部，size 高，tiers 层数 2–7）、glow 光晕（x,y 中心，size 半径）可选任意深度。雨幕、碎光和光晕可在该件用 opacity 25–60。
     """
 
     static func brushBrief(system:String,input:String) -> String? {
@@ -144,7 +145,7 @@ enum DirectorSetDrawing {
         let branches:[[Int]]?
     }
     private struct Brush:Decodable {
-        enum Kind:String,Decodable,CaseIterable { case sky,ridge,pine,pagoda,lake,town,paving,arcade,reflection,rail,eave,curtain,auditorium,clock,lamp,beacon,glow,shimmer,rain,tracks,train,ferry }
+        enum Kind:String,Decodable,CaseIterable { case sky,ridge,pine,pagoda,lake,town,paving,arcade,entrance,workshop,reflection,rail,eave,curtain,auditorium,clock,lamp,beacon,glow,shimmer,rain,tracks,train,ferry }
         let kind:Kind
         var x,y,size,rise,minute,tiers,opacity,ignite:Int?
         var watch:[Int]?
@@ -152,7 +153,7 @@ enum DirectorSetDrawing {
         var overhead:Bool?
         var mark:Mark?
         var tint,trim,source:String?
-        var stone,boards,sconces:Bool?
+        var stone,boards,sconces,reverse:Bool?
         var travel:Piece.Transit.Travel?
         var clouds:Clouds?
         enum Roofs:String,Decodable { case gables,towers }
@@ -163,7 +164,7 @@ enum DirectorSetDrawing {
     /// in a later correction. The artist may reorder or replace planes.
     struct BrushCorrections {
         private var rules=[String]()
-        private static let trim="paint.trim 只用于 train、ferry、curtain 或 auditorium，其余笔刷省略 trim，局部颜色用 tint。"
+        private static let trim="paint.trim 只用于 train、ferry、curtain、auditorium、entrance 或 workshop，其余笔刷省略 trim，局部颜色用 tint。"
 
         private static let dimensions="paint.size 仅适用于有宽度、半径或高度的笔刷，取 8 至 1100 的整数。lake、paving、tracks 和 eave 省略 size。"
         fileprivate static func rule(_ field:String) -> String? {
@@ -173,12 +174,12 @@ enum DirectorSetDrawing {
             case "roofs": return "只有 town 使用 paint.roofs，取字符串 gables 或 towers。"
             case "trim": return trim
             case "tint": return "paint.tint 只填六位十六进制色值，可带一个前缀 #。"
-            case "watch": return "paint.watch 只用于角色看主钟、吊灯或远光点，填镜号整数数组，其余注视省略。"
+            case "watch": return "paint.watch 只用于角色看建筑窗户、主钟、吊灯或远光点，填镜号整数数组，其余注视省略。"
             case "ticks": return "只有主钟使用 paint.ticks，填由 shot、minutes 及可选 peak 整数组成的对象数组。"
             case "mark": return "paint.mark 是对象，kind 仅选 crack、weld 或 scratch，含 x 和 trace 整数数组。"
             case "source": return "paint.source 填前面一件景物的完整名称。"
             case "travel": return "paint.travel 用对象，action 取 arrive、depart 或 pass，direction 取 left 或 right，first 和可选 last 是正整数。"
-            case "boards","stone","overhead","sconces": return "paint."+field+" 是布尔值，使用 true 或省略。"
+            case "boards","stone","overhead","sconces","reverse": return "paint."+field+" 是布尔值，使用 true 或省略。"
             case "size": return dimensions
             case "x","y","rise","minute","tiers","opacity","ignite": return "paint."+field+" 只用整数。"
             default: return nil
@@ -200,7 +201,7 @@ enum DirectorSetDrawing {
             if message.contains("paint.size"),!rules.contains(Self.dimensions) { rules.append(Self.dimensions) }
             if message.contains("paint.trim"),!rules.contains(Self.trim) { rules.append(Self.trim) }
             let fields=["kind","clouds","roofs","tint","watch","ticks","mark","source","travel",
-                        "boards","stone","overhead","sconces","x","y","size","rise","minute","tiers","opacity","ignite"]
+                        "boards","stone","overhead","sconces","reverse","x","y","size","rise","minute","tiers","opacity","ignite"]
             for field in fields where message.contains("paint."+field) {
                 if let advice=Self.rule(field),message.hasSuffix(advice),!rules.contains(advice) {
                     rules.append(advice)
@@ -325,11 +326,11 @@ enum DirectorSetDrawing {
               piece.lights?.isEmpty != false,piece.cutouts?.isEmpty != false else { return nil }
         let v=layout.vanish,h=layout.horizon
         let x=b.x ?? (v>960 ? 0 : 1920),y=b.y ?? 805,height=b.size ?? 620
-        // The solver can translate an ordinary bank by at most 168
-        // design units. Include a slightly compressed draft when this
-        // same budget can fit the entire required span on its own side.
-        // Reflections are projected from the solved source below.
-        guard (-300...2220).contains(x),abs(x-v)>=320-168,y>h,height>=240 else { return nil }
+        // A narrow arcade near the vanishing point still specifies
+        // which bank to use. Give it a drawable span on that same
+        // bank, then try the ordinary tangent adjustments. Leave the
+        // ambiguous centre and any custom paint to the director.
+        guard (-300...2220).contains(x),abs(x-v)>=48,y>h,height>=240 else { return nil }
         let fit=abs(x-v)<320 ? v+(x<v ? -320 : 320) : x
         guard fit==x || (-100...2020).contains(fit) else { return nil }
         func cost(_ near:Int,_ size:Int) -> (penalty:Int,clear:Set<Int>) {
@@ -349,7 +350,7 @@ enum DirectorSetDrawing {
         if fit != x { b.x=fit }
         guard fit != x || best.penalty>0 else { return nil }
         for dx in stride(from:-168,through:168,by:24) {
-            let near=x+dx
+            let near=fit+dx
             guard (-100...2020).contains(near),abs(near-v)>=320,(near<v)==(x<v) else { continue }
             for percent in stride(from:56,through:152,by:4) {
                 let size=height*percent/100
@@ -359,6 +360,11 @@ enum DirectorSetDrawing {
             }
         }
         planes[i].paint=b
+        #if ANIMUSE_FILM_HOST
+        if GLM54LiveTest.enabled,fit != x {
+            print("Online arcade · same bank · \(abs(x-v)) to \(abs((b.x ?? fit)-v)) px")
+        }
+        #endif
         return (piece.name,best.clear)
     }
 
@@ -370,12 +376,13 @@ enum DirectorSetDrawing {
     /// a wide and the subsequent singles. Use the same fitted line for
     /// the sky and every linked lamp. Leave explicitly drawn panels,
     /// attached surface work and hero fixtures in their own projection.
-    private static func clearFascia(_ planes:inout [Plane],landmark:String?,space:FixtureSpace) {
-        guard planes.contains(where:{ $0.paint?.kind == .tracks }),!space.marks.isEmpty else { return }
+    private static func clearFascia(_ planes:inout [Plane],layout:Layout,landmark:String?,space:FixtureSpace) {
+        guard !space.marks.isEmpty else { return }
         for i in planes.indices {
             let item=planes[i].piece
             guard var b=planes[i].paint,b.kind == .eave,item.depth != .far,
-                  item.foreground != true,item.name != landmark,item.paths.isEmpty,
+                  item.foreground != true || (b.y ?? 240)>=layout.horizon,
+                  item.name != landmark,item.paths.isEmpty,
                   item.cutouts?.isEmpty != false,item.lights?.isEmpty != false,
                   (item.opacity ?? 100)>=90,b.mark==nil else { continue }
             let intercept=b.y ?? 240
@@ -638,8 +645,11 @@ enum DirectorSetDrawing {
                 if let rise=b.rise,!(-500...500).contains(rise) { issues.append("paint.rise 应在 -500 至 500") }
                 if let minute=b.minute,!(0...719).contains(minute) { issues.append("paint.minute 是 12 小时制钟面分钟数，应在 0 至 719") }
                 if let tiers=b.tiers,!(2...7).contains(tiers) { issues.append("paint.tiers 应在 2 至 7") }
-                if let trim=b.trim,(!pigment(trim) || ![Brush.Kind.ferry,.train,.curtain,.auditorium].contains(b.kind)) {
-                    issues.append("paint.trim 仅用于列车色带、渡轮烟囱、幕绳或观众厅饰带，使用六位十六进制")
+                if let trim=b.trim,(!pigment(trim) || ![Brush.Kind.ferry,.train,.curtain,.auditorium,.entrance,.workshop].contains(b.kind)) {
+                    issues.append("paint.trim 仅用于列车色带、渡轮烟囱、幕绳、门窗建筑或观众厅饰带，使用六位十六进制")
+                }
+                if b.reverse != nil,(b.kind != .entrance && b.kind != .workshop || b.ignite==nil) {
+                    issues.append("paint.reverse 仅用于逐窗亮灯的 entrance 或 workshop，可省略。")
                 }
                 if b.sconces==true && b.kind != .auditorium {
                     issues.append("sconces:true 仅用于 auditorium 楼座壁灯，放在观众厅的 paint 内")
@@ -708,6 +718,14 @@ enum DirectorSetDrawing {
         }
         for row in planes {
             guard let brush=row.paint else { continue }
+            if brush.kind == .entrance || brush.kind == .workshop {
+                guard row.piece.depth == .mid,row.piece.foreground != true,row.piece.paths.isEmpty,
+                      row.piece.lights?.isEmpty != false,row.piece.cutouts?.isEmpty != false,
+                      (row.piece.opacity ?? 100)==100,(brush.ignite ?? 1)>0 else {
+                    throw DirectionFailure("entrance 和 workshop 单独画在 mid 中景，使用不透明画面，省略 paths、lights、opacity。逐窗亮灯镜号 ignite 从 1 起。")
+                }
+                continue
+            }
             if brush.kind == .beacon {
                 guard row.piece.depth == .far || row.piece.depth == .mid,row.piece.name != landmark,
                       (8...24).contains(brush.size ?? 14),row.piece.paths.isEmpty,
@@ -730,7 +748,7 @@ enum DirectorSetDrawing {
         let opposite=Self.oppositePlatform(&planes,horizon:layout.horizon)
         var glazing:(name:String,bays:Set<Int>)?
         if let space=decoder.userInfo[FixtureSpace.key] as? FixtureSpace {
-            clearFascia(&planes,landmark:landmark,space:space)
+            clearFascia(&planes,layout:layout,landmark:landmark,space:space)
             hangAboveEyes(&planes,landmark:landmark,space:space)
             glazing=stageFacade(&planes,layout:layout,space:space)
         }
@@ -909,6 +927,7 @@ enum DirectorSetDrawing {
         let frontRange=planes.lastIndex { $0.paint?.kind == .ridge && $0.piece.depth == .far }
         var ridgelineDetails=[(index:Int,paths:[String])]()
         var baseTrim=[(index:Int,paths:[String])]()
+        var streetTrim=[(index:Int,returns:[String])]()
         var clockTrim:(index:Int,brush:Brush)?
         var reflectionSource:(index:Int,weather:Clouds)?
         var waterfront:(index:Int,facades:[Waterfront])?
@@ -1103,6 +1122,13 @@ enum DirectorSetDrawing {
                         pen.portraitMarks=space?.marks ?? []
                     }
                 }
+                if b.kind == .entrance || b.kind == .workshop {
+                    let ground:Brush.Kind=b.kind == .entrance ? .paving : .lake
+                    let contact=planes.compactMap(\.paint).first { $0.kind==ground }
+                    if let contact { pen.pavingEdge=contact.y ?? layout.horizon+(ground == .lake ? 40 : 114) }
+                    else if let paving { pen.pavingEdge=paving.y ?? layout.horizon+114 }
+                    pen.portraitMarks=space?.marks ?? []
+                }
                 if b.kind == .town {
                     if piece.depth == .far,let paving { pen.pavingEdge=paving.y ?? layout.horizon+114 }
                     pen.foothills=distantShore
@@ -1174,6 +1200,10 @@ enum DirectorSetDrawing {
                     reflectionSource=(result.count,weather)
                 }
                 if pen.quay != nil,pen.facades.count==7 { waterfront?.facades=pen.facades }
+                if pen.brushOnly,pen.lowRise,pen.streetReturns.count==5,pen.paths.count==35,
+                   piece.depth == .far,piece.lights?.isEmpty != false,piece.cutouts?.isEmpty != false {
+                    streetTrim.append((result.count,pen.streetReturns))
+                }
                 if pen.closedBase,!pen.accents.isEmpty { baseTrim.append((result.count,pen.accents)) }
                 if b.kind == .clock,pen.landmark,piece.paths.isEmpty { clockTrim=(result.count,b) }
                 let count=pen.paths.count
@@ -1190,6 +1220,7 @@ enum DirectorSetDrawing {
                     detail=try pen.surface(mark,source:piece)
                 }
                 if b.kind == .paving { piece.pavingWetness=pen.wetness }
+                piece.building=pen.building
                 if let kind=Piece.Transit.Kind(rawValue:b.kind.rawValue),let contact=b.y {
                     piece.transit = .init(kind:kind,contact:contact,travel:b.travel)
                 }
@@ -1201,8 +1232,8 @@ enum DirectorSetDrawing {
                     piece.ticks=ticks
                 }
                 if let watch=b.watch,!watch.isEmpty {
-                    guard b.kind == .beacon || (pen.landmark && (b.kind == .lamp || b.kind == .clock)) else {
-                        throw DirectionFailure("paint.watch 只写在主景吊灯、钟或远灯 beacon 内")
+                    guard pen.building != nil || b.kind == .beacon || (pen.landmark && (b.kind == .lamp || b.kind == .clock)) else {
+                        throw DirectionFailure("paint.watch 只写在 entrance、workshop、主景吊灯、钟或远灯 beacon 内")
                     }
                     piece.watch=watch
                 }
@@ -1265,6 +1296,22 @@ enum DirectorSetDrawing {
                                     lights:old.lights,cutouts:old.cutouts,opacity:old.opacity,depth:old.depth)
                 total+=count
             }
+        }
+        // All five nearest strips share the same painting order.
+        // Reserve the full street, existing lighting and any authored
+        // additions before fitting the return faces and the eaves.
+        for (i,returns) in streetTrim where total+5<=320 {
+            let row=result[i]
+            guard row.paths.count==35,let l=row.lights,l.first?.field == .terrace else { continue }
+            var paths=row.paths
+            for j in (0..<5).reversed() { paths.insert(returns[j],at:20+j*3) }
+            let lights=l.map { wash in
+                let earlier=(0..<5).filter { 20+$0*3<=wash.path }.count
+                return Piece.Light(path:wash.path+earlier,to:wash.to,angle:wash.angle,field:wash.field)
+            }
+            result[i]=Piece(name:row.name,paths:paths,foreground:row.foreground,lights:lights,
+                            opacity:row.opacity,depth:row.depth)
+            total+=5
         }
         // First cover all four sunward faces on every range, then
         // distribute paired folds and rims. Leave partial groups unused.
@@ -1617,6 +1664,7 @@ enum DirectorSetDrawing {
         var shore:MountainRange?
         var quay:Int?
         var facades=[Waterfront]()
+        var building:Piece.Building?
         var mirroredCity=false
         var portraitMarks=[Int]()
         var lightBudget=8
@@ -1631,6 +1679,7 @@ enum DirectorSetDrawing {
         var pavingEdge:Int?
         var foothills:MountainRange?
         var lowRise=false
+        var streetReturns=[String]()
         var brushOnly=false
         var fittedPendant=false
         var stationRoof=false
@@ -1719,6 +1768,7 @@ enum DirectorSetDrawing {
             case .town: town(b.y ?? h+90,b.size ?? 100)
             case .rail: rail(railing ?? Rail(b,horizon:h))
             case .auditorium: auditorium()
+            case .entrance,.workshop: buildingFront(hall:b.kind == .entrance)
             case .paving: try paving(b.y ?? h+114)
             case .tracks: tracks(b.y ?? h+93)
             case .train,.ferry: vehicle(b.y ?? h+93)
@@ -2743,7 +2793,7 @@ enum DirectorSetDrawing {
                     let widths=(0..<count).map { _ in pick(25...64) }
                     let span=widths.reduce(0,+)
                     var used=0,outline=[point(start,floor)]
-                    var roofs=[[String]](),windows=[[String]]()
+                    var roofs=[[String]](),windows=[[String]](),returns=[[String]]()
                     var features=rank==0 ? 1 : rank==1 ? 3 : 4
                     for j in 0..<count {
                         let x=start+used*(end-start)/span
@@ -2787,6 +2837,20 @@ enum DirectorSetDrawing {
                             let base=z+min(depth/4,pitch*pick(22...61)/100)
                             roofs.append([point(e,z),point(u,z),point(u,base-2),point(e,base)])
                         }
+                        if rank==2 {
+                            // Project a shaded end wall under each individual
+                            // rake. Its amount follows the sloping roof over it.
+                            let d=sun ? -1 : 1
+                            let e=sun ? right : x
+                            let u=sun ? b : a
+                            let toe=z+max(8,min(w,depth/3))
+                            let edge=e+d*max(3,min(w/4,abs(u-e)))
+                            let tilt=min(7,max(1,abs(v-mid)/200))
+                            let top=max(z-lift+1,z-lift*abs(edge-e)/max(1,abs(u-e)))
+                            var plane=[point(e,z),point(edge,top+1),point(edge,toe),point(e,toe-tilt)]
+                            if !sun { plane.reverse() }
+                            returns.append(plane)
+                        }
                         if rank==2,windows.count<8 {
                             // Small groups of lit rooms with dark neighbours.
                             // Leave clearance from either rake of the roof.
@@ -2809,6 +2873,10 @@ enum DirectorSetDrawing {
                     if rank==2 && lights.count<lightBudget { fade(mix(dark,air,26)) }
                     let heat=max(0,100-abs((start+end)/2-keyX)/13)
                     let light=mix(base,warm,(rank==2 ? 21 : 14)+heat/5)
+                    if rank==2,!returns.isEmpty {
+                        shapes(mix(base,dark,48),returns)
+                        streetReturns.append(paths.removeLast())
+                    }
                     shapes(light,roofs)
                     shapes(mix(base,windowLight ?? warm,pick(41...72)+heat/6),windows)
                 }
@@ -2832,6 +2900,194 @@ enum DirectorSetDrawing {
         /// A city is two overlapping rows of blocks. Each district keeps
         /// five editable fills, so changing the roof treatment never takes
         /// contours away from the rest of the set or the model's additions.
+        // A modular elevation in thousandths of the wall. Project
+        // each jamb, crossbar and sill, including the back edge of
+        // every step. Equal divisions are made before foreshortening.
+        func buildingFront(hall:Bool) {
+            let base=pavingEdge ?? b.y ?? (hall ? h+148 : h+46)
+            let y=min(842,max(330,base))
+            let requested=b.size ?? (hall ? 562 : 198)
+            let height=hall ? min(780,y-60,max(410,requested)) : min(370,max(128,requested))
+            let width=hall ? min(1640,height*23/10) : min(1510,height*39/10)
+            let clear=(portraitMarks.min() ?? v)<960 ? 1350 : 570
+            let left=width/2+30+v*9/100
+            let right=1890-width/2-(1920-v)*9/100
+            let centre=min(right,max(left,b.x ?? clear))
+            let face=centre<v ? 1 : -1
+            let slope=min(0.17,Double(abs(v-centre)+108)/6600.0)*Double(face)
+            let wall=b.tint ?? mix(air,dark,36)
+            let band=b.trim ?? mix(fire,wall,40)
+            let warm=windowLight ?? lit
+            let ink=mix(dark,wall,12),shade=mix(wall,dark,53)
+            let rim=mix(wall,lit,47),seam=mix(shade,air,31)
+            let foil=mix(rim,lit,30)
+            let stone=mix(air,wall,33)
+            func project(_ u:Int,_ t:Int,_ advance:Int=0) -> String {
+                let unit=Double(u-500)*0.001
+                let depth=1+unit*slope-Double(advance)*0.001
+                let px=Double(v)+(Double(centre-v)+unit*Double(width))/depth
+                let lift=Double(height)*Double(1000-t)*0.001
+                let py=Double(h)+(Double(y-h)-lift)/depth
+                return point(Int(px.rounded()),Int(py.rounded()))
+            }
+            func panel(_ a:Int,_ t:Int,_ z:Int,_ d:Int) -> [String] {
+                [project(a,t),project(z,t),project(z,d),project(a,d)]
+            }
+            func row(_ color:String,_ a:Int,_ t:Int,_ z:Int,_ d:Int) {
+                path(color,panel(a,t,z,d).joined(separator:" L "))
+            }
+            func strip(_ color:String,_ items:[[String]]) {
+                // Four boxes with their invisible return edges per run.
+                var start=0
+                while start<items.count {
+                    let end=min(start+4,items.count)
+                    shapes(color,Array(items[start..<end]))
+                    start=end
+                }
+            }
+            // The side return and all landings recede to the set's
+            // actual vanishing point, including in an off-axis view.
+            let side=face>0 ? 982 : 18
+            let lip=hall ? 192 : 292
+            path(shade,[project(side,lip),project(side,lip,-92),project(side,1000,-92),project(side,1000)].joined(separator:" L "))
+            fade(ink)
+            row(wall,18,lip,982,1010)
+            fade(mix(wall,air,31))
+            row(shade,18,lip,982,lip+88)
+            row(stone,18,875,982,1010)
+            row(ink,18,974,982,1010)
+            row(band,18,824,982,846)
+            if hall {
+                // Bent sheet flashing around a long-span barrel roof.
+                let a=project(0,188),z=project(1000,188)
+                path(band,"\(a) C \(project(154,-32)) \(project(846,-32)) \(z) L \(project(1000,219)) L \(project(0,219))")
+                fade(mix(band,dark,46))
+                let lead=project(18,175),stop=project(982,175)
+                path(rim,"\(lead) C \(project(182,-17)) \(project(818,-17)) \(stop) C \(project(805,4)) \(project(195,4)) \(lead)")
+                row(ink,-4,193,1004,224)
+                row(foil,-4,186,1004,195)
+                let vents=(0..<7).map { panel(370+$0*38,112,400+$0*38,167) }
+                strip(mix(dark,air,26),vents)
+            } else {
+                // North lights with deep sawtooth returns and a rain gutter.
+                var blades=[[String]](),lights=[[String]](),caps=[[String]]()
+                for j in 0..<4 {
+                    let a=12+j*244,z=a+244,r=a+190
+                    blades.append([project(a,300),project(r,52),project(r,300)])
+                    lights.append([project(r,52),project(z,300),project(r,300)])
+                    caps.append([project(a,283),project(r-1,19),project(r,53),project(a,311)])
+                }
+                strip(mix(wall,air,24),blades)
+                strip(mix(seam,lit,38),lights)
+                strip(ink,caps)
+                row(ink,6,287,994,348)
+                row(rim,6,280,994,298)
+                let gutter=[36,272,500,728,958]
+                strip(seam,gutter.map { panel($0,337,$0+12,990) })
+                strip(rim,gutter.map { panel($0,354,$0+4,974) })
+            }
+            let starts=hall ? [48,188,690,830] : [70,298,526,754]
+            let span=hall ? 122 : 174
+            let top=hall ? 338 : 422
+            let bottom=hall ? 742 : 752
+            let cap=top+(bottom-top)*31/100
+            let step=hall ? 5 : 9
+            strip(shade,starts.map { panel($0-6,top-14,$0+span+6,bottom+42) })
+            strip(ink,starts.map { panel($0,top,$0+span,bottom) })
+            strip(rim,starts.map { panel($0-6,bottom,$0+span+6,bottom+12) })
+            strip(stone,starts.map { panel($0-4,top-28,$0+span+4,top-11) })
+            strip(mix(foil,wall,35),starts.map { panel($0,top-27,$0+span,top-22) })
+            var panes=[Int]()
+            let event=b.ignite != nil
+            for (j,u) in starts.enumerated() {
+                let a=u+step,z=u+span-step,c=u+span/2
+                let islands=[panel(a,top+12,c-step/2,cap-5),panel(c+step/2,top+12,z,cap-5),
+                             panel(a,cap+7,c-step/2,bottom-14),panel(c+step/2,cap+7,z,bottom-14)]
+                let sun=hasSolarKey && (keyX<centre ? j<2 : j>=2)
+                let glass=event ? mix(warm,"FFF3D1",pick(12...27)) : mix(air,lit,sun ? 33 : 17)
+                let floor=event ? mix(warm,band,23) : mix(wall,ink,pick(32...65))
+                panes.append(paths.count)
+                shapes(glass,islands)
+                fade(floor)
+            }
+            building = .init(kind:hall ? .entrance : .workshop,panes:panes,ignite:b.ignite,reverse:b.reverse==true)
+            if !event {
+                // A shallow sky reflection crosses only the left lights.
+                let gleam=mix(air,lit,36)
+                strip(gleam,starts.map { a in
+                    let l=a+step+1,r=a+span/2-step/2-1
+                    return [project(l,cap+138),project(r,cap+18),project(r,cap+68),project(l,cap+160)]
+                })
+            }
+            if hall {
+                // The doors are recessed behind the overhang. The
+                // handrails are supported at the first and last tread.
+                row(shade,330,300,670,906)
+                row(ink,348,394,652,905)
+                let glass=mix(air,wall,34)
+                let left=panel(362,412,494,879),right=panel(506,412,638,879)
+                strip(mix(ink,glass,69),[left,right])
+                fade(mix(ink,warm,46))
+                strip(mix(glass,lit,34),[[project(365,653),project(491,451),project(491,522),project(365,692)],
+                                         [project(511,754),project(635,536),project(635,586),project(511,793)]])
+                strip(mix(ink,wall,56),[panel(360,570,640,590),panel(360,842,640,878),panel(358,881,642,904)])
+                strip(band,[panel(366,618,490,645),panel(510,618,634,645)])
+                strip(foil,[panel(474,603,481,747),panel(519,603,526,747),panel(354,409,360,881)])
+                path(ink,[project(319,305),project(681,305),project(656,400),project(345,400)].joined(separator:" L "))
+                row(band,304,264,696,329)
+                row(rim,301,251,699,265)
+                row(mix(warm,stone,45),362,344,638,353)
+                var treads=[[String]](),risers=[[String]](),edges=[[String]]()
+                for j in 0..<3 {
+                    let top=899+j*32,a=13*j,z=13*(j+1)
+                    func edge(_ l:Int,_ r:Int,_ y:Int,_ d:Int) -> [String] {
+                        [project(l,y,d),project(r,y,d)]
+                    }
+                    let start=edge(289,711,top,a),end=edge(289,711,top,z)
+                    let lower=edge(289,711,top+32,z)
+                    treads.append(start+end.reversed())
+                    risers.append(end+lower.reversed())
+                    edges.append(end+edge(289,711,top+5,z).reversed())
+                }
+                strip(stone,treads)
+                strip(seam,risers)
+                strip(foil,edges)
+                var posts=[[String]](),bars=[[String]](),returns=[[String]]()
+                for u in [307,686] {
+                    for j in [0,2] {
+                        let d=j*13+7
+                        posts.append([project(u,697+j*32,d),project(u+6,697+j*32,d),
+                                      project(u+6,899+j*32,d),project(u,899+j*32,d)])
+                    }
+                    bars.append([project(u,687,0),project(u,788,43),project(u+6,806,43),project(u+6,704,0)])
+                    returns.append([project(u,687,0),project(u+6,687,0),project(u+6,788,43),project(u,788,43)])
+                }
+                strip(ink,posts)
+                strip(shade,bars)
+                strip(foil,returns)
+            } else {
+                // Course lines and foundation vents stay in the shadow
+                // family. Let the lit panes carry the local contrast.
+                row(ink,18,954,982,967)
+                row(rim,18,939,982,954)
+                strip(mix(ink,shade,37),starts.map { panel($0+18,891,$0+63,934) })
+                strip(foil,starts.map { panel($0+18,933,$0+64,938) })
+                let ledge=mix(band,rim,36)
+                strip(ledge,starts.map { panel($0+102,867,$0+163,881) })
+                var brackets=[[String]]()
+                for a in starts {
+                    brackets.append([project(a,783),project(a+16,783),project(a,812)])
+                    brackets.append([project(a+span-16,783),project(a+span,783),project(a+span,812)])
+                }
+                strip(shade,brackets)
+            }
+            #if ANIMUSE_FILM_HOST
+            if GLM54LiveTest.enabled {
+                print("Online facade · \(b.kind.rawValue) · \(width) × \(height) at \(centre),\(y) · \(paths.count) contours · \(lights.count) washes")
+            }
+            #endif
+        }
+
         func town(_ y:Int,_ scale:Int) {
             if lowRise {
                 streets(y,min(150,scale))
@@ -4748,6 +5004,7 @@ extension DirectorSetDrawing {
         try moveGlass(scene,layers:&layers,budget:budget)
         if let dial { try dial.apply(to:&layers[dial.slot]) }
         try lightLamp(scene,layers:&layers,shots:exposures,clock:clock)
+        try lightWindows(scene,layers:&layers,shots:exposures,clock:clock)
     }
 
     // A single world-space track survives cuts and retiming. A train
@@ -5077,6 +5334,52 @@ extension DirectorSetDrawing {
             }
             return plate
         }
+    }
+
+    /// Use the painted panes themselves as four exposure layers.
+    /// The dark glazing stays behind them, with continuous metal
+    /// frames. All local shot numbers refer to this location only.
+    private static func lightWindows(_ scene:DirectorScenery,layers:inout [Layer],
+                                     shots:[Range<Int>],clock:FrameClock) throws {
+        guard let item=scene.pieces.first(where:{ $0.building?.ignite != nil }),
+              let bank=item.building,let number=bank.ignite else { return }
+        guard number>0,shots.indices.contains(number-1),
+              let index=layers.firstIndex(where:{ $0.name==item.name && $0.tags.contains("film-original-set") }),
+              var wall=layers[index].art,bank.panes.count==4,
+              let first=bank.panes.first,first>=5,first<=wall.shapes.count-4,bank.panes==Array(first..<(first+4)),
+              bank.panes.allSatisfy(wall.shapes.indices.contains) else {
+            throw DirectionFailure("逐扇亮起的四组窗格需要同一栋建筑。保留完整的 entrance 或 workshop。")
+        }
+        let shot=shots[number-1],room=shot.count-1
+        guard room>=4 else { throw DirectionFailure("逐窗亮灯至少需要五帧。") }
+        let duration=min(room,max(4,Int((clock.rate*1.40).rounded())))
+        let start=shot.lowerBound+min(room-duration,shot.count/9)
+        let warmup=max(1,min(duration/4,Int((clock.rate*0.19).rounded())))
+        let lead=wall.shapes[first-4].fillHex
+        let tint=HexColor.mix(lead,wall.shapes[first-3].fillHex,0.34)
+        let deep=HexColor.mix(lead,"#0E192E",0.36)
+        let order=bank.reverse ? Array(bank.panes.reversed()) : bank.panes
+        var cells=[Layer]()
+        for (j,k) in order.enumerated() {
+            let material=wall.shapes[k]
+            guard material.gradient != nil,material.commands.count>=16 else {
+                throw DirectionFailure("门窗玻璃丢失了原来的透视分格或渐变。")
+            }
+            wall.shapes[k].fillHex=tint
+            wall.shapes[k].gradient = .init(stops:[.init(offset:0,hex:tint),.init(offset:1,hex:deep)],
+                                            start:Vec2(0.5,0),end:Vec2(0.5,1))
+            let on=start+(duration-warmup)*j/3
+            var glass=DirectorStage.vector(item.name+" · 窗光 \(j+1)",[material],layers[index].order)
+            glass.tags += ["film-window-light","film-window-path:\(k)","film-design-depth:mid"]
+            var ramp=Track(defaultValue:0)
+            ramp.setKey(time:0,value:0,easing:.linear)
+            ramp.setKey(time:clock.seconds(on),value:0,easing:.easeInOut)
+            ramp.setKey(time:clock.seconds(on+warmup),value:1,easing:.linear)
+            glass.anim.opacity=ramp
+            cells.append(glass)
+        }
+        layers[index].art=wall
+        layers.insert(contentsOf:cells,at:index+1)
     }
 
     // Keep the unlit fixture in place. Only its emitted light, pane
@@ -5714,14 +6017,17 @@ extension DirectorSetDrawing {
         let range=tags.contains("film-design-mountain")
         let town=tags.contains("film-design-terrace")
         let n=art.shapes.count
-        guard (range && (8...40).contains(n)) || (town && n==35) else { return }
+        guard (range && (8...40).contains(n)) || (town && (n==35 || n==40)) else { return }
         let wash=HexColor.mix(look.air,look.light,0.62)
         let ink=HexColor.darker(look.shadow,0.32)
         for i in art.shapes.indices {
             let bank=range && i>=20
             let edge=range && i>=12 && i%2==1
-            let window=town && (19..<34).contains(i) && (i-19)%3==2
-            let roof=town && ((7..<19).contains(i) && i%2==0 || (19..<34).contains(i) && (i-19)%3==1)
+            let pitch=n==40 ? 4 : 3
+            let nearHouse=town && (19..<(n-1)).contains(i)
+            let window=nearHouse && (i-19)%pitch==pitch-1
+            let side=nearHouse && pitch==4 && (i-19)%pitch==1
+            let roof=town && ((7..<19).contains(i) && i%2==0 || nearHouse && (i-19)%pitch==pitch-2)
             let lit=edge || window || roof || (range && (8..<12).contains(i))
             let base=range && i<4
             var shape=art.shapes[i]
@@ -5735,6 +6041,10 @@ extension DirectorSetDrawing {
             case .anime:
                 // Let the tiles catch the warm sky at their upper edges.
                 if roof { fade(HexColor.mix(pigment,look.light,0.19),pigment) }
+                if side {
+                    fade(HexColor.mix(pigment,look.shadow,0.13),HexColor.mix(pigment,look.air,0.38))
+                    shape.opacity*=0.81
+                }
                 if window { shape.fillHex=HexColor.mix(pigment,look.light,0.33) }
                 if bank {
                     let toe=HexColor.mix(pigment,wash,0.54)
@@ -5794,6 +6104,29 @@ extension DirectorSetDrawing {
             art.shapes[3].gradient=nil
         }
         if style == .anime {
+            if weather == .veil {
+                // Leave the atmosphere visible through the ends of thin
+                // cirrus. Use the selected sky palette on the underside.
+                for i in 0..<4 {
+                    let strength=Double(i)/3
+                    for j in 0..<4 {
+                        let k=5+4*i+j
+                        var cloud=art.shapes[k]
+                        let base=cloud.fillHex
+                        let light=HexColor.mix(base,look.light,j==2 ? 0.36 : 0.12)
+                        let edge=HexColor.mix(base,look.air,j==1 ? 0.20 : 0.39)
+                        let foot=cloud.gradient.map { String($0.toHex.prefix(7)) } ?? base
+                        let ridge=HexColor.mix(foot,light,0.30)
+                        let opacity=j==1 ? 0.78 : j==2 ? 0.64 : 0.47
+                        cloud.opacity*=opacity*(0.64+0.36*strength)
+                        cloud.gradient = .ramp([(0,edge+"00"),(0.24,edge+"96"),(0.45,light+"F2"),
+                                                (0.64,ridge+"DE"),(0.82,foot+"77"),(1,foot+"00")],
+                                               from:Vec2(0,0.34),to:Vec2(1,0.66))
+                        art.shapes[k]=cloud
+                    }
+                }
+                return
+            }
             guard sunlight else { return }
             // Split the light at the top of each cloud and soften the
             // spreading streaks below. Keep the wind rig and hand-drawn

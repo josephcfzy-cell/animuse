@@ -341,6 +341,8 @@ struct DirectorPortrait: Codable, Equatable {
             spec.style=style
             spec.view=view
             if source==nil {
+                spec.figure?.sleeveRevision=1
+                spec.figure?.garment?.footwear?.laceRevision=1
                 if spec.figure?.garment?.neckwear?.kind == .scarf {
                     spec.figure?.garment?.neckwear?.knitRevision=1
                 }
@@ -5413,6 +5415,23 @@ extension DirectorPortrait {
             return points
         }
 
+        /// Reflect the same four groups of glazing, with a shared
+        /// mirror axis. Each uses its own actual ignition track. The
+        /// full facade would hide the pupil, so omit walls and frames.
+        init?(pane:Int,glass:VectorShape,plate:Layer,group:Rect,light:String) {
+            guard group.width>8,group.height>8 else { return nil }
+            let unit=min(1.77/group.width,1.25/group.height)
+            let scale=AffineTransform.scale(-unit,min(unit*1.45,1.25/group.height))
+            let shift=AffineTransform.translation(group.center * -1)
+            var surface=glass
+            surface.gradient=nil
+            surface.fillHex=HexColor.mix(glass.fillHex,light,0.38)
+            surface.opacity=0.85
+            self.plate=plate
+            kind="window-\(pane)"
+            art=VectorArt(shapes:[surface]).transformed(by:scale*shift)
+        }
+
         init?(_ item:DirectorScenery.Piece,plate:Layer,look:DirectorBoard.OriginalLook) {
             guard let source=plate.art,let lights=item.lights,let face=lights.first(where:{
                 $0.field == .dial || $0.field == .lantern || $0.field == .beacon
@@ -5658,9 +5677,21 @@ extension DirectorPortrait {
         for place in Set(detail.map { locations[$0] }).sorted() {
             let watched=detail.filter { locations[$0]==place && targets[$0] != nil }
             guard !watched.isEmpty,let item=sets?[place]?.watchedPiece,
-                  let plate=p.layers.first(where:{ $0.name==place+" · "+item.name && $0.tags.contains("film-set:"+place) }),
-                  let source=CornealSource(item,plate:plate,look:look) else { continue }
-            try bake(source.art,source,shots:watched)
+                  let plate=p.layers.first(where:{ $0.name==place+" · "+item.name && $0.tags.contains("film-set:"+place) })
+            else { continue }
+            if let bank=item.building,let glass=plate.art?.shapes,bank.panes.count==4,
+               bank.panes.allSatisfy(glass.indices.contains) {
+                let group=Rect.bounding(points:bank.panes.flatMap { LiveCloth.polygon(glass[$0]) })
+                for k in bank.panes {
+                    let pane=p.layers.first { $0.tags.contains("film-set:"+place) && $0.tags.contains("film-window-path:\(k)") }
+                    if bank.ignite != nil,pane==nil { continue }
+                    guard let source=CornealSource(pane:k,glass:pane?.art?.shapes.first ?? glass[k],
+                                                   plate:pane ?? plate,group:group,light:look.light) else { continue }
+                    try bake(source.art,source,shots:watched)
+                }
+            } else if let source=CornealSource(item,plate:plate,look:look) {
+                try bake(source.art,source,shots:watched)
+            }
         }
         return result
     }

@@ -453,10 +453,13 @@ enum DirectorStage {
                     draft.layers[k].planeDistance = 16-Double(i)*0.35
                     continue
                 }
-                let offset=Double(layersAtDepth[depth,default:0])*0.045
+                // Window emission follows the wall even under parallax.
+                let pane=draft.layers[k].tags.contains("film-window-light")
+                let level=layersAtDepth[depth,default:0]
+                let offset=Double(pane ? max(0,level-1) : level)*0.045
                 // The dark lamp underneath the emission must share the
                 // same plane even under a moving multiplane camera.
-                if !draft.layers[k].tags.contains("film-lamp-housing") { layersAtDepth[depth,default:0] += 1 }
+                if !pane,!draft.layers[k].tags.contains("film-lamp-housing") { layersAtDepth[depth,default:0] += 1 }
                 switch depth {
                 case .far: draft.layers[k].planeDistance = 17-offset
                 case .mid: draft.layers[k].planeDistance = 14-offset
@@ -2893,10 +2896,12 @@ enum DirectorStage {
         var targets=[Int:Vec2]()
         for (name,set) in sets {
             guard let item=set.watchedPiece,let watch=item.watch,
-                  let path=item.lights?.first(where:{ $0.field == .lantern || $0.field == .dial || $0.field == .beacon })?.path,
+                  let path=item.lights?.first(where:{ $0.field == .lantern || $0.field == .dial || $0.field == .beacon })?.path ?? item.building?.panes.first,
                   let layer=p.layers.first(where:{ $0.tags.contains("film-set:"+name) && $0.name==name+" · "+item.name }),
                   let shapes=layer.art?.shapes,shapes.indices.contains(path) else { continue }
-            let point=Rect.bounding(points:LiveCloth.polygon(shapes[path])).center
+            let group=item.building?.panes ?? [path]
+            guard group.allSatisfy(shapes.indices.contains) else { continue }
+            let point=Rect.bounding(points:group.flatMap { LiveCloth.polygon(shapes[$0]) }).center
             let local=locations.indices.filter { locations[$0]==name }
             for n in watch where n>0 && n<=local.count {
                 let i=local[n-1],shot=board.shots[i]
@@ -3448,6 +3453,43 @@ enum DirectorStage {
         var liftEnvelope:Double { pow(sin(.pi*progress),2) }
         var bodyRise:Double { -5*liftEnvelope*min(1,distance/72) }
 
+        // The free foot trails at lift-off. The heel leads it back to
+        // the floor. Roll only over the raised portion of the step,
+        // with zero angular velocity at both planted contacts.
+        func pitch(near:Bool,extent:Double) -> Double {
+            let mark=position(near:near)
+            guard mark.lift>1e-6 else { return 0 }
+            let turn=(31*cos(.pi*progress)+3)*liftEnvelope*min(1,distance/72)
+            let limit=0.76*mark.lift/max(1,extent)
+            return max(-limit,min(limit,turn*Angle.deg2rad))
+        }
+
+        // Phase follows the solved foot positions, including the two
+        // shortened end steps. At contact the opposite arm is forward.
+        // Let the shoulder reverse first, then the elbow and wrist.
+        func swing(near:Bool,facing:Double) -> [Double] {
+            let step=distance/Double(steps)
+            let span=position(near:false).offset-position(near:true).offset
+            let phase=Double(stance)+progress
+            let blend=min(1,phase,Double(steps)-phase)
+            let settle=blend*blend*(3-2*blend)
+            let sign=near ? 1.0 : -1.0
+            let turn=sign*span/max(1,1.5*step)
+            let sweep=sign*armSwing
+            let load=settle*min(1,step/48)
+            let amplitude=near ? 16.5 : 14.5
+            let reach=turn+0.14*sweep
+            let elbow=load*(5.4+4.6*(turn-0.10*sweep))
+            let wrist=load*(1.8+2.8*turn-2.7*sweep)
+            return [-facing*load*amplitude*reach,-facing*elbow,facing*wrist]
+        }
+
+        var weightShift:Double {
+            // Absorb weight after the exchange, then rise over support.
+            let rise=10.0*cos(.pi*progress)-3.5
+            return rise*liftEnvelope*min(1,distance/72)
+        }
+
         private func anchor(_ interval:Int) -> Double {
             if interval <= 0 { return 0 }
             if interval >= steps-1 { return distance }
@@ -3548,7 +3590,12 @@ enum DirectorStage {
     /// Try one smooth shared pelvis preference, not more floor allowance,
     /// lifted landmarks, retimed steps, or edits to the painted skin.
     static func lockDrawnWalk(_ rig:Rig,cut:Range<Int>,in p:inout Project,shutter:Bool = false,continuous:FilmWalkMatch.Run? = nil,
-                              stride:DirectorBoard.OriginalPerformance.StrideFrames? = nil) throws -> Bool {
+                              stride:DirectorBoard.OriginalPerformance.StrideFrames? = nil,freeWalk:Bool=false) throws -> Bool {
+        if freeWalk,continuous==nil,stride==nil {
+            let rolled=try solveDrawnWalk(rig,cut:cut,in:&p,shutter:shutter,continuous:nil,
+                                          stride:nil,pelvisPreference:0,freeWalk:true)
+            if rolled == .installed { return true }
+        }
         let original = try solveDrawnWalk(rig,cut:cut,in:&p,shutter:shutter,continuous:continuous,
                                           stride:stride,pelvisPreference:0)
         if original == .installed { return true }
@@ -3568,7 +3615,7 @@ enum DirectorStage {
     /// FK, placement and deformed silhouette readbacks have succeeded.
     private static func solveDrawnWalk(_ rig:Rig,cut:Range<Int>,in p:inout Project,shutter:Bool,
                                        continuous:FilmWalkMatch.Run?,stride:DirectorBoard.OriginalPerformance.StrideFrames?,
-                                       pelvisPreference:Double,sprint:SprintClock? = nil) throws -> DrawnWalkAttempt {
+                                       pelvisPreference:Double,sprint:SprintClock? = nil,freeWalk:Bool=false) throws -> DrawnWalkAttempt {
         guard cut.count>=3,cut.count<=1440, p.frameClock.rate == 24,
               let near = rig.drawnLimbs["近腿"],let far = rig.drawnLimbs["远腿"],
               near.count == 3,far.count == 3,Set(near+far).count == 6,
@@ -3657,6 +3704,8 @@ enum DirectorStage {
         }
         var candidate = p
         var marks:[[Vec2]] = []
+        var rolls=[[Double]]()
+        let forward=direction*(sx<0 ? -1.0 : 1.0)
         var priorAngles = [[0.0,0,0],[0.0,0,0]]
         var previousProgress = 0.0
         var maxExtra = 0.0
@@ -3704,6 +3753,17 @@ enum DirectorStage {
                 }
                 candidate.layers[rig.shadow].anim.scaleX.setKey(time:time,value:1-running.shadowHeight/430,easing:.linear)
                 candidate.layers[rig.shadow].anim.opacity.setKey(time:time,value:1-running.shadowHeight/250,easing:.linear)
+            } else if freeWalk {
+                for name in ["近臂","远臂"] {
+                    guard let arm=rig.drawnLimbs[name],arm.count==3,arm.allSatisfy(candidate.bones.indices.contains) else { return .invalid }
+                    let swing=step.swing(near:name=="近臂",facing:forward)
+                    for (j,slot) in arm.enumerated() {
+                        let channel=candidate.bones[slot]
+                        guard channel.ikTargetID==nil,!channel.isIKTarget,
+                              abs((channel.constraints?.clamp(swing[j]) ?? swing[j])-swing[j])<1e-6 else { return .invalid }
+                        candidate.bones[slot].anim.rotation.setKey(time:time,value:swing[j],easing:.linear)
+                    }
+                }
             } else if native != nil || continuous != nil {
                 // Swing opposite the advancing foot. Authored rotation tracks
                 // are applied after the solve and own their whole channel.
@@ -3724,11 +3784,21 @@ enum DirectorStage {
                 return neutral+Vec2(direction*(travelled+target.offset),-target.lift)
             }
             let endpoint = time == first || time == last || (stride != nil && (q <= 0 || q >= 1))
-            let baselineY = startY+(running?.bodyRise ?? step.bodyRise)
+            let pitch=legs.enumerated().map { i,leg -> Double in
+                guard freeWalk,!endpoint else { return 0 }
+                let reach=(leg.toe-leg.ankle).length*1.48*sy
+                return forward*step.pitch(near:i==0,extent:reach)
+            }
+            rolls.append(pitch)
+            let offsets=legs.indices.map { i in
+                let delta=legs[i].toe-legs[i].ankle
+                return pitch[i]==0 ? delta : delta.rotated(by:pitch[i])
+            }
+            let baselineY = startY+(running?.bodyRise ?? (freeWalk ? step.weightShift : step.bodyRise))
             var lo = -limit, hi = limit
             if !endpoint {
-                for (leg,toe) in zip(legs,targets) {
-                    let ankle = local(toe,x:x,y:baselineY)-(leg.toe-leg.ankle)
+                for (i,leg) in legs.enumerated() {
+                    let ankle = local(targets[i],x:x,y:baselineY)-offsets[i]
                     guard let interval = drawnReachInterval(hip:leg.hip,ankle:ankle,
                         upper:leg.upper.length,lower:leg.lower.length) else { return .invalid }
                     lo = max(lo,interval.lowerBound); hi = min(hi,interval.upperBound)
@@ -3752,7 +3822,7 @@ enum DirectorStage {
             let y = endpoint ? startY : baselineY+sy*chosen
             candidate.layers[rig.base].anim.y.setKey(time:time,value:y,easing:.linear)
             for (i,leg) in legs.enumerated() {
-                let ankle = local(targets[i],x:x,y:y)-(leg.toe-leg.ankle)
+                let ankle = local(targets[i],x:x,y:y)-offsets[i]
                 let angles:[Double]
                 if endpoint {
                     guard ankle.distance(to:leg.ankle)<1e-6 else { return .invalid }
@@ -3761,7 +3831,7 @@ enum DirectorStage {
                     let sol = IK.solve(root:leg.hip,l1:leg.upper.length,l2:leg.lower.length,target:ankle,bend:leg.bend)
                     angles = [sol.a*Angle.rad2deg-leg.upper.restAngle,
                               (sol.b-sol.a)*Angle.rad2deg-leg.lower.restAngle,
-                              (leg.yaw-sol.b)*Angle.rad2deg-leg.foot.restAngle]
+                              (leg.yaw+pitch[i]-sol.b)*Angle.rad2deg-leg.foot.restAngle]
                 }
                 for (j,index) in leg.chain.enumerated() {
                     let prior = priorAngles[i][j]
@@ -3798,11 +3868,13 @@ enum DirectorStage {
             }
             for (j,leg) in legs.enumerated() {
                 let layer = candidate.layers[leg.layer]
+                let roll=rolls[i][j]
+                let axis=scaled((leg.toe-leg.ankle).rotated(by:roll))
                 guard let m = pose.layerTransform[layer.id],
                       let foot = pose.boneWorld[leg.foot.id],!pose.inactiveBoneIDs.contains(leg.foot.id),
-                      abs(Angle.difference(foot.rotation,leg.yaw))<1e-6,
+                      abs(Angle.difference(foot.rotation,leg.yaw+roll))<1e-6,
                       m.apply(pose.boneTail(leg.foot)).distance(to:marks[i][j])<1e-5,
-                      m.apply(pose.boneHead(leg.foot)).distance(to:marks[i][j]-scaled(leg.toe-leg.ankle))<1e-5 else { return .invalid }
+                      m.apply(pose.boneHead(leg.foot)).distance(to:marks[i][j]-axis)<1e-5 else { return .invalid }
                 if let sprint {
                     // Audit the evaluated toes against the contact schedule,
                     // independently of the targets used by the IK solve.
@@ -3828,8 +3900,9 @@ enum DirectorStage {
                         guard toe.distance(to:goal)<1e-4 else { return .invalid }
                     }
                 }
-                if continuous != nil || stride != nil || sprint != nil {
+                if freeWalk || continuous != nil || stride != nil || sprint != nil {
                     guard let ink=VectorPointPose(layer:layer,pose:pose) else { return .invalid }
+                    if freeWalk,ink.canvas.bounds.maxY>startY+leg.toe.y+3 { inkTooLow=true }
                     let bounds = ink.canvas.bounds
                     guard !bounds.isEmpty,bounds.maxY.isFinite else { return .invalid }
                     if bounds.maxY > startY+leg.toe.y+10 { inkTooLow = true }
@@ -3841,6 +3914,9 @@ enum DirectorStage {
             guard airborne.count==sprint.steps,stanceAnchors.count==sprint.steps+1 else { return .invalid }
         }
         guard !inkTooLow else { return .inkTooLow }
+        if freeWalk {
+            candidate.layers[rig.base].tags.append("director:free-walk:\(cut.lowerBound):\(cut.upperBound-1)")
+        }
         if pelvisPreference > 0 {
             guard maxExtra > 1e-6 else { return .invalid }
             candidate.layers[rig.base].tags.append("director:continuous-walk-pelvis:\(cut.lowerBound):\(cut.upperBound-1):\(maxExtra)")
@@ -6516,7 +6592,7 @@ enum DirectorStage {
             // a signalling lamp, and every object insert, untouched.
             let pendant=layer.tags.contains("film-design-pendant") && item.lampOn==nil &&
                 !layer.tags.contains("film-design-landmark")
-            guard far || arcade || rail || pendant else { continue }
+            guard far || arcade || rail || pendant || item.building != nil else { continue }
             let bounds=art.bounds
             var keys=[LayerEffects.Key]()
             func radius(_ t:Double) -> Double {
@@ -6552,6 +6628,12 @@ enum DirectorStage {
             var effects=LayerEffects()
             try effects.replaceKeys(keys)
             draft.layers[j].effects=effects
+            if item.building?.ignite != nil {
+                for k in draft.layers.indices where draft.layers[k].tags.contains("film-window-light") &&
+                    draft.layers[k].tags.contains("film-set:"+place) {
+                    draft.layers[k].effects=effects
+                }
+            }
             changed=true
         }
         guard changed else { return }
@@ -7778,10 +7860,24 @@ enum DirectorStage {
             for i in articulatedSupport {
                 let layer = p.layers[i]
                 if let ink = VectorPointPose(layer:layer,pose:pose) {
-                    let box = ink.canvas.bounds
-                    if !box.isEmpty,box.maxY.isFinite {
-                        lowest = max(lowest,box.maxY-baselineY)
+                    let canvas=ink.canvas
+                    let box=canvas.bounds
+                    guard !box.isEmpty,box.maxY.isFinite else { continue }
+                    // Bounds include a picking border and all Bezier
+                    // handles. Neither touches the ground. Follow the
+                    // skinned fill at the heel and ball, after lean and
+                    // foreshortening. A raised arch can still clear it.
+                    var bottom=box.maxY
+                    if layer.tags.contains("director:body:近腿") || layer.tags.contains("director:body:远腿"),
+                       p.layers[rig.base].tags.contains(DirectorFigure.Wave.tag) ||
+                        p.layers[rig.base].tags.contains(where:{ $0.hasPrefix("director:footwear:") }) {
+                        var contact = -Double.infinity
+                        for shape in canvas.shapes {
+                            for pt in LiveCloth.polygon(shape) { contact=max(contact,pt.y) }
+                        }
+                        if contact.isFinite { bottom=contact }
                     }
+                    lowest=max(lowest,bottom-baselineY)
                 }
             }
         }
@@ -9809,7 +9905,9 @@ enum DirectorStage {
                 }
                 // Keep the old integer-only proof as a safe degradation
                 // when the denser solve is unreachable or over budget.
-                let dense = try lockDrawnWalk(rigs[i],cut:cut,in:&p,shutter:true)
+                let free=shot.moves[i]=="前行" && shot.prop==nil && shot.handBeat==nil &&
+                    shot.handoff==nil && shot.carry==nil && p.layers[rigs[i].base].tags.contains(DirectorFigure.Wave.tag)
+                let dense = try lockDrawnWalk(rigs[i],cut:cut,in:&p,shutter:true,freeWalk:free)
                 let status:String
                 if dense { status = "shutter" }
                 else if try lockDrawnWalk(rigs[i],cut:cut,in:&p) { status = "ok" }

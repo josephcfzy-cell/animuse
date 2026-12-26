@@ -1919,7 +1919,7 @@ struct DirectorDrawing:Decodable {
             let accessory=figure.garment?.neckwear == nil ? 0 : 16
             // Low shoes replace the tall shaft with a folded trouser
             // cuff and a laced instep on each of the two original legs.
-            let footwear=figure.garment?.footwear == nil ? 0 : 24
+            let footwear=figure.garment?.footwear.map { $0.laceRevision==1 ? 80 : 24 } ?? 0
             return 352 + accessory + footwear + (figure.garment?.button == nil ? 0 : 72)
         }
         let count=parts.first(where:{ $0.joint=="头" && $0.portrait != nil })?.art.shapes.count ?? 0
@@ -4516,6 +4516,16 @@ struct DirectorScenery: Codable, Sendable {
         // One-based shot within this location. The model supplies the
         // event, never a frame number on a particular export clock.
         var lampOn:Int? = nil
+        // The pane indices point into this exact drawing. Keep the
+        // event in local shot units so a recut can move it intact.
+        struct Building:Codable,Sendable,Equatable {
+            enum Kind:String,Codable,Sendable { case entrance,workshop }
+            let kind:Kind
+            let panes:[Int]
+            let ignite:Int?
+            let reverse:Bool
+        }
+        var building:Building? = nil
         // Local cuts where the solo actor actually watches this fixture.
         // Omitted on older drawings and when the landmark is only scenery.
         var watch:[Int]? = nil
@@ -4547,7 +4557,7 @@ struct DirectorScenery: Codable, Sendable {
             }
         }
         var surface:Surface? = nil
-        private enum CodingKeys: String, CodingKey { case name, paths, foreground, lights, cutouts, opacity, depth, motion, pavingWetness, lampOn, watch, ticks, surface, transit }
+        private enum CodingKeys: String, CodingKey { case name, paths, foreground, lights, cutouts, opacity, depth, motion, pavingWetness, lampOn, building, watch, ticks, surface, transit }
         /// A contour the model wrapped in an object is the same contour.
         private enum Contour: Decodable {
             case text(String), wrapped(String?)
@@ -4732,6 +4742,7 @@ struct DirectorScenery: Codable, Sendable {
             if paths==piece.paths {
                 settled.transit=piece.transit
                 settled.lampOn=piece.lampOn
+                settled.building=piece.building
                 settled.watch=piece.watch
                 settled.ticks=piece.ticks
             }
@@ -4950,6 +4961,15 @@ struct DirectorScenery: Codable, Sendable {
                 layer.tags.append("film-transit:"+transit.kind.rawValue)
             }
             if let patch=piece.surface { layer.tags.append("film-design-surface:"+patch.kind.rawValue) }
+            if let wall=piece.building {
+                guard piece.depth == .mid,piece.foreground != true,(piece.opacity ?? 100)==100,
+                      wall.panes.count==4,Set(wall.panes).count==4,wall.panes.allSatisfy(shapes.indices.contains),
+                      piece.cutouts?.isEmpty != false,piece.lampOn==nil,piece.transit==nil,
+                      piece.motion==nil,piece.surface==nil else {
+                    throw DirectionFailure("建筑需要独立中景层，保留原有门窗。")
+                }
+                layer.tags.append("film-design-building:"+wall.kind.rawValue)
+            }
             // Wash fields identify brush planes after the compact
             // layout has been expanded. Freehand plates need no inference
             // from a location name, colour or number of contours.
@@ -5205,11 +5225,15 @@ extension DirectorScenery {
             guard let watching=item.watch,!watching.isEmpty else { continue }
             let main=item.name==landmark && item.depth == .mid &&
                 item.lights?.contains(where:{ $0.field == .lantern || $0.field == .dial })==true
-            guard main || item.lights?.first?.field == .beacon,
+            guard main || item.lights?.first?.field == .beacon || item.building != nil,
                   watching.count<=shots,Set(watching).count==watching.count,
                   watching.allSatisfy({ $0>=1 && $0<=shots }) else {
-                throw DirectionFailure("仅主灯、主钟或远灯 beacon 可写 paint.watch，值为人物注视它的本场镜号数组，镜号从 1 开始且不能重复")
+                throw DirectionFailure("仅建筑窗户、主灯、主钟或远灯 beacon 可写 paint.watch，值为人物注视它的本场镜号数组，镜号从 1 开始且不能重复")
             }
+        }
+        let rows=pieces.compactMap { $0.building?.ignite }
+        guard rows.count<=1,rows.allSatisfy({ $0>=1 && $0<=shots }) else {
+            throw DirectionFailure("仅一栋建筑可以逐窗亮灯。paint.ignite 填本场镜号，取 1 至 "+String(shots)+"。")
         }
         let cues=pieces.filter { $0.lampOn != nil }
         guard !cues.isEmpty else { return }
@@ -5710,6 +5734,7 @@ extension DirectorScenery.Piece {
         transit = try box.decodeIfPresent(Transit.self,forKey:.transit)
         pavingWetness = try? box.decode(Int.self,forKey:.pavingWetness)
         lampOn = try box.decodeIfPresent(Int.self,forKey:.lampOn)
+        building = try box.decodeIfPresent(Building.self,forKey:.building)
         watch = try box.decodeIfPresent([Int].self,forKey:.watch)
         ticks = try box.decodeIfPresent([Tick].self,forKey:.ticks)
         surface = try box.decodeIfPresent(Surface.self,forKey:.surface)

@@ -16,6 +16,8 @@ struct DirectorFigure: Codable, Equatable {
     let emblem:Emblem?
     /// Extra cloth at the armhole and rib cage, independent of build.
     var ease:Int? = nil
+    /// A saved costume can be turned without changing its armhole seam.
+    var sleeveRevision:Int? = nil
 
     /// The model sheet separates the shoulder girdle, soft tissue and
     /// distribution of weight from the cut or thickness of the costume.
@@ -85,6 +87,7 @@ struct DirectorFigure: Codable, Equatable {
             let kind:Kind
             let upper,sole:String
             var trim:String?
+            var laceRevision:Int? = nil
             func rgb(_ swatch:String) -> String {
                 swatch.hasPrefix("#") ? String(swatch.dropFirst()) : swatch
             }
@@ -1346,12 +1349,49 @@ private struct FigureDraft {
     /// Low shoes leave the calf to the trouser pattern. The little
     /// break over the tongue belongs to the cuff. Shoe, outsole and
     /// stitching all use the same ankle map and planted ball of the foot.
+    private func tieShoe(on p:FigurePanel,binding:String,eyelet:String,shade:String,fine:Bool) {
+        // Socket centres lie on two converging quarters. The farther
+        // set of rings slips behind the tongue in profile. Leave the
+        // top run light where it passes over a darker return.
+        let near=side ? [(26,1570),(41,1581),(56,1590),(72,1597)]
+                      : [(1,1574),(7,1586),(13,1598),(20,1609)]
+        let far=side ? [(48,1556),(60,1566),(75,1576),(90,1587)]
+                     : [(44,1570),(50,1582),(56,1594),(62,1605)]
+        let lower=String(HexColor.mix(binding,shade,0.38).dropFirst())
+        let rim=String(HexColor.mix(binding,"FFF7DD",0.36).dropFirst())
+        let width=fine ? 4 : 6
+        for (x,y) in near+(side ? [] : far) {
+            p.dot(eyelet,x,y,5)
+            p.dot(shade,x,y,4)
+        }
+        for i in 0..<3 {
+            let (a,b)=near[i],(c,d)=far[i+1]
+            let (e,f)=near[i+1],(g,h)=far[i]
+            p.line(lower,a,b,(a+c)/2,(b+d)/2+3,c,d,width)
+            p.line(shade,e-1,f+2,(e+g)/2,(f+h)/2+1,g,h+2,width+1)
+            p.line(binding,e,f,(e+g)/2,(f+h)/2-1,g,h,width)
+        }
+        let (u,v)=near[3],(w,z)=far[3]
+        p.line(binding,u,v,(u+w)/2,(v+z)/2+2,w,z,width)
+        // Loops fold onto the quarters and pass under the trouser
+        // break. Keep the knot offset towards the visible eyelets.
+        let x=side ? 35 : 20,y=side ? 1564 : 1572
+        p.line(lower,near[0].0,near[0].1,x,y+1,far[0].0,far[0].1,width)
+        p.fill(lower,"\(x) \(y+1) C \(x+22) \(y-25) \(x+34) \(y-3) \(x+4) \(y+4) L \(x+6) \(y) C \(x+28) \(y-10) \(x+13) \(y-10) \(x+1) \(y+5)")
+        p.line(lower,x,y,x-16,y+7,x-9,y+30,width)
+        p.fill(binding,"\(x) \(y) C \(x-33) \(y-14) \(x-35) \(y+16) \(x) \(y+5) L \(x) \(y+1) C \(x-24) \(y+10) \(x-24) \(y-4) \(x) \(y+5)")
+        p.line(binding,x,y+1,x-16,y+18,x-32,y+14,width)
+        p.dot(binding,x,y+2,fine ? 4 : 6)
+        p.line(rim,x-3,y+1,x-4,y-4,x+3,y,3)
+    }
+
     private func lowShoe(_ shoe:DirectorFigure.Garment.Footwear,on p:FigurePanel,
                          near:Bool,fabric:String) {
         func dye(_ a:String,_ b:String,_ value:Double) -> String {
             String(HexColor.mix(a,b,value).dropFirst())
         }
         let sport=shoe.kind == .sneaker,leather=shoe.kind == .oxford
+        let laced=shoe.laceRevision==1
         let raw=shoe.rgb(shoe.upper),rubber=shoe.rgb(shoe.sole)
         let laces=shoe.trim.map(shoe.rgb) ?? (leather ? dye(raw,"EBD9C6",0.3) : rubber)
         let away=side && !near
@@ -1381,7 +1421,7 @@ private struct FigureDraft {
                 p.line(shine,-32,1616,-6,1592,13,1589,5)
                 p.line(fold,63,1634,85,1594,109,1598,5)
             } else {
-                p.fill(trim,"81 1633 Q 95 1604 116 1604 Q 147 1609 150 1632")
+                p.fill(laced ? sole : trim,"81 1633 Q 95 1604 116 1604 Q 147 1609 150 1632")
                 p.line(fold,64,1629,76,1610,108,1600,5)
             }
             p.line(shine,74,1600,114,1599,137,1615,6)
@@ -1392,9 +1432,16 @@ private struct FigureDraft {
                 p.fill(sole,"-52 1627 Q 43 1642 151 1628 Q 149 1644 123 1646 L 74 1648 Q 44 1641 13 1645 L -51 1641")
                 p.line(dye(sole,"FFF8E8",0.48),59,1639,95,1640,140,1634,4)
             }
-            for i in 0..<4 {
-                let x=34+i*13,y=1566+i*8
-                p.line(trim,x+18,y-4,x+9,y-6,x-2,y+12,leather ? 4 : 7)
+            if laced {
+                p.fill(fold,"22 1564 Q 38 1562 49 1553 Q 72 1583 106 1597 L 83 1607 Q 46 1592 22 1564")
+                p.line(shine,15,1561,44,1597,78,1606,4)
+                p.line(fold,76,1612,88,1608,99,1605,3)
+                tieShoe(on:p,binding:trim,eyelet:dye(upper,"E6DFD6",0.66),shade:contour,fine:leather)
+            } else {
+                for i in 0..<4 {
+                    let x=34+i*13,y=1566+i*8
+                    p.line(trim,x+18,y-4,x+9,y-6,x-2,y+12,leather ? 4 : 7)
+                }
             }
         } else {
             // The heel view conceals the tongue. From the front the
@@ -1411,12 +1458,16 @@ private struct FigureDraft {
                 p.line(shine,-6,1574,3,1572,5,1598,4)
             } else {
                 p.fill(fold,"-2 1556 L 45 1554 L 78 1609 L 14 1616")
-                p.fill(leather ? upper : trim,"19 1630 Q 42 1597 71 1605 L 91 1624 Q 68 1610 19 1630")
+                p.fill(leather ? upper : (laced && !sport ? sole : trim),"19 1630 Q 42 1597 71 1605 L 91 1624 Q 68 1610 19 1630")
                 p.line(shine,27,1635,57,1616,85,1632,6)
-                for i in 0..<3 {
-                    let x=5+6*i,y=1573+11*i
-                    p.line(trim,x,y+2,x+14,y,x+45,y+8,leather ? 4 : 6)
-                    p.line(trim,x+3,y+10,x+35,y+1,x+40,y-3,leather ? 4 : 6)
+                if laced {
+                    tieShoe(on:p,binding:trim,eyelet:dye(upper,"E6DFD6",0.66),shade:contour,fine:leather)
+                } else {
+                    for i in 0..<3 {
+                        let x=5+6*i,y=1573+11*i
+                        p.line(trim,x,y+2,x+14,y,x+45,y+8,leather ? 4 : 6)
+                        p.line(trim,x+3,y+10,x+35,y+1,x+40,y-3,leather ? 4 : 6)
+                    }
                 }
             }
             p.fill(bevel,"-52 1630 Q 12 1650 \(toe-4) 1630 L \(toe-5) 1646 Q \(contact+13) 1659 \(contact) 1659 L -29 1659 Q -52 1652 -52 1630")
@@ -1590,6 +1641,7 @@ private struct FigureDraft {
         // curl back in. The cuff and the wrist joint stay in place.
         let receding=chestTurn != nil && !near
         let narrowing=receding ? 0.10+0.18*sin(chestTurn ?? 0) : 0
+        let gathered=spec.sleeveRevision==1
         let lowerSlope=(wrist-elbow)/310
         let hang=receding ? min(0.12,max(-0.09,lowerSlope*0.40)) : (side ? (near ? 0.09 : 0.21) : -sign*0.08)
         let panel=FigurePanel(nib) { v in
@@ -1610,7 +1662,13 @@ private struct FigureDraft {
             let extensionY=reach*min(1,max(0,(y-72)/609))
             let room=side && near ? 0 : (pelvis(y)-1)*(side ? 150 : sign*176)
             let across=v.x*(side ? -1 : sign)*width*(1-turn)
-            return stage(center+across+handTilt+room,y+tilt+extensionY-6*curl)
+            // The shoulder rolls away from the throat. A transform
+            // confined to the crown keeps the hinge, cuff and each
+            // finger fixed, even when the far palm faces the camera.
+            let outside=across*(socket<0 ? -1 : 1)
+            let crown=gathered ? 1-settle(y,25,203) : 0
+            let roll=outside*0.17*crown
+            return stage(center+across+handTilt+room,y+tilt+extensionY-6*curl+roll)
         }
         let wrap=spec.cut == .wrap
         let far=side && !near
@@ -1630,12 +1688,27 @@ private struct FigureDraft {
             let sleeve=flight
                 ? "Q \(w+4) 130 \(w-9) 175 L \(w-3) 207 Q \(w) 221 \(t) 260"
                 : "C \(w+3) 141 \(t-5) 202 \(t) 260"
+            if gathered {
+                // Let the yoke continue into the sleeve. Keep the seam
+                // finer than the ink around the outer silhouette. The
+                // undersleeve retains its full weight from the elbow.
+                let inside=53-(inset==0 ? 0 : comic ? 3 : 1)
+                let tuck=flight ? 16 : wrap ? 14 : 9
+                let head=top+(inset==0 ? 0 : comic ? 4 : 2)
+                let neck="-\(inside) 137 C -\(inside-1) 97 -\(inside-4) \(head+16) -29 \(head)"
+                let shoulder=" Q 3 \(head+2) \(crest+3) \(head+tuck) C \(w-3) \(head+tuck+12) \(w-1) 78 \(w) 106 "
+                return neck+shoulder+sleeve
+            }
             return "-\(53-inset) 137 C -\(53-inset) 82 -\(48-inset) \(h-4) -19 \(h) Q 2 \(h+1) \(crest) \(h+slope) C \(w-7) \(h+slope+9) \(w) 75 \(w) 106 "+sleeve
         }
         panel.fill(edge,shell(0)+" Q 63 313 59 343 Q 59 356 59 371 Q 59 386 55 424 Q \(hem+12) 543 \(hem) 656 L 34 683 L -30 688 L -\(hem) 643 Q -\(hem+16) 525 -54 424 Q -57 386 -57 371 Q -57 356 -57 342 Q -61 311 -\(taper) 267 Q -50 199 -53 137")
         let soft=spec.garment?.matte == true && !wrap
-        panel.fill(tone,shell(soft && !comic ? 3 : 5)+" Q 58 313 54 343 Q 54 356 54 371 Q 54 386 50 424 Q \(hem+7) 532 \(hem-4) 649 L 29 676 L -26 681 L -\(hem-5) 638 Q -\(hem+9) 525 -48 424 Q -51 386 -51 371 Q -51 356 -51 342 Q -55 311 -\(taper-5) 267 Q -45 199 -48 137")
-        panel.fill(far ? edge : shade,"-48 137 C -46 80 -39 \(top+15) -19 \(top+6) Q -31 \(top+46) -23 124 L -13 101 Q -17 168 9 203 L -16 185 Q -1 247 -24 276 L -13 240 Q -35 301 -3 332 L -26 313 Q -19 341 -9 355 Q -5 368 -7 380 L -19 398 Q -26 433 -17 482 L -3 455 L -30 650 L -\(hem-6) 637 Q -\(hem+7) 538 -48 424 Q -51 386 -51 371 Q -51 356 -51 342 Q -55 311 -\(taper-5) 267 Q -45 199 -48 137")
+        let inner=gathered ? (comic ? 50 : 52) : 48
+        panel.fill(tone,shell(soft && !comic ? 3 : 5)+" Q 58 313 54 343 Q 54 356 54 371 Q 54 386 50 424 Q \(hem+7) 532 \(hem-4) 649 L 29 676 L -26 681 L -\(hem-5) 638 Q -\(hem+9) 525 -48 424 Q -51 386 -51 371 Q -51 356 -51 342 Q -55 311 -\(taper-5) 267 Q -\(inner-3) 199 -\(inner) 137")
+        let underarm=gathered
+            ? "-\(inner) 137 C -\(inner-2) 85 -44 \(top+21) -30 \(top+5) Q -40 \(top+47) -30 121 L -25 107 C -27 169 1 179 7 207 Q -21 194 -30 179 C -17 216 -7 249 -24 276"
+            : "-48 137 C -46 80 -39 \(top+15) -19 \(top+6) Q -31 \(top+46) -23 124 L -13 101 Q -17 168 9 203 L -16 185 Q -1 247 -24 276"
+        panel.fill(far ? edge : shade,underarm+" L -13 240 Q -35 301 -3 332 L -26 313 Q -19 341 -9 355 Q -5 368 -7 380 L -19 398 Q -26 433 -17 482 L -3 455 L -30 650 L -\(hem-6) 637 Q -\(hem+7) 538 -48 424 Q -51 386 -51 371 Q -51 356 -51 342 Q -55 311 -\(taper-5) 267 Q -\(inner-3) 199 -\(inner) 137")
         let sun=far ? shade : light
         if soft {
             // The light rolls over a soft cap then breaks into a dry
@@ -1645,7 +1718,11 @@ private struct FigureDraft {
             panel.fill(sun,"-18 \(top+6) Q 2 \(top+12) 23 \(top+(wrap ? 31 : 25)) Q \(cap-7) \(top+52) \(cap-10) 134 L \(cap-19) 112 Q 29 159 37 189 L 16 160 L 4 108 L -8 124 Q 10 \(top+29) -18 \(top+6)")
         }
         panel.fill(sun,"31 406 Q 45 427 43 462 Q \(hem+1) 523 \(hem-9) 596 L \(hem-20) 626 L 9 550 L 24 567 Q 21 506 8 437 L 28 456")
-        panel.accent(far ? light : glint,-11,top+13,cap-19,top+(wrap ? 39 : 27),cap-14,106,ink ? 7 : 5)
+        if gathered {
+            panel.accent(far ? tone : glint,-8,top+11,cap-22,top+(wrap ? 33 : 22),cap-14,99,ink ? 6 : 4)
+        } else {
+            panel.accent(far ? light : glint,-11,top+13,cap-19,top+(wrap ? 39 : 27),cap-14,106,ink ? 7 : 5)
+        }
         // Folds break at the armpit and fan down into the upper arm.
         // Leave the longest plane unbroken on a crisp uniform sleeve.
         panel.fill(sun,"\(taper-14) 216 Q \(taper-4) 289 29 301 L 35 279 Q 23 310 7 317 L 24 271 L 7 285 Q 28 264 \(taper-14) 216")

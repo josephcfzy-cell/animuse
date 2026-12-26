@@ -547,6 +547,76 @@ actor GLM54LiveTest {
 
     /// Follow the actual edited timing, including a delayed shot
     /// entrance. Evaluate half frames as well as the hold on the last cut.
+    /// Verify the split against the exact, persisted wall and compare
+    /// the exposure ramps on both sides of every rendered frame.
+    static func inspectWindows(_ p:Project,sets:[String:DirectorScenery],places:[String],cuts:[Range<Int>]) throws {
+        for (place,set) in sets where set.pieces.contains(where:{ $0.building != nil }) {
+            let records=try JSONDecoder().decode(DirectorScenery.self,from:JSONEncoder().encode(set))
+            let exposures=cuts.indices.filter { places[$0]==place }.map { cuts[$0] }
+            for item in set.pieces {
+                guard let wall=item.building else { continue }
+                guard records.pieces.first(where:{ $0.name==item.name })?.building==wall,
+                      let sheet=p.layers.first(where:{ $0.name==place+" · "+item.name }),
+                      let art=sheet.art,sheet.tags.contains("film-design-building:"+wall.kind.rawValue),
+                      wall.panes.count==4,wall.panes.allSatisfy(art.shapes.indices.contains) else {
+                    throw FilmRequestError.failed
+                }
+                let panes=wall.panes.map { art.shapes[$0] }
+                let corners=panes.map { Rect.bounding(points:LiveCloth.polygon($0)) }
+                guard zip(corners,corners.dropFirst()).allSatisfy({ $0.maxX<$1.minX }),
+                      corners.allSatisfy({ $0.width>=38 && $0.height>=30 && $0.minX>0 && $0.maxX<1920 }),
+                      panes.allSatisfy({ $0.gradient != nil }) else {
+                    print("Online facade · glazing outside canvas or overlapping")
+                    throw FilmRequestError.failed
+                }
+                print("Online glazing · \(wall.kind.rawValue) · 4 bays · centres \(corners.map { Int($0.center.x) })")
+                guard let number=wall.ignite else { continue }
+                let lit=p.layers.filter { $0.tags.contains("film-set:"+place) && $0.tags.contains("film-window-light") }
+                    .sorted { $0.order<$1.order }
+                guard lit.count==4,exposures.indices.contains(number-1) else { throw FilmRequestError.failed }
+                let cut=exposures[number-1],clock=p.frameClock
+                var rises=[Int](),frames=Set<Int>(),checked=0,last=cut.lowerBound-1
+                let order=wall.reverse ? Array(wall.panes.reversed()) : wall.panes
+                for (j,light) in lit.enumerated() {
+                    let track=light.anim.opacity,slot=order[j]
+                    guard light.tags.contains("film-window-path:\(slot)"),light.order==sheet.order+j+1,
+                          light.planeDistance==sheet.planeDistance,let glass=light.art?.shapes.first,
+                          art.shapes[slot].commands==glass.commands,glass.fillHex != art.shapes[slot].fillHex,
+                          let on=track.keys.dropLast().last?.time,let full=track.keys.last?.time,
+                          on<full,track.value(at:0)==0,track.value(at:p.duration)==1 else {
+                        print("Online windows · position or cue mismatch \(j)")
+                        throw FilmRequestError.failed
+                    }
+                    let a=Int((on*clock.rate).rounded()),b=Int((full*clock.rate).rounded())
+                    guard a>last,cut.contains(a),cut.contains(b) else { throw FilmRequestError.failed }
+                    rises.append(a)
+                    last=a
+                    var previous=0.0
+                    for tick in 2*cut.lowerBound...2*(cut.upperBound-1) {
+                        let time=Double(tick)/(2*clock.rate)
+                        let alpha=track.value(at:time)
+                        guard alpha>=previous,alpha<=1,tick>2*a || alpha==0,tick<2*b || alpha==1 else {
+                            throw FilmRequestError.failed
+                        }
+                        previous=alpha
+                        checked+=1
+                    }
+                    frames.formUnion([a,b])
+                }
+                print("Online windows · shot \(number) · \(rises) · \(checked) half exposures · reverse \(wall.reverse)")
+                if let path=ProcessInfo.processInfo.environment["ANIMUSE_GLM54_PREVIEWS"],!path.isEmpty {
+                    let folder=URL(fileURLWithPath:path,isDirectory:true).appendingPathComponent("windows")
+                    try FileManager.default.createDirectory(at:folder,withIntermediateDirectories:true)
+                    for f in frames.sorted() {
+                        try Task.checkCancellation()
+                        let svg=try StandaloneSVG.encode(p,time:clock.seconds(f))
+                        try svg.write(to:folder.appendingPathComponent("frame-\(f)-\(UUID().uuidString).svg"),options:.withoutOverwriting)
+                    }
+                }
+            }
+        }
+    }
+
     static func inspectLightRise(_ project:Project,lamp:Layer) throws {
         guard lamp.tags.contains("film-lamp-rise"),
               let set=lamp.tags.first(where:{ $0.hasPrefix("film-set:") }) else { return }
@@ -1181,6 +1251,8 @@ actor GLM54LiveTest {
                     candidate.tags.contains("director:body:远腿"))
             } : []
             var soleWidth=Double.infinity,footRoom=Double.infinity,shoeSamples=0
+            var gapToFloor=0.0
+            let floorLayer=lens == .shoes ? p.layers.first { $0.name.hasPrefix("投影 · ") && $0.parentID==nil } : nil
             var edge=Double.infinity,checks=0
             for tick in (2*cut.lowerBound)...(2*(cut.upperBound-1)) {
                 try Task.checkCancellation()
@@ -1194,7 +1266,9 @@ actor GLM54LiveTest {
                       paths.allSatisfy(art.shapes.indices.contains) else { throw FilmRequestError.failed }
                 let box=paths.isEmpty ? art.bounds : Rect.bounding(points:paths.flatMap { LiveCloth.polygon(art.shapes[$0]) })
                 if lens == .shoes {
-                    guard shoePair.count==2 else { throw FilmRequestError.failed }
+                    guard shoePair.count==2,let floorLayer,
+                          let floor=pose.layerTransform[floorLayer.id]?.apply(.zero).y,
+                          abs(floor-869)<0.01 else { throw FilmRequestError.failed }
                     // Derive the shoe from the sole on the leg drawing
                     // without reading the camera's selected path range.
                     for leg in shoePair {
@@ -1214,6 +1288,7 @@ actor GLM54LiveTest {
                                 width:p.canvasWidth,height:p.canvasHeight,safeFraction:0.94) else { throw FilmRequestError.failed }
                         soleWidth=min(soleWidth,area.width*camera.zoom)
                         footRoom=min(footRoom,p.canvasHeight/2-(area.maxY-camera.center.y)*camera.zoom)
+                        gapToFloor=max(gapToFloor,abs(area.maxY-floor)*camera.zoom)
                         shoeSamples+=1
                     }
                 }
@@ -1293,7 +1368,8 @@ actor GLM54LiveTest {
                       abs(half.zoom-(before.zoom+start.zoom)/2)<1e-5 else { throw FilmRequestError.failed }
             }
             if lens == .shoes {
-                guard shoeSamples>=2,soleWidth>=360,footRoom>=55 else { throw FilmRequestError.failed }
+                print("Online sole to floor · \(gapToFloor) px at lens scale")
+                guard shoeSamples>=2,soleWidth>=360,footRoom>=55,gapToFloor<1 else { throw FilmRequestError.failed }
                 print("Online shoe insert · \(shoeSamples) feet · minimum \(Int(soleWidth)) px · floor margin \(Int(footRoom)) px")
             }
             if buttonSamples>0 {
@@ -1511,6 +1587,96 @@ actor GLM54LiveTest {
 
     /// Compare a real ball-of-foot anchor with the skin on the
     /// finished shoe. A correct bone tail can still have a detached sole.
+    /// Read back the feet, shoulder rotations and lowest shoe pixels
+    /// independently. A visible walk has both a planted and a free foot.
+    static func inspectFreeWalk(_ p:Project,cuts:[Range<Int>]) throws {
+        let clock=p.frameClock
+        var sampled=Set<Int>()
+        for root in p.layers where root.tags.contains(DirectorFigure.Wave.tag) && root.parentID==nil {
+            for cut in cuts where root.tags.contains("director:free-walk:\(cut.lowerBound):\(cut.upperBound-1)") {
+                let legs=["近腿","远腿"].compactMap { name in p.layers.first { $0.parentID==root.id &&
+                    $0.tags.contains("director:body:"+name) } }
+                let feet=legs.compactMap { p.bone($0.boundBoneIDs.last) }
+                let shoulders=["近臂","远臂"].compactMap { name -> Bone? in
+                    let arm=p.layers.first { $0.parentID==root.id && $0.tags.contains("director:body:"+name) }
+                    return p.bone(arm?.boundBoneIDs.first)
+                }
+                guard legs.count==2,feet.count==2,shoulders.count==2 else { throw FilmRequestError.failed }
+                let first=clock.seconds(cut.lowerBound),end=clock.seconds(cut.upperBound-1)
+                let origin=Pose(project:p,time:first)
+                var sole=[Vec2](),heading=[Double]()
+                for j in 0..<2 {
+                    guard let m=origin.layerTransform[legs[j].id],let bone=origin.boneWorld[feet[j].id] else {
+                        throw FilmRequestError.failed
+                    }
+                    sole.append(m.apply(origin.boneTail(feet[j])))
+                    heading.append(bone.rotation)
+                }
+                var hold=[Vec2?](repeating:nil,count:2),pitches=[0.0,0.0]
+                var contacts=0,flight=0,paired=0,opposed=0,samples=0
+                var drift=0.0,below=0.0,rise=0.0,peak=0.0
+                var apex=cut.lowerBound
+                let facing=root.anim.scaleX.value(at:first)<0 ? -1.0 : 1.0
+                for t in try DirectorStage.drawnWalkSampleTimes(cut,in:p,shutter:true) {
+                    try Task.checkCancellation()
+                    let pose=Pose(project:p,time:t)
+                    var planted=0,gap=0.0
+                    let f=t*clock.rate
+                    for j in 0..<2 {
+                        guard let m=pose.layerTransform[legs[j].id],let bone=pose.boneWorld[feet[j].id] else {
+                            throw FilmRequestError.failed
+                        }
+                        let tip=m.apply(pose.boneTail(feet[j]))
+                        let lift=sole[j].y-tip.y
+                        let pitch=Angle.difference(bone.rotation,heading[j])*Angle.rad2deg
+                        gap+=(j==0 ? 1 : -1)*(tip.x-sole[j].x)
+                        guard lift>=(-0.02) else { throw FilmRequestError.failed }
+                        if lift<1e-5 {
+                            guard abs(pitch)<0.001 else { throw FilmRequestError.failed }
+                            if let mark=hold[j] { drift=max(drift,mark.distance(to:tip)) }
+                            else { contacts+=1;hold[j]=tip }
+                            planted+=1
+                        } else {
+                            if lift>rise { rise=lift;apex=Int(f.rounded()) }
+                            hold[j]=nil;flight+=1
+                            pitches[0]=min(pitches[0],pitch)
+                            pitches[1]=max(pitches[1],pitch)
+                        }
+                        if abs(2*f-(2*f).rounded())<1e-5 {
+                            guard let paint=VectorPointPose.reference(legs[j],in:pose)?.canvas else {
+                                throw FilmRequestError.failed
+                            }
+                            let low=paint.shapes.flatMap { LiveCloth.polygon($0) }.map(\.y).max() ?? .infinity
+                            below=max(below,low-sole[j].y)
+                            samples+=1
+                        }
+                    }
+                    guard planted>0 else { throw FilmRequestError.failed }
+                    let near=shoulders[0].anim.rotation.value(at:t)*facing
+                    let far=shoulders[1].anim.rotation.value(at:t)*facing
+                    peak=max(peak,abs(near),abs(far))
+                    if abs(gap)>15,abs(near)>1.5 {
+                        paired+=1
+                        if near*gap>0,far*gap<0 { opposed+=1 }
+                    }
+                }
+                print("Online roll · \(cut) · \(contacts) plants · \(flight) free · pitch \(pitches) · \(rise) px · \(drift) drift · \(below) below")
+                print("Online counter · \(opposed)/\(paired) opposite · \(peak) degrees · \(samples) soles")
+                guard contacts>=2,drift<0.05,below<2.1,paired==0 || opposed*10>=paired*9,
+                      shoulders.allSatisfy({ abs($0.anim.rotation.value(at:first))<0.01 &&
+                          abs($0.anim.rotation.value(at:end))<0.01 }) else { throw FilmRequestError.failed }
+                if let path=ProcessInfo.processInfo.environment["ANIMUSE_GLM54_PREVIEWS"],!path.isEmpty,sampled.count<15 {
+                    let folder=URL(fileURLWithPath:path,isDirectory:true).appendingPathComponent("feet")
+                    try FileManager.default.createDirectory(at:folder,withIntermediateDirectories:true)
+                    for f in (apex-4)...(apex+4) where cut.contains(f) && sampled.insert(f).inserted {
+                        let data=try StandaloneSVG.encode(p,time:clock.seconds(f))
+                        try data.write(to:folder.appendingPathComponent("frame-\(f)-\(UUID().uuidString).svg"),options:.withoutOverwriting)
+                    }
+                }
+            }
+        }
+    }
+
     static func inspectShoes(_ p:Project,cuts:[Range<Int>]) throws {
         for root in p.layers where root.tags.contains(where:{ $0.hasPrefix("director:footwear:") }) {
             let legs=p.layers.filter { $0.parentID==root.id &&
@@ -2323,8 +2489,20 @@ actor GLM54LiveTest {
                     let count=art.shapes.count/sockets.count
                     if layer.tags.contains("director:iris-fibres") { samples+=1 }
                     else {
-                        guard let field,layer.tags.contains("director:cornea:"+field.rawValue),power>0,
-                              board.shots[i].faceBeat?.lowersGaze != true else { throw FilmRequestError.failed }
+                        guard power>0,board.shots[i].faceBeat?.lowersGaze != true else { throw FilmRequestError.failed }
+                        if let wall=watch?.building {
+                            guard let k=wall.panes.first(where:{ layer.tags.contains("director:cornea:window-\($0)") })
+                            else { throw FilmRequestError.failed }
+                            if wall.ignite != nil {
+                                guard let glass=p.layers.first(where:{ $0.tags.contains("film-set:"+places[i]) &&
+                                    $0.tags.contains("film-window-path:\(k)") }),
+                                      glass.anim.opacity.value(at:t)>0 else { throw FilmRequestError.failed }
+                            }
+                        } else {
+                            guard let field,layer.tags.contains("director:cornea:"+field.rawValue) else {
+                                throw FilmRequestError.failed
+                            }
+                        }
                         views+=1
                         let alpha=layer.anim.opacity.value(at:t)
                         if tick%2==0,field == .dial {
@@ -2355,7 +2533,7 @@ actor GLM54LiveTest {
                 }
             }
             guard samples>0 || close else { continue }
-            let label=field?.rawValue ?? "none"
+            let label=field?.rawValue ?? watch?.building?.kind.rawValue ?? "none"
             print("Online cornea · shot \(i+1) · \(label) · \(sockets.count) eyes · \(samples) detail · \(views) reflection · \(contained) inside · \(shut) shut · \(Int(peak)) px · max \(top)")
             if !visibleHeights.isEmpty {
                 func median(_ a:[Double]) -> Int { Int((1000*a.sorted()[a.count/2]).rounded()) }
@@ -4108,8 +4286,12 @@ actor GLM54LiveTest {
         try inspectAccessories(project)
         try inspectBounds(project,cuts:cuts)
         try inspectShoes(project,cuts:cuts)
+        try inspectFreeWalk(project,cuts:cuts)
         try inspectBows(project,board:board,cuts:cuts)
-        if let sets { try inspectHouse(project,sets:sets) }
+        if let sets {
+            try inspectHouse(project,sets:sets)
+            try inspectWindows(project,sets:sets,places:places,cuts:cuts)
+        }
         if ProcessInfo.processInfo.environment["ANIMUSE_GLM54_STORY"]=="reunion",board.cast.count != 2 {
             print("Online two actors missing")
             throw FilmRequestError.failed
@@ -4377,10 +4559,11 @@ actor GLM54LiveTest {
         }
         for (name,set) in sets {
             guard let item=set.watchedPiece,let watch=item.watch,
-                  let path=item.lights?.first(where:{ $0.field == .lantern || $0.field == .dial || $0.field == .beacon })?.path,
+                  let path=item.lights?.first(where:{ $0.field == .lantern || $0.field == .dial || $0.field == .beacon })?.path ?? item.building?.panes.first,
                   let fixture=project.layers.first(where:{ $0.tags.contains("film-set:"+name) && $0.name==name+" · "+item.name }),
                   let shapes=fixture.art?.shapes,shapes.indices.contains(path) else { continue }
-            let target=Rect.bounding(points:LiveCloth.polygon(shapes[path])).center
+            let paths=item.building?.panes ?? [path]
+            let target=Rect.bounding(points:paths.flatMap { LiveCloth.polygon(shapes[$0]) }).center
             let local=places.indices.filter { places[$0]==name }
             let resolved=DirectorStage.watchedFixtures(board,locations:places,sets:sets,in:project)
             let carried=local.enumerated().compactMap { n,k in
