@@ -761,14 +761,21 @@ private final class PortraitPen {
                 "C \(socket-11) 221 \(ridge+8) 218 \(ridge) \(high) " +
                 "C \(ridge-7) \(high+22) \(hollow) \(low) \(a) \(z-depth) "
         } else if lidCurve != nil {
-            // Keep the dark side of the cheek continuous from the
-            // socket to the jaw, even on a lean face with short hair.
-            let turn=l+span*(49+fullness/3)/100
-            let fold=min(hollow-2,turn+span/12)
+            // Carry the cel shadow under the near eye instead of
+            // pinching it between the earlobe and the cheek reflection.
+            // Reserve the corner of the widest smile before rounding
+            // the shadow onto the jaw. Use the same landmark for every
+            // expression so the cheek does not pulse as the mouth opens.
+            let mouth=200+Int(92*across)
+            let stretch=1+Double(anatomy?.mouthWidth ?? 0)*0.022
+            let cornerX=mouth-Int(ceil(1.18*lipSpan*stretch))-7
             let orbit=socket-bridge/2
+            let cheekX=min(orbit-8,l+span*(64+fullness/3)/100)
+            let jawX=min(cornerX,l+span*70/100)
+            let fold=min(jawX-3,cheekX+span/22)
             planeEdge="Q \(centre-49) 149 \(orbit-27) 155 Q \(orbit+10) 170 \(orbit) 199 " +
-                "C \(orbit-5) 222 \(turn+3) \(high-14) \(turn) \(high) " +
-                "C \(turn-3) \(high+14) \(fold) \(low-8) \(hollow) \(low+4) " +
+                "C \(orbit-3) 219 \(cheekX+7) \(high-12) \(cheekX) \(high) " +
+                "C \(cheekX-7) \(high+12) \(fold) \(low-8) \(jawX) \(low+4) " +
                 "Q \(a-11) \(z-41) \(a) \(z-depth) "
         } else {
             planeEdge="L \(centre-18) 158 L \(centre-15) 136 Q \(socket-12) 175 \(socket-35) 164 " +
@@ -3642,12 +3649,35 @@ extension DirectorPortrait {
         return Vec2(sin(turn),cos(turn))
     }
 
+    /// The head layer supplies the in-plane component of the turn.
+    /// For each landmark, project the remaining rotation in depth about
+    /// the ear. The linear track retains the existing lift and hair rigs.
+    struct Inclination {
+        struct Site {
+            let slot:Int
+            var slide:Double = 0
+            var height:Double = 0
+            var depth:Double = 0
+            var linear:Double = 0
+        }
+        var sites=[Site]()
+
+        func apply(_ pitch:Double,to points:inout [Vec2]) {
+            let angle=pitch*23*Angle.deg2rad
+            let forward=sin(angle),recede=1-cos(angle)
+            for site in sites {
+                let down=site.depth*forward-site.height*recede+site.linear*pitch
+                points[site.slot] += Vec2(site.slide*recede,down)
+            }
+        }
+    }
+
     /// Project the face relative to the ear. The ear and nape
     /// are landmarks, the two sockets are rigid, and the cheek shadow
     /// uses the same relief as the contour underneath it. A head with
     /// separate speech cels must keep its original mouth registration.
-    func inclinationRelief(_ part:DirectorPart,look:DirectorBoard.OriginalLook?,raising:Bool=false) -> [(slot:Int,delta:Vec2)]? {
-        guard threeQuarter != nil,view == .left || view == .right,part.portrait==self,
+    func inclinationRelief(_ part:DirectorPart,look:DirectorBoard.OriginalLook?,raising:Bool=false) -> Inclination? {
+        guard let design=threeQuarter,view == .left || view == .right,part.portrait==self,
               let eyes=part.eyeGroups,eyes.count==2 else { return nil }
         for light in look == nil ? [nil] : [look,nil] {
             // A finishing pass can add a hair gradient after drawing.
@@ -3665,7 +3695,7 @@ extension DirectorPortrait {
             let map=placement(part.pivot)
             func fringeDrop(_ x:Double,_ y:Double) -> Double {
                 let edge=max(0,1-pow(x/167,2))
-                return (raising ? 29 : 24)*edge*max(0,1-abs(y-149)/152)
+                return (raising ? 29 : 34)*edge*max(0,1-abs(y-149)/152)
             }
             // A pointwise relief field moves a loose fringe's scalp
             // anchor, and applying it separately to the highlight can
@@ -3681,34 +3711,86 @@ extension DirectorPortrait {
                 let gain=fringeDrop(x,y)/(lock.tip.y-lock.root.y)
                 for shape in slots { fringe[shape]=(lock.root.y,gain) }
             }
-            var sites=[(slot:Int,delta:Vec2)]()
+            var rig=Inclination()
+            let across=pen.across
+            let mid=88*across
+            let bridge=Double(design.bridge ?? 0)
+            let chin=Double(design.chin ?? 0)
+            let nose=(outline+3)..<cheeks.lowerBound
+            let lips=pen.rows.count..<(near.lowerBound-2)
+            let nearSocket=(near.lowerBound-2)..<near.upperBound
+            let farSocket=(far.lowerBound-2)..<far.upperBound
+            func smooth(_ t:Double) -> Double {
+                let u=min(1,max(0,t))
+                return u*u*(3-2*u)
+            }
             for (slot,point) in PointEditing.points(in:part.art).enumerated() {
                 let shape=point.ref.shape
                 let x=(point.position.x-part.pivot.x)/map.a
                 let y=(point.position.y-part.pivot.y)/map.d+400
-                let lift:Double
-                if (near.lowerBound-2..<near.upperBound).contains(shape) ||
-                   (far.lowerBound-2..<far.upperBound).contains(shape) {
-                    // Carry both lid folds with each socket. Never shear
-                    // the pupils away from their whites.
-                    lift=shape<near.upperBound ? 31 : 25
-                } else if shape>=far.upperBound {
-                    // Carry the fringe over the forehead. Long tips
-                    // keep the inertial animation from the hair pass.
+                let eye=nearSocket.contains(shape) || farSocket.contains(shape)
+                if shape>=far.upperBound {
+                    let drop:Double
                     if let strand=fringe[shape] {
-                        lift=(point.position.y-strand.anchor)*strand.gain
-                    } else { lift=fringeDrop(x,y) }
-                } else if (outline..<cheeks.upperBound).contains(shape) || (pen.rows.count..<near.lowerBound).contains(shape) {
-                    // Lifting exposes the underside of the chin. Carry
-                    // the lip and jaw farther up than in the reverse
-                    // motion, keeping the ear and neck seat stationary.
+                        drop=(point.position.y-strand.anchor)*strand.gain
+                    } else { drop=fringeDrop(x,y) }
+                    if drop>0 { rig.sites.append(.init(slot:slot,linear:drop*map.d)) }
+                    continue
+                }
+                let face=(outline..<cheeks.upperBound).contains(shape)
+                if raising {
+                    guard eye || face || lips.contains(shape) else { continue }
                     let recede=max(0,min(1,(y-216)/142))
-                    let profile=raising ? 1-0.28*recede : 1-0.91*recede
-                    lift=30*max(0,min(1,(y-64)/105))*profile
+                    let lift=eye ? (shape<near.upperBound ? 31.0 : 25.0) :
+                        30*max(0,min(1,(y-64)/105))*(1-0.28*recede)
+                    rig.sites.append(.init(slot:slot,linear:lift*map.d))
+                    continue
+                }
+                // Design-space units, relative to the transverse hinge.
+                // All shapes of a socket share one translation, including
+                // the lid folds, pupils and highlights. The far socket is
+                // closer to the plane of the ears on a three-quarter view.
+                let depth:Double,level:Double,slide:Double
+                if eye {
+                    depth=nearSocket.contains(shape) ? 116 : 116-30*across
+                    level=0
+                    slide = -across*depth
+                } else if lips.contains(shape) {
+                    // Move all mouth cels together, including the corners.
+                    depth=102
+                    level=77+Double(pen.lengthening)
+                    slide = -across*depth
+                } else if nose.contains(shape) {
+                    // Project the bridge above the cheek plane. Its tip
+                    // descends more than the nostril and the upper lip.
+                    let tip=smooth((y-211)/40)
+                    depth=114+(12+0.65*bridge)*tip
+                    level=y-212
+                    slide = -across*depth
+                } else if face {
+                    // A rounded cranium meets the ear at zero relief.
+                    // Below the cheekbone taper toward the chin. Apply
+                    // the very same field to both sides of each cel join.
+                    let jaw=smooth((y-244)/109)
+                    let breadth=x<mid ? 127+52*across : 128-56*across
+                    let lateral=min(1,abs(x-mid)/breadth)
+                    let crown=smooth((y-45)/118)
+                    let bulge=1-0.81*lateral*lateral
+                    let arch=116+(70+chin*0.6-116)*jaw
+                    depth=arch*bulge*crown
+                    level=(y-212)*crown
+                    slide = -across*depth-(x-mid)*jaw*1.25
+                } else if (outline-2..<outline).contains(shape) {
+                    // Cast shadow slips down the throat with the chin.
+                    // Pin the base of the tendon at the collar.
+                    let neck=smooth((y-300)/49)*(1-smooth((y-359)/58))
+                    depth=53*neck
+                    level=127*neck
+                    slide=0
                 } else { continue }
-                if lift>0 { sites.append((slot,Vec2(0,lift*map.d))) }
+                rig.sites.append(.init(slot:slot,slide:slide*map.a,height:level*map.d,depth:depth*map.d))
             }
-            return sites
+            return rig
         }
         return nil
     }

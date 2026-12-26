@@ -1790,25 +1790,37 @@ enum DirectorStage {
         for (i,cut) in cuts.enumerated() {
             guard let beat=board.shots[i].faceBeat,beat.lowersHead,free(i),
                   let marks=DirectorBoard.Shot.FaceBeat.landmarks(cut,peak:beat.peak) else { continue }
-            let start=cut.lowerBound,next=i+1
-            // When we cut to the object of attention, keep the pose on
-            // both sides of the cut. Recover during the insert instead of
-            // bobbing back up just before the viewer sees the object.
-            var last=cut.upperBound-1
-            if cuts.indices.contains(next),free(next),places[next]==places[i],
-               DirectorBoard.DetailLens(rawValue:board.shots[next].lens)?.isInsert==true,
-               board.shots[next].end==board.shots[i].end {
-                let t=clock.seconds(last),u=clock.seconds(cuts[next].lowerBound)
-                if root.anim.scaleX.value(at:t)*root.anim.scaleX.value(at:u)>0 &&
-                    abs(root.anim.x.value(at:t)-root.anim.x.value(at:u))<0.01 {
-                    last=cuts[next].upperBound-1
-                    p.layers[rig.base].tags.append("director:head-recovery:\(next+1)")
-                }
+            let start=cut.lowerBound
+            // A cut to the same downward fixation is not a second nod.
+            // Keep the neck, upper arms and eye sockets in their held
+            // pose until the last such shot releases the expression.
+            var tail=i,release=marks.settle
+            func samePose(_ next:Int) -> Bool {
+                guard cuts.indices.contains(next),free(next),places[next]==places[i],
+                      board.shots[next].actorView==nil,
+                      board.shots[next].end==board.shots[i].end else { return false }
+                let t=clock.seconds(cuts[next-1].upperBound-1),u=clock.seconds(cuts[next].lowerBound)
+                return root.anim.scaleX.value(at:t)*root.anim.scaleX.value(at:u)>0 &&
+                    abs(root.anim.x.value(at:t)-root.anim.x.value(at:u))<0.01
+            }
+            while samePose(tail+1),let gaze=board.shots[tail+1].faceBeat,
+                  gaze.lowersGaze,!gaze.lowersHead,gaze.actor==beat.actor,
+                  let timing=DirectorBoard.Shot.FaceBeat.landmarks(cuts[tail+1],peak:gaze.peak) {
+                tail+=1
+                release=timing.settle
+                p.layers[rig.base].tags.append("director:head-hold:\(tail+1)")
+            }
+            var last=cuts[tail].upperBound-1,returned=last
+            // Recover off camera if the following shot is an insert.
+            if samePose(tail+1),DirectorBoard.DetailLens(rawValue:board.shots[tail+1].lens)?.isInsert==true {
+                release=last+1
+                last=cuts[tail+1].upperBound-1
+                returned=min(last,release+15)
+                p.layers[rig.base].tags.append("director:head-recovery:\(tail+2)")
             }
             p.layers[rig.base].tags.append("director:lower-head:\(i+1)")
-            let held=last>=cut.upperBound,terminal=next==cuts.count
-            let release=held ? cut.upperBound : marks.settle
-            let returned=held ? min(last,release+15) : last
+            let terminal=tail+1==cuts.count
+            let boundaries=Set(cuts[i...tail].map { $0.upperBound-1 })
             let hit=marks.peak,delay=min(4,max(1,(hit-start)/4))
             let shoulderHit=min(marks.hold,hit+delay)
             let arms=sockets.map { ($0.0,$0.1,p.bones[$0.1].anim.rotation) }
@@ -1819,7 +1831,7 @@ enum DirectorStage {
             for f in start...last {
                 try Task.checkCancellation()
                 let time=clock.seconds(f)
-                let end=f==cut.upperBound-1 || f==last
+                let end=boundaries.contains(f) || f==last
                 let easing:Easing=end ? .segmentStep : .linear
                 let relax=terminal ? 0 : ease(f,release,returned)
                 let follow=terminal ? 0 : ease(f,min(release+2,returned-1),returned)
@@ -1954,6 +1966,7 @@ enum DirectorStage {
             guard let target=targets[i],cut.count>=8,
                   root.tags.contains("director:rest-arms:\(i+1)"),
                   !root.tags.contains("director:head-recovery:\(i+1)"),
+                  !root.tags.contains("director:head-hold:\(i+1)"),
                   ["静候","表情"].contains(board.shots[i].moves.first ?? ""),
                   board.shots[i].gestureTiming==nil else { continue }
             let pose=Pose(project:p,time:clock.seconds(cut.lowerBound))
@@ -2488,14 +2501,16 @@ enum DirectorStage {
             let recovery=release.flatMap { $0.covers(i) ? $0 : nil }
             let lifted=body.tags.contains("director:raise-head:\(i+1)")
             let lowered=body.tags.contains("director:lower-head:\(i+1)")
-            let held=lowered && (i==cuts.count-1 || body.tags.contains("director:head-recovery:\(i+2)"))
+            let continuing=body.tags.contains("director:head-hold:\(i+1)")
+            let held=(lowered || continuing) && (i==cuts.count-1 ||
+                body.tags.contains("director:head-recovery:\(i+2)") || body.tags.contains("director:head-hold:\(i+2)"))
             var poses = cut.map { frame -> EyePose in
                 if let phrase {
                     let reflected=body.anim.scaleX.value(at:clock.seconds(frame))<0
-                    // Don't look up again in the final three frames if
-                    // the head is staying down through the edit.
-                    let acting=held ? min(frame,max(phrase.settle,cut.upperBound-5)) : frame
-                    let pose=phrase.sample(smile?.sample(acting) ?? acting,facing:actor==0 ? 1 : -1,mirrored:reflected)
+                    // Carry only the fixation. Give this shot its own
+                    // expression and blink timing, including the final frames.
+                    let pose=phrase.sample(smile?.sample(frame) ?? frame,facing:actor==0 ? 1 : -1,
+                                           mirrored:reflected,enterDown:continuing,exitDown:held)
                     // A smile raises the cheek under the eye. Its iris is
                     // still visible, unlike a blink on the same frame.
                     var height=pose.height
@@ -2556,7 +2571,7 @@ enum DirectorStage {
                 if acquire { fixed.insert(min(cut.upperBound-1,cut.lowerBound+3)) }
             }
             if focus != nil,let axes=part.portrait?.inclinationProjection,
-               lowered || lifted || body.tags.contains("director:head-recovery:\(i+1)") {
+               lowered || continuing || lifted || body.tags.contains("director:head-recovery:\(i+1)") {
                 for j in poses.indices {
                     let angle=head.anim.rotation.value(at:clock.seconds(cut.lowerBound+j))
                     let depth=angle*axes.y/max(0.01,axes.x)
@@ -2655,7 +2670,7 @@ enum DirectorStage {
             // Add pitch after the gaze and hair passes. They share a
             // point track, so neither can overwrite the other's work.
             if pose.pitch != 0,let relief = (pose.pitch<0 ? rise : pitch) {
-                for site in relief { key.positions[site.slot] += site.delta*pose.pitch }
+                relief.apply(pose.pitch,to:&key.positions)
                 moved=true
             }
             keys[time] = key

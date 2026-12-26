@@ -1839,13 +1839,20 @@ actor GLM54LiveTest {
         for (i,cut) in cuts.enumerated() {
             let active=root.tags.contains("director:lower-head:\(i+1)")
             let recovering=root.tags.contains("director:head-recovery:\(i+1)")
+            let continuing=root.tags.contains("director:head-hold:\(i+1)")
+            if continuing {
+                guard i>0,!active,!recovering,board.shots[i].faceBeat?.lowersGaze==true,
+                      root.tags.contains("director:lower-head:\(i)") || root.tags.contains("director:head-hold:\(i)") else {
+                    throw FilmRequestError.failed
+                }
+            }
             let requested=board.shots[i].faceBeat?.lowersHead==true
             guard requested==active else {
                 print("Online inclination · shot \(i+1) · requested \(requested) staged \(active)")
                 if active || root.tags.contains(DirectorFigure.Wave.tag) { throw FilmRequestError.failed }
                 continue
             }
-            guard active || recovering else { continue }
+            guard active || recovering || continuing else { continue }
             let arms=parts.filter { $0.tags.contains("director:body:近臂") || $0.tags.contains("director:body:远臂") }
             guard arms.count==2,let coat=parts.first(where:{ $0.tags.contains("director:body:躯干") }),
                   let collar=parts.first(where:{ $0.name.hasSuffix(" · 衣领") }) else { throw FilmRequestError.failed }
@@ -1891,6 +1898,27 @@ actor GLM54LiveTest {
                     func centre(_ ink:VectorArt,_ j:Int) -> Vec2 {
                         Rect.bounding(points:LiveCloth.polygon(ink.shapes[j])).center
                     }
+                    if eyes.count==2,!nested,root.tags.contains(DirectorFigure.Wave.tag),
+                       let jaw=topology.indices.first(where:{ j in
+                           j+3<topology.count && topology[j]==topology[j+1] &&
+                               ["MCCCCCCCCCZ","MCCLLLLLLCZ"].contains(topology[j])
+                       }) {
+                        // The first two contours are the outer ink and
+                        // skin. The nose starts after the cheek shadow.
+                        func bottom(_ art:VectorArt,_ shape:Int) -> Double {
+                            Rect.bounding(points:LiveCloth.polygon(art.shapes[shape])).maxY
+                        }
+                        let chin=bottom(peak,jaw)-bottom(start,jaw)
+                        let nose=bottom(peak,jaw+3)-bottom(start,jaw+3)
+                        let near=centre(peak,eyes[0])-centre(start,eyes[0])
+                        let far=centre(peak,eyes[1])-centre(start,eyes[1])
+                        let height=bottom(start,jaw)-centre(start,eyes[0]).y
+                        let shorter=near.y-chin
+                        print("Online pitch · nose \(nose) · chin \(chin) · eyes x \(near.x) \(far.x) · eye to chin \(height) to \(height-shorter)")
+                        guard height>shorter,shorter>0.5,chin>0,nose>chin,abs(near.x)>0.01,near.x*far.x>0 else {
+                            throw FilmRequestError.failed
+                        }
+                    }
                     if eyes.count==2,let ear=ears.first {
                         let anchor=centre(peak,ear)-centre(start,ear)
                         let descent=eyes.map { centre(peak,$0).y-centre(start,$0).y-anchor.y }
@@ -1902,16 +1930,17 @@ actor GLM54LiveTest {
                     }
                 }
             } else {
-                guard i>0,let before=cuts[i-1].last,abs(end)<0.001 else { throw FilmRequestError.failed }
+                guard i>0,let before=cuts[i-1].last,start>0,
+                      !recovering || abs(end)<0.001 else { throw FilmRequestError.failed }
                 let then=clock.seconds(before)
                 for layer in [driver,coat] {
                     for track in [layer.anim.x,layer.anim.y,layer.anim.rotation,layer.anim.scaleY] {
                         guard abs(track.value(at:then)-track.value(at:first))<0.001 else { throw FilmRequestError.failed }
                     }
                 }
-                print("Online inclination · pose carried over cut \(i)")
+                print("Online inclination · pose carried over cut \(i) · continued gaze \(continuing)")
             }
-            if active,let path=ProcessInfo.processInfo.environment["ANIMUSE_GLM54_PREVIEWS"],!path.isEmpty {
+            if active || continuing,let path=ProcessInfo.processInfo.environment["ANIMUSE_GLM54_PREVIEWS"],!path.isEmpty {
                 let folder=URL(fileURLWithPath:path,isDirectory:true).appendingPathComponent("incline")
                 try FileManager.default.createDirectory(at:folder,withIntermediateDirectories:true)
                 for frame in Set([cut.lowerBound,headAt/2,chestAt/2,cut.upperBound-1]).sorted() {
@@ -2888,6 +2917,23 @@ actor GLM54LiveTest {
                 permille(zip(before,end).map { ($1.white.height*$1.scale)/($0.white.height*$0.scale) })
             }
             let shifts=delta(after)
+            // A sustained look must not repeat the acquisition on the
+            // second shot. Compare the last exposed frame across the cut
+            // and require the same descent from the original neutral pose.
+            var onset=i
+            while onset>0,project.layers.contains(where:{ $0.tags.contains("director:head-hold:\(onset+1)") }) {
+                onset-=1
+            }
+            if onset<i {
+                let edge=try levels(2*(cut.lowerBound-1))
+                let rest=try levels(2*cuts[onset].lowerBound)
+                let jump=zip(edge,before).map { abs($1.offset-$0.offset) }
+                let retained=zip(rest,after).map { $1.offset-$0.offset }
+                print("Online sustained gaze · shot \(i+1) · jump \(permille(jump)) · retained \(permille(retained))")
+                guard jump.allSatisfy({ $0<0.015 }),retained.allSatisfy({ $0>0 }) else {
+                    throw FilmRequestError.failed
+                }
+            }
             print("Online lowered gaze · shot \(i+1) · F\(cut.lowerBound)–\(marks.peak) · per 1000 opening \(permille(shifts))")
             print("Online lower phases · \(ticks.count) samples · first three frames \(permille(delta(early))) · height \(height(early)) to \(height(after))")
             if detached==nil {
@@ -2895,7 +2941,9 @@ actor GLM54LiveTest {
                 let bottom=zip(before,after).map { ($1.white.maxY-$0.white.maxY)/$0.white.height }
                 print("Online lid descent · per 1000 · upper \(permille(top)) · lower \(permille(bottom))")
             }
-            guard shifts.allSatisfy({ $0>0 }) else { throw FilmRequestError.failed }
+            if onset==i {
+                guard shifts.allSatisfy({ $0>0 }) else { throw FilmRequestError.failed }
+            }
             if let path=ProcessInfo.processInfo.environment["ANIMUSE_GLM54_PREVIEWS"],!path.isEmpty {
                 let folder=URL(fileURLWithPath:path,isDirectory:true).appendingPathComponent("descent")
                 try FileManager.default.createDirectory(at:folder,withIntermediateDirectories:true)
@@ -3007,7 +3055,7 @@ actor GLM54LiveTest {
         struct Story:Decodable { let brief:String }
         let env=ProcessInfo.processInfo.environment
         let example=env["ANIMUSE_GLM54_STORY"] ?? "returnhome"
-        guard ["summit","recognition","nightwatch","lasttrain","returnhome","seaside","gallery","courtyard","farewell","headwind","pier","breakwater","minutehand","glasslight","ridgeline","clockglass","ferryman","windbreak","clockwork","rewind","heartbeat","resolve","respite","pulse","recovery","stevedore","violinist","courier","alarm","localtrain","outbound","express","landing","railwind","concourse","crossing","tidepool","shorecall","westbank","glassbay","inheritance"].contains(example) else { throw FilmRequestError.notConfigured }
+        guard ["summit","recognition","nightwatch","lasttrain","returnhome","seaside","gallery","courtyard","farewell","headwind","pier","breakwater","minutehand","glasslight","ridgeline","clockglass","ferryman","windbreak","clockwork","rewind","heartbeat","resolve","respite","pulse","recovery","stevedore","violinist","courier","alarm","localtrain","outbound","express","landing","railwind","concourse","crossing","tidepool","shorecall","westbank","glassbay","inheritance","otaru"].contains(example) else { throw FilmRequestError.notConfigured }
         let url=URL(fileURLWithPath:"FilmAgentTests/sets/glm54-\(example).json")
         let story=try JSONDecoder().decode(Story.self,from:Data(contentsOf:url))
         let brief:String

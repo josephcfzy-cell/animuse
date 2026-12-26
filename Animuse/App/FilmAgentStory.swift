@@ -2419,6 +2419,10 @@ enum FilmAgentStory {
         }
 
         func sample(_ frame:Int,facing:Double,mirrored:Bool=false) -> FaceSample {
+            sample(frame,facing:facing,mirrored:mirrored,enterDown:false,exitDown:false)
+        }
+
+        func sample(_ frame:Int,facing:Double,mirrored:Bool,enterDown:Bool,exitDown:Bool) -> FaceSample {
             let a=first.eyes,b=last.eyes
             let (eye,other)=weights(frame)
             let (brow,next)=weights(frame,lead:1)
@@ -2427,7 +2431,9 @@ enum FilmAgentStory {
             // A fixed target does not drift back toward the nose just
             // because the actor's expression softens.
             let strength:Double=first==last ? 0.68 : 0.88
-            let fixation=min(1,look+then/strength)
+            let down=cue.contains("垂眼") && !cue.contains("抬眼")
+            let carry=down && ((enterDown && frame<=peak) || (exitDown && frame>=peak))
+            let fixation=carry ? 1 : min(1,look+then/strength)
             if cue.contains("抬眼") || cue.contains("垂眼") {
                 gaze=Vec2(0,(cue.contains("抬眼") ? -1.0 : 1.0)*fixation)
             } else if let gazeSide {
@@ -2447,10 +2453,9 @@ enum FilmAgentStory {
             // lead, then drape the upper lid over it, keeping the lower
             // rim close to its resting position. Ordinary mood changes
             // and tracking a low landmark retain their original opening.
-            let down=cue.contains("垂眼") && !cue.contains("抬眼")
             let delay=min(9,peak-cut.lowerBound)
-            let elapsed=Double(frame-cut.lowerBound-1)/Double(max(1,delay-1))
-            let remaining=Double(cut.upperBound-1-frame)/4
+            let elapsed=enterDown ? 1 : Double(frame-cut.lowerBound-1)/Double(max(1,delay-1))
+            let remaining=exitDown ? 1 : Double(cut.upperBound-1-frame)/4
             let t=down ? min(1,max(0,min(elapsed,remaining))) : 0
             let drape=t*t*(3-2*t)
             let follow=down ? 0 : 0.10*gaze.y
