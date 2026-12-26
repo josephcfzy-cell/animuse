@@ -62,7 +62,7 @@ enum DirectorSetDrawing {
         fileprivate let lamp,clock:Bool
 
         init?(board:DirectorBoard,places:[String],location:String,marks:[Int]?) {
-            guard board.cast.count==1,board.originalLook?.style != nil,
+            guard (1...2).contains(board.cast.count),board.originalLook?.style != nil,
                   places.count==board.shots.count,let marks,!marks.isEmpty,
                   marks.allSatisfy({ (0...100).contains($0) }) else { return nil }
             let lenses=places.indices.filter { places[$0]==location }.compactMap {
@@ -231,7 +231,13 @@ enum DirectorSetDrawing {
               piece.lights?.isEmpty != false,piece.cutouts?.isEmpty != false else { return nil }
         let v=layout.vanish,h=layout.horizon
         let x=b.x ?? (v>960 ? 0 : 1920),y=b.y ?? 805,height=b.size ?? 620
-        guard abs(x-v)>=320,y>h,height>=240 else { return nil }
+        // The solver can translate an ordinary bank by at most 168
+        // design units. Include a slightly compressed draft when this
+        // same budget can fit the entire required span on its own side.
+        // Reflections are projected from the solved source below.
+        guard (-300...2220).contains(x),abs(x-v)>=320-168,y>h,height>=240 else { return nil }
+        let fit=abs(x-v)<320 ? v+(x<v ? -320 : 320) : x
+        guard fit==x || (-100...2020).contains(fit) else { return nil }
         func cost(_ near:Int,_ size:Int) -> (penalty:Int,clear:Set<Int>) {
             let wall=Facade(v:v,h:h,x:near,y:y,height:size)
             var peak=0,sum=0,clear=Set<Int>()
@@ -245,11 +251,12 @@ enum DirectorSetDrawing {
             let change=abs(near-x)/3+abs(size-height)*(size<height ? 360 : 235)/height
             return (peak+sum/space.marks.count+change+clear.count*62,clear)
         }
-        var best=cost(x,height)
-        guard best.penalty>0 else { return nil }
+        var best=cost(fit,height)
+        if fit != x { b.x=fit }
+        guard fit != x || best.penalty>0 else { return nil }
         for dx in stride(from:-168,through:168,by:24) {
             let near=x+dx
-            guard (-100...2020).contains(near),abs(near-v)>=320 else { continue }
+            guard (-100...2020).contains(near),abs(near-v)>=320,(near<v)==(x<v) else { continue }
             for percent in stride(from:56,through:152,by:4) {
                 let size=height*percent/100
                 guard size>=min(360,height),size<=1100,y-size >= min(-300,y-height) else { continue }

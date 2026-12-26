@@ -137,7 +137,7 @@ struct DirectorPortrait: Codable, Equatable {
                     row+=" form[turn,taper,upperArm,lean]="+String(describing:silhouette)
                 }
                 if let g=figure.garment {
-                    row+=" outfit="+[figure.cut.rawValue,g.fabric.rawValue,g.collar?.rawValue,g.closure?.rawValue]
+                    row+=" outfit="+[figure.cut.rawValue,g.fabric.rawValue,g.collar?.rawValue,g.closure?.rawValue,g.neckwear?.kind.rawValue]
                         .compactMap { $0 }.joined(separator:"/")
                 }
                 if let flow=figure.longHair {
@@ -215,6 +215,44 @@ struct DirectorPortrait: Codable, Equatable {
         Choose unique measurements from the character. Size 76–88, colours six hex digits. Other measurements are integers -10..10 except degrees 18..42. Fourteen features in order: jaw width, resting eye opening, eye tilt (-10 drooping to 10 upswept), hair part, length (-10..-6 cropped, -5..7 bob, 8..10 knot), wind (-10 left, 0 still, 10 right), smile, brow determination, eye spacing, gaze (-10 looking back, 0 centred, 10 looking forward), irisSize (-10 small to 10 large), lashWeight (-10 fine upper lash to 10 heavy ink), lidCurve (-10 long angular, 0 almond, 10 round), lashFan (-10 close cropped, 0 short taper, 10 long fanned tips). Design all fourteen for this person. Match their permanent features to the story. Invent remaining details from the character, using the range. Keep the last four stable across expressions and views. For a faceBeat, design relaxed eyes, brows and lips at rest. Keep gaze near 0 when looking at a partner. The engine animates the emotional change from that resting drawing. Use threeQuarter for both eyes, omit for strict profile. For threeQuarter choose cheek (lean to full), chin (tapered to broad), midface (compact to long) and bridge (low to projecting) independently. A full cheek can lead to a narrow chin. Choose the part and fringe together: sweep for a strong diagonal, curtain to open the brow, wisps for broken tips. Set wind to 0 in still air. Optional hairpin RGB only with knot. Figure cut tailored (uniform/coat), flight (jacket) or wrap (crossed tunic). Build slim to broad, stance (-10 braced on the back foot, 0 weight even, 10 poised over the front foot), hem short to long. Choose the stance for the resting beat of the story. Omit emblem unless star, leaf or crescent is appropriate.
         """ + Anatomy.directions + hairDirections + ageDirections + DirectorFigure.easeDirections + DirectorFigure.Form.directions + DirectorFigure.Garment.directions + DirectorFigure.LongHair.directions
 
+        /// The director's palette uses #RRGGBB. The pen consumes six
+        /// digits. Decode both spellings as the same swatch, never infer
+        /// a missing channel or an actor measurement.
+        static func measurement(_ input:[String:Any]) throws -> DirectorPortrait {
+            func colours(_ input:[String:Any],_ keys:[String]) -> [String:Any] {
+                var values=input
+                for key in keys {
+                    if let v=input[key] as? String,v.hasPrefix("#"),DirectorCelPaint.rgb(v) != nil {
+                        values[key]=String(v.dropFirst())
+                    }
+                }
+                return values
+            }
+            var raw=colours(input,["skin","hair","iris"])
+            if let angle=raw["threeQuarter"] as? [String:Any] {
+                raw["threeQuarter"]=colours(angle,["hairpin"])
+            }
+            if var figure=raw["figure"] as? [String:Any] {
+                if var garment=figure["garment"] as? [String:Any],let button=garment["button"] as? [String:Any] {
+                    garment["button"]=colours(button,["face","thread"])
+                    figure["garment"]=garment
+                }
+                raw["figure"]=colours(figure,["coat","trousers","accent","metal"])
+            }
+            let data=try JSONSerialization.data(withJSONObject:raw)
+            let record=try JSONDecoder().decode(DirectorPortrait.self,from:data)
+            guard [7,10,12,14].contains(record.features.count) else {
+                throw DirectionFailure("量体 features 数量为 \(record.features.count)。请按顺序给出 14 个整数，最后四项为 irisSize、lashWeight、lidCurve、lashFan。")
+            }
+            if let i=record.features.firstIndex(where:{ !(-10...10).contains($0) }) {
+                throw DirectionFailure("量体 features 的第 \(i+1) 项超出范围。请将该项设计在 -10 至 10 之间。")
+            }
+            guard [record.skin,record.hair,record.iris].allSatisfy({ $0.utf8.count==6 && DirectorCelPaint.rgb($0) != nil }) else {
+                throw DirectionFailure("量体颜色 skin、hair、iris 都需要六位 RGB，不能用色名或透明度。")
+            }
+            return record
+        }
+
         /// Only the initial measurement request has this shorthand. Route the
         /// result through the ordinary drawing decoder and rig quality checks.
         /// An older full drawing (even one needing JSON repair) is untouched.
@@ -226,11 +264,12 @@ struct DirectorPortrait: Codable, Equatable {
             guard Set(raw.keys).isSubset(of:allowed) else {
                 throw DirectionFailure("全身量体顶层多出字段。仅保留 size, skin, hair, iris, features, threeQuarter, figure, anatomy，不要写 view、style 或说明。")
             }
-            let record=try JSONDecoder().decode(DirectorPortrait.self,from:data)
+            let record=try measurement(raw)
             guard record.figure != nil else { throw DirectionFailure("全身量体缺少 figure。请在顶层填写 figure 完整服装及身形。") }
             guard (76...88).contains(record.size) else { throw DirectionFailure("全身量体 size 必须是 76–88 的整数。") }
             try record.check()
-            let head:[String:Any]=["part":"头","x":0,"y":-416,"portrait":raw]
+            let portrait=try JSONSerialization.jsonObject(with:JSONEncoder().encode(record))
+            let head:[String:Any]=["part":"头","x":0,"y":-416,"portrait":portrait]
             return try JSONSerialization.data(withJSONObject:["pieces":[head]])
         }
 
@@ -243,7 +282,7 @@ struct DirectorPortrait: Codable, Equatable {
                 let role=board.cast[actor]
                 measuredInput=role.name+" · "+role.design+" facing "+(actor==0 ? "right" : "left")
                     + "\n"+board.sharedAssetDirection+board.figureBrief(actor,measurementsOnly:true)
-                measuredInput?.append("\nInclude figure.garment with a story-specific fabric and wear, plus collar and closure unless wrap. Match the approved costume across shots.")
+                measuredInput?.append("\nInclude figure.garment with a story-specific fabric and wear, plus collar and closure unless wrap. Preserve a stated silk square, tie or scarf as garment.neckwear. Match the approved costume across shots.")
                 measuredInput?.append("\nChoose figure.form from the person's actual proportions and bearing. Preserve a distinctive shoulder span, waist, arms and line of action even if the outfit is ordinary.")
                 if board.shots.contains(where:{ $0.wind != nil }) {
                     measuredInput?.append("\nThe storyboard animates wind over time. Design the natural fall in still air with the sixth features entry (wind) set to 0. Keep any natural waves in hairWave.")
@@ -3535,7 +3574,7 @@ extension DirectorPortrait {
         typealias Phrase=FilmAgentStory.FacePhrase
         var wet=[Int:Phrase](),detailed=Set<Int>()
         for (i,shot) in board.shots.enumerated() where !cuts[i].isEmpty && shot.actorView==nil {
-            if board.cast.count==1,let lens=DirectorBoard.DetailLens(rawValue:shot.lens),
+            if DirectorBoard.focusIndex(shot,count:board.cast.count)==actor,let lens=DirectorBoard.DetailLens(rawValue:shot.lens),
                (lens == .eyes || lens == .face),look.style != .comic { detailed.insert(i) }
             if let phrase=Phrase(actor:actor,shot:shot,cut:cuts[i],cue:""),
                phrase.emphasis=="含泪" || phrase.emphasis=="落泪" {
@@ -3690,7 +3729,9 @@ extension DirectorPortrait {
         for group in groups {
             let end=group.first+group.eye
             let ink=VectorArt(shapes:Array(art.shapes[group.first..<end]))
-            guard let eye=Opening(art:ink,count:group.pupil) else { throw Self.invalid }
+            guard let eye=Opening(art:ink,count:group.pupil) else {
+                throw DirectionFailure("人像眼眶没有可动瞳孔的连续开口，请调整眼睛开度与倾斜度。")
+            }
             let offset=profile ? Vec2.zero : eye.bounds.center-eye.center
             var neutral=1.0,sweep=1.0
             // The paired gaze and blink solvers spend the same inset.
@@ -3707,7 +3748,9 @@ extension DirectorPortrait {
             let size=Double(irisSize)
             let fill=fitted ? 0.96+size*(irisSize<0 ? 0.016 : 0.004) : 0.93+size*0.007
             let factor=max(neutral*(fitted ? 0.90 : 0.82),sweep)*fill
-            guard factor>0 else { throw Self.invalid }
+            guard factor>0 else {
+                throw DirectionFailure("人像眼眶内没有足够的虹膜活动余量，请扩大眼睛开度。")
+            }
             for edge in eye.edges where abs(edge.inward.x)>1e-8 {
                 let space=edge.room+edge.reach*(1-factor)+offset.dot(edge.inward)-margin
                 span=min(span,max(0,space)/(abs(edge.inward.x)*eye.bounds.width))

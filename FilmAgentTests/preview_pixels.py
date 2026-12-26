@@ -1,7 +1,9 @@
 """Read-only comparison of original Animuse preview PNGs on a CUDA worker.
 
 Give pairs in chronological order, or use --sequence with frame-N.png
-samples, or --live to read a Linux GLM preview folder. Send only
+samples, or --live to read a Linux GLM preview folder. --optics
+compares the issued still and the overscanned raster of the same
+frame, reporting changes near the edge and in the interior. Send only
 the checker, numeric indices and PNG bytes to the
 named SSH host over stdin. No temporary remote files or API calls.
 """
@@ -52,7 +54,10 @@ def worker():
         return (points * ratios[:, None] + centre).round().long()
 
     x, y = map(indices, SIZE)
-    sequence, count = struct.unpack(">?I", stream.read(5))
+    mode, count = struct.unpack(">BI", stream.read(5))
+    if mode not in (0, 1, 2):
+        raise ValueError("Unknown comparison")
+    sequence = mode == 1
     if not 1 <= count <= 255 or (not sequence and count > 128):
         raise ValueError("Invalid pair count")
     with torch.inference_mode():
@@ -64,6 +69,30 @@ def worker():
             if sequence:
                 previous = right, b
             diff = (a - b).abs().amax(dim=2)
+            if mode == 2:
+                if left != right:
+                    raise ValueError("Compare the same frame on both sides")
+                # The kernel in a portrait shot has sigma <= 18 screen px.
+                # The centre must stay registered even if the frame edge
+                # is filled. Report absolute differences even under 10.
+                def band(plane, offset):
+                    c = plane if offset == 0 else plane[offset:-offset, offset:-offset]
+                    return torch.cat((c[0], c[-1], c[1:-1, 0], c[1:-1, -1]), dim=0)
+
+                def edge_step(colour):
+                    return torch.cat([(colour[0] - colour[6]).abs(),
+                                      (colour[-1] - colour[-7]).abs(),
+                                      (colour[:, 0] - colour[:, 6]).abs(),
+                                      (colour[:, -1] - colour[:, -7]).abs()]).amax(dim=1).mean()
+
+                print(json.dumps({
+                    "frame": left,
+                    "edge_change": [round(float(band(diff, d).mean()), 3) for d in (0, 6, 18, 72)],
+                    "edge_step": [round(float(edge_step(im)), 3) for im in (a, b)],
+                    "interior_peak": int(diff[96:-96, 96:-96].max()),
+                    "interior_changed_pct": round(float((diff[96:-96, 96:-96] >= 10).float().mean()) * 100, 5),
+                }), flush=True)
+                continue
             reference = a[y[60, :, None], x[60]]
             error = []
             for rows, cols in zip(y.split(12), x.split(12)):
@@ -116,7 +145,7 @@ def worker():
             }), flush=True)
 
 
-def live_frames(parser, folder):
+def live_frames(parser, folder, minimum=2):
     # Never descend into other projects or upload the original vector
     # document. A backdrop and the first picture can both have index 0.
     if not folder.is_dir():
@@ -132,8 +161,8 @@ def live_frames(parser, folder):
     if len(files.get(0, [])) > 1:
         print("Omitting ambiguous frame 0 (backdrop or first shot)", file=sys.stderr)
         del files[0]
-    if not 2 <= len(files) <= 256:
-        parser.error("Use one run with 2 to 256 distinct frames")
+    if not minimum <= len(files) <= 256:
+        parser.error(f"Use one run with {minimum} to 256 distinct frames")
     # Adjacent shot probes intentionally share the seam samples. Only
     # collapse them if the complete SVG byte streams agree.
     for number, group in files.items():
@@ -151,16 +180,30 @@ def submit():
     mode = parser.add_mutually_exclusive_group()
     mode.add_argument("--live", action="store_true",
                       help="Compare one directory of original GLM SVG samples on Linux")
+    mode.add_argument("--optics", action="store_true",
+                      help="Compare one original Linux preview directory to its optics subdirectory")
     mode.add_argument("--sequence", action="store_true",
                       help="Sort by final frame number and compare neighbours, transmitting each PNG once")
     parser.add_argument("frames", type=Path, nargs="+")
     args = parser.parse_args()
     if not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9_.-]{0,127}", args.ssh):
         parser.error("Use an SSH host alias")
-    if args.live:
+    if args.live or args.optics:
         if len(args.frames) != 1 or not sys.platform.startswith("linux"):
-            parser.error("--live requires one local preview directory on Linux")
+            parser.error("Supply one local preview directory on Linux")
         numbered = live_frames(parser, args.frames[0])
+        if args.optics:
+            root = args.frames[0]
+            folder = root / "optics"
+            if folder.is_symlink():
+                parser.error("The optics folder must be inside the same preview")
+            issued = dict(numbered)
+            optics = live_frames(parser, folder, minimum=1)
+            if any(n and n not in issued for n, _ in optics):
+                parser.error("Optics sample has no matching issued frame")
+            numbered = [(n, frame) for n, cropped in optics if n in issued for frame in (issued[n], cropped)]
+            if not 2 <= len(numbered) <= 256:
+                parser.error("Expected 1 to 128 matching frame pairs")
         with tempfile.TemporaryDirectory(prefix="animuse-preview-") as scratch:
             renderer = Path(scratch) / "raster"
             source = Path(__file__).resolve().with_name("preview_raster.c")
@@ -201,7 +244,7 @@ def send(args, numbered, renderer=None):
         with process.stdin as sink:
             sink.write(script)
             count = len(numbered) - 1 if sequence else len(numbered) // 2
-            sink.write(struct.pack(">?I", sequence, count))
+            sink.write(struct.pack(">BI", 2 if args.optics else int(sequence), count))
             for index, path in numbered:
                 if renderer:
                     with path.open("rb") as svg:

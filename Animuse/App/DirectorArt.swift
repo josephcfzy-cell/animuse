@@ -1914,7 +1914,10 @@ struct DirectorDrawing:Decodable {
         if let figure=parts.first(where:{ $0.joint=="头" })?.portrait?.figure {
             // A sewn close-up adds the four eyelets, crossed thread,
             // buttonhole and topstitching to the native coat pattern.
-            return 352 + (figure.garment?.button == nil ? 0 : 72)
+            // A typed accessory adds up to sixteen native fills to
+            // the collar, inaccessible to custom provider contours.
+            let accessory=figure.garment?.neckwear == nil ? 0 : 16
+            return 352 + accessory + (figure.garment?.button == nil ? 0 : 72)
         }
         let count=parts.first(where:{ $0.joint=="头" && $0.portrait != nil })?.art.shapes.count ?? 0
         return mostContours+min(48,max(0,count-80))

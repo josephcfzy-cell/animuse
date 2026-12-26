@@ -91,7 +91,7 @@ enum FilmDialogueOverlap {
             let reaction = beats[reactionIndex]
             guard places[other] == places[shot], !authored.contains(other),
                   count <= cuts[other].count-4, reaction.contains("反应特写"),
-                  let listener = DirectorBoard.focusIndex(board.shots[other].lens,count:board.cast.count) else {
+                  let listener = DirectorBoard.focusIndex(board.shots[other],count:board.cast.count) else {
                 throw DirectionFailure("镜 \(shot+1) 的\(command)需要同场\(direction)的听者反应特写，且听者镜头保留至少 4 帧不被占用。")
             }
             let role = board.cast[listener].name

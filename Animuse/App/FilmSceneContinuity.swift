@@ -14,7 +14,6 @@ enum FilmSceneContinuity {
         let index: Int
         let position: [Int]
         let heading: [Int?]
-        let lens: String
     }
 
     static func initial(_ count:Int) -> [Int] {
@@ -135,12 +134,12 @@ enum FilmSceneContinuity {
                 heading[actor] = current[actor] > start[actor] ? 1 : -1
             }
             let explicitLens = ["固定机位","特写","全景","双人","横移","换机位","推近","推进","拉远","摇镜","俯拍","仰拍"].contains(where:beat.contains)
-            let subject = DirectorBoard.focusIndex(shot.lens,count:board.cast.count)
-            let priorSubject = last.flatMap { DirectorBoard.focusIndex($0.lens,count:board.cast.count) }
+            let subject = DirectorBoard.focusIndex(shot,count:board.cast.count)
+            let priorSubject = last.flatMap { DirectorBoard.focusIndex(board.shots[$0.index],count:board.cast.count) }
             // Never replace an explicitly requested angle or start a group
             // shot on a prior close-up that leaves actors out of frame.
             let match = last != nil && !explicitLens && (priorSubject == nil || priorSubject == subject)
-            exits[place] = Exit(index:i,position:current,heading:heading,lens:shot.lens)
+            exits[place] = Exit(index:i,position:current,heading:heading)
             old = shot.end
             return Staging(start:start,end:current,recalled:last?.index,matchCamera:match,limited:limit)
         }

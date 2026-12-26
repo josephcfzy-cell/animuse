@@ -55,15 +55,17 @@ def build(compiler, arguments):
             }
         manifest = cache / "outputs.json"
         update(manifest, json.dumps(product_map, sort_keys=True).encode())
-        jobs = os.getenv("ANIMUSE_FILM_JOBS", "2")
+        jobs = os.getenv("ANIMUSE_FILM_JOBS", "1" if sys.platform.startswith("linux") else "2")
         if not jobs.isdecimal() or not 1 <= int(jobs) <= 8:
             raise SystemExit("ANIMUSE_FILM_JOBS must be between 1 and 8")
         mtimes = {obj: Path(obj).stat().st_mtime_ns for obj in objects if Path(obj).is_file()}
         # A batch containing several of the larger production sources
         # can exhaust the VPS even with just two compiler processes.
-        # Keep jobs independently configurable and limit each batch.
+        # A single Swift frontend compiling the film agent can need over
+        # 2 GiB. Limit both concurrent frontends and primaries per batch.
+        batch = "1" if int(jobs) == 1 else "2"
         subprocess.run([compiler, "-c", "-module-name", "FilmHost", "-incremental",
-                        "-enable-batch-mode", "-driver-batch-size-limit", "2", "-j", jobs,
+                        "-enable-batch-mode", "-driver-batch-size-limit", batch, "-j", jobs,
                         "-output-file-map", str(manifest), "-module-cache-path", str(cache / "modules"),
                         *options, *sorted(sources)], check=True, stdin=subprocess.DEVNULL)
         unchanged = sum(Path(obj).stat().st_mtime_ns == mtimes.get(obj) for obj in objects)

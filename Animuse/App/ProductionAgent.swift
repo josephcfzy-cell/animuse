@@ -2094,7 +2094,7 @@ struct DirectorBoard: Codable, Equatable {
             let shot=shots[i]
             guard shot.moves.indices.contains(actor) else { return false }
             if let view=shot.actorView,view.actor==actor,view.angle == .back { return false }
-            return shot.faceBeat?.actor==actor || Self.focusIndex(shot.lens,count:cast.count)==actor
+            return shot.faceBeat?.actor==actor || Self.focusIndex(shot,count:cast.count)==actor
         }
     }
 
@@ -2293,6 +2293,14 @@ struct DirectorBoard: Codable, Equatable {
         }
     }
 
+    /// A reverse close-up has a named subject. Never borrow the
+    /// first actor's head when the director omitted or mistyped it.
+    static func focusIndex(_ shot:Shot,count:Int) -> Int? {
+        if count==2,let lens=DetailLens(rawValue:shot.lens),lens == .eyes || lens == .face,
+           let face=shot.faceBeat,(0..<count).contains(face.actor) { return face.actor }
+        return focusIndex(shot.lens,count:count)
+    }
+
     /// Old boards keep their endpoint semantics. A middle close-up is only
     /// meaningful for three actors; it is never a fallback to another role.
     static func focusIndex(_ lens:String,count:Int) -> Int? {
@@ -2389,7 +2397,7 @@ struct DirectorBoard: Codable, Equatable {
         let move = shot.moves[performance.actor]
         let acting = performance.travel == nil ? move == "表情"
             : (cast == 1 && move == "前行" && ["全景","双人"].contains(shot.lens) && shot.cameraTiming == nil)
-        return acting && (focusIndex(shot.lens, count:cast) ?? performance.actor) == performance.actor
+        return acting && (focusIndex(shot, count:cast) ?? performance.actor) == performance.actor
     }
 
     static func hasPerformanceContact(_ shot: Shot) -> Bool {
@@ -2741,13 +2749,20 @@ struct DirectorBoard: Codable, Equatable {
                 if detail == .hand,gestures[i]==nil {
                     throw DirectionFailure("\(shot) 的手部特写需要本镜 handBeat 或同场延续的抚胸、握拳动作。没有对应动作请改用一般机位。")
                 }
-                guard originalLook?.style != nil,cast.count==1,s.moves.count==1,
-                      ["静候","表情","点头","摇头"].contains(s.moves.first ?? ""),
+                let pair=cast.count==2 && (detail == .face || detail == .eyes)
+                if pair {
+                    guard Self.focusIndex(s,count:cast.count) != nil,s.gestureTiming?.isEmpty != false,
+                          s.end.count==2,s.end[0] != s.end[1] else {
+                        throw DirectionFailure("\(shot) 的双人表演特写需用 faceBeat.actor 指明注视或反应的演员。两人站位分开，省略 gestureTiming。没有表情指令请用主角或对手。")
+                    }
+                }
+                guard originalLook?.style != nil,cast.count==1 || pair,s.moves.count==cast.count,
+                      s.moves.allSatisfy({ ["静候","表情","点头","摇头"].contains($0) }),
                       s.actorView==nil,s.turnIntoView != true,s.duel==nil,
                       (detail == .held ? (s.prop != nil && s.carry==0) : ((s.prop==nil && s.carry==nil) || continuesGrip(at:i))),
                       s.handoff==nil,s.cameraTiming==nil,s.focusTiming==nil,s.originalPerformance?.isEmpty != false,
                       !detail.isInsert || (s.faceBeat==nil && shots.contains { DetailLens(rawValue:$0.lens)?.isInsert != true })
-                else { throw DirectionFailure("\(shot) 的局部特写只用于单人原画静止表演，无视角切换、道具互动或运镜参数。物件特写不演表情，其他镜头须有人物。可改用全景或主角。") }
+                else { throw DirectionFailure("\(shot) 的局部特写只用于原画静止表演，无视角切换、道具互动或运镜参数。双人仅支持有明确 faceBeat.actor 的面部特写与眼神特写。物件特写不演表情，其他镜头须有人物。可改用全景或主角。") }
             } else if !Self.lenses.contains(s.lens) || (s.lens=="中间角色" && cast.count != 3) {
                 throw DirectionFailure("\(shot) 的机位 lens 不支持，请选用\(Self.lenses.joined(separator:"、"))。")
             }
@@ -2769,14 +2784,16 @@ struct DirectorBoard: Codable, Equatable {
                 }
                 guard originalLook != nil,cast.indices.contains(face.actor),
                       s.moves.indices.contains(face.actor),["表情","静候","点头","摇头"].contains(s.moves[face.actor]),
-                      Self.focusIndex(s.lens,count:cast.count).map({ $0==face.actor }) ?? true,
-                      !face.lowersGaze || (cast.count==1 && s.actorView==nil),
+                      Self.focusIndex(s,count:cast.count).map({ $0==face.actor }) ?? true,
+                      !face.lowersGaze || (s.actorView==nil && (cast.count==1 ||
+                          (cast.count==2 && s.moves.allSatisfy { ["静候","表情","点头","摇头"].contains($0) } &&
+                           s.avoidActorOverlap != true && s.gestureTiming?.isEmpty != false))),
                       !face.lowersHead || (["静候","表情"].contains(s.moves[face.actor]) &&
                                           s.originalPerformance?.isEmpty != false && s.gestureTiming?.isEmpty != false),
                       s.listenerReaction==nil,s.duel==nil,s.handoff==nil,s.permitsFaceView,
                       (s.prop==nil || continuesGrip(at:i)),s.turnIntoView != true,s.handshakeBeat==nil,
                       !s.moves.contains(where:Self.contactMoves.contains) else {
-                    throw DirectionFailure("\(shot) 的 faceBeat 仅用于原画精制的可见静止演员。请用正确的 actor、情绪和 20–50 的 peak，避开互动、转身和听者反应。指定视角时仅支持同一演员静止的正面镜头。垂眼或低头只用于独角戏且不填 toward 或 actorView。低头使用静候或表情，不叠加 originalPerformance 或 gestureTiming。含泪、落泪、强忍须搭配担心，爆发须搭配生气。")
+                    throw DirectionFailure("\(shot) 的 faceBeat 仅用于原画精制的可见静止演员。请用正确的 actor、情绪和 20–50 的 peak，避开互动、转身和听者反应。指定视角时仅支持同一演员静止的正面镜头。垂眼或低头用于单人或双人静止表演，省略 toward 和 actorView。低头使用静候或表情，不叠加 originalPerformance 或 gestureTiming。含泪、落泪、强忍须搭配担心，爆发须搭配生气。")
                 }
             }
             try s.checkedCue(number:i+1)
@@ -2882,7 +2899,7 @@ struct DirectorBoard: Codable, Equatable {
                 guard cast.indices.contains(cue.actor),cast.indices.contains(cue.toward),cue.actor != cue.toward,
                       cue.timing?.valid != false, s.prop == nil, s.carry == nil, s.actorView == nil,
                       !matchedShots.contains(i), !recalledShots.contains(i),
-                      (Self.focusIndex(s.lens,count:cast.count) ?? cue.actor) == cue.actor else {
+                      (Self.focusIndex(s,count:cast.count) ?? cue.actor) == cue.actor else {
                     throw DirectionFailure("\(shot) 的 listenerReaction 需要不同的两名演员、听者出镜、无道具或接切。timing 的 start/peak/release/end 为递增的 0–100 百分比，间隔至少 10/5/10，strength 为 40–100。")
                 }
                 let gestures = s.gestureTiming ?? []
@@ -2946,7 +2963,7 @@ struct DirectorBoard: Codable, Equatable {
                 for cue in cues {
                     guard cue.valid, cast.indices.contains(cue.actor),
                           GestureTiming.moves.contains(s.moves[cue.actor]),
-                          (Self.focusIndex(s.lens,count:cast.count) ?? cue.actor) == cue.actor else {
+                          (Self.focusIndex(s,count:cast.count) ?? cue.actor) == cue.actor else {
                         throw DirectionFailure("\(shot) 的 gestureTiming 仅限出镜角色原地点头、摇头、挥手或鞠躬。actor 从 0 开始，start、end 为 0–100 的整数百分比，至少间隔 25；strength 为 40–100。")
                     }
                 }
@@ -3579,14 +3596,15 @@ struct DirectorService {
             instructions += """
 
             For one original actor with originalLook.style, direct cuts by what the audience learns. Establish the place, isolate a meaningful detail on the revelation, show its consequence in the actor, return to context when useful. Choose lens 眼神特写 for a decisive silent change of gaze or a story beat about a reflection in the eyes, 面部特写 for a facial reaction where the mouth matters (including speech). For a reflected clock, hanging lamp or distant light, name the object being watched in beat. Keep that moment distinct from looking away. Give these a story-specific faceBeat. Use 表盘特写 only to read the fixed station or wall clock, 吊灯特写 only when a hanging lamp itself changes or matters in this beat. Name that specific subject in beat. These inserts isolate the object (静候, no faceBeat, no speech). One location supports one such fixture.
-            For a lasting mark on a surface that carries a memory, a clue or a reveal, isolate the mark itself for a beat when appropriate. Use 焊痕特写 for a weld on a metal railing, 刻痕特写 for a score or gouge in a rail, 裂纹特写 for a fracture in stone paving. Describe the actual surface and mark in beat. Keep the same location and use 静候 without faceBeat or speech. This is independent of the clock or lamp. Only one such mark per location. Never use a surface mark without support in the story. For a particular sewn button on the closed coat or jacket of a single standing adult, use 衣扣特写 on the beat when the audience needs to see the button itself to understand the story (e.g. a clue, repair or memory). Keep its position and colours in cast.design and name it in beat. This shows the actual garment. Use 静候, no prop, speech or hand gesture. A downward look already established can continue with 垂眼. Place the character's reaction on a visible face shot. Omit this lens for ordinary costume descriptions, manipulating a button, or a loose button. For a small object carried by a solo actor see 手持物特写 below. For other objects keep the actor and surroundings visible with an ordinary lens. Never substitute a different object mentioned elsewhere in the story. Do not invent objects or extra beats for these lenses. All detail lenses require stationary acting (静候/表情/点头/摇头), unchanged x, no actorView, originalPerformance or camera/focus timing. Omit prop except on 手持物特写. Use ordinary lenses for travel, physical action and ensembles. Respect explicit framing.
+            For a lasting mark on a surface that carries a memory, a clue or a reveal, isolate the mark itself for a beat when appropriate. Use 焊痕特写 for a weld on a metal railing, 刻痕特写 for a score or gouge in a rail, 裂纹特写 for a fracture in stone paving. Describe the actual surface and mark in beat. Keep the same location and use 静候 without faceBeat or speech. This is independent of the clock or lamp. Only one such mark per location. Never use a surface mark without support in the story. For a particular sewn button on the closed coat or jacket of a single standing adult, use 衣扣特写 on the beat when the audience needs to see the button itself to understand the story (e.g. a clue, repair or memory). Keep its position and colours in cast.design and name it in beat. This shows the actual garment. Use 静候, no prop, speech or hand gesture. A downward look already established can continue with 垂眼. Place the character's reaction on a visible face shot. Omit this lens for ordinary costume descriptions, manipulating a button, or a loose button. For a small object carried by a solo actor see 手持物特写 below. For other objects keep the actor and surroundings visible with an ordinary lens. Never substitute a different object mentioned elsewhere in the story. Do not invent objects or extra beats for these lenses. All detail lenses require stationary acting (静候/表情/点头/摇头), unchanged x, no actorView, originalPerformance or camera/focus timing. Omit prop except on 手持物特写. Use ordinary lenses for travel, physical action and groups of three. Respect explicit framing.
+            With TWO stationary actors, keep both in moves and end even for a close-up. For a reaction you can isolate the acting character with 眼神特写 or 面部特写 and the REQUIRED faceBeat.actor (zero-based index of the visible actor). Choose the face when the smile matters. Use toward for an explicit look at the other stationary actor, omit toward when looking down. Keep their marks distinct and unchanged, no gestureTiming or actorView. Without faceBeat choose 主角 (actor 0), 对手 (actor 1) or a shared view. All object and hand inserts are solo only.
             For a small hand-held object central to a solo standing actor's discovery, use 手持物特写 when the audience needs to read it. Keep the same short prop name, "carry":0 and moves ["静候"] on its inserts and on its establishing shot in hand. Include the object's design in propDesigns. For a hinged pocket watch, locket, compact or keepsake case put "propAction":"open" / "close" ONLY on the actual opening / closing shot. Separate the two actions. An intervening shot showing the object does not repeat an action. Preserve any stated dial time, shape, decoration and colour. On a carried item use 手持物特写 even to read the dial or its decoration. 表盘特写 is only for a wall clock in the SET. Never turn a held watch into a wall clock or lamp. Use prop and carry on the establishing shot in hand and on shots of the object. For a facial reaction the grip continues automatically. You may omit prop and carry, or repeat the SAME prop with carry:0 and a stationary pose. Omit propAction and handBeat on the reaction. On an object insert omit handBeat, faceBeat, actorView, gestureTiming, transfer and dialogue. Do not add a carried item or mechanical action absent from the story.
             "wind" means WEATHER only. Ask whether the trees would still move without the vehicle. 列车带起的风、衣角翻动及车尾离开后的发梢余动都由引擎从列车的位置计算。若只有车风而无自然风，每一镜都写 "wind":0，包括过车和余动的镜头。 For independent wind in the story, put a signed integer "wind" (-10...10) on the affected SHOT. Positive blows toward screen right (从左吹来), negative toward screen left (从右吹来). Choose strength from the story. Repeat on consecutive shots for a continuing breeze, use 0 when it dies down. Omit for unrelated stories. Keep the hair design independent of the gust.
             Match the acting controls to the visible change. A silent look, a smile or a pause can be played with faceBeat alone. Reserve originalPerformance.body and steps for a weight shift or footwork the audience needs to see. Keep the feet planted when only the expression changes.
             For a solo standing adult with a free hand, use the optional SHOT field "handBeat" for physical gestures explicitly present in the story. Use "抚胸" when a hand comes to rest against their own chest, "握拳" when they clench a fist at their side, "松开" when they unclench or lower the hand. Put the event on the matching source beat. The pose persists across quiet cuts until changed. For an already clenched hand, establish 握拳 on an earlier quiet shot at this location, even if only the later release is emphasized. Never start with 松开. Only with moves 静候, 表情, 点头 or 摇头, no prop, gestureTiming, actorView or originalPerformance. It may accompany faceBeat. When the fingers closing, opening or resting against cloth carry a silent beat, choose lens 手部特写 to isolate that gesture. Pair it with handBeat or cut to the held gesture in the same scene. Use 推进 when the face and hand need to be seen together. Omit for ordinary emotion, touching someone else, holding an object, or actions that require two hands.
             Only on the shot where a handBeat changes the hand pose, use optional "handPace" for a specific quality of motion in the prose. 试探 starts, checks back and tries again when the character hesitates or tests a painful movement. 迅速 for sudden action, 缓慢 for an unbroken slow gesture. 逐指 is for expressly curling or opening the fingers one by one, only into or out of a fist. Read repeated actions separately and reflect any change in effort or speed. Omit for ordinary movement or a pose already held.
             Distinguish wet eyes from a tear that actually rolls down the cheek. When the prose explicitly describes either, use faceBeat mood 担心 and choose detail 含泪 for pooling or 落泪 for release. Both can be performed with a three-quarter face. For a tear leaving the eye, include the cheek in the shot. Use blink only if supported. Never add tears just because a character is sad. Leave settle absent when the expression persists. If the emotion changes within the same beat, put the resulting mood in settle. A smile is 开心, an explicit return to calm is 平静. Preserve the final expression in the story instead of inventing a release.
-            When the story explicitly describes a solo actor looking down, distinguish the action. For the eyes alone choose faceBeat.detail "垂眼". For lowering the head (e.g. 低下头, 垂首, 低头看) choose faceBeat.detail "低头" with moves ["静候"] or ["表情"], no originalPerformance or gestureTiming. The gaze leads a single downward head turn followed by the shoulders. Keep enough of the actor visible to read the change. Neither is a repeated nod or a greeting bow. Omit toward and actorView. Never infer downward gaze from worry or a stare alone.
+            When the story explicitly describes one of one or two stationary actors looking down, distinguish the action. For the eyes alone choose faceBeat.detail "垂眼". For lowering the head (e.g. 低下头, 垂首, 低头看) choose faceBeat.detail "低头" with move 静候 or 表情 for that actor, no originalPerformance or gestureTiming. The gaze leads a single downward head turn followed by the shoulders. Keep enough of the actor visible to read the change. Neither is a repeated nod or a greeting bow. Omit toward and actorView. Never infer downward gaze from worry or a stare alone.
             For any faceBeat, mood MUST be 惊讶/担心/开心/生气. 平静 is allowed only as settle. Omit settle for a sustained mood. Never repeat mood in settle. A final camera pullback on the same stationary actor retains the preceding smile. Use one detail at a time. Example for lowering the head in concern: {"actor":0,"mood":"担心","detail":"低头","peak":36}. A quiet pause with no change of expression needs no faceBeat.
             If the actor keeps looking down at the same thing over a cut, mark the motion once with "低头" and each immediately following shot of that same downward fixation with "垂眼". This holds the lowered head and eyes across the edit, even as the expression changes. Keep location, position, facing and a stationary move unchanged. End the hold when attention shifts. Do not add shots just for this rule.
 
@@ -3694,7 +3712,7 @@ struct DirectorService {
             var passedDrawing=false
             var previousFigure:String?
             var cutReminder=""
-            var shortRecord=compact
+            var shortRecord=compact,decodedMeasurements=false
             do {
                 guard let a = raw.firstIndex(of:"{"), let b = raw.lastIndex(of:"}"), a < b else {
                     throw DirectionFailure("模型未返回完整 JSON。")
@@ -3718,7 +3736,10 @@ struct DirectorService {
                     }
                     // Only a typed, checked character record may accompany a
                     // correction. Never echo raw output or a complete drawing.
-                    if shortRecord,attempt==1,let record=try? JSONDecoder().decode(DirectorPortrait.self,from:document),
+                    decodedMeasurements=shortRecord
+                    if shortRecord,attempt==1,
+                       let fields=try? JSONSerialization.jsonObject(with:document) as? [String:Any],
+                       let record=try? DirectorPortrait.Request.measurement(fields),
                        let data=try? JSONEncoder().encode(record),data.count<=4096 {
                         previousFigure=String(data:data,encoding:.utf8)
                     }
@@ -3830,10 +3851,15 @@ struct DirectorService {
                 // A failed drawing check can also be a small measurement
                 // error. Spend the first correction on the same contract.
                 // Preserve the separate custom and motion-support routes.
-                if shortRecord,attempt==1,!passedDrawing,error is DecodingError || error is DirectionFailure {
+                // A malformed field is not evidence that the figure needs
+                // hundreds of hand-authored paths. Keep a final correction
+                // on the same schema unless the model asked for custom art
+                // or the complete figure actually failed a drawing check.
+                if shortRecord,!passedDrawing,attempt==1 || (!decodedMeasurements && !groundFeet),
+                   error is DecodingError || error is DirectionFailure {
                     measurements=true
                     trace.step("角色绘制 · 先校正量体")
-                    hint += "\nReturn one complete measurement object. Use size 76–88. The figure and threeQuarter fields belong at the top level. No paths or rig."
+                    hint += "\nReturn one complete measurement object. Use size 76–88. The figure and threeQuarter fields belong at the top level. Use exactly 14 features, each -10..10. Fringe must be sweep, curtain or wisps, including cropped hair. No paths or rig."
                     if let previousFigure {
                         hint += "\nKeep the identity, wardrobe and palette. Revise the measurements involved in the error. Previous checked measurement data: "+previousFigure
                     }

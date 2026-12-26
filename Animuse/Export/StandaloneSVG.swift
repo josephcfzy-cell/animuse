@@ -148,6 +148,38 @@ struct StandaloneSVG {
         return "matrix(" + parts.joined(separator: " ") + ")"
     }
 
+    /// librsvg samples only the allocated surface. A defocused background
+    /// can extend beyond the frame yet fade to the sky at all four edges.
+    /// Measure the kernel in output pixels, including the layer transform
+    /// and the camera. Keep layered mattes on their own memory contract.
+    private func blurMargin(_ layers:[Layer],bitmapSize:(Int,Int)?) -> Double {
+        let p=pose.project
+        guard pose.depthPlanes==nil,mattePlan.order.isEmpty,
+              let size=bitmapSize,(1...16_384).contains(size.0),(1...16_384).contains(size.1),
+              p.canvasWidth>0,p.canvasHeight>0 else { return 0 }
+        let scale=min(Double(size.0)/p.canvasWidth,Double(size.1)/p.canvasHeight)
+        guard scale.isFinite,scale>0 else { return 0 }
+        var radius=0.0
+        for layer in layers where layer.kind == .vector && layer.hasVisualEffects && pose.isVisible(layer) {
+            let blur=pose.evaluatedEffects(layer).blur
+            guard blur>0,let transform=pose.layerTransform[layer.id] else { continue }
+            let m=camera*transform
+            // The final SVG Gaussian uses a standard deviation of blur/2.
+            let kernel=2*blur*max(hypot(m.a,m.c),hypot(m.b,m.d))
+            if kernel.isFinite { radius=max(radius,kernel) }
+        }
+        guard radius>0 else { return 0 }
+        // Preserve FrameRender's existing single-surface capacity, even
+        // for an extreme zoom or a canvas touching the dimension limit.
+        var pad=min(256,Int(ceil(min(256,radius*scale)))+1)
+        while pad>0 {
+            let width=size.0+2*pad,height=size.1+2*pad
+            if max(width,height)<=16_384,width*height<=48*1024*1024 { return Double(pad)/scale }
+            pad/=2
+        }
+        return 0
+    }
+
     private mutating func document(rasterOverscan:Bool,bitmapSize:(Int,Int)?) throws -> (svg:Data,minimumSigma:Double?) {
         let p = pose.project
         let w = HTMExport.n(p.canvasWidth), h = HTMExport.n(p.canvasHeight)
@@ -176,6 +208,7 @@ struct StandaloneSVG {
             }
         }
         let layout = pose.depthPlanes.map { DepthPlanes.Stack(depth:$0,order:order,spans:spans) }
+        if rasterOverscan { matteMargin=blurMargin(order,bitmapSize:bitmapSize) }
         var matteScale = 1.0
         if mattePlan.usesGaussianMatte || mattePlan.pupilExpansion().depth > 0 {
             guard let layout, let depth = pose.depthPlanes else { throw CompositeMaskGraph.Problem.depth }

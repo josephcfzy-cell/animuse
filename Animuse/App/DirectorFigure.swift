@@ -66,6 +66,16 @@ struct DirectorFigure: Codable, Equatable {
         }
         var button:Button? = nil
 
+        /// Local colour is independent of the coat dye and the shirt.
+        /// The pattern follows the opening and the projected front seam.
+        struct Neckwear:Codable,Equatable {
+            enum Kind:String,Codable { case tie,kerchief,scarf }
+            let kind:Kind
+            let tint:String
+            var dye:String { tint.hasPrefix("#") ? String(tint.dropFirst()) : tint }
+        }
+        var neckwear:Neckwear? = nil
+
         var matte:Bool { fabric != .nylon && fabric != .leather }
 
         // Relative bend of the painted folds. Also used for the
@@ -84,6 +94,7 @@ struct DirectorFigure: Codable, Equatable {
         static let directions="""
 
         Design the clothing for this individual. Include a "garment" object INSIDE "figure". Match the stated neckline, visible underlayers, condition and fastening before inventing any details. A worn-open jacket exposes the shirt. A lowered hood belongs on the shoulders. Choose fabric (denim, canvas, wool, leather, nylon, cotton) and wear (0..10 integer, new to heavily abraded edges) from the story, occupation and era. For tailored and flight also choose collar (spread for folded shirt points, rib for knitted bomber trim, stand for an upright band, lapel for a notched coat, hood for a lowered hood) and closure (zip, buttons, open). The accent colour appears in the underlying shirt or trim. A wrap already has a crossed binding, omit collar and closure. Keep all these choices across angles. Do not give every character a uniform, scarf or metal trim.
+        For tailored or flight, if the person wears something tied at the neck, add neckwear INSIDE garment. Give it kind (tie for a necktie, kerchief for a knotted silk square, scarf for a folded winter scarf) and tint (its own six-digit RGB, independent of the shirt). Match each character separately. A necktie normally goes with lapel or spread. Omit neckwear on a bare neckline and on wrap.
         Only when a particular sewn button on the closed front of the coat matters, use closure "buttons" and add "button" INSIDE garment. It has position (upper for the chest, middle, or lower near the waist), face (the button's own six hex RGB digits) and thread (sewing thread, six hex RGB digits). Match the prose, including a replacement button that differs from the others. Use a dark cloth-relative colour for ordinary horn if the thread alone is the focus. Omit button for generic rows of buttons, cuffs, pins, zippers or an open coat.
         """
     }
@@ -101,6 +112,12 @@ struct DirectorFigure: Codable, Equatable {
             throw DirectionFailure("上衣的宽松量 ease 取 −10 至 10 的整数。")
         }
         if let garment {
+            if let accessory=garment.neckwear {
+                guard cut != .wrap,accessory.dye.utf8.count==6,
+                      accessory.dye.allSatisfy({ $0.isASCII && $0.isHexDigit }) else {
+                    throw DirectionFailure("衣领配饰 garment.neckwear 只用于 tailored 或 flight。kind 为 tie、kerchief 或 scarf，tint 使用六位 RGB。")
+                }
+            }
             if let button=garment.button {
                 guard cut != .wrap,garment.closure == .buttons,
                       [button.face,button.thread].allSatisfy({ $0.utf8.count==6 && $0.allSatisfy { $0.isASCII && $0.isHexDigit } })
@@ -329,7 +346,10 @@ extension DirectorFigure {
                 let hit=min(beat.settle-2,beat.peak+lag)
                 let lift=min(hit-1,start+lead+lag)
                 let wait=min(beat.settle-2,max(hit,beat.hold+lag))
-                let rest=min(end-1,beat.settle+lag)
+                // On a held smile the mouth, jaw and projected pitch
+                // share a settle frame. Stagger the start and the peak
+                // without dragging the lips after their final drawing.
+                let rest=min(end-1,beat.settle+(resting ? 0 : lag))
                 let load=previous==nil && lead>=3 ? prep*ease(start+lag,lift) : 0
                 let target=ease(lift,hit)
                 let answer=ease(wait,rest)
@@ -410,16 +430,24 @@ extension DirectorFigure {
         }
     }
 
-    // A pair of eyelets, each followed by two strokes and a metal tip.
-    // Only use these slots if the complete projected draft still matches.
-    static func hoodEyelets(_ art:VectorArt,portrait:DirectorPortrait) -> [Int] {
-        guard let figure=portrait.figure,figure.cut != .wrap,figure.garment?.collar == .hood,
-              portrait.view != .back,art.shapes.count>=8 else { return [] }
+    // Recognize only the original projected pattern. A repaired or
+    // user-edited collar must not pick up the wrong moving stitches.
+    struct CollarRig {
+        var eyelets=[Int]()
+        var tails:Range<Int> = 0..<0
+        var accessory:Range<Int> = 0..<0
+    }
+    static func collarRig(_ art:VectorArt,portrait:DirectorPortrait) -> CollarRig {
+        guard let figure=portrait.figure,figure.cut != .wrap,let g=figure.garment,
+              g.collar == .hood || g.neckwear != nil,let style=g.collar,
+              portrait.view != .back else { return CollarRig() }
         let draft=FigureDraft(figure,portrait)
-        guard let part=try? draft.collar(draft.frontSeam) else { return [] }
+        let panel=FigurePanel(draft.nib,draft.spine)
+        let rig=draft.dress(panel,g,style)
+        guard let part=try? panel.part("衣领",0,7) else { return CollarRig() }
         let expected=portrait.view == .left ? part.lookingLeft().art : part.art
-        guard art.shapes.elementsEqual(expected.shapes,by:{ $0.commands==$1.commands }) else { return [] }
-        return [art.shapes.count-8,art.shapes.count-4]
+        guard art.shapes.elementsEqual(expected.shapes,by:{ $0.commands==$1.commands }) else { return CollarRig() }
+        return rig
     }
 
     /// Return the contact-free fist drawn in the same wrist space as
@@ -1784,7 +1812,7 @@ private struct FigureDraft {
         let p=FigurePanel(nib,spine)
         let u=seam/2
         if spec.cut != .wrap,let garment=spec.garment,let style=garment.collar {
-            neckline(p,style,open:garment.closure == .open)
+            _=dress(p,garment,style)
             return try p.part("衣领",0,7)
         }
         if spec.cut == .flight {
@@ -2102,6 +2130,94 @@ private extension FigureDraft {
             p.line(edge,-111,243,-75,239,-22,218,10)
             p.line(trim,-105,247,-66,239,-25,226,6)
         }
+    }
+
+    func dress(_ p:FigurePanel,_ garment:DirectorFigure.Garment,
+               _ style:DirectorFigure.Garment.Collar) -> DirectorFigure.CollarRig {
+        let open=garment.closure == .open
+        neckline(p,style,open:open)
+        var rig=DirectorFigure.CollarRig()
+        let start=p.rows.count
+        if style == .hood,!back,start>=8 { rig.eyelets=[start-8,start-4] }
+        guard let cloth=garment.neckwear else { return rig }
+        // Paint over the original collar. Retain the opening, button
+        // witness, and underpainting under both loose ends.
+        let body=cloth.dye.uppercased()
+        func mix(_ a:String,_ b:String,_ weight:Double) -> String {
+            String(HexColor.mix("#"+a,"#"+b,weight).dropFirst())
+        }
+        let dark=mix(body,edge,0.71),fold=mix(body,"29162B",0.38)
+        let light=mix(body,"FFF1C6",cloth.kind == .scarf ? 0.18 : 0.30)
+        let glint=mix(light,"FFFBED",0.30)
+        let x=frontSeam,u=x/2
+        if back {
+            if cloth.kind == .tie { return rig }
+            let low=cloth.kind == .scarf ? 69 : 36
+            p.fill(dark,"-87 -9 Q 4 6 86 -11 L 105 \(low-18) Q 15 \(low+25) -101 \(low-12)")
+            p.fill(body,"-83 -4 Q 10 15 82 -6 L 96 \(low-22) Q -5 \(low+18) -94 \(low-18)")
+            p.line(light,-83,1,-20,19,75,0,6)
+            p.accent(fold,-87,10,-5,low-6,63,low-12,9)
+            rig.accessory=start..<p.rows.count
+            return rig
+        }
+        let wide=cloth.kind == .scarf
+        let knot=wide ? u-39 : u
+        let y=wide ? 67 : (cloth.kind == .tie ? 39 : 47)
+        let last=garment.button == nil ? 420 : max(y+31,opening+5)
+        let hand=cloth.kind == .tie ? 15 : (wide ? 27 : 19)
+        if cloth.kind != .tie {
+            let lift=wide ? -20 : -12,w=wide ? 95 : 80
+            p.fill(dark,"-\(w) \(lift) Q -8 15 \(w) \(lift) L \(w+6) 31 Q 66 \(y+22) \(knot) \(y+14) " +
+                   "Q -72 \(y+18) -\(w+7) 18")
+            p.fill(fold,"-\(w-5) \(lift+6) Q -8 23 \(w-4) \(lift+7) L \(w) 28 Q 45 \(y+21) \(knot) \(y+6) Q -64 \(y+12) -\(w) 16")
+            p.fill(body,"-\(w-5) \(lift+8) Q -3 27 \(w-5) \(lift+8) Q \(w-12) 21 \(knot+8) \(y) " +
+                   "Q \(knot+32) \(y-25) \(knot-8) \(y-11) Q -61 28 -\(w-5) \(lift+8)")
+            p.line(light,-w+9,lift+13,-19,27,w-8,lift+12,wide ? 8 : 5)
+            p.accent(dark,knot+4,y-13,62,23,w-8,3,wide ? 11 : 6)
+        }
+        let first=p.rows.count
+        // A tucked necktie disappears under the fastening. The knot
+        // follows the throat, while the blade follows the shirt front.
+        if cloth.kind == .tie {
+            let end=min(last,open ? 345 : max(80,opening))
+            let point=end-min(22,(end-y)/4)
+            let at=x-(side && open ? 12 : 0),bend=(u+at)/2
+            let reach=(y+end)/2
+            p.fill(dark,"\(u-10) \(y+2) Q \(bend-16) \(reach) \(at-22) \(point) L \(at+2) \(end) " +
+                   "L \(at+27) \(point-4) Q \(bend+11) \(reach) \(u+10) \(y+3)")
+            p.fill(body,"\(u-7) \(y+8) Q \(bend-13) \(reach) \(at-17) \(point) L \(at+1) \(end-6) " +
+                   "L \(at+20) \(point-3) Q \(bend+8) \(reach) \(u+7) \(y+9)")
+            p.fill(fold,"\(u-7) \(y+8) L \(u+6) \(y+12) Q \(bend-6) \(reach) \(at+5) \(point) " +
+                   "L \(at-17) \(point) Q \(bend-13) \(reach) \(u-7) \(y+8)")
+            p.accent(light,u+7,y+14,bend+4,reach,at+14,point,5)
+            if open { rig.tails=first..<p.rows.count }
+        } else {
+            // Two free ends cross beneath the knot. The near fold is
+            // longer and catches the strongest grazing highlight.
+            for side in [1,-1] {
+                let long=side<0
+                let length=wide ? (long ? 177 : 123) : (long ? 115 : 76)
+                let lengthY=min(last-y,length)
+                let b=knot+side*(wide ? 31 : (long ? 53 : 43))
+                let z=y+lengthY,k=y+lengthY/2,w=wide ? 26 : 17
+                let tip=b+side*w
+                let angle=min(w,(lengthY-11)/3)
+                p.fill(dark,"\(knot-9) \(y) Q \(b-w-5) \(k) \(b-w-5) \(z-angle) " +
+                       "L \(tip) \(z+2) L \(b+w+4) \(z-angle-3) Q \(b+w+4) \(k+6) \(knot+12) \(y-4)")
+                p.fill(long ? body : fold,"\(knot-6) \(y+2) Q \(b-w) \(k) \(b-w) \(z-angle-3) " +
+                       "L \(tip-side*3) \(z-5) L \(b+w) \(z-angle-4) Q \(b+w) \(k) \(knot+8) \(y+2)")
+                p.accent(long ? light : body,knot+side*6,y+7,b+side*6,k,b+side*(w-6),z-10,wide ? 11 : 7)
+            }
+            rig.tails=first..<p.rows.count
+        }
+        p.fill(dark,"\(knot-hand) \(y-17) Q \(knot-2) \(y-24) \(knot+hand) \(y-15) " +
+               "L \(knot+hand-6) \(y+15) L \(knot-hand+5) \(y+18)")
+        p.fill(body,"\(knot-hand+5) \(y-14) Q \(knot+5) \(y-19) \(knot+hand-4) \(y-12) " +
+               "L \(knot+hand-9) \(y+10) Q \(knot) \(y+4) \(knot-hand+9) \(y+13)")
+        p.line(glint,knot-hand+5,y-11,knot,y-18,knot+hand-5,y-11,4)
+        p.accent(fold,knot-hand+6,y-9,knot,y-6,knot+hand-8,y+12,7)
+        rig.accessory=start..<p.rows.count
+        return rig
     }
 
     func neckline(_ p:FigurePanel,_ style:DirectorFigure.Garment.Collar,open:Bool) {

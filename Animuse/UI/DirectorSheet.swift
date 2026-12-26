@@ -348,6 +348,7 @@ struct DirectorSheet:View {
             ForEach(b.shots.indices,id:\.self) { i in
                 DirectorShotEditor(number:i+1,shot:binding.shots[i],cast:b.cast,frames:b.cuts(seconds)[i],locked:b.lockedShotFrames != nil,
                                    musicEnabled:music,lightEnabled:DirectorBoard.lightRequested(clean),
+                                   originalArtwork:b.originalLook?.style != nil,
                                    exchange:exchanges.first(where:{ $0.incoming == i }),
                                    beat:guarded(binding.shots[i].beat))
             }
@@ -695,8 +696,51 @@ private struct DirectorShotEditor:View {
     let locked:Bool
     let musicEnabled:Bool
     let lightEnabled:Bool
+    let originalArtwork:Bool
     let exchange:FilmWalkMatch.Exchange?
     @Binding var beat:String
+
+    // Keep the director's actual lens represented in the picker, even
+    // for object inserts that cannot be created from an ordinary shot.
+    private var lenses:[String] {
+        var list=DirectorBoard.lenses.filter { lens in
+            if lens=="中间角色" && cast.count != 3 { return false }
+            if let beat=shot.faceBeat,let actor=DirectorBoard.focusIndex(lens,count:cast.count) {
+                return beat.actor==actor
+            }
+            return true
+        }
+        if originalArtwork,let beat=shot.faceBeat,cast.indices.contains(beat.actor),cast.count<=2,
+           shot.moves.allSatisfy({ ["静候","表情","点头","摇头"].contains($0) }),
+           shot.actorView==nil,shot.turnIntoView != true,shot.prop==nil,shot.carry==nil,
+           shot.gestureTiming?.isEmpty != false,shot.focusTiming==nil,shot.originalPerformance?.isEmpty != false {
+            list.append(DirectorBoard.DetailLens.eyes.rawValue)
+            list.append(DirectorBoard.DetailLens.face.rawValue)
+        }
+        if !list.contains(shot.lens) { list.append(shot.lens) }
+        return list
+    }
+
+    private func lensName(_ lens:String) -> String {
+        var choice=shot
+        choice.lens=lens
+        guard cast.count>1,let actor=DirectorBoard.focusIndex(choice,count:cast.count),
+              cast.indices.contains(actor) else { return lens }
+        if DirectorBoard.DetailLens(rawValue:lens) != nil { return cast[actor].name+" · "+lens }
+        return cast[actor].name+"近景"
+    }
+
+    private var actingSummary:String? {
+        guard let beat=shot.faceBeat,cast.indices.contains(beat.actor) else { return nil }
+        var pieces=[cast[beat.actor].name,beat.mood+(beat.settle.map { " → "+$0 } ?? "")]
+        if let smile=beat.smile { pieces.append(smile.rawValue) }
+        if let detail=beat.detail { pieces.append(detail) }
+        if let index=beat.toward,cast.indices.contains(index) { pieces.append("看向"+cast[index].name) }
+        if let cues=DirectorBoard.Shot.FaceBeat.landmarks(frames,peak:beat.peak) {
+            pieces.append("F\(cues.peak) 达到峰值")
+        }
+        return pieces.joined(separator:" · ")
+    }
 
     private var lensChoice:Binding<String> {
         Binding(get:{ shot.lens },set:{ value in
@@ -766,9 +810,10 @@ private struct DirectorShotEditor:View {
 
     @ViewBuilder private func gestureControls(_ actor:Int) -> some View {
         let cue = shot.gestureTiming?.first(where:{ $0.actor == actor })
-        let focused = DirectorBoard.focusIndex(shot.lens,count:cast.count)
+        let focused = DirectorBoard.focusIndex(shot,count:cast.count)
         let eligible = DirectorBoard.GestureTiming.moves.contains(shot.moves[actor]) &&
-            shot.prop == nil && (focused == nil || focused == actor)
+            shot.prop == nil && (focused == nil || focused == actor) &&
+            (cast.count != 2 || DirectorBoard.DetailLens(rawValue:shot.lens)==nil)
         if eligible || cue != nil {
             Toggle("错峰表演 · "+cast[actor].name,isOn:Binding(get:{ cue != nil },set:{ on in
                 setGesture(actor,on ? .init(actor:actor,start:0,end:100) : nil)
@@ -811,10 +856,11 @@ private struct DirectorShotEditor:View {
         DisclosureGroup {
             TextField("镜头目的",text:$beat,axis:.vertical)
             Picker("景别",selection:lensChoice) {
-                ForEach(DirectorBoard.lenses.filter { $0 != "中间角色" || cast.count == 3 },id:\.self) { lens in
-                    Text(lens == "中间角色" ? cast[1].name+"特写" : lens).tag(lens)
+                ForEach(lenses,id:\.self) { lens in
+                    Text(lensName(lens)).tag(lens)
                 }
             }
+            if let summary=actingSummary { Text(summary).font(.caption).foregroundStyle(.secondary) }
             if ["推进","拉远"].contains(shot.lens) { timingControls }
             if let handoff = shot.handoff, cast.count == 2, let giver = shot.carry, cast.indices.contains(giver),
                let holder = shot.finalHolder, cast.indices.contains(holder) {
@@ -886,7 +932,7 @@ private struct DirectorShotEditor:View {
             }
         } label: {
             VStack(alignment:.leading) {
-                Text("\(number)   \(shot.lens)   ·   \(frames.count) 帧").font(.caption.monospacedDigit()).foregroundStyle(.secondary)
+                Text("\(number)   \(lensName(shot.lens))   ·   \(frames.count) 帧").font(.caption.monospacedDigit()).foregroundStyle(.secondary)
                 Text(shot.beat)
             }
         }

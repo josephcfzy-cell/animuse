@@ -1768,16 +1768,16 @@ enum DirectorStage {
     // A single, sustained drop of the head is distinct from a nod or
     // a bow from the hips. Only the native jacket registers both arm
     // sockets, a neck seat and a waist on the same character drawing.
-    private static func lowerHeads(_ rig:Rig,portrait:DirectorPortrait?,board:DirectorBoard,cuts:[Range<Int>],
+    private static func lowerHeads(_ rig:Rig,actor:Int,portrait:DirectorPortrait?,board:DirectorBoard,cuts:[Range<Int>],
                                    places:[String],in p:inout Project) throws {
-        guard board.cast.count==1,board.originalLook?.style != nil,
-              board.shots.contains(where:{ $0.faceBeat?.lowersHead==true }),
+        guard board.cast.count<=2,board.originalLook?.style != nil,
+              board.shots.contains(where:{ $0.faceBeat?.actor==actor && $0.faceBeat?.lowersHead==true }),
               p.layers[rig.base].tags.contains(DirectorFigure.Wave.tag),
               let chest=rig.joints["躯干"],let skull=rig.joints["头"],
               let near=rig.joints["近臂"],let far=rig.joints["远臂"],
               let a=rig.drawnLimbs["近臂"],let b=rig.drawnLimbs["远臂"],
               a.count==3,b.count==3 else { return }
-        let projection=portrait?.inclinationProjection.x ?? 1
+        let projection=(portrait?.view == .left ? -1.0 : 1.0)*(portrait?.inclinationProjection.x ?? 1)
         let waist=p.layers[chest].pivot,neck=p.layers[skull].pivot
         guard waist.y>neck.y else { return }
         let sockets=[(p.layers[near].pivot,a[0]),(p.layers[far].pivot,b[0])]
@@ -1785,10 +1785,11 @@ enum DirectorStage {
         func free(_ i:Int) -> Bool {
             let shot=board.shots[i]
             return !cuts[i].isEmpty && root.tags.contains("director:rest-arms:\(i+1)") &&
-                shot.originalPerformance?.isEmpty != false && ["静候","表情"].contains(shot.moves.first ?? "")
+                shot.originalPerformance?.isEmpty != false && shot.moves.indices.contains(actor) &&
+                ["静候","表情"].contains(shot.moves[actor])
         }
         for (i,cut) in cuts.enumerated() {
-            guard let beat=board.shots[i].faceBeat,beat.lowersHead,free(i),
+            guard let beat=board.shots[i].faceBeat,beat.actor==actor,beat.lowersHead,free(i),
                   let marks=DirectorBoard.Shot.FaceBeat.landmarks(cut,peak:beat.peak) else { continue }
             let start=cut.lowerBound
             // A cut to the same downward fixation is not a second nod.
@@ -1881,9 +1882,9 @@ enum DirectorStage {
     /// Registered head and sleeve pivots all belong to the same coat.
     /// Move their origins first, before solving a palm or a held object.
     /// Leave scripted curves, turns, head drops and target fixations alone.
-    private static func react(_ rig:Rig,portrait:DirectorPortrait?,board:DirectorBoard,cuts:[Range<Int>],
+    private static func react(_ rig:Rig,actor:Int,portrait:DirectorPortrait?,board:DirectorBoard,cuts:[Range<Int>],
                               places:[String],in p:inout Project) throws {
-        guard board.cast.count==1,board.originalLook?.style != nil,
+        guard board.cast.count<=2,board.originalLook?.style != nil,
               let portrait,portrait.threeQuarter != nil,let chest=rig.joints["躯干"],
               let skull=rig.joints["头"],let near=rig.joints["近臂"],let far=rig.joints["远臂"],
               let a=rig.drawnLimbs["近臂"],let b=rig.drawnLimbs["远臂"],a.count==3,b.count==3,
@@ -1898,7 +1899,8 @@ enum DirectorStage {
         func quiet(_ i:Int) -> Bool {
             let s=board.shots[i]
             guard root.tags.contains("director:rest-arms:\(i+1)"),
-                  s.moves==["静候"] || s.moves==["表情"],s.actorView==nil,s.turnIntoView != true,
+                  s.moves.indices.contains(actor),["静候","表情"].contains(s.moves[actor]),
+                  s.actorView==nil,s.turnIntoView != true,
                   s.propAction==nil,s.prop==nil || board.continuesGrip(at:i),
                   s.handBeat==nil,s.originalPerformance?.isEmpty != false,s.gestureTiming==nil,
                   s.faceBeat?.lowersGaze != true else { return false }
@@ -1909,7 +1911,7 @@ enum DirectorStage {
         }
         var beats=[Int:FilmAgentStory.FacePhrase]()
         for (i,cut) in cuts.enumerated() where cut.count>=16 && quiet(i) {
-            beats[i]=FilmAgentStory.FacePhrase(actor:0,shot:board.shots[i],cut:cut,cue:"")
+            beats[i]=FilmAgentStory.FacePhrase(actor:actor,shot:board.shots[i],cut:cut,cue:"")
         }
         guard !beats.isEmpty else { return }
         var joins=Set<Int>()
@@ -1938,7 +1940,12 @@ enum DirectorStage {
         FilmAgentStory.FacePhrase.join(&beats,root:p.layers[rig.base])
         var entry:DirectorFigure.Reaction.Sample?
         var holds=FilmAgentStory.SmileHold.plan(board.shots,cuts:cuts,phrases:beats)
-        FilmAgentStory.SmileHold.finish(&holds,shots:board.shots,cuts:cuts,beats:beats,glances:[:])
+        if board.cast.count==1 {
+            FilmAgentStory.SmileHold.finish(&holds,shots:board.shots,cuts:cuts,beats:beats,glances:[:])
+        } else {
+            FilmAgentStory.SmileHold.exchange(&holds,shots:board.shots,cuts:cuts,beats:beats,actor:actor,
+                                              root:root,clock:clock)
+        }
         for i in beats.keys.sorted() {
             guard let beat=beats[i],let last=cuts[i].last,beat.first != .neutral else { continue }
             let s=board.shots[i]
@@ -1949,7 +1956,7 @@ enum DirectorStage {
             let tail=cuts.count-1
             let stay=holds[i]?.last==cuts[tail].last && holds[i]?.fade==0 &&
                 (i...tail).allSatisfy { j in
-                    quiet(j) && places[j]==places[i] && (j==i || board.shots[j].faceBeat==nil) &&
+                    quiet(j) && places[j]==places[i] && (j==i || board.shots[j].faceBeat?.actor != actor) &&
                     root.anim.scaleX.value(at:clock.seconds(cuts[j].lowerBound)) *
                     root.anim.scaleX.value(at:clock.seconds(last))>0
                 }
@@ -2626,6 +2633,9 @@ enum DirectorStage {
         var holds=measured ? FilmAgentStory.SmileHold.plan(board.shots,cuts:cuts,phrases:beats) : [:]
         if measured,actor==0,board.cast.count==1 {
             FilmAgentStory.SmileHold.finish(&holds,shots:board.shots,cuts:cuts,beats:beats,glances:glances)
+        } else if measured,board.cast.count==2 {
+            FilmAgentStory.SmileHold.exchange(&holds,shots:board.shots,cuts:cuts,beats:beats,actor:actor,
+                                              root:body,clock:clock)
         }
         let moods=Set(phrases.compactMap { $0 }.flatMap { [$0.first,$0.last] })
         let lips=measured ? part.portrait?.restingLips(part,moods:moods) : nil
@@ -2734,7 +2744,10 @@ enum DirectorStage {
                     if lifted || acting {
                         let turn=part.portrait?.view == .left ? -depth : depth
                         poses[j].pitch=max(-0.69,min(acting ? 0.86 : 0,turn/20))
-                    } else { poses[j].pitch=min(0.86,max(0,depth/20)) }
+                    } else {
+                        let turn=part.portrait?.view == .left ? -depth : depth
+                        poses[j].pitch=min(0.86,max(0,turn/20))
+                    }
                 }
             }
             for j in poses.indices {
@@ -3100,6 +3113,12 @@ enum DirectorStage {
                 layer.parentID = group.id
                 layer.pivot = driver.pivot
                 if measured && piece.name=="近臂" { layer.tags.append(DirectorFigure.Wave.tag) }
+                if piece.name=="衣领",let head,let accessory=head.figure?.garment?.neckwear {
+                    let pattern=DirectorFigure.collarRig(piece.art,portrait:head)
+                    if !pattern.accessory.isEmpty {
+                        layer.tags.append("director:neckwear:\(accessory.kind.rawValue):\(pattern.accessory.lowerBound)")
+                    }
+                }
                 if let owner { layer.tags.append("director:detail-of:"+owner) }
                 else { layer.tags.append(LiveCloth.anatomy+piece.name) }
                 if let ids = bind?.ids[driver.joint] {
@@ -7099,6 +7118,7 @@ enum DirectorStage {
     }
 
     static let windCordTag="director:wind-drawstrings"
+    static let windNeckTag="director:wind-neckwear"
 
     /// Rotate each cord about its own eyelet. A damped pendulum keeps the
     /// end cap on the string and lets the shorter string settle first.
@@ -7107,17 +7127,28 @@ enum DirectorStage {
         guard let index=rig.joints["衣领"],let art=p.layers[index].art,
               p.layers[index].pointAnimation==nil,!p.layers[index].hasSmartShapes,
               wind.moving(in:cuts) else { return }
-        let slots=DirectorFigure.hoodEyelets(art,portrait:portrait)
-        guard slots.count==2 else { return }
+        let pattern=DirectorFigure.collarRig(art,portrait:portrait)
+        let slots=pattern.eyelets
+        guard slots.count==2 || !pattern.tails.isEmpty else { return }
         let points=PointEditing.points(in:art),base=points.map(\.position)
+        let tails=points.indices.filter { pattern.tails.contains(points[$0].ref.shape) }
+        let fabric=portrait.figure?.garment?.neckwear?.kind
+        let compliance:Double=fabric == .kerchief ? 0.36 : (fabric == .tie ? 0.20 : 0.15)
+        let cloth=tails.isEmpty ? art.bounds : Rect.bounding(points:tails.map { base[$0] })
+        let knot=Vec2(cloth.center.x,cloth.minY+cloth.height*0.16)
+        let weights=tails.map { j -> Double in
+            let t=min(1,max(0,(base[j].y-knot.y)/max(1,cloth.height*0.84)))
+            return t*t*(3-2*t)
+        }
         guard let plan=Drape.sampling(cuts,points:points.count) else { return }
         let roots=slots.map { Rect.bounding(points:LiveCloth.polygon(art.shapes[$0])).center }
         let moving=slots.map { start in points.indices.filter { (start+1...start+3).contains(points[$0].ref.shape) } }
         let clock=p.frameClock,dt=clock.seconds(1)
         var track=VectorPointAnimation(art:art),bounds=art.bounds
         var angle=[0.0,0.0],speed=angle,moved=false
+        var sway=0.0,velocity=0.0,loose=false
         for cut in cuts where !cut.isEmpty {
-            if !joins.contains(cut.lowerBound) { angle=[0,0];speed=[0,0] }
+            if !joins.contains(cut.lowerBound) { angle=[0,0];speed=[0,0];sway=0;velocity=0 }
             for frame in cut {
                 let time=clock.seconds(frame)
                 let sign=p.layers[rig.base].anim.scaleX.value(at:time)<0 ? -1.0 : 1.0
@@ -7129,6 +7160,16 @@ enum DirectorStage {
                         let a=omega*omega*(target-angle[i])-1.16*omega*speed[i]
                         speed[i]+=a*dt*0.5
                         angle[i]+=speed[i]*dt*0.5
+                    }
+                }
+                if !tails.isEmpty {
+                    // Silk and wool lag the wind differently. Pin the
+                    // fabric under the knot and bend the free ends.
+                    let omega:Double=fabric == .kerchief ? 12.0 : 8.0
+                    for _ in 0..<2 {
+                        let torque=omega*omega*(target*compliance-sway)-1.32*omega*velocity
+                        velocity+=torque*dt*0.5
+                        sway+=velocity*dt*0.5
                     }
                 }
                 let end=frame==cut.upperBound-1
@@ -7146,15 +7187,25 @@ enum DirectorStage {
                     }
                     moved=true
                 }
+                if abs(sway*fade)>1e-6 {
+                    for (k,j) in tails.enumerated() where weights[k]>0 {
+                        pose[j]=knot+(base[j]-knot).rotated(by:sway*fade*weights[k])
+                        loose=true
+                    }
+                }
                 bounds=bounds.union(Rect.bounding(points:pose))
                 track.keys.append(.init(time:time,positions:pose,easing:.linear,hold:end))
             }
         }
-        guard moved else { return }
+        guard moved || loose else { return }
         try track.validate(for:art)
         p.layers[index].pointAnimation=track
         p.layers[index].bounds=bounds
-        p.layers[index].tags.append(windCordTag)
+        if moved { p.layers[index].tags.append(windCordTag) }
+        if loose {
+            p.layers[index].tags.append(windNeckTag)
+            p.layers[index].tags.append("director:wind-ends:\(pattern.tails.lowerBound):\(pattern.tails.upperBound)")
+        }
     }
 
     /// Let a long coat fall over the stationary legs. The collar and
@@ -9206,7 +9257,7 @@ enum DirectorStage {
                     layer.anim.opacity.setKey(time:start+(stop-start)*0.18,value:1)
                     layer.anim.opacity.setKey(time:start+(stop-start)*0.85,value:1)
                     layer.anim.opacity.setKey(time:stop,value:0)
-                    let target = DirectorBoard.focusIndex(shot.lens,count:rigs.count) ?? 0
+                    let target = DirectorBoard.focusIndex(shot,count:rigs.count) ?? 0
                     let direction = directions[target] ?? (target == 0 ? 1.0 : -1.0)
                     layer.anim.x.setKey(time:start,value:Double(from[target])*19.2+direction*172)
                     layer.anim.x.setKey(time:stop,value:Double(end[target])*19.2+direction*198)
@@ -9378,7 +9429,7 @@ enum DirectorStage {
                 var z = 1.0, cx = 960.0, cy = 540.0
                 switch shot.lens {
                 case "主角","对手","中间角色",DirectorBoard.DetailLens.eyes.rawValue,DirectorBoard.DetailLens.face.rawValue,DirectorBoard.DetailLens.hand.rawValue,DirectorBoard.DetailLens.button.rawValue:
-                    guard let who = DirectorBoard.focusIndex(shot.lens,count:rigs.count) else {
+                    guard let who = DirectorBoard.focusIndex(shot,count:rigs.count) else {
                         throw DirectionFailure("特写角色与演员数量不一致。")
                     }
                     z = 1.83+0.18*eased
@@ -9749,11 +9800,11 @@ enum DirectorStage {
         }
         for (actor,rig) in rigs.enumerated() {
             if case .drawing(let parts) = sources[actor] {
-                try lowerHeads(rig,portrait:parts.first(where:{ $0.joint=="头" })?.portrait,
+                try lowerHeads(rig,actor:actor,portrait:parts.first(where:{ $0.joint=="头" })?.portrait,
                                board:board,cuts:cuts,places:locations,in:&p)
                 if let head=parts.first(where:{ $0.joint=="头" }) {
                     try raiseHead(rig,part:head,board:board,cuts:cuts,places:locations,targets:fixtures,in:&p)
-                    try react(rig,portrait:head.portrait,board:board,cuts:cuts,places:locations,in:&p)
+                    try react(rig,actor:actor,portrait:head.portrait,board:board,cuts:cuts,places:locations,in:&p)
                 }
                 try placeHand(rig,board:board,cuts:cuts,in:&p)
                 try syncDetails(rig,in:&p)
@@ -9897,7 +9948,7 @@ enum DirectorStage {
                            wind:wind,continuous:continuous,
                            portrait:parts.first { $0.joint=="头" }?.portrait)
             if let portrait=parts.first(where:{ $0.joint=="头" })?.portrait,let figure=portrait.figure {
-                if figure.garment?.collar == .hood,let wind {
+                if let wind,figure.garment?.collar == .hood || figure.garment?.neckwear != nil {
                     try bakeCords(rig,portrait:portrait,wind:wind,cuts:visible,joins:continuous,in:&p)
                 }
                 let bows=visible.indices.compactMap { k -> Range<Int>? in
@@ -9916,19 +9967,37 @@ enum DirectorStage {
         let lockedCamera = FilmSceneContinuity.cameraLocks(blocking)
         var inserts=[Int:UUID]()
         var portraits=Set<Int>()
+        let fixed=["固定","锁定","横移","定镜","静止机位","全身入镜","全程全景","不推近","俯拍","仰拍",
+                   "locked","static camera","full body","wide shot"]
+        func eligible(_ i:Int) -> Bool {
+            !lockedCamera.contains(i) && !matchedShots.contains(i) &&
+                blocking[i].start==blocking[i].end && blocking[i].recalled==nil &&
+                shotRepair?.camera.contains(i) != true &&
+                !fixed.contains(where:(cameraIntent+" "+board.shots[i].beat).lowercased().contains)
+        }
+        if rigs.count==2,board.originalLook != nil,!requestsStageFocus(brief) {
+            // A close-up within a pair is an optical cut. Do not move
+            // either mark, hide the listener, or exchange the drawings.
+            for (i,cut) in cuts.enumerated() where eligible(i) {
+                let shot=board.shots[i]
+                guard let lens=DirectorBoard.DetailLens(rawValue:shot.lens),lens == .eyes || lens == .face,
+                      let actor=DirectorBoard.focusIndex(shot,count:rigs.count),
+                      case .drawing(let parts)=sources[actor],let skull=parts.first(where:{ $0.joint=="头" }),
+                      let model=skull.portrait,let index=rigs[actor].joints["头"] else { continue }
+                // A left-facing drawing already sits on the other side
+                // of the eye line, before any shot-level reflection.
+                guard let target=try detailLens(lens,base:rigs[actor].base,index:index,head:skull,
+                        cut:cut,location:locations[i],set:nil,reversed:model.view == .left,in:&p)
+                else { throw DirectionFailure("镜 \(i+1) 双人表演特写无法完整保留指定演员的眼睛或面孔，请调整站位或使用普通近景。") }
+                p.layers[target].tags.append("director:detail:\(i+1):"+lens.rawValue)
+                portraits.insert(i)
+            }
+        }
         if rigs.count==1,board.originalLook != nil,case .drawing(let parts)=sources[0],
            let skull=parts.first(where:{ $0.joint=="头" }),
            !requestsStageFocus(brief) {
-            let fixed=["固定","锁定","横移","定镜","静止机位","全身入镜","全程全景","不推近","俯拍","仰拍",
-                       "locked","static camera","full body","wide shot"]
             var ramps=[String]()
             let authored=FilmAgentStory.shotBeatAlignment(FilmAgentStory.storyBeats(FilmAgentStory.storyBody(cameraIntent) ?? ""))
-            func eligible(_ i:Int) -> Bool {
-                !lockedCamera.contains(i) && !matchedShots.contains(i) &&
-                    blocking[i].start==blocking[i].end && blocking[i].recalled==nil &&
-                    shotRepair?.camera.contains(i) != true &&
-                    !fixed.contains(where:(cameraIntent+" "+board.shots[i].beat).lowercased().contains)
-            }
             func detail(_ i:Int) -> DirectorBoard.DetailLens? {
                 let shot=board.shots[i]
                 guard let requested=DirectorBoard.DetailLens(rawValue:shot.lens) else { return nil }
@@ -11671,7 +11740,7 @@ enum DirectorStage {
                                                                            other:board.cast[1-actor].name)
             let closeUp=i>0 && board.cast.count==2 && board.shots[i-1].handoff == .give &&
                 board.shots[i-1].receivingActor==actor &&
-                DirectorBoard.focusIndex(shot.lens,count:board.cast.count)==actor
+                DirectorBoard.focusIndex(shot,count:board.cast.count)==actor
             guard i>0,places[i-1].utf8.elementsEqual(places[i].utf8),cuts[i].count>=3,
                   board.cast.indices.contains(actor),shot.moves.indices.contains(actor),
                   closeUp || ["全景","双人"].contains(shot.lens),!hasContactOutsideHold(shot,owner:actor),
@@ -13222,7 +13291,7 @@ enum DirectorStage {
         var members = framingMembers(rigs,in:p)
         for (actor,ink) in alternates { members[actor] += ink }
         var required = board.shots.map { shot in
-            DirectorBoard.focusIndex(shot.lens,count:rigs.count).map { [$0] } ?? Array(rigs.indices)
+            DirectorBoard.focusIndex(shot,count:rigs.count).map { [$0] } ?? Array(rigs.indices)
         }
         // A verified object insert has its own mandatory subject. Keep the
         // all-frames test and require the performer elsewhere in the cut.
@@ -13244,15 +13313,15 @@ enum DirectorStage {
             members.append([layer])
         }
         var portraits=[Int:UUID]()
-        if rigs.count==1,let skull=rigs[0].joints["头"] {
+        for (i,shot) in board.shots.enumerated() {
+            guard let actor=shot.faceBeat?.actor,rigs.indices.contains(actor),let skull=rigs[actor].joints["头"],
+                  shot.actorView==nil,shot.handBeat==nil,
+                  rigs.count==2 || shot.moves==["静候"] || shot.moves==["表情"] else { continue }
             let head=p.layers[skull]
-            for (i,shot) in board.shots.enumerated() where shot.faceBeat?.actor==0 &&
-                shot.actorView==nil && shot.handBeat==nil && (shot.moves==["静候"] || shot.moves==["表情"]) {
-                let measured=head.tags.contains("director:portrait-push:\(i+1)") ||
-                    head.tags.contains("director:portrait-pull:\(i+1)") ||
-                    head.tags.contains("director:detail:\(i+1):"+DirectorBoard.DetailLens.face.rawValue)
-                if measured { portraits[i]=head.id }
-            }
+            let measured=head.tags.contains("director:portrait-push:\(i+1)") ||
+                head.tags.contains("director:portrait-pull:\(i+1)") ||
+                head.tags.contains("director:detail:\(i+1):"+DirectorBoard.DetailLens.face.rawValue)
+            if measured { portraits[i]=head.id }
         }
         try validateShotPresence(cuts:cuts,members:members,required:required,project:p,portraits:portraits)
     }

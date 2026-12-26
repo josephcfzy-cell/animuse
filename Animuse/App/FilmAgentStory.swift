@@ -2620,6 +2620,38 @@ enum FilmAgentStory {
             return result
         }
 
+        /// In a silent exchange only one face can have a new direction
+        /// per shot. Preserve the other actor's last resolved smile while
+        /// the partner answers. A change of place, body action, speech or
+        /// new direction for the same actor always ends the hold.
+        static func exchange(_ holds:inout [Int:SmileHold],shots:[DirectorBoard.Shot],
+                             cuts:[Range<Int>],beats:[Int:FacePhrase],actor:Int,root:Layer,
+                             clock:FrameClock,blocked:Set<Int> = []) {
+            guard let i=beats.keys.max(),let beat=beats[i],beat.last == .happy,beat.cue.isEmpty,
+                  shots.count==cuts.count,shots.indices.contains(i),shots[i].moves.count==2,
+                  let face=shots[i].faceBeat,face.actor==actor,(face.settle ?? face.mood)=="开心",
+                  let last=cuts.last?.last,let start=cuts[i].last else { return }
+            let place=shots[...i].reversed().compactMap(\.location).first
+            let t=clock.seconds(start),x=root.anim.x.value(at:t),scale=root.anim.scaleX.value(at:t)
+            for j in i..<shots.count {
+                let s=shots[j]
+                guard !cuts[j].isEmpty,s.moves.count==2,s.moves.indices.contains(actor),
+                      ["静候","表情"].contains(s.moves[actor]),s.end==shots[i].end,
+                      !blocked.contains(j),s.location==nil || s.location==place,
+                      s.actorView==nil,s.turnIntoView != true,s.prop==nil,s.handBeat==nil,
+                      s.originalPerformance?.isEmpty != false,s.gestureTiming?.isEmpty != false,
+                      s.listenerReaction==nil,s.duel==nil,s.handoff==nil,s.handshakeBeat==nil,
+                      root.tags.contains("director:rest-arms:\(j+1)"),
+                      j==i || (s.faceBeat?.actor != actor && beats[j]==nil),
+                      s.beat.range(of:#"[“”「」『』"]|开口|说话|回答|收起|收敛|不再笑|消失|苦笑|冷笑|褪去|止住|流泪|凝固|平静|沉下|不笑|转身|转开|移开|低头|垂眼"#,
+                                   options:.regularExpression)==nil else { return }
+                let u=clock.seconds(cuts[j].lowerBound)
+                guard abs(root.anim.x.value(at:u)-x)<0.01,root.anim.scaleX.value(at:u)*scale>0 else { return }
+            }
+            let hold=SmileHold(source:beat,last:last,fade:0)
+            for j in i..<shots.count { holds[j]=hold }
+        }
+
         // A closing reaction has no next shot to prepare for. If the
         // director finishes on a smile, keep the settled cheek, eye
         // and mouth together, even as the camera pulls back. Preserve
@@ -3367,6 +3399,10 @@ enum FilmAgentStory {
             var holds=measured == nil ? [:] :
                 SmileHold.plan(shots,cuts:cuts,phrases:phrases,blocked:blocked)
             if let measured,LipActing(measured,ids:p.layers[owner].childIDs,in:p) != nil {
+                if let root=p.layer(p.layers[face].parentID) {
+                    SmileHold.exchange(&holds,shots:shots,cuts:cuts,beats:phrases,actor:actor,
+                                       root:root,clock:p.frameClock,blocked:blocked)
+                }
                 if side {
                     SmileHold.finish(&holds,shots:shots,cuts:cuts,beats:phrases,glances:rays)
                     if let closed=p.layers[owner].childIDs.first,let i=p.layerIndex(closed) {
@@ -3805,6 +3841,20 @@ struct DirectorNovelAdaptation: Decodable {
     enum Operation: String, Decodable { case mergeNext, split }
     let edits: [Edit]
 
+    /// The adaptation pass sees the whole cast before the director
+    /// selects any close-ups. Retain only names cited in an original
+    /// event. The event index belongs to the input, before split/merge.
+    struct Player:Codable {
+        let name:String
+        let event:Int
+    }
+    var players:[Player]? = nil
+
+    static let castInstructions="""
+
+    If the passage shows TWO or THREE distinct named people physically present and acting, also return "players", one entry for each named on-screen person. Each entry has "name" (exact proper name as printed, up to 22 characters) and "event" (the original one-based Event number containing that name). Keep a silent partner who gives a look, nod or smile. Do not turn remembered people, voices off screen, bystanders, titles, pronouns, aliases for the same person or objects into actors. Omit players for a single named character or when uncertain.
+    """
+
     // An object close-up hides the owner's face. Ask the adapting
     // model to carry the visible sequence across the story / board
     // boundary. Neither props nor expressions are inferred from names.
@@ -3908,6 +3958,7 @@ struct DirectorNovelAdaptation: Decodable {
         /// Per authored shot, UTF-16 ranges in the preserved original brief.
         let source: [[Project.ProductionSource.Span]]
         var held:HeldSequence? = nil
+        var players:[Player]? = nil
     }
 
     struct Source {
@@ -4087,7 +4138,19 @@ struct DirectorNovelAdaptation: Decodable {
                     throw DirectionFailure("held 只记录原文中明确的手持物名称和依次开合的动作。若有后续反应请保留独立事件。")
                 }
             }
-            return .init(text:text,source:spans,held:plan.held)
+            if let players=plan.players,!players.isEmpty {
+                let input=baseline.rows.filter { $0.beat != nil }
+                guard (2...3).contains(players.count),Set(players.map(\.name)).count==players.count,
+                      players.allSatisfy({ role in
+                          (1...22).contains(role.name.count) && role.event>=1 && role.event<=input.count &&
+                          role.name.rangeOfCharacter(from:.controlCharacters)==nil &&
+                          role.name==role.name.trimmingCharacters(in:.whitespacesAndNewlines) &&
+                          input[role.event-1].text.range(of:role.name,options:.literal) != nil
+                      }) else {
+                    throw DirectionFailure("players 仅列两到三名在场表演的人物。每个 name 逐字出自原始 event 指定的那一句。单人、别名或无法确认的情况请省略。")
+                }
+            }
+            return .init(text:text,source:spans,held:plan.held,players:plan.players)
         }
 
         private static func span(_ span:NSRange) -> Project.ProductionSource.Span {
