@@ -707,7 +707,8 @@ enum DirectorSetDrawing {
         var baseTrim=[(index:Int,paths:[String])]()
         var clockTrim:(index:Int,brush:Brush)?
         var reflectionSource:(index:Int,weather:Clouds)?
-        for row in planes {
+        var waterfront:(index:Int,facades:[Waterfront])?
+        for (rowIndex,row) in planes.enumerated() {
             var detail:Piece?
             var piece=row.piece
             if var b=row.paint {
@@ -881,6 +882,28 @@ enum DirectorSetDrawing {
                         pen.portraitMarks=space?.marks ?? []
                     }
                     pen.lowRise=b.roofs == .gables || (piece.depth == .far && b.roofs==nil && (b.size ?? 100)<=96)
+                    // Bind only an unbroken, opaque physical bank. An
+                    // intervening town, hill, custom plate or a designated
+                    // mirror owns its own silhouette and can hide this one.
+                    if !pen.lowRise,pen.brushOnly,piece.depth == .far,piece.foreground != true,
+                       piece.cutouts?.isEmpty != false,piece.lights?.isEmpty != false,(piece.opacity ?? 100)==100,
+                       let water=planes.indices.dropFirst(rowIndex+1).first(where:{ j in
+                            guard let paint=planes[j].paint else { return true }
+                            switch paint.kind {
+                            case .beacon,.glow,.shimmer,.rain,.pine,.lamp,.eave: return false
+                            default: return true
+                            }
+                       }),let brush=planes[water].paint,brush.kind == .lake,brush.source==nil {
+                        let layer=planes[water].piece
+                        let line=brush.y ?? layout.horizon+40
+                        let gap=line-(b.y ?? layout.horizon+90)
+                        if layer.paths.isEmpty,layer.foreground != true,layer.cutouts?.isEmpty != false,
+                           layer.lights?.isEmpty != false,(layer.opacity ?? 100)==100,
+                           (-110...260).contains(gap),(330...970).contains(line) {
+                            pen.quay=line
+                            waterfront=(water,[])
+                        }
+                    }
                 }
                 // GLM sometimes puts the translucent brush's opacity next
                 // to tint. The layer's explicit setting always wins.
@@ -890,6 +913,9 @@ enum DirectorSetDrawing {
                 if b.kind == .lake {
                     pen.shore=b.source.flatMap { ridges[$0] } ?? distantShore
                     pen.ferryWater=ferryWater.contains(piece.name)
+                    if let bank=waterfront,bank.index==rowIndex,bank.facades.count==7 {
+                        pen.facades=bank.facades
+                    }
                     if let paving { pen.pavingEdge=paving.y ?? layout.horizon+114 }
                 }
                 if pine {
@@ -910,6 +936,7 @@ enum DirectorSetDrawing {
                    let weather=b.clouds,reflectionSource==nil {
                     reflectionSource=(result.count,weather)
                 }
+                if pen.quay != nil,pen.facades.count==7 { waterfront?.facades=pen.facades }
                 if pen.closedBase,!pen.accents.isEmpty { baseTrim.append((result.count,pen.accents)) }
                 if b.kind == .clock,pen.landmark,piece.paths.isEmpty { clockTrim=(result.count,b) }
                 let count=pen.paths.count
@@ -951,6 +978,7 @@ enum DirectorSetDrawing {
                 if pine,let breeze,breeze != 0 {
                     piece.motion=breeze<0 ? .pineLeft : .pineRight
                 }
+                if b.kind == .lake,pen.mirroredCity { piece.motion = .cityWater }
                 if b.kind == .rain { piece.motion = .rain }
                 if b.kind == .reflection,rain != nil { piece.motion = .rainGlass }
                 if b.kind == .shimmer { piece.motion = .shimmer }
@@ -1290,8 +1318,24 @@ enum DirectorSetDrawing {
         }
     }
 
+    // Temporary paint registration, discarded after both native
+    // layers are drawn. Only editable contours go into the document.
+    private struct Waterfront {
+        struct Plot {
+            let start:Int, end:Int, roof:Int, corner:Int
+            let pane:Int, width:Int, sill:Int
+        }
+        let walls:String, glass:String, rooms:String
+        struct Light { let x:Int,y:Int,width:Int }
+        var plots=[Plot]()
+        var lights=[Light]()
+    }
+
     private final class Pen {
         var shore:MountainRange?
+        var quay:Int?
+        var facades=[Waterfront]()
+        var mirroredCity=false
         var portraitMarks=[Int]()
         var lightBudget=8
         var landmark=false
@@ -1966,6 +2010,53 @@ enum DirectorSetDrawing {
             }
         }
 
+        // Reuse the actual district plots. The water compresses the
+        // silhouette into the distance, leaving broken shafts of light
+        // under the rooms that were painted on the front row.
+        func cityReflection(_ y:Int,_ surface:String,_ deep:String) {
+            guard facades.count==7,facades.enumerated().allSatisfy({ index,block in
+                block.plots.count==(index<3 ? 8 : 7) && (1...8).contains(block.lights.count)
+            }),paths.count<=5 else { return }
+            func projection(_ roof:Int) -> Int {
+                let height=max(0,y-roof)
+                return min(1310-y,max(3,height*60/(100+height/10)))
+            }
+            for (index,block) in facades.enumerated() {
+                let far=index<3
+                let ink=mix(surface,block.walls,far ? 29 : 45)
+                var shadows=[[String]]()
+                for plot in block.plots {
+                    let z=y+projection(plot.roof)
+                    let scale=max(1,min(8,(plot.end-plot.start)/8))
+                    let shift=scale*(plot.corner-v)/1900
+                    shadows.append([point(plot.start,y),point(plot.end,y),
+                        point(plot.end+shift-scale,z),point(plot.start+shift+scale,z-pick(0...min(8,(z-y)/2)))])
+                }
+                shapes(ink,shadows)
+                if !far,lights.count<lightBudget { fade(mix(surface,deep,21)) }
+            }
+            for block in facades.dropFirst(3) {
+                var panes=[[String]](),sparks=[[String]]()
+                for plot in block.plots {
+                    let x=plot.pane,cut=x+plot.width
+                    let a=y+max(1,projection(plot.sill)/2)
+                    let bottom=max(a+1,y+projection(plot.roof)*pick(66...93)/100)
+                    let shift=max(1,min(7,plot.width/4))
+                    panes.append([point(x,a),point(cut,a),point(cut-shift,bottom),point(x,bottom-1)])
+                }
+                for room in block.lights {
+                    let z=y+projection(room.y)
+                    let length=max(3,min(20,room.width/2+z/160))
+                    let width=max(3,room.width)
+                    sparks.append([point(room.x,z),point(room.x+width,z-1),
+                                   point(room.x+3*width/4,z+length),point(room.x+width/3,z+length/2)])
+                }
+                shapes(mix(surface,block.glass,36),panes)
+                shapes(mix(surface,block.rooms,windowLight==nil ? 48 : 76),sparks)
+            }
+            mirroredCity=true
+        }
+
         func lake(_ y:Int) {
             let c=b.tint ?? air
             let surface=mix(c,lit,63)
@@ -1997,6 +2088,7 @@ enum DirectorSetDrawing {
                     }
                 }
             }
+            if brushOnly,!facades.isEmpty { cityReflection(y,surface,c) }
             if landmark || ferryWater,brushOnly,y<990 {
                 // Stage the large water planes before the fine broken
                 // highlights. They get broader and deeper toward the
@@ -2405,8 +2497,10 @@ enum DirectorSetDrawing {
                 streets(y,min(150,scale))
                 return
             }
-            let height=min(scale,y+210)
-            let floor=max(y+160,min(1080,pavingEdge ?? 0))
+            let foot=quay ?? y
+            let topLine=min(y,foot)
+            let height=min(scale,topLine+210)
+            let floor=max(foot+16,y+160,min(1080,pavingEdge ?? 0))
             let wall=b.tint ?? mix(dark,air,28)
             let mist=mix(air,lit,28)
             // Repeated high-rise brushes may share a baseline. Use the
@@ -2427,6 +2521,7 @@ enum DirectorSetDrawing {
                     let glass=mix(tone,dark,rank==0 ? 26 : 47)
                     let sky=mix(plane,lit,rank==0 ? 18 : 31)
                     let rooms=mix(tone,windowLight ?? mix(lit,fire,34),pick(53...76))
+                    var frontage=Waterfront(walls:tone,glass:glass,rooms:rooms)
                     let count=rank==0 ? 8 : 7
                     let centre=pick(1...count-2)
                     let crown=(index+rank*2+Int(phase*10))%5
@@ -2446,13 +2541,13 @@ enum DirectorSetDrawing {
                         let local=Int(wave*13)+max(0,3-abs(j-centre))*5
                         let percent=rank==0 ? (j==centre ? 94 : pick(42...80)) : (j==centre ? 58 : pick(16...47))
                         let rise=max(9,height*max(12,min(113,percent+local))/100)
-                        var z=max(-225,y-rise)
+                        var z=max(-225,topLine-rise)
                         let gap=marks.map { max(x-$0,$0-r,0) }.min() ?? 1000
                         // Let the roof step down near a stationary head,
                         // before tracing any glass, sills or roof equipment.
-                        let quiet=gap<58 && y>340 && z<510
-                        if quiet { z=max(z,min(y-9,510)) }
-                        let depth=y-z
+                        let quiet=gap<58 && topLine>340 && z<510
+                        if quiet { z=max(z,min(topLine-9,510)) }
+                        let depth=foot-z
                         // Both eaves approach the horizon. Narrow the return
                         // facing the street's vanishing point as it recedes.
                         let toward=mid<v
@@ -2504,17 +2599,22 @@ enum DirectorSetDrawing {
                         // Relighting the set must never move the architecture.
                         let sun=mid<keyX
                         let edge=sun ? r-1 : x+1
-                        sides.append([point(edge,top(edge)+1),point(corner,z+1),point(corner,y),point(edge,y)])
+                        sides.append([point(edge,top(edge)+1),point(corner,z+1),point(corner,foot),point(edge,foot)])
                         let inset=max(2,span/10)
                         let outer=a+inset,inner=b-inset
                         let shallow=max(top(x),top(r),z)+max(2,depth/16)
-                        let deep=y-max(1,depth/10)
+                        let deep=foot-max(1,depth/(quay==nil ? 10 : 16))
                         let pitch=max(1,min(5,depth/22))
                         // Glazed vertical bays alternate with narrow horizontal
                         // service floors. Anchor the glass to its own facade.
                         let glint=pick(0...3)
                         let cut=glint==0 ? outer+(inner-outer)/3 : inner
-                        let bottom=glint==1 ? shallow+pitch : deep
+                        let short=glint==1 && (quay==nil || depth<32 || j==0)
+                        let bottom=short ? min(deep,shallow+pitch) : deep
+                        if quay != nil {
+                            frontage.plots.append(.init(start:x,end:r,roof:z,corner:corner,
+                                pane:outer,width:max(1,cut-outer),sill:bottom))
+                        }
                         let slant=min(top(inner)-top(outer),bottom-shallow-1)
                         panes.append([point(outer,shallow),point(cut,shallow+max(0,slant)),
                                       point(cut,bottom),point(outer,bottom)])
@@ -2541,6 +2641,9 @@ enum DirectorSetDrawing {
                                 let end=min(inner,l+width)
                                 if end>l {
                                     sills.append([point(l,row),point(end,row),point(end,row+pitch),point(l,row+pitch)])
+                                    if quay != nil {
+                                        frontage.lights.append(.init(x:l,y:row,width:end-l))
+                                    }
                                 }
                             }
                         }
@@ -2552,6 +2655,7 @@ enum DirectorSetDrawing {
                     shapes(glass,panes)
                     shapes(sky,rims)
                     shapes(rooms,sills)
+                    if quay != nil { facades.append(frontage) }
                 }
             }
         }
@@ -3767,7 +3871,7 @@ extension DirectorSetDrawing {
                   let slot=layers.firstIndex(where:{ $0.name==piece.name && $0.tags.contains("film-original-set") }),
                   var art=layers[slot].art,art.shapes.count>=motion.count else { continue }
             try Task.checkCancellation()
-            if motion == .pineLeft || motion == .pineRight { continue }
+            if motion == .pineLeft || motion == .pineRight || motion == .cityWater { continue }
             if motion == .cloudsLeft || motion == .cloudsRight {
                 try moveClouds(art,motion:motion,spans:spans,clock:clock,budget:&budget,layer:&layers[slot])
                 continue
@@ -3861,6 +3965,13 @@ extension DirectorSetDrawing {
         if blowing,let wind,let slot=layers.firstIndex(where:{ $0.tags.contains("film-design-landmark") }),
            let art=layers[slot].art,layers[slot].pointAnimation==nil {
             budget-=try rippleLake(art,spans:spans,clock:clock,budget:budget,layer:&layers[slot],wind:wind)
+        }
+        // A small current persists in still air. An explicit wind adds
+        // to the travel of these same ripples, including across a cut.
+        for piece in pieces where piece.motion == .cityWater && piece.foreground != true {
+            guard let slot=layers.firstIndex(where:{ $0.name==piece.name && $0.tags.contains("film-original-set") }),
+                  layers[slot].pointAnimation==nil,let art=layers[slot].art else { continue }
+            budget-=try rippleLake(art,spans:spans,clock:clock,budget:budget,layer:&layers[slot],wind:wind,city:true)
         }
         try moveGlass(scene,layers:&layers,budget:budget)
         if let dial { try dial.apply(to:&layers[dial.slot]) }
@@ -4298,18 +4409,39 @@ extension DirectorSetDrawing {
     /// Only animate the six native swells and their glints. The water
     /// plate, shoreline and reflected relief stay registered to the set.
     private static func rippleLake(_ art:VectorArt,spans:[Range<Int>],clock:FrameClock,
-                                   budget:Int,layer:inout Layer,wind:DirectorStage.Wind) throws -> Int {
+                                   budget:Int,layer:inout Layer,wind:DirectorStage.Wind?,city:Bool=false) throws -> Int {
         let types=art.pointTopology
         let swell="MQLQQQLQZ",rim="MQLLQZ"
         let band=[swell,swell,rim,swell,rim,swell,swell,rim,swell,rim]
-        guard types.count==35,types.first=="MLLLZ",let start=types.firstIndex(of:swell),
-              start==1 || start==1+MountainRange.panels,
-              types[start..<(start+band.count)].elementsEqual(band),
-              types.dropFirst(start+band.count).allSatisfy({ $0=="MLLLLLLZ" }) else { return 0 }
+        guard types.count==35,types.first=="MLLLZ" else { return 0 }
+        let start:Int
+        if city {
+            // Seven district shadows, four groups of bays and their
+            // actual window streaks. A custom or edited layout stays still.
+            func quads(_ n:Int) -> String { "M"+String(repeating:"L",count:6*n-2)+"Z" }
+            let rooms=Set((1...8).map(quads))
+            guard let first=[1,1+MountainRange.panels].first(where:{ offset in
+                (0..<7).allSatisfy { types[offset+$0]==quads($0<3 ? 8 : 7) }
+            }) else { return 0 }
+            start=first
+            for i in stride(from:first+7,to:first+15,by:2) {
+                guard types[i]==quads(7),rooms.contains(types[i+1]) else { return 0 }
+            }
+        } else {
+            guard wind != nil,let first=types.firstIndex(of:swell),
+                  first==1 || first==1+MountainRange.panels else { return 0 }
+            start=first
+        }
+        var next=start+(city ? 15 : 0)
+        if types[next]==swell {
+            guard types[next..<(next+band.count)].elementsEqual(band) else { return 0 }
+            next+=band.count
+        } else if !city { return 0 }
+        guard types.dropFirst(next).allSatisfy({ $0=="MLLLLLLZ" }) else { return 0 }
         let points=PointEditing.points(in:art)
         guard let shore=points.first?.position.y,(1...4096).contains(points.count) else { return 0 }
         let limit=min(budget,108_000)/points.count
-        guard let step=(2...6).first(where:{ sampledKeyCount(spans,step:$0)<=limit }) else { return 0 }
+        guard let step=(2...(city ? 10 : 6)).first(where:{ sampledKeyCount(spans,step:$0)<=limit }) else { return 0 }
         let rest=points.map(\.position)
         let free=points.indices.filter { points[$0].ref.shape>=start }
         var track=VectorPointAnimation(art:art),box=art.bounds
@@ -4319,16 +4451,17 @@ extension DirectorSetDrawing {
                 try Task.checkCancellation()
                 let time=clock.seconds(frame)
                 let end=frame==span.upperBound-1
-                let amplitude=abs(wind.delayed(frame))
-                let shift=wind.drift(frame)*4.2
+                let gust=abs(wind?.delayed(frame) ?? 0)
+                let amplitude=city ? 0.44+0.56*gust : gust
+                let shift=(wind?.drift(frame) ?? 0)*4.2+(city ? time*1.46 : 0)
                 var pose=rest
                 // Evaluate one continuous moving surface for body, rim
                 // and glints. Integrated phase cannot jump on reversal.
                 for j in free {
                     let p=rest[j],depth=max(0,p.y-shore)
-                    let gain=amplitude*min(1,depth/240)
-                    let phase=p.x/134+depth/41-shift
-                    let cross=p.x/75-depth/53-shift*0.71
+                    let gain=amplitude*min(1,depth/(city ? 84 : 240))
+                    let phase=p.x/134+depth/(city ? 22 : 41)-shift
+                    let cross=p.x/75-depth/(city ? 31 : 53)-shift*0.71
                     let surge=6*sin(phase)+2*sin(cross)
                     let lift=3.6*cos(phase)+1.3*cos(cross)
                     pose[j]=p+Vec2(surge,lift)*gain
@@ -4342,7 +4475,8 @@ extension DirectorSetDrawing {
         try track.validate(for:art)
         layer.bounds=box
         layer.pointAnimation=track
-        layer.tags.append("film-weather:wind-water")
+        if city { layer.tags.append("film-weather:city-water") }
+        if !city || wind?.moving(in:spans)==true { layer.tags.append("film-weather:wind-water") }
         return points.count*track.keys.count
     }
 

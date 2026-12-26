@@ -2271,6 +2271,74 @@ actor GLM54LiveTest {
     // Read the actual staged districts. Check the return, the dark glazing,
     // parapets and lit rooms separately against the roof that supports them.
     // Do not test the transparent retraces between distinct buildings as ink.
+    static func inspectWaterfront(_ p:Project,sets:[String:DirectorScenery],places:[String],cuts:[Range<Int>]) throws {
+        for (place,set) in sets {
+            for (index,water) in set.pieces.enumerated() where water.motion == .cityWater {
+                let restored=try JSONDecoder().decode(DirectorScenery.self,from:JSONEncoder().encode(set))
+                guard let towers=set.pieces[..<index].last(where:{ $0.lights?.first?.field == .towers }),
+                      let building=p.layers.first(where:{ $0.name==place+" · "+towers.name }),
+                      let walls=building.art,walls.shapes.count==35,
+                      let lake=p.layers.first(where:{ $0.name==place+" · "+water.name }),
+                      lake.tags.contains("film-weather:city-water"),
+                      let art=lake.art,let track=lake.pointAnimation,art.shapes.count==35,
+                      restored.pieces[index].motion == .cityWater,
+                      let reopened=try restored.layers().first(where:{ $0.name==water.name })?.art,
+                      reopened.pointTopology==art.pointTopology else { throw FilmRequestError.failed }
+                try track.validate(for:art)
+                let points=PointEditing.points(in:art)
+                let rest=points.map(\.position)
+                guard let line=rest.first?.y,rest==PointEditing.points(in:reopened).map(\.position),
+                      let first=(1...5).first(where:{ position in
+                          (0..<7).allSatisfy { j in
+                              LiveCloth.polygon(art.shapes[position+j]).count==(j<3 ? 8 : 7)*6-2
+                          }
+                      }) else { throw FilmRequestError.failed }
+                var fronts=0
+                for panel in 0..<7 {
+                    let sides=LiveCloth.polygon(walls.shapes[panel*5+1])
+                    let shadows=LiveCloth.polygon(art.shapes[first+panel])
+                    guard sides.count==shadows.count else { throw FilmRequestError.failed }
+                    for plot in 0..<(panel<3 ? 8 : 7) {
+                        let i=5*plot
+                        let x=shadows[i].x,r=shadows[i+1].x
+                        let toe=sides[i+3],corner=sides[i+2]
+                        guard toe.y==line,corner.y==line,shadows[i].y==line,shadows[i+1].y==line,
+                              r>x,corner.x>x,corner.x<r,abs(toe.x-x)==1 || abs(toe.x-r)==1,
+                              shadows[i+2].y>line else { throw FilmRequestError.failed }
+                        fronts+=1
+                    }
+                }
+                let roots=points.indices.filter { (first..<(first+7)).contains(points[$0].ref.shape) && rest[$0].y==line }
+                let free=points.indices.filter { (first..<(first+15)).contains(points[$0].ref.shape) && rest[$0].y>line }
+                var peak=0.0,step=0.0,samples=0,joins=0
+                var previous:[Vec2]?,last=Int.min
+                for i in places.indices where places[i]==place {
+                    let cut=cuts[i]
+                    for tick in (cut.lowerBound*2)..<(2*cut.upperBound) {
+                        if tick+1==cut.upperBound*2 && (i+1==places.count || places[i+1] != place) { break }
+                        try Task.checkCancellation()
+                        guard let pose=track.positions(at:Double(tick)/(2*p.frameClock.rate)),
+                              pose.count==points.count,roots.allSatisfy({ pose[$0]==rest[$0] }) else {
+                            throw FilmRequestError.failed
+                        }
+                        let adjacent=last==tick-1
+                        if adjacent,tick==cut.lowerBound*2 { joins+=1 }
+                        for j in free {
+                            guard pose[j].y>line else { throw FilmRequestError.failed }
+                            peak=max(peak,rest[j].distance(to:pose[j]))
+                            if adjacent,let old=previous { step=max(step,old[j].distance(to:pose[j])) }
+                        }
+                        samples+=1
+                        last=tick
+                        previous=pose
+                    }
+                }
+                print("Online waterfront · \(fronts) aligned · y \(line) · \(samples) samples · \(joins) cuts · peak \(peak) · half-step \(step)")
+                guard fronts==52,roots.count>=104,peak>0.01,step>0,step<3 else { throw FilmRequestError.failed }
+            }
+        }
+    }
+
     static func inspectTowers(_ p:Project,sets:[String:DirectorScenery]) throws {
         for (place,set) in sets {
             let cities=set.pieces.filter { $0.depth == .far && $0.lights?.first?.field == .towers }
@@ -3143,6 +3211,7 @@ actor GLM54LiveTest {
         if let sets {
             try inspectDialMotion(project,cuts:cuts,places:places,sets:sets)
             try inspectTowers(project,sets:sets)
+            try inspectWaterfront(project,sets:sets,places:places,cuts:cuts)
             try inspectPortraitSet(project,board:board,cuts:cuts,places:places,sets:sets)
         }
         try inspectGlances(project,board:board,cuts:cuts)
