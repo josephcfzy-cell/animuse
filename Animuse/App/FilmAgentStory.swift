@@ -1378,9 +1378,14 @@ enum FilmAgentStory {
                     // Verify actual native camera evaluation at picture frames,
                     // not just authored scalar curves (actions may affect pose).
                     if fraction == 0 {
-                        let pose = Pose(project:candidate,time:t)
-                        guard pose.depthPlanes == nil,pose.camera.center.x == after[0],
-                              pose.camera.center.y == after[1],pose.camera.zoom == after[2] else { throw failure }
+                        let camera:CameraState
+                        if let lens=Pose.independentCamera(candidate,at:t) { camera=lens }
+                        else {
+                            let pose=Pose(project:candidate,time:t)
+                            guard pose.depthPlanes==nil else { throw failure }
+                            camera=pose.camera
+                        }
+                        guard camera.center.x==after[0],camera.center.y==after[1],camera.zoom==after[2] else { throw failure }
                     }
                 }
             }
@@ -2121,7 +2126,11 @@ enum FilmAgentStory {
 
         mutating func drawing(_ mood:DrawnMood,silent:Bool,smile:DirectorBoard.Shot.FaceBeat.Smile?) -> [[Vec2]]? {
             let inhale=silent && mood == .surprised
-            let joy=silent && mood == .happy ? smile : nil
+            // A quiet reaction that resolves into happiness can omit
+            // strength. Use the same closed smile as an embedded mouth
+            // and as the entry to the next shot. The speaking cels
+            // keep their vowel shapes.
+            let joy=silent && mood == .happy ? (smile ?? .small) : nil
             if let joy {
                 if let found=smiles[joy] { return found }
             } else if let found=inhale ? gasp : poses[mood] { return found }

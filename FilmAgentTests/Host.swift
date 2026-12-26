@@ -3230,6 +3230,20 @@ actor GLM54LiveTest {
                     let gap=zip(last,first).map { $0.distance(to:$1) }.max() ?? 0
                     print("Online smile join · F\(a) to \(b) · lift \(lift) · gap \(gap)")
                     guard lift>0.01,gap<0.001 else { throw FilmRequestError.failed }
+                    if let bank {
+                        var largest=gap
+                        guard bank.childIDs.count==4 else { throw FilmRequestError.failed }
+                        for id in bank.childIDs {
+                            guard let cel=p.layer(id),let keys=cel.pointAnimation,
+                                  let left=keys.positions(at:p.frameClock.seconds(a)),
+                                  let right=keys.positions(at:p.frameClock.seconds(b)),
+                                  left.count==right.count,!left.isEmpty else { throw FilmRequestError.failed }
+                            largest=max(largest,zip(left,right).map { $0.distance(to:$1) }.max() ?? 0)
+                        }
+                        let defaultEntry=board.shots[i-1].faceBeat?.smile==nil
+                        print("Online smile bank · 4 exposures · implicit \(defaultEntry) · maximum gap \(largest)")
+                        guard largest<0.001 else { throw FilmRequestError.failed }
+                    }
                     if let path=ProcessInfo.processInfo.environment["ANIMUSE_GLM54_PREVIEWS"],!path.isEmpty {
                         let folder=URL(fileURLWithPath:path,isDirectory:true).appendingPathComponent("joins")
                         try FileManager.default.createDirectory(at:folder,withIntermediateDirectories:true)
@@ -4348,16 +4362,38 @@ actor GLM54LiveTest {
         var checks=0,keyed=0,skipped=0,pens=0,present=0
         var reasons=Set<String>()
         var swift:UInt64=0,full:UInt64=0
+        var lenses=0
+        var posed:UInt64=0,flat:UInt64=0
+        var strokes=0,commands=0
+        var ribbon=0.0,solid=0.0
         for cut in cuts where !cut.isEmpty {
             let middle=(cut.lowerBound+cut.upperBound-1)/2
             let time=p.frameClock.seconds(middle)
             for t in [time,time+0.25/p.frameClock.rate] {
                 try Task.checkCancellation()
+                let started=DispatchTime.now().uptimeNanoseconds
+                let camera=Pose.independentCamera(p,at:t)
+                let sampled=DispatchTime.now().uptimeNanoseconds
                 let pose=Pose(project:p,time:t)
+                if let camera {
+                    posed+=DispatchTime.now().uptimeNanoseconds-sampled
+                    flat+=sampled-started
+                    guard pose.depthPlanes==nil,pose.camera==camera else { throw FilmRequestError.failed }
+                    lenses+=1
+                }
                 for layer in layers where pose.isVisible(layer) {
-                    let begin=DispatchTime.now().uptimeNanoseconds
                     let ink=layer.art?.hasInk==true
-                    if ink { present+=1 }
+                    if ink {
+                        present+=1
+                        if let work=VectorPointPose(layer:layer,pose:pose) {
+                            let audit=try work.checkSolid(layer,in:pose)
+                            strokes+=audit.paths
+                            commands+=audit.commands
+                            ribbon+=audit.reference
+                            solid+=audit.solid
+                        }
+                    }
+                    let begin=DispatchTime.now().uptimeNanoseconds
                     guard let a=scan.direct(layer.id,pose:pose) else {
                         skipped+=1
                         if ink { reasons.insert("ink") }
@@ -4385,6 +4421,12 @@ actor GLM54LiveTest {
                     if ink { pens+=1 }
                 }
             }
+        }
+        if strokes>0 {
+            print("Online solid pen · \(strokes) matched paths · \(commands) commands · \(ribbon) to \(solid) ms")
+        }
+        if lenses>0 {
+            print("Online flat camera · \(lenses) match · \(Double(posed)/1_000_000) to \(Double(flat)/1_000_000) ms")
         }
         let before=Double(full)/1_000_000,after=Double(swift)/1_000_000
         print("Online scan · \(checks) exact rectangles · \(keyed) keyed · \(pens)/\(present) ink · \(skipped) delegated \(reasons.sorted()) · \(before) to \(after) ms")

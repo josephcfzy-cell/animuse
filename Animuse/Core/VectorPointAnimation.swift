@@ -310,6 +310,38 @@ struct VectorPointPose {
         VectorPointPose(layer:layer,pose:pose,direct:false)
     }
     var directBinding:Bool { uniform != nil || slots != nil }
+
+    /// Run both stroke engines on the posed drawing. Compare every move,
+    /// line and cap handle, including segments that collapse at this time.
+    func checkSolid(_ layer:Layer,in pose:Pose) throws -> (paths:Int,commands:Int,reference:Double,solid:Double) {
+        guard let original=layer.art,original.shapes.count==posed.shapes.count,
+              !posed.hasLiquidShapes,!posed.hasArtTracks else { return (0,0,0,0) }
+        try posed.validateInk()
+        let cost=posed.shapes.reduce(0) { $0+($1.ink==nil ? 0 : $1.commands.count) }
+        let cap=min(160,8192/max(1,cost))
+        var paths=0,commands=0
+        var general:UInt64=0,fast:UInt64=0
+        for (i,shape) in posed.shapes.enumerated() {
+            guard let p=shape.ink else { continue }
+            let rest=original.shapes[i]
+            let start=DispatchTime.now().uptimeNanoseconds
+            guard let stroke=InkRibbon.Solid(p,on:shape,rest:rest,cap:cap),
+                  let fixed=stroke.outline(shape) else { continue }
+            let middle=DispatchTime.now().uptimeNanoseconds
+            var reference=[VectorShape]()
+            try InkRibbon(profile:p,time:pose.time,projectRate:pose.project.frameRate)
+                .append(shape,rest:rest,cap:cap,to:&reference)
+            general+=DispatchTime.now().uptimeNanoseconds-middle
+            fast+=middle-start
+            guard reference.count==1,let a=reference.first,a.commands==fixed,
+                  a.fillHex==(shape.strokeHex ?? "#202531"),a.opacity==shape.opacity else {
+                print("Online solid pen mismatch · \(shape.commands.count) source · \(fixed.count) output")
+                throw InkError.path
+            }
+            paths+=1;commands+=fixed.count
+        }
+        return (paths,commands,Double(general)/1_000_000,Double(fast)/1_000_000)
+    }
     #endif
 
     private init?(layer: Layer, pose: Pose, direct:Bool) {
@@ -2030,9 +2062,14 @@ extension VectorArt {
                 original = rest.shapes[i]
             } else { original = shape }
             let start = result.count
-            let tick = p.redrawEvery == 0 ? InkRibbon.movement(shape.commands, transform:motion) : nil
-            try InkRibbon(profile:p,time:time,projectRate:projectRate,motionTick:tick)
-                .append(shape,rest:original,cap:cap,to:&result)
+            if let solid=InkRibbon.Solid(p,on:shape,rest:original,cap:cap),
+               let outline=solid.outline(shape) {
+                result.append(VectorShape(fillHex:shape.strokeHex ?? "#202531",commands:outline,opacity:shape.opacity))
+            } else {
+                let tick = p.redrawEvery == 0 ? InkRibbon.movement(shape.commands, transform:motion) : nil
+                try InkRibbon(profile:p,time:time,projectRate:projectRate,motionTick:tick)
+                    .append(shape,rest:original,cap:cap,to:&result)
+            }
             inkSlots.formUnion(start..<result.count)
         }
         offsets.append(result.count)
@@ -2142,6 +2179,136 @@ private struct InkRibbon {
         return ((baseSteps+divisions-1)/divisions)*divisions
     }
 
+    /// A solid pen with no reveal has one centreline lattice for its
+    /// entire exposure. Keep the rest step count and pressure stops,
+    /// but measure the length of each newly posed Bézier before
+    /// interpolating the pressure. A pinch can split any edge.
+    struct Solid {
+        private struct Edge {
+            var steps=0
+            var width:Double?
+            var hidden=false
+        }
+        private let edges:[Edge]
+        private let base:Double
+        private let capacity:Int
+
+        init?(_ pen:InkProfile,on shape:VectorShape,rest:VectorShape,cap:Int) {
+            guard pen.keys.isEmpty,!pen.hasNoise,!pen.hasBrushKeys,
+                  shape.commands.count==rest.commands.count,!shape.commands.isEmpty else { return nil }
+            let colour=shape.strokeHex ?? "#202531"
+            var rows=Array(repeating:Edge(),count:shape.commands.count)
+            for stop in pen.stops {
+                guard stop.time==nil,stop.segmentWidths==nil,stop.hex==colour,
+                      rows.indices.contains(stop.command) else { return nil }
+                rows[stop.command].width=stop.width
+            }
+            for i in pen.hiddenEdges {
+                guard rows.indices.contains(i) else { return nil }
+                rows[i].hidden=true
+            }
+            var p=Vec2.zero,origin=Vec2.zero,budget=0
+            for (i,command) in rest.commands.enumerated() {
+                if case .move(let point)=command { origin=point;p=point;continue }
+                let next=command.endPoint ?? origin
+                guard let n=try? InkRibbon.steps(command,from:p,to:next,cap:cap,divisions:1),n>0 else { return nil }
+                rows[i].steps=n
+                if !rows[i].hidden { budget+=n }
+                p=next
+            }
+            base=InkProfile().stop(0,on:shape,at:nil).width
+            capacity=budget
+            edges=rows
+        }
+
+        private struct Span {
+            let p:Vec2, q:Vec2, normal:Vec2
+            let r:Double, s:Double
+            var previous:Vec2?
+            var next:Vec2?
+        }
+
+        func outline(_ shape:VectorShape) -> [PathCommand]? {
+            guard shape.commands.count==edges.count else { return nil }
+            var spans=[Span]()
+            spans.reserveCapacity(capacity)
+            var total=0.0,subpath=0,anchor=0
+            var first=Vec2.zero,p=Vec2.zero
+            var connected=false
+            var points=[Vec2](),distances=[Double]()
+            for (i,command) in shape.commands.enumerated() {
+                let edge=edges[i],n=edge.steps
+                if case .move(let point)=command {
+                    guard n==0 else { return nil }
+                    first=point;p=point;subpath=i;anchor=i;connected=false
+                    continue
+                }
+                guard n>0 else { return nil }
+                let end=command.endPoint ?? first
+                points.removeAll(keepingCapacity:true)
+                distances.removeAll(keepingCapacity:true)
+                points.append(p); distances.append(0)
+                for j in 1...n {
+                    let v=InkRibbon.curve(command,from:p,to:end,at:Double(j)/Double(n))
+                    distances.append(distances[j-1]+points[j-1].distance(to:v))
+                    points.append(v)
+                }
+                let length=distances[n]
+                let welded=command.endPoint==nil ||
+                    (i+1<edges.count && shape.commands[i+1].endPoint==nil && first.distance(to:end)<1e-7)
+                let tail=welded && edge.width==nil ? subpath : i
+                if edge.hidden {
+                    connected=false
+                } else {
+                    let a=edges[anchor].width ?? base,b=edges[tail].width ?? base
+                    var radius=0.5*a
+                    var distance=total
+                    for j in 1...n {
+                        let u=length>1e-9 ? distances[j]/length : 0
+                        let tip=0.5*(a+(b-a)*u),next=total+distances[j]
+                        if next>distance+1e-9,next>0,max(radius,tip)>1e-7 {
+                            let from=points[j-1],to=points[j]
+                            let normal=(to-from).normalized.perpendicular
+                            // Preserve the endpoint arithmetic of the
+                            // fully open distance window, including t=1.
+                            var span=Span(p:from.lerp(to,0),q:from.lerp(to,1),
+                                          normal:normal,r:radius,s:radius+(tip-radius))
+                            if connected,let last=spans.last?.normal,normal.dot(last) > -0.7 {
+                                span.previous=last
+                                spans[spans.count-1].next=normal
+                            }
+                            spans.append(span)
+                            connected=true
+                        } else { connected=false }
+                        radius=tip;distance=next
+                    }
+                }
+                total+=length;p=end;anchor=tail
+            }
+            var commands=[PathCommand]()
+            commands.reserveCapacity(spans.count*5)
+            for span in spans {
+                let n=span.normal
+                let start=(span.previous.map { InkRibbon.offset(n,$0) } ?? n)*span.r
+                let end=(span.next.map { InkRibbon.offset(n,$0) } ?? n)*span.s
+                InkRibbon.strip(span.p,span.q,start,end,
+                                roundStart:span.previous==nil && span.r>1e-7,
+                                roundEnd:span.next==nil && span.s>=1e-7,into:&commands)
+            }
+            return commands
+        }
+    }
+
+    private static func curve(_ command:PathCommand,from p:Vec2,to end:Vec2,at u:Double) -> Vec2 {
+        switch command {
+        case .quad(let c,_): return p.lerp(c,u).lerp(c.lerp(end,u),u)
+        case .cubic(let a,let b,_):
+            let ab=a.lerp(b,u)
+            return p.lerp(a,u).lerp(ab,u).lerp(ab.lerp(b.lerp(end,u),u),u)
+        default: return p.lerp(end,u)
+        }
+    }
+
     private func samples(_ shape: VectorShape, rest: VectorShape, cap: Int) throws -> [Piece] {
         var pieces: [Piece] = []
         let stops = Dictionary(grouping: profile.stops, by: \.command)
@@ -2165,14 +2332,7 @@ private struct InkRibbon {
             var points = [p], distances = [0.0]
             for j in 1...n {
                 let u = Double(j)/Double(n)
-                let v: Vec2
-                switch command {
-                case .quad(let c, _): v = p.lerp(c, u).lerp(c.lerp(end, u), u)
-                case .cubic(let a, let b, _):
-                    let ab = a.lerp(b,u)
-                    v = p.lerp(a,u).lerp(ab,u).lerp(ab.lerp(b.lerp(end,u),u),u)
-                default: v = p.lerp(end,u)
-                }
+                let v=Self.curve(command,from:p,to:end,at:u)
                 distances.append(distances[j-1] + points[j-1].distance(to: v)); points.append(v)
             }
             let length = distances[n]
@@ -2219,6 +2379,26 @@ private struct InkRibbon {
         return pieces
     }
 
+    private static func offset(_ a:Vec2,_ b:Vec2) -> Vec2 {
+        let mid=(a+b).normalized
+        return mid/max(0.6,a.dot(mid))
+    }
+
+    private static func strip(_ p:Vec2,_ q:Vec2,_ start:Vec2,_ end:Vec2,roundStart:Bool,
+                              roundEnd:Bool,into outline:inout [PathCommand]) {
+        outline.append(.move(p+start))
+        outline.append(.line(q+end))
+        func round(_ center: Vec2, _ radial: Vec2) {
+            let tangent = -radial.perpendicular, k = Shapes.kappa
+            outline.append(.cubic(c1: center+radial+tangent*k, c2: center+tangent+radial*k, to: center+tangent))
+            outline.append(.cubic(c1: center+tangent-radial*k, c2: center-radial+tangent*k, to: center-radial))
+        }
+        if !roundEnd { outline.append(.line(q-end)) } else { round(q,end) }
+        outline.append(.line(p-start))
+        if roundStart { round(p,-start) }
+        outline.append(.close)
+    }
+
     /// A centreline clipped by distance produces two pressure edges. Shared
     /// vertices use the same miter at joins, with bounded extension at cusps.
     /// Round caps are only emitted at true breaks or moving trim endpoints.
@@ -2248,10 +2428,6 @@ private struct InkRibbon {
         func normal(_ i: Int) -> Vec2 {
             (pieces[i].b.center - pieces[i].a.center).normalized.perpendicular
         }
-        func offset(_ a: Vec2, _ b: Vec2) -> Vec2 {
-            let mid = (a+b).normalized
-            return mid / max(0.6, a.dot(mid))
-        }
         for (i, piece) in pieces.enumerated() {
             let a = piece.a, b = piece.b
             var outline: [PathCommand] = []
@@ -2265,23 +2441,15 @@ private struct InkRibbon {
                 let n = normal(i)
                 let left = u <= 0 && visible(i-1, path: piece.path) && n.dot(normal(i-1)) > -0.7
                 let right = v >= 1 && visible(i+1, path: piece.path) && n.dot(normal(i+1)) > -0.7
-                let start = (left ? offset(n, normal(i-1)) : n) * r
-                let end = (right ? offset(n, normal(i+1)) : n) * s
+                let start = (left ? Self.offset(n, normal(i-1)) : n) * r
+                let end = (right ? Self.offset(n, normal(i+1)) : n) * s
                 // Overlap the anti-aliased edge of adjacent opaque colour
                 // patches. Uniform pressure paths instead use one winding fill.
                 if left && !uniform && min(a.color.a,b.color.a)*shape.opacity >= 0.999 {
                     p += n.perpendicular * min(0.9, (p-q).length*0.45)
                 }
-                outline = [.move(p+start), .line(q+end)]
-                func round(_ center: Vec2, _ radial: Vec2) {
-                    let tangent = -radial.perpendicular, k = Shapes.kappa
-                    outline.append(.cubic(c1: center+radial+tangent*k, c2: center+tangent+radial*k, to: center+tangent))
-                    outline.append(.cubic(c1: center+tangent-radial*k, c2: center-radial+tangent*k, to: center-radial))
-                }
-                if right || s < 1e-7 { outline.append(.line(q-end)) } else { round(q,end) }
-                outline.append(.line(p-start))
-                if !left && r > 1e-7 { round(p,-start) }
-                outline.append(.close)
+                Self.strip(p,q,start,end,roundStart:!left && r>1e-7,
+                           roundEnd:!right && s>=1e-7,into:&outline)
             }
             if uniform { united.append(contentsOf: outline) }
             else {
@@ -3920,12 +4088,15 @@ enum EvaluatedFraming {
                 x=min(x,p.x); y=min(y,p.y); r=max(r,p.x); b=max(b,p.y)
             }
             mutating func append(_ shape:VectorShape,_ world:AffineTransform) -> Bool {
+                append(shape.commands,world)
+            }
+            mutating func append(_ commands:[PathCommand],_ world:AffineTransform) -> Bool {
                 func point(_ p:Vec2) -> Bool {
                     guard VectorPointAnimation.valid(p) else { return false }
                     add(world.apply(p))
                     return true
                 }
-                for command in shape.commands {
+                for command in commands {
                     switch command {
                     case .move(let v),.line(let v): guard point(v) else { return false }
                     case .quad(let c,let v):guard point(c),point(v) else { return false }
@@ -3949,6 +4120,7 @@ enum EvaluatedFraming {
         private struct Outlined {
             let cap:Int
             let pad:Double
+            let solid:[Int:InkRibbon.Solid]
             let width:[Int:Double]
             let art:VectorArt
             init?(_ layer:Layer) {
@@ -3961,6 +4133,7 @@ enum EvaluatedFraming {
                 let count=source.shapes.reduce(0) { $0+($1.ink==nil ? 0 : $1.commands.count) }
                 cap=min(160,8192/max(1,count))
                 var weights=[Int:Double]()
+                var strokes=[Int:InkRibbon.Solid]()
                 for (i,shape) in source.shapes.enumerated() {
                     guard let p=shape.ink else { continue }
                     let color=HexColor.parse(shape.strokeHex ?? "#202531")
@@ -3973,6 +4146,7 @@ enum EvaluatedFraming {
                     }
                     guard weight.isFinite else { return nil }
                     weights[i]=weight
+                    strokes[i]=InkRibbon.Solid(p,on:shape,rest:shape,cap:cap)
                     // A visible interval emits at most eight commands, even
                     // with both caps. Respect the full path's work limit.
                     var last=Vec2.zero,origin=Vec2.zero
@@ -3988,6 +4162,7 @@ enum EvaluatedFraming {
                         last=end
                     }
                 }
+                solid=strokes
                 width=weights
                 art=source
                 pad=(source.shapes.map { $0.strokeWidth/2 }.max() ?? 0)+1
@@ -4018,6 +4193,10 @@ enum EvaluatedFraming {
                     if hull.x-dx>all.x,hull.r+dx<all.r,hull.y-dy>all.y,hull.b+dy<all.b { continue }
                     let shape=posed.shapes[index]
                     guard let p=shape.ink else { return nil }
+                    if let commands=solid[index]?.outline(shape) {
+                        guard all.append(commands,world) else { return nil }
+                        continue
+                    }
                     var outlines=[VectorShape]()
                     do {
                         try InkRibbon(profile:p,time:pose.time,projectRate:pose.project.frameRate)

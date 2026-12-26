@@ -12957,12 +12957,19 @@ enum DirectorStage {
             var verified = true
             for item in evidence {
                 try Task.checkCancellation()
-                let pose = Pose(project:trial,time:item.time)
-                guard pose.depthPlanes==nil,
-                      pose.camera.center.distance(to:item.centre+solution.shift)<1e-6,
-                      abs(pose.camera.zoom-item.zoom/solution.expansion)<1e-7,
-                      fits(item.box,centre:pose.camera.center,zoom:pose.camera.zoom),
-                      focusBox.map({ $0(pose,shot)==item.box }) ?? true else {
+                let camera:CameraState
+                if focusBox==nil,let lens=Pose.independentCamera(trial,at:item.time) { camera=lens }
+                else {
+                    let pose=Pose(project:trial,time:item.time)
+                    guard pose.depthPlanes==nil,focusBox.map({ $0(pose,shot)==item.box }) ?? true else {
+                        verified=false
+                        break
+                    }
+                    camera=pose.camera
+                }
+                guard camera.center.distance(to:item.centre+solution.shift)<1e-6,
+                      abs(camera.zoom-item.zoom/solution.expansion)<1e-7,
+                      fits(item.box,centre:camera.center,zoom:camera.zoom) else {
                     verified = false;break
                 }
             }

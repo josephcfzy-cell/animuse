@@ -102,6 +102,29 @@ public struct Pose {
         Pose(project:project,time:time,applySubjectCamera:false)
     }
 
+    private static func trackCamera(_ project:Project,at t:Double) -> CameraState {
+        let cam = project.camera
+        let zoom = cam.zoom.value(at: t)
+        if (cam.useTrackCenter || !cam.x.isEmpty || !cam.y.isEmpty) && !(cam.x.isEmpty && cam.y.isEmpty) {
+            return CameraState(zoom: zoom, center: Vec2(
+                cam.x.isMuted ? project.canvasWidth / 2 : cam.x.value(at: t),
+                cam.y.isMuted ? project.canvasHeight / 2 : cam.y.value(at: t)))
+        } else {
+            return CameraState(zoom: zoom, center: Vec2(project.canvasWidth / 2, project.canvasHeight / 2))
+        }
+    }
+
+    /// The exact native camera is independent of the skeleton and paint
+    /// for an ordinary flat cut. A clip, linked action, dial, subject
+    /// constraint or depth rig still requires the complete pose.
+    static func independentCamera(_ project:Project,at time:Double) -> CameraState? {
+        let lens=project.camera
+        guard time.isFinite,lens.multiplane==nil,lens.subjectCues==nil,lens.smartChannels==nil,
+              project.actionInstanceList.isEmpty,
+              !project.linkedSceneList.contains(where:{ $0.actionPlayback != nil }) else { return nil }
+        return trackCamera(project,at:time)
+    }
+
     static func curveEvaluation(project:Project,time:Double,bones:Set<UUID>,layers:Set<UUID>) -> Pose {
         Pose(project:project,time:time,applySubjectCamera:true,curveBones:bones,curveLayers:layers)
     }
@@ -556,14 +579,7 @@ public struct Pose {
             layerTransform[row.id]=result
         }
         let cam = project.camera
-        let zoom = cam.zoom.value(at: t)
-        if (cam.useTrackCenter || !cam.x.isEmpty || !cam.y.isEmpty) && !(cam.x.isEmpty && cam.y.isEmpty) {
-            camera = CameraState(zoom: zoom, center: Vec2(
-                cam.x.isMuted ? project.canvasWidth / 2 : cam.x.value(at: t),
-                cam.y.isMuted ? project.canvasHeight / 2 : cam.y.value(at: t)))
-        } else {
-            camera = CameraState(zoom: zoom, center: Vec2(project.canvasWidth / 2, project.canvasHeight / 2))
-        }
+        camera = Self.trackCamera(project,at:t)
         let d = SmartChannelTrack.sample(cam.smartChannels, rotations: dialRotations)
         if !d.isEmpty {
             camera.center += Vec2(d[.cameraX] ?? 0, d[.cameraY] ?? 0)
