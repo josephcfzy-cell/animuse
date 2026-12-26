@@ -185,6 +185,9 @@ actor GLM54LiveTest {
                 if let form=f.form {
                     print("Online body design · build \(f.build) · stance \(f.stance) · turn \(form.turn ?? -1) · taper \(form.taper ?? 0) · upper arm \(form.upperArm ?? 0) · lean \(form.lean ?? 0) · slope \(model.anatomy?.shoulderSlope ?? 0)")
                 }
+                if let button=g?.button {
+                    print("Online button design · \(button.position.rawValue) · face \(button.face) · thread \(button.thread)")
+                }
                 print("Online outfit · \(f.cut.rawValue) · \(g?.fabric.rawValue ?? "legacy") · \(g?.collar?.rawValue ?? "-") · \(g?.closure?.rawValue ?? "-") · wear \(g?.wear ?? 0) · ease \(f.ease ?? 0)")
             }
             if let q=model.threeQuarter {
@@ -215,6 +218,13 @@ actor GLM54LiveTest {
     /// Report only fixed categories, never the trace itself. A correction
     /// can contain the director's own field names and production notes.
     static func rejection(_ detail:String) {
+        if detail.contains("必需的字段") {
+            let fields=["size","skin","iris","features","hair","degrees","coat","trousers","accent","metal",
+                        "build","stance","hem","fabric","position","face","thread"]
+            if let field=fields.first(where:{ detail.contains("字段 \"\($0)\"") }) {
+                print("Online missing field · \(field)")
+            }
+        }
         let known=["timeout","auth","request-cancelled","configuration","connection","tls","response-limit",
                    "HTTP 400","HTTP 404","HTTP 408","HTTP 413","HTTP 429","HTTP 500","HTTP 502","HTTP 503","HTTP 504",
                    "HTTP 4","HTTP 5","剧情成片的总片长","模型输出参数缺失",
@@ -750,11 +760,27 @@ actor GLM54LiveTest {
             guard let layer=alternate ?? p.layers.first(where:{ $0.tags.contains(where:{ $0.hasPrefix(prefix) }) }),
                   let lens=DirectorBoard.DetailLens.allCases.first(where:{ layer.tags.contains(prefix+$0.rawValue) }) else {
                 print("Online detail · shot \(i+1) · \(request.rawValue) · ordinary framing")
+                if request == .button { throw FilmRequestError.failed }
                 continue
             }
             let target:Layer,paths:[Int]
-            var metal=[Int]()
+            var metal=[Int](),eyelets=[Int]()
+            var low=Double.infinity,spacing=Double.infinity,buttonSamples=0
+            if request == .button && lens != request { throw FilmRequestError.failed }
             switch lens {
+            case .button:
+                guard request==lens,layer.tags.contains("director:body:躯干"),let art=layer.art,
+                      let tag=layer.tags.first(where:{ $0.hasPrefix("director:button:") })
+                else { throw FilmRequestError.failed }
+                let indices=tag.split(separator:":").compactMap { Int($0) }
+                guard indices.count==2,let first=indices.first,let last=indices.last,
+                      first>=0,last<=art.shapes.count,last>first+16 else { throw FilmRequestError.failed }
+                let circles=(first..<last).filter { art.pointTopology[$0]=="MCCCCZ" }
+                guard circles.count==13,circles.first==first else { throw FilmRequestError.failed }
+                eyelets=[6,8,10,12].map { circles[$0] }
+                target=layer
+                paths=[first]
+                print("Online sewn button · \(last-first) contours · four eyelets · \(art.shapes[first+2].fillHex) · \(art.shapes[last-3].fillHex)")
             case .hand:
                 guard request==lens,layer.tags.contains("director:body:近臂"),
                       let art=layer.art,art.shapes.count>=20 else { throw FilmRequestError.failed }
@@ -865,6 +891,21 @@ actor GLM54LiveTest {
                       let art=VectorPointPose(layer:target,pose:pose)?.canvas,
                       paths.allSatisfy(art.shapes.indices.contains) else { throw FilmRequestError.failed }
                 let box=paths.isEmpty ? art.bounds : Rect.bounding(points:paths.flatMap { LiveCloth.polygon(art.shapes[$0]) })
+                if lens == .button {
+                    guard eyelets.allSatisfy(art.shapes.indices.contains) else { throw FilmRequestError.failed }
+                    let centres=eyelets.map { Rect.bounding(points:LiveCloth.polygon(art.shapes[$0])).center }
+                    for j in centres.indices {
+                        let a=centres[j],b=centres[(j+1)%4]
+                        let axis=centres[(j+2)%4].lerp(a,0.5)
+                        guard box.contains(a),axis.distance(to:box.center)<box.height*0.03 else {
+                            throw FilmRequestError.failed
+                        }
+                        spacing=min(spacing,a.distance(to:b)*camera.zoom)
+                    }
+                    low=min(low,box.height*camera.zoom)
+                    buttonSamples+=1
+                    guard low>=360,spacing>=38 else { throw FilmRequestError.failed }
+                }
                 if let opposite,pose.isVisible(opposite),
                    let ink=VectorPointPose(layer:opposite,pose:pose)?.canvas,ink.shapes.count>=20 {
                     let far=Rect.bounding(points:ink.shapes.suffix(20).flatMap { LiveCloth.polygon($0) })
@@ -913,6 +954,9 @@ actor GLM54LiveTest {
                 let pan=before.center.distance(to:start.center)*start.zoom
                 print("Online continuous hand · shot \(i+1) · zoom difference \(abs(before.zoom-start.zoom)) · pan \(pan) px")
                 guard abs(before.zoom-start.zoom)<0.00001 else { throw FilmRequestError.failed }
+            }
+            if buttonSamples>0 {
+                print("Online closure · \(buttonSamples) samples · min height \(Int(low)) · min spacing \(Int(spacing))")
             }
             if margin.isFinite { print("Online opposite hand · minimum clearance \(margin) px") }
             if checks>0 { print("Online housing · \(checks) samples · minimum border \(Int(edge)) px") }
@@ -1841,7 +1885,15 @@ actor GLM54LiveTest {
             let recovering=root.tags.contains("director:head-recovery:\(i+1)")
             let continuing=root.tags.contains("director:head-hold:\(i+1)")
             if continuing {
-                guard i>0,!active,!recovering,board.shots[i].faceBeat?.lowersGaze==true,
+                let detail=DirectorBoard.DetailLens(rawValue:board.shots[i].lens)
+                let offscreen=board.shots[i].faceBeat==nil && (detail == .button || detail?.isInsert==true)
+                if offscreen {
+                    guard cuts.indices.contains(i+1),root.tags.contains("director:head-hold:\(i+2)") else {
+                        throw FilmRequestError.failed
+                    }
+                    print("Online hidden gaze · shot \(i+1) · \(board.shots[i].lens)")
+                }
+                guard i>0,!active,!recovering,offscreen || board.shots[i].faceBeat?.lowersGaze==true,
                       root.tags.contains("director:lower-head:\(i)") || root.tags.contains("director:head-hold:\(i)") else {
                     throw FilmRequestError.failed
                 }
@@ -2033,7 +2085,11 @@ actor GLM54LiveTest {
                 $0.tags.contains("director:body:近臂") &&
                     $0.tags.contains("director:detail:\(i+1):"+DirectorBoard.DetailLens.hand.rawValue)
             }
-            let close=board.shots[i].lens=="推进" || nearHand != nil || [DirectorBoard.DetailLens.eyes,.face].contains {
+            let fastening=p.layers.first {
+                $0.tags.contains("director:body:躯干") &&
+                    $0.tags.contains("director:detail:\(i+1):"+DirectorBoard.DetailLens.button.rawValue)
+            }
+            let close=board.shots[i].lens=="推进" || nearHand != nil || fastening != nil || [DirectorBoard.DetailLens.eyes,.face].contains {
                 head.tags.contains("director:detail:\(i+1):"+$0.rawValue)
             }
             let wall=set.pieces.first { item in
@@ -2049,8 +2105,9 @@ actor GLM54LiveTest {
                 let z=p.camera.zoom.value(at:t)
                 let blur=backgrounds.map { pose.evaluatedEffects($0).blur*z }.max() ?? 0
                 let handBlur=nearHand.map { pose.evaluatedEffects($0).blur } ?? 0
-                guard blur<=37,close || blur==0,pose.evaluatedEffects(current).blur==0,handBlur==0 else {
-                    print("Online focus mismatch · shot \(i+1) frame \(f) · close \(close) · set \(blur) · hand \(handBlur)")
+                let coatBlur=fastening.map { pose.evaluatedEffects($0).blur } ?? 0
+                guard blur<=37,close || blur==0,pose.evaluatedEffects(current).blur==0,handBlur==0,coatBlur==0 else {
+                    print("Online focus mismatch · shot \(i+1) frame \(f) · close \(close) · set \(blur) · hand \(handBlur) · coat \(coatBlur)")
                     throw FilmRequestError.failed
                 }
                 for city in towers where city.tags.contains("film-set:"+places[i]) {
@@ -2792,6 +2849,18 @@ actor GLM54LiveTest {
             print("Online station arcade · foot \(foot) · rail \(rail) · building \(building.order) · tracks \(road.order)")
             guard foot<Double(rail),building.order<road.order else { throw FilmRequestError.failed }
         }
+        if let path=ProcessInfo.processInfo.environment["ANIMUSE_GLM54_PREVIEWS"] {
+            for (i,cut) in cuts.enumerated() where board.shots[i].lens==DirectorBoard.DetailLens.button.rawValue {
+                let folder=URL(fileURLWithPath:path,isDirectory:true).appendingPathComponent("placket")
+                try FileManager.default.createDirectory(at:folder,withIntermediateDirectories:true)
+                let frames=[cut.lowerBound-1,cut.lowerBound,cut.lowerBound+cut.count/2,cut.upperBound-1,cut.upperBound]
+                for frame in Set(frames).sorted() where frame>=0 && frame<(cuts.last?.upperBound ?? 0) {
+                    let data=try StandaloneSVG.encode(project,time:project.frameClock.seconds(frame))
+                    let file=folder.appendingPathComponent("frame-\(frame)-\(UUID().uuidString).svg")
+                    try data.write(to:file,options:.withoutOverwriting)
+                }
+            }
+        }
         try inspectHandAct(project,board:board,cuts:cuts)
         if let sets {
             try inspectDialMotion(project,cuts:cuts,places:places,sets:sets)
@@ -2811,6 +2880,12 @@ actor GLM54LiveTest {
         try inspectBoneStructure(project,board:board,cuts:cuts,places:places,sets:sets)
         try inspectHeadTurns(project,board:board,cuts:cuts)
         try inspectDetails(project,board:board,cuts:cuts,places:places,sets:sets)
+        if let story=ProcessInfo.processInfo.environment["ANIMUSE_GLM54_STORY"],
+           ["inheritance","redthread"].contains(story),
+           !board.shots.contains(where:{ $0.lens==DirectorBoard.DetailLens.button.rawValue }) {
+            print("Online detail · button not selected")
+            throw FilmRequestError.failed
+        }
         let feet=["近腿","远腿"].compactMap { label -> (Layer,Bone)? in
             guard let leg=project.layers.first(where:{ $0.tags.contains("director:body:"+label) }),
                   let foot=project.bone(leg.boundBoneIDs.last),foot.tags.contains("director:foot") else { return nil }
@@ -2925,7 +3000,20 @@ actor GLM54LiveTest {
                 onset-=1
             }
             if onset<i {
-                let edge=try levels(2*(cut.lowerBound-1))
+                var previous=i-1
+                while previous>onset,board.shots[previous].faceBeat==nil { previous-=1 }
+                let edge=try levels(2*(cuts[previous].upperBound-1))
+                if previous<i-1 {
+                    // Inspect the hidden actor too, so the continuity
+                    // survives reframing in the editable project.
+                    for frame in cuts[previous].upperBound..<cut.lowerBound {
+                        let held=try levels(2*frame)
+                        guard zip(edge,held).allSatisfy({ abs($0.offset-$1.offset)<0.015 }) else {
+                            throw FilmRequestError.failed
+                        }
+                    }
+                    print("Online held through insert · shots \(previous+1) to \(i+1) · \(cut.lowerBound-cuts[previous].upperBound) frames")
+                }
                 let rest=try levels(2*cuts[onset].lowerBound)
                 let jump=zip(edge,before).map { abs($1.offset-$0.offset) }
                 let retained=zip(rest,after).map { $1.offset-$0.offset }
@@ -3055,7 +3143,7 @@ actor GLM54LiveTest {
         struct Story:Decodable { let brief:String }
         let env=ProcessInfo.processInfo.environment
         let example=env["ANIMUSE_GLM54_STORY"] ?? "returnhome"
-        guard ["summit","recognition","nightwatch","lasttrain","returnhome","seaside","gallery","courtyard","farewell","headwind","pier","breakwater","minutehand","glasslight","ridgeline","clockglass","ferryman","windbreak","clockwork","rewind","heartbeat","resolve","respite","pulse","recovery","stevedore","violinist","courier","alarm","localtrain","outbound","express","landing","railwind","concourse","crossing","tidepool","shorecall","westbank","glassbay","inheritance","otaru"].contains(example) else { throw FilmRequestError.notConfigured }
+        guard ["summit","recognition","nightwatch","lasttrain","returnhome","seaside","gallery","courtyard","farewell","headwind","pier","breakwater","minutehand","glasslight","ridgeline","clockglass","ferryman","windbreak","clockwork","rewind","heartbeat","resolve","respite","pulse","recovery","stevedore","violinist","courier","alarm","localtrain","outbound","express","landing","railwind","concourse","crossing","tidepool","shorecall","westbank","glassbay","inheritance","otaru","redthread"].contains(example) else { throw FilmRequestError.notConfigured }
         let url=URL(fileURLWithPath:"FilmAgentTests/sets/glm54-\(example).json")
         let story=try JSONDecoder().decode(Story.self,from:Data(contentsOf:url))
         let brief:String

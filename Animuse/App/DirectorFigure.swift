@@ -57,6 +57,15 @@ struct DirectorFigure: Codable, Equatable {
         let closure:Closure?
         let wear:Int?
 
+        /// A singled-out sewn button on the front placket. Positions
+        /// refer to the row on the pattern, never to the screen.
+        struct Button:Codable,Equatable {
+            enum Position:String,Codable { case upper, middle, lower }
+            let position:Position
+            let face,thread:String
+        }
+        var button:Button? = nil
+
         var matte:Bool { fabric != .nylon && fabric != .leather }
 
         // Relative bend of the painted folds. Also used for the
@@ -75,6 +84,7 @@ struct DirectorFigure: Codable, Equatable {
         static let directions="""
 
         Design the clothing for this individual. Include a "garment" object INSIDE "figure". Its example illustrates the schema only. Match the stated neckline, visible underlayers, condition and fastening before inventing any details. A worn-open jacket exposes the shirt. A lowered hood belongs on the shoulders. Choose fabric (denim, canvas, wool, leather, nylon, cotton) and wear (0..10 integer, new to heavily abraded edges) from the story, occupation and era. For tailored and flight also choose collar (spread for folded shirt points, rib for knitted bomber trim, stand for an upright band, lapel for a notched coat, hood for a lowered hood) and closure (zip, buttons, open). The accent colour appears in the underlying shirt or trim. A wrap already has a crossed binding, omit collar and closure. Keep all these choices across angles. Do not give every character a uniform, scarf or metal trim.
+        Only when a particular sewn button on the closed front of the coat matters, use closure "buttons" and add "button" INSIDE garment. It has position (upper for the chest, middle, or lower near the waist), face (the button's own six hex RGB digits) and thread (sewing thread, six hex RGB digits). Match the prose, including a replacement button that differs from the others. Use a dark cloth-relative colour for ordinary horn if the thread alone is the focus. Omit button for generic rows of buttons, cuffs, pins, zippers or an open coat.
         """
     }
     var garment:Garment? = nil
@@ -91,6 +101,11 @@ struct DirectorFigure: Codable, Equatable {
             throw DirectionFailure("上衣的宽松量 ease 取 −10 至 10 的整数。")
         }
         if let garment {
+            if let button=garment.button {
+                guard cut != .wrap,garment.closure == .buttons,
+                      [button.face,button.thread].allSatisfy({ $0.utf8.count==6 && $0.allSatisfy { $0.isASCII && $0.isHexDigit } })
+                else { throw DirectionFailure("衣襟纽扣需要 tailored 或 flight，closure 选 buttons。garment.button 需要 position 为 upper、middle 或 lower，face 与 thread 为六位 RGB。") }
+            }
             guard (0...10).contains(garment.wear ?? 0),
                   cut == .wrap || (garment.collar != nil && garment.closure != nil) else {
                 throw DirectionFailure("figure.garment 的 wear 取 0 至 10 的整数，夹克和外套需同时选择 collar 与 closure。")
@@ -535,6 +550,8 @@ extension DirectorFigure {
         var side:Double { pivot.x<0 ? -1 : 1 }
 
         struct Seam {
+            var button:Range<Int> = 0..<0
+            var buttonPin:Vec2 = .zero
             var badge:Range<Int> = 0..<0
             var pin:Vec2 = .zero
         }
@@ -548,7 +565,10 @@ extension DirectorFigure {
                 $0.pointRig==nil && $0.commands==$1.commands
             }) else { return nil }
             var seam=panel.seam
-            if head.view == .left { seam.pin.x = -seam.pin.x }
+            if head.view == .left {
+                seam.pin.x = -seam.pin.x
+                seam.buttonPin.x = -seam.buttonPin.x
+            }
             return seam
         }
 
@@ -615,7 +635,10 @@ extension DirectorFigure {
                 for (i,p) in points.enumerated() {
                     let d:Vec2
                     if let waist {
-                        let anchor=seam.badge.contains(p.ref.shape) ? seam.pin : p.position
+                        let anchor:Vec2
+                        if seam.button.contains(p.ref.shape) { anchor=seam.buttonPin }
+                        else if seam.badge.contains(p.ref.shape) { anchor=seam.pin }
+                        else { anchor=p.position }
                         d=chest(anchor,angle,waist:waist)
                     }
                     else { d=cap(p.position,angle) }
@@ -805,6 +828,9 @@ private final class FigurePanel {
     var rows=[String]()
     var seam=DirectorFigure.Shoulder.Seam()
     var badgeMap:((Vec2)->Vec2)?
+    var stitchMap:((Vec2)->Vec2)?
+    var stitches:Range<Int> = 0..<0
+    var buttonMap:((Vec2)->Vec2)?
     let nib:DirectorPen.Nib
     init(_ nib:DirectorPen.Nib,_ project:@escaping (Vec2)->Vec2) { self.nib=nib; self.project=project }
     func at(_ x:Int,_ y:Int) -> Vec2 { project(Vec2(Double(x),Double(y))) }
@@ -825,7 +851,11 @@ private final class FigurePanel {
         let art=DirectorPart(name,0,0,rows.joined(separator:"\n")).art
         guard !rows.isEmpty,art.shapes.count==rows.count else { throw DirectorFigure.invalid }
         let projected=VectorArt(shapes:art.shapes.enumerated().map { i,shape in
-            let project=seam.badge.contains(i) ? (badgeMap ?? self.project) : self.project
+            let project:(Vec2)->Vec2
+            if seam.button.contains(i),let buttonMap { project=buttonMap }
+            else if stitches.contains(i),let stitchMap { project=stitchMap }
+            else if seam.badge.contains(i),let badgeMap { project=badgeMap }
+            else { project=self.project }
             var copy=shape
             copy.commands=shape.commands.map { command in
                 switch command {
@@ -1453,7 +1483,10 @@ private struct FigureDraft {
             let local=point-centre
             return pin+Vec2(local.x*chestScale,local.y).rotated(by:tilt)*(height/1664)
         }
-        defer { c.seam = .init(badge:first..<c.rows.count,pin:pin) }
+        defer {
+            c.seam.badge=first..<c.rows.count
+            c.seam.pin=pin
+        }
         c.dot(edge,x,y+3,26)
         c.dot(bronze,x,y,23)
         c.dot(metal,x,y-1,21)
@@ -1786,6 +1819,92 @@ private extension FigureDraft {
         }
     }
 
+    /// Draw a sewn button at eight subdivisions per drafting unit.
+    /// The welt and its stitches follow the pattern. The hard rim and
+    /// the four holes share a tangent plane pinned at the thread knot.
+    private func sewnButton(_ p:FigurePanel,_ x:Int,_ y:Int,_ b:DirectorFigure.Garment.Button) {
+        func dye(_ a:String,_ b:String,_ weight:Double) -> String {
+            String(HexColor.mix("#"+a,"#"+b,weight).dropFirst())
+        }
+        let base=Vec2(Double(x),Double(y))
+        let pin=spine(base)
+        let tilt=atan(roll(Double(y)))
+        let scale=height/(1664*8)
+        p.stitchMap={ v in spine(base+v*(1.0/8)) }
+        p.buttonMap={ v in pin+Vec2(v.x*chestScale,v.y).rotated(by:tilt)*scale }
+
+        let clothEdge=dye(shade,edge,0.55),ridge=dye(coat,faded,0.68)
+        let thread=dye(b.thread,"FFF2D6",0.42),dark=dye(b.thread,"170E20",0.64)
+        let first=p.rows.count
+        // Tension and compression folds fan out from the two ends of
+        // the buttonhole. Break the longer strokes where the dye wears.
+        p.fill(clothEdge,"-110 -4 Q -194 -43 -348 -33 Q -241 -39 -197 -12 L -224 -15 Q -173 14 -112 20")
+        p.fill(ridge,"-112 21 Q -210 22 -287 -23 L -254 6 L -271 5 Q -216 39 -112 30")
+        p.fill(clothEdge,"127 -19 Q 210 -14 324 -86 L 269 -36 L 296 -43 Q 194 0 127 -1")
+        p.fill(ridge,"131 5 Q 210 -10 257 -22 Q 206 6 133 13")
+        p.fill(clothEdge,"-118 61 Q -194 105 -282 105 Q -165 113 -128 78 L -158 84")
+        p.fill(ridge,"136 33 C 195 94 300 83 367 114 Q 265 84 247 77 L 269 76 Q 205 68 136 33")
+        // Topstitching follows the folded placket. Gaps reveal the
+        // puncture beneath each strand instead of a dashed outline.
+        for j in -4...4 where abs(j)>1 {
+            let a=j*48
+            let u = -64 + (j%3)
+            let v = 91 - j/2
+            p.line(clothEdge,u,a-14,u+1,a+1,u,a+19,6)
+            p.accent(ridge,u-1,a-13,u-3,a-3,u,a+15,4)
+            p.line(clothEdge,v,a-13,v-2,a,v,a+21,5)
+            p.accent(ridge,v,a-12,v-2,a+2,v,a+16,4)
+        }
+        p.fill(ridge,"-111 -6 Q 29 -24 153 -19 L 168 -9 Q 159 4 144 6 L -92 18")
+        p.fill(edge,"-103 -2 Q -6 -12 142 -12 Q 161 -8 145 -2 L 13 7 L -94 12")
+        p.line(clothEdge,144,-20,151,-11,156,4,6)
+        if wear>3 {
+            p.accent(faded,-119,-139,-133,-80,-122,-46,5)
+            p.accent(ridge,137,-184,134,-135,138,-99,6)
+            p.accent(faded,142,18,171,23,182,38,4)
+            p.accent(clothEdge,142,24,173,26,185,47,3)
+        }
+        // Rim casts a short dark core and a wider bounce onto the cloth.
+        p.fill(clothEdge,"-85 20 C -91 92 -8 138 63 102 C 118 72 112 14 83 -38 L 39 -58")
+        p.dot(edge,7,14,94)
+        p.stitches=first..<p.rows.count
+        let start=p.rows.count
+        let face=b.face,ink=dye(face,"150F20",0.83)
+        let cut=dye(face,"382234",0.48),half=dye(face,"513B48",0.23)
+        let crest=dye(face,"FFF7D7",0.60),shine=dye(face,"FFFDF2",0.91)
+        p.dot(ink,0,0,96)
+        p.dot(cut,0,0,91)
+        p.dot(face,-2,-4,87)
+        p.fill(crest,"-87 -20 C -76 -69 -19 -108 38 -78 L 23 -79 L 30 -75 Q -43 -86 -87 -20")
+        p.fill(shine,"-74 -47 Q -62 -70 -35 -78 L -47 -69 Q -24 -77 -19 -75 Q -54 -65 -74 -47")
+        p.fill(half,"-69 50 Q -21 103 54 62 L 35 76 Q -27 104 -69 50")
+        // The bevel around the recessed centre is lit on the opposite
+        // side to the rolled outer edge. A highlight skips its lower arc.
+        p.dot(cut,-2,-4,70)
+        p.dot(half,0,0,65)
+        p.fill(face,"-63 -6 Q -46 -53 -7 -54 Q 52 -50 64 -8 Q 45 61 -41 47 Q -63 23 -63 -6")
+        p.fill(crest,"-45 46 Q 39 83 67 4 C 66 61 1 96 -45 46")
+        p.accent(shine,5,65,28,65,43,46,4)
+        p.accent(crest,-78,5,-78,18,-68,32,3)
+        p.accent(cut,60,-63,68,-52,78,-48,3)
+        for (a,d) in [(-27,-18),(18,-27),(27,18),(-18,27)] {
+            p.dot(crest,a,d+2,14)
+            p.dot(ink,a,d,13)
+        }
+        // One stitch crosses over the other. The narrow light strokes
+        // follow the twist of the thread and stop inside the holes.
+        p.fill(ink,"-26 28 Q -5 -13 13 -32 Q 25 -38 26 -24 Q 9 -2 -12 34 Q -22 39 -26 28")
+        p.fill(b.thread,"-24 28 Q -12 2 14 -31 Q 21 -36 24 -26 Q 3 -3 -14 32 Q -21 34 -24 28")
+        p.accent(thread,-22,27,-9,0,17,-30,4)
+        p.fill(ink,"-34 -13 Q -12 -8 22 27 Q 34 28 35 14 Q 10 -11 -22 -26 Q -35 -28 -34 -13")
+        p.fill(dark,"-33 -17 Q -13 -10 24 25 Q 32 27 33 15 Q 8 -11 -24 -25 Q -34 -25 -33 -17")
+        p.fill(b.thread,"-32 -19 Q -14 -13 26 22 Q 32 23 32 15 Q 8 -11 -25 -25 Q -31 -25 -32 -19")
+        p.accent(thread,-28,-23,-3,-13,28,16,4)
+        p.accent(thread,-15,-14,1,-6,17,10,3)
+        p.seam.button=start..<p.rows.count
+        p.seam.buttonPin=pin
+    }
+
     var opening:Int {
         switch spec.garment?.collar {
         case .rib: return 64
@@ -1835,8 +1954,27 @@ private extension FigureDraft {
                 p.line(edge,x-11,top,x-9,368,x-13,bottom,6)
                 p.line(trim,x+16,top+11,x+14,346,x+15,bottom-7,5)
                 let start=top+34
-                for y in stride(from:start,to:bottom-15,by:max(96,(bottom-start)/4)) {
-                    button(p,x+1,y,matte:g.matte)
+                let row=Array(stride(from:start,to:bottom-15,by:max(96,(bottom-start)/4)))
+                // A high stand collar starts at the throat. Its chest
+                // button is one row down, clear of both collar leaves.
+                let upper=top<100 && row.count>3 ? 1 : 0
+                let chosen:Int?
+                switch g.button?.position {
+                case .upper: chosen=upper
+                case .middle: chosen=(upper+row.count-1)/2
+                case .lower: chosen=row.count-1
+                case nil: chosen=nil
+                }
+                // The lapel's return reaches 27 units below the
+                // opening. Clear its point by the full radius (12)
+                // plus 9 units of cloth, keeping the bottom stud and
+                // the number of buttonholes unchanged.
+                let inset=g.collar == .lapel && g.button != nil ? 27+12+9-34 : 0
+                for (i,original) in row.enumerated() {
+                    let y=original+inset*(row.count-1-i)/max(1,row.count-1)
+                    if i==chosen,let design=g.button {
+                        sewnButton(p,x+1,y,design)
+                    } else { button(p,x+1,y,matte:g.matte) }
                 }
             }
         }

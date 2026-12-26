@@ -1149,6 +1149,10 @@ struct DirectorBoard: Codable, Equatable {
                                trial:DirectorStage.SupportTrial? = nil) throws {
         try requireDuelArt(parts)
         if checkTurn { try requireTurnLegArt(actor,parts:parts) }
+        if checkTurn,cast.count==1,shots.contains(where:{ $0.lens==DetailLens.button.rawValue }),
+           !parts.contains(where:{ $0.joint=="头" && $0.portrait?.figure?.garment?.button != nil }) {
+            throw DirectionFailure("衣扣特写缺少对应的原画。用 figure.garment 的 closure=buttons，button 写 position 和扣面 face、缝线 thread 的六位 RGB。")
+        }
         // Only request corrections while the artist can retry. A pinned
         // drawing or the last attempt keeps the ordinary fallback path.
         if checkTurn {
@@ -2065,6 +2069,8 @@ struct DirectorBoard: Codable, Equatable {
         let close=portraitShots(actor)
         let active=relevant.filter { shots[$0].moves[actor] != "静候" }
         var selected=Set<Int>()
+        let fastening=relevant.first { shots[$0].lens==DetailLens.button.rawValue }
+        if let fastening { selected.insert(fastening) }
         for i in close+active+relevant where selected.count<3 { selected.insert(i) }
         let cues=selected.sorted().map { i in
             let s=shots[i]
@@ -2072,6 +2078,14 @@ struct DirectorBoard: Codable, Equatable {
         }
         if measurementsOnly {
             var brief="\n"+style.rawValue+" · "+cues.joined(separator:" / ")
+            if fastening != nil {
+                brief+="""
+
+                衣扣特写 photographs the actor's own placket. Return the full measurement record including all required figure fields. Use closure "buttons". Add this one nested object inside figure.garment alongside fabric, wear, collar and closure:
+                "button":{"position":"<upper|middle|lower>","face":"<RGB>","thread":"<RGB>"}
+                All three keys are required. Replace each placeholder with one choice from the story. RGB is a string of six hex digits without #. Do not drop coat, trousers, accent, metal, build, stance or hem from figure.
+                """
+            }
             let motions=shots.compactMap { $0.originalPerformance?.first { $0.actor==actor && $0.requiresLegs } }
             if !motions.isEmpty {
                 // A moving actor is still drawn at rest. Supply only the
@@ -2136,7 +2150,7 @@ struct DirectorBoard: Codable, Equatable {
         // kind. New commissions choose a concrete, drawable subject.
         case fixture="主景特写"
         case weld="焊痕特写",scratch="刻痕特写",crack="裂纹特写"
-        case hand="手部特写"
+        case hand="手部特写",button="衣扣特写"
         var mark:DirectorScenery.Piece.Surface.Kind? {
             switch self {
             case .weld: return .weld
@@ -2156,7 +2170,7 @@ struct DirectorBoard: Codable, Equatable {
         guard count > 0 else { return nil }
         switch lens {
         case "主角": return 0
-        case DetailLens.eyes.rawValue,DetailLens.face.rawValue,DetailLens.hand.rawValue: return count==1 ? 0 : nil
+        case DetailLens.eyes.rawValue,DetailLens.face.rawValue,DetailLens.hand.rawValue,DetailLens.button.rawValue: return count==1 ? 0 : nil
         case "对手": return count-1
         case "中间角色": return count == 3 ? 1 : nil
         default: return nil
@@ -2586,6 +2600,14 @@ struct DirectorBoard: Codable, Equatable {
                 }
             }
             if let detail=DetailLens(rawValue:s.lens) {
+                if detail == .button {
+                    guard s.moves==["静候"],gestures[i]==nil,s.faceBeat?.detail==nil || s.faceBeat?.lowersGaze==true,
+                          s.faceBeat?.lowersHead != true,shots.contains(where:{
+                              $0.lens != DetailLens.button.rawValue && DetailLens(rawValue:$0.lens)?.isInsert != true
+                          }) else {
+                        throw DirectionFailure("\(shot) 衣扣特写只拍静候人物的前襟。先用其他人物镜头交代动作，手不能遮住胸前。可延续垂眼。")
+                    }
+                }
                 if detail == .hand,gestures[i]==nil {
                     throw DirectionFailure("\(shot) 的手部特写需要本镜 handBeat 或同场延续的抚胸、握拳动作。没有对应动作请改用一般机位。")
                 }
@@ -3416,7 +3438,7 @@ struct DirectorService {
             instructions += """
 
             For one original actor with originalLook.style, direct cuts by what the audience learns. Establish the place, isolate a meaningful detail on the revelation, show its consequence in the actor, return to context when useful. Choose lens 眼神特写 for a decisive silent change of gaze or a story beat about a reflection in the eyes, 面部特写 for a facial reaction where the mouth matters (including speech). For a reflected clock, hanging lamp or distant light, name the object being watched in beat. Keep that moment distinct from looking away. Give these a story-specific faceBeat. Use 表盘特写 only to read the fixed station or wall clock, 吊灯特写 only when a hanging lamp itself changes or matters in this beat. Name that specific subject in beat. These inserts isolate the object (静候, no faceBeat, no speech). One location supports one such fixture.
-            For a lasting mark on a surface that carries a memory, a clue or a reveal, isolate the mark itself for a beat when appropriate. Use 焊痕特写 for a weld on a metal railing, 刻痕特写 for a score or gouge in a rail, 裂纹特写 for a fracture in stone paving. Describe the actual surface and mark in beat. Keep the same location and use 静候 without faceBeat or speech. This is independent of the clock or lamp. Only one such mark per location. Never use a surface mark without support in the story. For any other object keep the actor and its surroundings visible with an ordinary lens. Never substitute a different object mentioned elsewhere in the story. Do not invent objects or extra beats for these lenses. All detail lenses require stationary acting (静候/表情/点头/摇头), unchanged x, no actorView, prop, originalPerformance or camera/focus timing. Use ordinary lenses for travel, physical action and ensembles. Respect explicit framing.
+            For a lasting mark on a surface that carries a memory, a clue or a reveal, isolate the mark itself for a beat when appropriate. Use 焊痕特写 for a weld on a metal railing, 刻痕特写 for a score or gouge in a rail, 裂纹特写 for a fracture in stone paving. Describe the actual surface and mark in beat. Keep the same location and use 静候 without faceBeat or speech. This is independent of the clock or lamp. Only one such mark per location. Never use a surface mark without support in the story. For a particular sewn button on the closed coat or jacket of a single standing adult, use 衣扣特写 on the beat when the audience needs to see the button itself to understand the story (e.g. a clue, repair or memory). Keep its position and colours in cast.design and name it in beat. This shows the actual garment. Use 静候, no prop, speech or hand gesture. A downward look already established can continue with 垂眼. Place the character's reaction on a visible face shot. Omit this lens for ordinary costume descriptions, manipulating a button, or a loose button. For any other object keep the actor and its surroundings visible with an ordinary lens. Never substitute a different object mentioned elsewhere in the story. Do not invent objects or extra beats for these lenses. All detail lenses require stationary acting (静候/表情/点头/摇头), unchanged x, no actorView, prop, originalPerformance or camera/focus timing. Use ordinary lenses for travel, physical action and ensembles. Respect explicit framing.
             "wind" means WEATHER only. Ask whether the trees would still move without the vehicle. 列车带起的风、衣角翻动及车尾离开后的发梢余动都由引擎从列车的位置计算。若只有车风而无自然风，每一镜都写 "wind":0，包括过车和余动的镜头。 For independent wind in the story, put a signed integer "wind" (-10...10) on the affected SHOT. Positive blows toward screen right (从左吹来), negative toward screen left (从右吹来). Choose strength from the story. Repeat on consecutive shots for a continuing breeze, use 0 when it dies down. Omit for unrelated stories. Keep the hair design independent of the gust.
             Match the acting controls to the visible change. A silent look, a smile or a pause can be played with faceBeat alone. Reserve originalPerformance.body and steps for a weight shift or footwork the audience needs to see. Keep the feet planted when only the expression changes.
             For a solo standing adult with a free hand, use the optional SHOT field "handBeat" for physical gestures explicitly present in the story. Use "抚胸" when a hand comes to rest against their own chest, "握拳" when they clench a fist at their side, "松开" when they unclench or lower the hand. Put the event on the matching source beat. The pose persists across quiet cuts until changed. For an already clenched hand, establish 握拳 on an earlier quiet shot at this location, even if only the later release is emphasized. Never start with 松开. Only with moves 静候, 表情, 点头 or 摇头, no prop, gestureTiming, actorView or originalPerformance. It may accompany faceBeat. When the fingers closing, opening or resting against cloth carry a silent beat, choose lens 手部特写 to isolate that gesture. Pair it with handBeat or cut to the held gesture in the same scene. Use 推进 when the face and hand need to be seen together. Omit for ordinary emotion, touching someone else, holding an object, or actions that require two hands.

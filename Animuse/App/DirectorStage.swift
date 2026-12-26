@@ -1803,12 +1803,24 @@ enum DirectorStage {
                 return root.anim.scaleX.value(at:t)*root.anim.scaleX.value(at:u)>0 &&
                     abs(root.anim.x.value(at:t)-root.anim.x.value(at:u))<0.01
             }
-            while samePose(tail+1),let gaze=board.shots[tail+1].faceBeat,
-                  gaze.lowersGaze,!gaze.lowersHead,gaze.actor==beat.actor,
-                  let timing=DirectorBoard.Shot.FaceBeat.landmarks(cuts[tail+1],peak:gaze.peak) {
-                tail+=1
+            while samePose(tail+1) {
+                // A silent cutaway contains no facial direction. Bridge
+                // it only if the next visible performance explicitly
+                // continues the same look, with no change of pose.
+                var next=tail+1
+                while samePose(next),board.shots[next].faceBeat==nil,
+                      let lens=DirectorBoard.DetailLens(rawValue:board.shots[next].lens),
+                      lens == .button || lens.isInsert {
+                    next+=1
+                }
+                guard samePose(next),let gaze=board.shots[next].faceBeat,
+                      gaze.lowersGaze,!gaze.lowersHead,gaze.actor==beat.actor,
+                      let timing=DirectorBoard.Shot.FaceBeat.landmarks(cuts[next],peak:gaze.peak) else { break }
+                for j in (tail+1)...next {
+                    p.layers[rig.base].tags.append("director:head-hold:\(j+1)")
+                }
+                tail=next
                 release=timing.settle
-                p.layers[rig.base].tags.append("director:head-hold:\(tail+1)")
             }
             var last=cuts[tail].upperBound-1,returned=last
             // Recover off camera if the following shot is an insert.
@@ -2504,7 +2516,9 @@ enum DirectorStage {
             let continuing=body.tags.contains("director:head-hold:\(i+1)")
             let held=(lowered || continuing) && (i==cuts.count-1 ||
                 body.tags.contains("director:head-recovery:\(i+2)") || body.tags.contains("director:head-hold:\(i+2)"))
+            let offscreen=continuing && board.shots[i].faceBeat==nil
             var poses = cut.map { frame -> EyePose in
+                if offscreen,let previous=plan.last { return previous.pose }
                 if let phrase {
                     let reflected=body.anim.scaleX.value(at:clock.seconds(frame))<0
                     // Carry only the fixation. Give this shot its own
@@ -2551,7 +2565,7 @@ enum DirectorStage {
             }
             // The stage target owns only the direction of sight. Keep
             // the authored brow, emotional timing and complete blink.
-            if glances[cut.lowerBound] != nil {
+            if !offscreen,glances[cut.lowerBound] != nil {
                 let acquire=i>0 && glances[cut.lowerBound-1]==nil
                 for j in poses.indices {
                     guard let ray=glances[cut.lowerBound+j] else { continue }
@@ -6532,6 +6546,79 @@ enum DirectorStage {
         return index
     }
 
+    /// Photograph the actual closure after breathing, wind and sleeve
+    /// deformation. One axis over the shot keeps a small motion in the
+    /// cloth visible. Never substitute the collar stud or a pocket stud.
+    private static func buttonLens(_ rig:Rig,head:DirectorPart,cut:Range<Int>,in p:inout Project) throws -> Int? {
+        guard let portrait=head.portrait,portrait.figure?.garment?.button != nil,
+              let index=rig.joints["躯干"],
+              let seam=DirectorFigure.Shoulder.registration(portrait,p.layers[index]),
+              let rim=seam.button.first else { return nil }
+        let coat=p.layers[index]
+        let front=framingMembers([rig],in:p)[0].filter {
+            $0.order>coat.order && $0.art != nil && $0.tags.contains(where:{ $0.hasPrefix("director:body:") })
+        }
+        let times=try drawnWalkSampleTimes(cut,in:p,shutter:true)
+        guard !times.isEmpty,p.layers.count+p.bones.count<=180_000/times.count else { return nil }
+        var sweep:Rect?,smallest=Double.infinity,largest=0.0
+        for t in times {
+            try Task.checkCancellation()
+            let pose=Pose(project:p,time:t)
+            guard pose.isVisible(coat),let art=VectorPointPose(layer:coat,pose:pose)?.canvas,
+                  art.shapes.count>=seam.button.upperBound else { return nil }
+            let box=Rect.bounding(points:LiveCloth.polygon(art.shapes[rim]))
+            guard !box.isEmpty else { return nil }
+            // Test the actual projected disc, including its rim. A
+            // V-shaped collar can cover the top without hiding the
+            // thread. Flatten each candidate occluder only once.
+            var probes=[box.center]
+            for command in art.shapes[rim].commands {
+                if let point=command.endPoint { probes.append(box.center.lerp(point,0.96)) }
+            }
+            for u in [-0.23,0.23] {
+                for v in [-0.23,0.23] { probes.append(box.center+Vec2(box.width*u,box.height*v)) }
+            }
+            func blocks(_ shape:VectorShape) -> Bool {
+                guard shape.opacity>0.5 else { return false }
+                let path=LiveCloth.polygon(shape)
+                let bounds=Rect.bounding(points:path)
+                return probes.contains { point in
+                    guard bounds.contains(point),var a=path.last else { return false }
+                    var winding=0
+                    for b in path { winding+=BucketCurve.winding(point,a,b); a=b }
+                    return winding != 0
+                }
+            }
+            if art.shapes.dropFirst(seam.button.upperBound).contains(where:blocks) { return nil }
+            for part in front where pose.isVisible(part) {
+                guard let bounds=EvaluatedFraming.bounds(part.id,pose:pose) else { return nil }
+                if probes.contains(where:bounds.contains) {
+                    guard let paint=VectorPointPose(layer:part,pose:pose)?.canvas,
+                          !paint.shapes.contains(where:blocks) else { return nil }
+                }
+            }
+            smallest=min(smallest,box.height)
+            largest=max(largest,box.height)
+            sweep=sweep?.union(box) ?? box
+        }
+        guard let box=sweep,smallest>0 else { return nil }
+        let end=min(98,514/largest,860/box.height,1350/box.width)
+        let axis=box.center
+        guard end.isFinite,end>=2,end*0.96*smallest>=360,
+              ensembleFits(box,centre:axis,zoom:end,width:p.canvasWidth,height:p.canvasHeight,safeFraction:0.92)
+        else { return nil }
+        for frame in cut {
+            let t=p.frameClock.seconds(frame),u=Double(frame-cut.lowerBound)/Double(cut.count-1)
+            let easing:Easing = frame==cut.upperBound-1 ? .segmentStep : .linear
+            p.camera.x.setKey(time:t,value:axis.x,easing:easing)
+            p.camera.y.setKey(time:t,value:axis.y,easing:easing)
+            p.camera.zoom.setKey(time:t,value:end*(0.96+0.04*u*u*(3-2*u)),easing:easing)
+        }
+        let marker="director:button:\(rim):\(seam.button.upperBound)"
+        if !p.layers[index].tags.contains(marker) { p.layers[index].tags.append(marker) }
+        return index
+    }
+
     // A detail is an optical cut into existing editable artwork. Measure
     // the rest sockets through every posed skull, so a blink cannot pump
     // the lens. A glass pane or dial must belong to this location's plate.
@@ -6540,6 +6627,10 @@ enum DirectorStage {
                                    in p:inout Project) throws -> Int? {
         guard (!lens.isInsert || insertRig != nil),(3...240).contains(cut.count),p.camera.useTrackCenter,
               p.camera.multiplane==nil,p.camera.subjectCues==nil,p.camera.smartChannels==nil else { return nil }
+        if lens == .button {
+            guard let insertRig else { return nil }
+            return try buttonLens(insertRig,head:head,cut:cut,in:&p)
+        }
         if lens == .hand {
             guard let insertRig else { return nil }
             return try handLens(insertRig,cut:cut,in:&p)
@@ -6637,7 +6728,7 @@ enum DirectorStage {
         guard let box=envelope,!box.isEmpty else { return nil }
         let end:Double,lead:Double,drop:Double
         switch lens {
-        case .hand: return nil // Articulated motion uses handLens above.
+        case .hand,.button: return nil // Both use the evaluated body artwork above.
         case .eyes:
             end=min(64,(profile ? 1030 : 1470)/box.width,530/box.height)
             lead=profile ? 134 : 0
@@ -9109,7 +9200,7 @@ enum DirectorStage {
                 let middle = (positions[0]+positions[positions.count-1])*9.6
                 var z = 1.0, cx = 960.0, cy = 540.0
                 switch shot.lens {
-                case "主角","对手","中间角色",DirectorBoard.DetailLens.eyes.rawValue,DirectorBoard.DetailLens.face.rawValue,DirectorBoard.DetailLens.hand.rawValue:
+                case "主角","对手","中间角色",DirectorBoard.DetailLens.eyes.rawValue,DirectorBoard.DetailLens.face.rawValue,DirectorBoard.DetailLens.hand.rawValue,DirectorBoard.DetailLens.button.rawValue:
                     guard let who = DirectorBoard.focusIndex(shot.lens,count:rigs.count) else {
                         throw DirectionFailure("特写角色与演员数量不一致。")
                     }

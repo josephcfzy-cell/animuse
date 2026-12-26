@@ -1911,7 +1911,11 @@ struct DirectorDrawing:Decodable {
     /// A measured figure has up to 128 head and 224 body fills. The extra
     /// capacity cannot be used for provider paths or a manual head repair.
     static func contourLimit(_ parts:[DirectorPart]) -> Int {
-        if parts.contains(where:{ $0.joint=="头" && $0.portrait?.figure != nil }) { return 352 }
+        if let figure=parts.first(where:{ $0.joint=="头" })?.portrait?.figure {
+            // A sewn close-up adds the four eyelets, crossed thread,
+            // buttonhole and topstitching to the native coat pattern.
+            return 352 + (figure.garment?.button == nil ? 0 : 72)
+        }
         let count=parts.first(where:{ $0.joint=="头" && $0.portrait != nil })?.art.shapes.count ?? 0
         return mostContours+min(48,max(0,count-80))
     }
