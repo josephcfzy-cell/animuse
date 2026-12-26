@@ -4134,21 +4134,23 @@ extension DirectorPortrait {
         static func acting(_ phrases:[Int:FilmAgentStory.FacePhrase],spoken:Set<Int>) -> [Int:Vec2] {
             var samples=[Int:Vec2]()
             for (i,phrase) in phrases {
-                func pose(_ mood:FilmAgentStory.DrawnMood) -> Vec2 {
+                func pose(_ mood:FilmAgentStory.DrawnMood,_ smile:DirectorBoard.Shot.FaceBeat.Smile?) -> Vec2 {
                     if mood == .happy {
                         guard !spoken.contains(i) else { return Vec2(0,1) }
-                        if phrase.smile == .laugh { return Vec2(0.84,1) }
-                        if phrase.smile == .bright { return Vec2(0.20,1) }
+                        if smile == .laugh { return Vec2(0.84,1) }
+                        if smile == .bright { return Vec2(0.20,1) }
                         return Vec2(0,1)
                     }
                     if mood == .surprised && !spoken.contains(i) { return Vec2(0.46,0) }
                     return .zero
                 }
-                let a=pose(phrase.first),b=pose(phrase.last)
+                let a=pose(phrase.first,phrase.smile),b=pose(phrase.last,phrase.smile)
                 guard a != .zero || b != .zero else { continue }
+                let earlier=pose(.happy,phrase.incoming)
                 for f in phrase.cut {
                     let (x,y)=phrase.weights(f)
-                    samples[f]=a*x+b*y
+                    let share=phrase.carried(f)
+                    samples[f]=a*(x-share)+earlier*share+b*y
                 }
             }
             return samples

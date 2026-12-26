@@ -293,6 +293,7 @@ extension DirectorFigure {
         let beat:FilmAgentStory.FacePhrase
         let gain:Double
         let resting:Bool
+        let entry:Sample?
 
         struct Accent {
             let nod,lean,breath,open:Double
@@ -324,25 +325,28 @@ extension DirectorFigure {
                 let x=min(1,max(0,Double(f-l)/Double(max(1,r-l))))
                 return x*x*(3-2*x)
             }
-            func channel(_ first:Double,_ last:Double,_ lag:Int,_ prep:Double) -> Double {
+            func channel(_ first:Double,_ last:Double,_ lag:Int,_ prep:Double,_ previous:Double?) -> Double {
                 let hit=min(beat.settle-2,beat.peak+lag)
                 let lift=min(hit-1,start+lead+lag)
                 let wait=min(beat.settle-2,max(hit,beat.hold+lag))
                 let rest=min(end-1,beat.settle+lag)
-                let load=lead>=3 ? prep*ease(start+lag,lift) : 0
+                let load=previous==nil && lead>=3 ? prep*ease(start+lag,lift) : 0
                 let target=ease(lift,hit)
                 let answer=ease(wait,rest)
                 let release=resting ? 1 : 1-ease(rest,end)
                 let intensity=beat.first==beat.last ? 0.52 : 0.77
                 let arrive=first*(target-load*(1-target))
-                return gain*release*(arrive*(1-answer)+last*intensity*answer)
+                // The previous drawing already includes the previous
+                // lens gain. Preserve it in character space on the cut.
+                let retained=(previous ?? 0)*(1-target)
+                return retained+gain*release*(arrive*(1-answer)+last*intensity*answer)
             }
-            let nod=channel(a.nod,b.nod,0,0.14)
-            let lean=channel(a.lean,b.lean,delay,0.08)
-            let rise=channel(a.breath,b.breath,delay,0.08)
-            let arm=channel(a.open,b.open,delay+1,0)
-            let elbow=channel(a.open,b.open,delay+2,0)
-            let wrist=channel(a.open,b.open,delay+3,0)
+            let nod=channel(a.nod,b.nod,0,0.14,entry?.nod)
+            let lean=channel(a.lean,b.lean,delay,0.08,entry?.lean)
+            let rise=channel(a.breath,b.breath,delay,0.08,entry.map { $0.stretch-1 })
+            let arm=channel(a.open,b.open,delay+1,0,entry?.shoulder)
+            let elbow=channel(a.open,b.open,delay+2,0,entry?.elbow)
+            let wrist=channel(a.open,b.open,delay+3,0,entry?.wrist)
             return Sample(nod:nod,lean:lean,stretch:1+rise,
                           shoulder:arm,elbow:elbow,wrist:wrist)
         }

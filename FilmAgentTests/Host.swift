@@ -1494,14 +1494,15 @@ actor GLM54LiveTest {
         let clock=p.frameClock
         for (i,cut) in cuts.enumerated() where root.tags.contains("director:reaction:\(i+1)") {
             let held=root.tags.contains("director:reaction-hold:\(i+1)")
+            let joined=root.tags.contains("director:smile-link:\(i+1)")
             let start=cut.lowerBound,end=cut.upperBound-1
             let a=clock.seconds(start),b=clock.seconds(end)
-            if held {
+            if held || joined {
                 guard i>0,let previous=cuts[i-1].last else { throw FilmRequestError.failed }
                 for layer in [head,coat] {
                     for track in [layer.anim.x,layer.anim.y,layer.anim.rotation,layer.anim.scaleY] {
                         let last=track.value(at:clock.seconds(previous))
-                        guard abs(last-track.value(at:a))<0.001,abs(last-track.value(at:b))<0.001 else {
+                        guard abs(last-track.value(at:a))<0.001,joined || abs(last-track.value(at:b))<0.001 else {
                             throw FilmRequestError.failed
                         }
                     }
@@ -1510,7 +1511,8 @@ actor GLM54LiveTest {
                 guard let beat=board.shots[i].faceBeat,!beat.lowersGaze,beat.actor==0,
                       abs(head.anim.rotation.value(at:a))<0.001,
                       abs(coat.anim.scaleY.value(at:a)-1)<0.0001 else { throw FilmRequestError.failed }
-                if i+1<cuts.count,!root.tags.contains("director:reaction-hold:\(i+2)") {
+                if i+1<cuts.count,!root.tags.contains("director:reaction-hold:\(i+2)"),
+                   !root.tags.contains("director:smile-link:\(i+2)") {
                     guard abs(head.anim.rotation.value(at:b))<0.001,
                           abs(coat.anim.scaleY.value(at:b)-1)<0.0001 else { throw FilmRequestError.failed }
                 }
@@ -1544,7 +1546,7 @@ actor GLM54LiveTest {
             let lag=Double(bodyTime-neckTime)/2
             print("Online reaction · shot \(i+1) · \(board.shots[i].faceBeat?.mood ?? "held") · \(ticks.count) samples · nod \(bend) · lean \(lean) · breath \(breath) · lag \(lag) · gap \(gap)")
             guard gap<0.10,bend>0.05,lean>0.02,breath>0.001,
-                  held || (lag>0 && lag<=5) else { throw FilmRequestError.failed }
+                  held || joined || (lag>0 && lag<=5) else { throw FilmRequestError.failed }
             if !held,let beat=board.shots[i].faceBeat,
                let marks=DirectorBoard.Shot.FaceBeat.landmarks(cut,peak:beat.peak),
                let path=ProcessInfo.processInfo.environment["ANIMUSE_GLM54_PREVIEWS"],!path.isEmpty {
@@ -2929,6 +2931,36 @@ actor GLM54LiveTest {
                     guard lift>0.001,drift<0.001 else { throw FilmRequestError.failed }
                 } else if phrases[tail-1]?.last == .happy {
                     print("Online pullback · separate performance")
+                }
+            }
+            if board.cast.count==1,let root=p.layers.first(where:{ $0.tags.contains(DirectorFigure.Wave.tag) }),
+               bank?.tags.contains("film-drawn-dialogue") != true {
+                for i in cuts.indices where i>0 && root.tags.contains("director:smile-link:\(i+1)") {
+                    let a=cuts[i-1].upperBound-1,b=cuts[i].lowerBound
+                    func drawing(_ f:Int) -> [Vec2]? {
+                        let t=p.frameClock.seconds(max(f,0))
+                        if let bank {
+                            guard let id=bank.childIDs.first,let cel=p.layer(id) else { return nil }
+                            if f<0 { return cel.art.map { PointEditing.points(in:$0).map(\.position) } }
+                            return cel.pointAnimation?.positions(at:t)
+                        }
+                        guard let art=f<0 ? layer.art : layer.vectorArt(at:t,samplingPaint:false),embedded else { return nil }
+                        return PointEditing.points(in:VectorArt(shapes:Array(art.shapes[lip..<(lip+4)]))).map(\.position)
+                    }
+                    guard let rest=drawing(-1),let last=drawing(a),let first=drawing(b),
+                          rest.count==last.count,last.count==first.count else { throw FilmRequestError.failed }
+                    let lift=zip(rest,last).map { $0.distance(to:$1) }.max() ?? 0
+                    let gap=zip(last,first).map { $0.distance(to:$1) }.max() ?? 0
+                    print("Online smile join · F\(a) to \(b) · lift \(lift) · gap \(gap)")
+                    guard lift>0.01,gap<0.001 else { throw FilmRequestError.failed }
+                    if let path=ProcessInfo.processInfo.environment["ANIMUSE_GLM54_PREVIEWS"],!path.isEmpty {
+                        let folder=URL(fileURLWithPath:path,isDirectory:true).appendingPathComponent("joins")
+                        try FileManager.default.createDirectory(at:folder,withIntermediateDirectories:true)
+                        for f in (a-1)...(b+1) {
+                            let data=try StandaloneSVG.encode(p,time:p.frameClock.seconds(f))
+                            try data.write(to:folder.appendingPathComponent("frame-\(f)-\(UUID().uuidString).svg"),options:.withoutOverwriting)
+                        }
+                    }
                 }
             }
             var spans=[Int](),visible=0,checked=0,contacts=0

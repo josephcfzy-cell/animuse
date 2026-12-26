@@ -2155,9 +2155,14 @@ enum FilmAgentStory {
                 var drawings:(from:[[Vec2]],to:[[Vec2]])?
                 if let from=chart?.drawing(phrase.first,silent:!spoken.contains(k),smile:phrase.smile),
                    let to=chart?.drawing(phrase.last,silent:!spoken.contains(k),smile:phrase.smile) { drawings=(from,to) }
+                var start=drawings
+                if let incoming=phrase.incoming,let closed=chart?.drawing(.happy,silent:true,smile:incoming),
+                   let end=drawings?.to { start=(closed,end) }
                 for f in hold?.landmarks(cut) ?? phrase.mouthFrames {
-                    let (x,y)=phrase.weights(hold?.sample(f) ?? f)
-                    frames.append(LipFrame(frame:f,a:a,b:b,x:x,y:y,hold:f==cut.upperBound-1,drawings:drawings))
+                    let source=hold?.sample(f) ?? f
+                    let (x,y)=phrase.weights(source)
+                    let poses=source==phrase.cut.lowerBound ? start : drawings
+                    frames.append(LipFrame(frame:f,a:a,b:b,x:x,y:y,hold:f==cut.upperBound-1,drawings:poses))
                 }
             } else {
                 let a=moods[k].transform(mouth:lip,in:space,facing:facing)
@@ -2307,6 +2312,29 @@ enum FilmAgentStory {
         let blinkFrame:Int?
         let emphasis:String?
         let smile:DirectorBoard.Shot.FaceBeat.Smile?
+        var incoming:DirectorBoard.Shot.FaceBeat.Smile?
+        var continues=false
+
+        // The stage establishes physical continuity once. Share those
+        // joins with both the embedded lips and the editable speech bank.
+        static func join(_ beats:inout [Int:FacePhrase],root:Layer,blocked:Set<Int> = []) {
+            for i in beats.keys.sorted() where i>0 && !blocked.contains(i-1) && !blocked.contains(i) {
+                guard root.tags.contains("director:smile-link:\(i+1)"),
+                      let earlier=beats[i-1],let next=beats[i],
+                      earlier.cue.isEmpty,next.cue.isEmpty,earlier.last == .happy,
+                      next.first == .happy,let style=earlier.smile else { continue }
+                beats[i-1]?.continues=true
+                beats[i]?.incoming=style
+            }
+        }
+
+        // Contribution of the previous settled smile. The new style
+        // reaches full strength only at its own directed peak.
+        func carried(_ frame:Int) -> Double {
+            guard incoming != nil,frame<peak else { return 0 }
+            let t=min(1,max(0,Double(frame-cut.lowerBound)/Double(peak-cut.lowerBound)))
+            return 0.68*(1-t*t*(3-2*t))
+        }
 
         static func eligible(actor:Int,shot:DirectorBoard.Shot,frontDrawing:Bool=false) -> Bool {
             guard shot.handoff==nil,shot.duel==nil,shot.listenerReaction==nil,
@@ -2372,13 +2400,17 @@ enum FilmAgentStory {
             let (arrival,release,landing)=timing(lead:lead)
             let hit=lead==2 ? min(start+3,arrival) : arrival
             let resolved=lead==2 ? min(release+3,landing) : landing
-            if frame<=hit { return (ramp(start,hit),0) }
+            if frame<=hit {
+                let rise=ramp(start,hit)
+                return (incoming==nil ? rise : 0.68+0.32*rise,0)
+            }
             if frame<=release { return (1,0) }
             let strength:Double = first==last ? 0.68 : 0.88
             if frame<resolved {
                 let t=ramp(release,resolved)
                 return (1-t,strength*t)
             }
+            if continues { return (0,strength) }
             let leave=lead==2 ? max(resolved,end-3) : resolved
             return (0,strength*(1-ramp(leave,end)))
         }
@@ -2443,7 +2475,7 @@ enum FilmAgentStory {
             let strength:Double=first==last ? 0.68 : 0.88
             let down=cue.contains("垂眼") && !cue.contains("抬眼")
             let carry=down && ((enterDown && frame<=peak) || (exitDown && frame>=peak))
-            let fixation=carry ? 1 : min(1,look+then/strength)
+            let fixation=carry || (incoming != nil && frame<=peak) ? 1 : min(1,look+then/strength)
             if cue.contains("抬眼") || cue.contains("垂眼") {
                 gaze=Vec2(0,(cue.contains("抬眼") ? -1.0 : 1.0)*fixation)
             } else if let gazeSide {
@@ -2474,15 +2506,26 @@ enum FilmAgentStory {
             let joy=(first == .happy ? eye : 0)+(last == .happy ? other : 0)
             // The lower lids rise with the cheeks. Keep explicit blinking
             // and eye-opening directions on their own clock.
-            let liftCheeks:Double=smile == .laugh ? 0.39 : (smile == .bright ? 0.12 : 0)
-            if !opens && !closes { height *= 1-liftCheeks*joy }
-            let shut:Double
+            func lift(_ style:DirectorBoard.Shot.FaceBeat.Smile?) -> Double {
+                style == .laugh ? 0.39 : (style == .bright ? 0.12 : 0)
+            }
+            let previous=carried(expressionFrame ?? frame)
+            let live=max(0,joy-previous)
+            let liftCheeks=lift(smile)*live+lift(incoming)*previous
+            if !opens && !closes { height *= 1-liftCheeks }
+            var shut:Double
             if closes || opens {
                 shut=opens && closes ? eye : (closes ? (frame<peak ? eye : 1) : (frame<peak ? 1-eye : 0))
             } else if let blinkFrame {
                 let d=frame-blinkFrame
                 shut=max(0,min(1,Double(d+2)/2,Double(3-d)/3))
             } else { shut=0 }
+            // A full laugh briefly closes on the upturned lash. Keep
+            // an explicitly directed blink or open eye independent.
+            if !opens && !closes && !cue.contains("眨眼"),smile == .laugh {
+                let t=min(1,max(0,(live-0.74)/0.24))
+                shut=max(shut,t*t*(3-2*t))
+            }
             height=height*(1-shut)+0.08*shut
             let (hit,release,_)=timing(lead:1)
             let ease=min(1,max(0,Double(frame-hit)/4),max(0,Double(release-frame)/4))
@@ -2500,7 +2543,7 @@ enum FilmAgentStory {
             // Drive cheek contact from its own expression weight. During
             // a transition, the two lid biases can cancel before the
             // cheek has settled back into its resting position.
-            let lids=LidMotion(smile:min(1,joy*(1+liftCheeks)),bias:bias,closure:shut,opening:opening,
+            let lids=LidMotion(smile:min(1,joy+liftCheeks),bias:bias,closure:shut,opening:opening,
                                rise:liftDelta,angle:tiltDelta)
             return FaceSample(height:max(0.08,height),lift:rise,tilt:angle,gaze:gaze,lids:lids)
         }
@@ -3294,6 +3337,9 @@ enum FilmAgentStory {
             let blocked=Set(slots.indices.filter { roles[$0]==actor }.compactMap { n in
                 cuts.firstIndex(where:{ $0.overlaps(slots[n].frames) })
             })
+            if measured != nil,let root=p.layer(p.layers[face].parentID) {
+                FacePhrase.join(&phrases,root:root,blocked:blocked)
+            }
             var holds=measured == nil ? [:] :
                 SmileHold.plan(shots,cuts:cuts,phrases:phrases,blocked:blocked)
             if let measured,LipActing(measured,ids:p.layers[owner].childIDs,in:p) != nil {

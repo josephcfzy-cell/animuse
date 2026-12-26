@@ -1912,6 +1912,29 @@ enum DirectorStage {
             beats[i]=FilmAgentStory.FacePhrase(actor:0,shot:board.shots[i],cut:cut,cue:"")
         }
         guard !beats.isEmpty else { return }
+        var joins=Set<Int>()
+        // A change from a small smile to a grin must not pass through
+        // neutral at a camera cut. Only carry two stationary, silent,
+        // explicitly directed smiles at the same mark and facing.
+        for i in beats.keys.sorted() where i>0 {
+            guard let before=beats[i-1],let next=beats[i],
+                  before.first == .happy,before.last == .happy,before.smile != nil,
+                  next.first == .happy,next.last == .happy,next.smile != nil,
+                  before.cue.isEmpty,next.cue.isEmpty,places[i-1]==places[i],
+                  board.shots[i-1].end==board.shots[i].end,
+                  cuts[i-1].upperBound==cuts[i].lowerBound,
+                  let last=cuts[i-1].last else { continue }
+            let t=clock.seconds(last),u=clock.seconds(cuts[i].lowerBound)
+            guard root.anim.scaleX.value(at:t)*root.anim.scaleX.value(at:u)>0,
+                  abs(root.anim.x.value(at:t)-root.anim.x.value(at:u))<0.01,
+                  [i-1,i].allSatisfy({ k in
+                      board.shots[k].beat.range(of:#"[“”「」『』"]|说话|开口|收起笑|收敛|不再笑|笑容消失|笑意消失|止住"#,
+                                                 options:.regularExpression)==nil
+                  }) else { continue }
+            joins.insert(i)
+            p.layers[rig.base].tags.append("director:smile-link:\(i+1)")
+        }
+        var entry:DirectorFigure.Reaction.Sample?
         var holds=FilmAgentStory.SmileHold.plan(board.shots,cuts:cuts,phrases:beats)
         FilmAgentStory.SmileHold.finish(&holds,shots:board.shots,cuts:cuts,beats:beats,glances:[:])
         for i in beats.keys.sorted() {
@@ -1929,7 +1952,9 @@ enum DirectorStage {
                     root.anim.scaleX.value(at:clock.seconds(last))>0
                 }
             let end=stay ? tail : i
-            let motion=DirectorFigure.Reaction(beat:beat,gain:gain,resting:stay)
+            let motion=DirectorFigure.Reaction(beat:beat,gain:gain,resting:stay || joins.contains(i+1),
+                                               entry:joins.contains(i) ? entry : nil)
+            entry=joins.contains(i+1) ? motion.sample(last) : nil
             for j in i...end {
                 p.layers[rig.base].tags.append("director:reaction:\(j+1)")
                 if j>i { p.layers[rig.base].tags.append("director:reaction-hold:\(j+1)") }
@@ -2593,6 +2618,7 @@ enum DirectorStage {
         }
         var beats=[Int:FilmAgentStory.FacePhrase]()
         for (i,phrase) in phrases.enumerated() { beats[i]=phrase }
+        FilmAgentStory.FacePhrase.join(&beats,root:body)
         let measured=focus != nil || profile != nil
         let profileAim=profile == nil || glances.isEmpty ? nil : ProfileFixation(part)
         var holds=measured ? FilmAgentStory.SmileHold.plan(board.shots,cuts:cuts,phrases:beats) : [:]
@@ -2618,7 +2644,7 @@ enum DirectorStage {
         for (i,cut) in cuts.enumerated() where !cut.isEmpty {
             try Task.checkCancellation()
             let gain = repair?.listenerGain(i,actor:actor) ?? 1
-            let smile=holds[i],phrase=smile?.source ?? phrases[i]
+            let smile=holds[i],phrase=smile?.source ?? beats[i]
             let mouthFrames=smile?.landmarks(cut) ?? phrase?.mouthFrames ?? []
             let span=waveSpan(board.shots[i],index:i,actor:actor,cut:cut,matches:matches,walks:walks)
             let recovery=release.flatMap { $0.covers(i) ? $0 : nil }
@@ -2772,7 +2798,7 @@ enum DirectorStage {
         for sample in plan {
             try Task.checkCancellation()
             let time=clock.seconds(sample.frame)
-            let pose=sample.pose,smile=holds[sample.cut],phrase=smile?.source ?? phrases[sample.cut]
+            let pose=sample.pose,smile=holds[sample.cut],phrase=smile?.source ?? beats[sample.cut]
             var key=keys[time] ?? VectorPointKey(time:time,positions:hair?.positions(at:time) ?? rest,
                                                   easing:.linear,hold:sample.hold)
             if pose != EyePose() {
@@ -2788,10 +2814,14 @@ enum DirectorStage {
             }
             if let phrase,let a=drawing(phrase.first),let b=drawing(phrase.last),
                a.count==lipSlots.count,b.count==lipSlots.count {
-                let (x,y)=phrase.weights(smile?.sample(sample.frame) ?? sample.frame)
+                let frame=smile?.sample(sample.frame) ?? sample.frame
+                let (x,y)=phrase.weights(frame)
+                let prior=phrase.incoming.flatMap { grins[$0] ?? lips?.poses[.happy] }
+                let share=phrase.carried(frame)
                 for (n,slot) in lipSlots.enumerated() {
                     let q=rest[slot]
-                    key.positions[slot]=q+(a[n]-q)*x+(b[n]-q)*y
+                    let carried=(prior?[n] ?? a[n])-a[n]
+                    key.positions[slot]=q+(a[n]-q)*x+(b[n]-q)*y+carried*share
                     if key.positions[slot].distance(to:q)>0.01 { moved=true }
                 }
             }
