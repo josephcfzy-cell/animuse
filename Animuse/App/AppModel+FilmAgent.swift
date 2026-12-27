@@ -2166,7 +2166,7 @@ extension AppModel {
                         assets.actorIDs.isEmpty && !controls.turnaround && !lockAdaptation
                     let language=prose ? DirectorBoard.novelInstructions : DirectorBoard.instructions
                     var instruction = language + DirectorBoard.lightInstructions(brief) + DirectorBoard.continuousWalkInstruction(brief)
-                    if refinedArt { instruction += "\n" + DirectorBoard.OriginalLook.instructions }
+                    if refinedArt { instruction += "\n" + (prose ? DirectorBoard.OriginalLook.painting : DirectorBoard.OriginalLook.instructions) }
                     if assets.actorIDs.isEmpty && !controls.turnaround && refinedArt {
                         instruction += DirectorBoard.inkViewPrompt
                     }
@@ -3267,7 +3267,7 @@ extension AppModel {
                     let tracking=DirectorStage.inkTargets(board,actor:index,locations:locations,sets:script.originalSets,in:project)
                     let pupilKeys = try FilmAgentStory.performDrawing(target,for:index,name:name,
                         guide:eyeGuides[index],cuts:cuts,slots:pictureSlots,roles:roles,shots:board.shots,
-                        refined:board.originalLook != nil,repair:script.shotRepair,
+                        refined:board.originalLook != nil,issuedExpressions:board.issuedExpressions==true,repair:script.shotRepair,
                         measuredHead:parts.first { $0.joint=="头" },look:board.originalLook,fixtures:fixtures,tracking:tracking,in:&project)
                     let prefix="director:face-phrases:"
                     if let owner=project.layer(target),let tag=owner.tags.first(where:{ $0.hasPrefix(prefix) }),

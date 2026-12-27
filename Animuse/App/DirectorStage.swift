@@ -2656,7 +2656,7 @@ enum DirectorStage {
             if directLids,let travel {
                 movingIris.append((group.first+travel.firstShape)..<(group.first+group.eye))
             }
-            let gap = eye.minY-brow.maxY
+            let gap = max(0,group.clearance(in:art,eye:eye,brow:brow))
             let rise = min(gap*0.3,art.bounds.maxY-eye.maxY)
             let limit = 1+2*max(0,rise)/eye.height
             let paired:Double = centres.count==2 ? (eye.center.x==centres[0] ? -1 : 1) : 0
@@ -2834,8 +2834,9 @@ enum DirectorStage {
                 }
             }
         }
+        let commissioned=board.issuedExpressions==true && part.inkIndex != nil
         let phrases:[FilmAgentStory.FacePhrase?]=cuts.enumerated().map { i,cut in
-            guard board.originalLook != nil,!cut.isEmpty else { return nil }
+            guard !commissioned,board.originalLook != nil,!cut.isEmpty else { return nil }
             return FilmAgentStory.FacePhrase(actor:actor,shot:board.shots[i],cut:cut,cue:"",
                                               frontDrawing:board.shots[i].actorView?.angle == .front)
         }
@@ -2886,7 +2887,14 @@ enum DirectorStage {
             let held=(lowered || continuing) && (i==cuts.count-1 ||
                 body.tags.contains("director:head-recovery:\(i+2)") || body.tags.contains("director:head-hold:\(i+2)"))
             let offscreen=continuing && board.shots[i].faceBeat==nil
+            let authored=commissioned ? board.shots[i].eyeTrack(actor) : nil
+            let stamps=try authored?.frames(cut) ?? []
+            let targets=Set(stamps)
             var poses = cut.map { frame -> EyePose in
+                if commissioned {
+                    let mirrored=body.anim.scaleX.value(at:clock.seconds(frame))<0
+                    return authored?.sample(frame,times:stamps,mirrored:mirrored) ?? .init()
+                }
                 if offscreen,let previous=plan.last { return previous.pose }
                 if let phrase {
                     let reflected=body.anim.scaleX.value(at:clock.seconds(frame))<0
@@ -2936,7 +2944,7 @@ enum DirectorStage {
             }
             // The stage target owns only the direction of sight. Keep
             // the authored brow, emotional timing and complete blink.
-            if !offscreen,glances[cut.lowerBound] != nil {
+            if !offscreen,authored?.aims != true,glances[cut.lowerBound] != nil {
                 let acquire=i>0 && glances[cut.lowerBound-1]==nil
                 for j in poses.indices {
                     guard let ray=glances[cut.lowerBound+j] else { continue }
@@ -2978,10 +2986,10 @@ enum DirectorStage {
                 let end = j == poses.count-1
                 let pose = poses[j]
                 let mouthKey=lips != nil && mouthFrames.contains(cut.lowerBound+j)
-                if !mouthKey && j > 0 && !end && pose == poses[j-1] && pose == poses[j+1] && keys[time] == nil { continue }
+                if !mouthKey && !targets.contains(cut.lowerBound+j) && j > 0 && !end && pose == poses[j-1] && pose == poses[j+1] && keys[time] == nil { continue }
                 let frame=cut.lowerBound+j
                 let blink=phrase?.blinkFrame==frame
-                if j==0 || end || mouthKey || blink { fixed.insert(frame) }
+                if j==0 || end || mouthKey || blink || targets.contains(frame) { fixed.insert(frame) }
                 plan.append((frame,i,pose,end))
             }
         }
@@ -3026,7 +3034,10 @@ enum DirectorStage {
                 }
                 controls.append(values)
             }
-            guard let chosen=try portraitSamples(plan.map(\.frame),motion:controls,fixed:fixed,limit:limit) else { return }
+            guard let chosen=try portraitSamples(plan.map(\.frame),motion:controls,fixed:fixed,limit:limit) else {
+                if commissioned { throw DirectionFailure("眼部指令超过该头部的可编辑帧预算，请减少冗余眼神关键帧或合并笔迹。") }
+                return
+            }
             plan.removeAll { !chosen.contains($0.frame) }
             keys=keys.filter { chosen.contains(Int(($0.key*clock.rate).rounded())) }
         }
@@ -3091,6 +3102,23 @@ enum DirectorStage {
                 moved=true
             }
             keys[time] = key
+        }
+        if commissioned {
+            let requested=board.shots.compactMap { $0.eyeTrack(actor) }
+            if !requested.isEmpty {
+                head.tags.append("director:eye-keys:\(actor)")
+                #if ANIMUSE_FILM_HOST
+                if GLM54LiveTest.enabled {
+                    print("Online face control · actor \(actor) · \(requested.count) tracks · \(requested.reduce(0){ $0+$1.keys.count }) keys · \(plan.count) samples")
+                }
+                #endif
+            }
+            // The aperture belongs to the drawing even if the artist
+            // holds the gaze and issues no motion at all.
+            if !moved,!movingIris.isEmpty {
+                head.art=try DirectorInk.aperture(art,iris:movingIris)
+                head.tags.append(DirectorInk.eyeClip)
+            }
         }
         guard moved else { return }
         var track = VectorPointAnimation(art:art)

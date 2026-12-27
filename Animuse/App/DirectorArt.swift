@@ -185,6 +185,57 @@ struct DirectorPart: Codable {
                   pupil < eye,first >= 0,first <= art.shapes.count-eye-brow else { return nil }
             return first..<(first+eye+brow)
         }
+        // A tilted brow and lid may have overlapping axis-aligned boxes
+        // while remaining well separated at every common x. On subdivided
+        // edges the vertical gap is linear, so its minimum occurs at the x
+        // of a vertex of either contour. Keep the old conservative value
+        // for legacy rigs, degenerate curves and excessive subdivision.
+        static func clearance(_ fixed:[VectorShape],_ marks:[VectorShape],boxGap:Double) -> Double {
+            guard boxGap<1.5 else { return boxGap }
+            let tolerance=0.0125
+            var edges=[(a:Vec2,b:Vec2,lid:Bool)]()
+            var knots=Set<Double>()
+            for (layer,shape) in (fixed+marks).enumerated() {
+                guard let pts=try? DirectorInk.measuredLoop(shape,tolerance:tolerance).line,
+                      pts.count>=4,edges.count+pts.count<=4096 else { return boxGap }
+                for (p,q) in zip(pts,pts.dropFirst()) {
+                    edges.append((p.x<q.x ? p : q,p.x<q.x ? q : p,layer<fixed.count))
+                    knots.insert(p.x)
+                    knots.insert(q.x)
+                }
+            }
+            let xs=knots.sorted(),slots=Dictionary(uniqueKeysWithValues:xs.enumerated().map { ($1,$0) })
+            var low=Array(repeating:Double.infinity,count:xs.count)
+            var high=Array(repeating:-Double.infinity,count:xs.count)
+            var budget=65536
+            for edge in edges {
+                let a=edge.a,b=edge.b
+                guard let start=slots[a.x],let end=slots[b.x] else { return boxGap }
+                budget-=end-start+1
+                guard budget>=0 else { return boxGap }
+                for j in start...end {
+                    let height:Double
+                    if start==end {
+                        height=edge.lid ? min(a.y,b.y) : max(a.y,b.y)
+                    } else {
+                        height=a.y+(b.y-a.y)*((xs[j]-a.x)/(b.x-a.x))
+                    }
+                    if edge.lid { low[j]=min(low[j],height) }
+                    else { high[j]=max(high[j],height) }
+                }
+            }
+            var gap=Double.infinity
+            for i in xs.indices { gap=min(gap,low[i]-high[i]) }
+            return gap.isFinite ? max(boxGap,gap-2*tolerance) : boxGap
+        }
+
+        func clearance(in art:VectorArt,eye socket:Rect,brow marks:Rect) -> Double {
+            let gap=socket.minY-marks.maxY
+            guard inkBounds==true,gap<1.5,let slots=range(in:art) else { return gap }
+            let shapes=art.shapes[slots]
+            return Self.clearance(Array(shapes.prefix(eye-pupil)),Array(shapes.suffix(brow)),boxGap:gap)
+        }
+
         func boxes(in art:VectorArt) -> (eye:Rect,brow:Rect)? {
             guard let range = range(in:art) else { return nil }
             let shapes = art.shapes[range]
@@ -218,36 +269,43 @@ struct DirectorPart: Codable {
         examineEyes(groups,strict:true,scale:scale).error
     }
 
+    func eyeFault(_ groups:[EyeGroup],scale:Double) -> (message:String,at:Int?)? {
+        let result=examineEyes(groups,strict:true,scale:scale)
+        guard let message=result.error else { return nil }
+        return (message,result.at)
+    }
+
     /// The same test drives binding and the model's correction notes. Match
     /// lengths to the active drawing window, including for close drawings.
-    private func examineEyes(_ requested:[EyeGroup]?,strict:Bool,scale:Double) -> (groups:[EyeGroup]?,error:String?) {
+    private func examineEyes(_ requested:[EyeGroup]?,strict:Bool,scale:Double) -> (groups:[EyeGroup]?,error:String?,at:Int?) {
         func value(_ x:Double) -> String { String(format:"%.2f",x*scale) }
         guard joint=="头",let requested,(1...2).contains(requested.count) else {
-            return (nil,"眼眉索引需对应实际绘制的可见眼睛。")
+            return (nil,"眼眉索引需对应实际绘制的可见眼睛。",nil)
         }
         var occupied=Set<Int>(),boxes=[Rect](),groups=[EyeGroup]()
         for lock in hair ?? [] {
-            guard let range=lock.slots(in:art) else { return (nil,"头发索引越界，请核对路径起点和条数。") }
+            guard let range=lock.slots(in:art) else { return (nil,"头发索引越界，请核对路径起点和条数。",nil) }
             occupied.formUnion(range)
         }
         for (i,group) in requested.enumerated() {
             guard let range=group.range(in:art) else {
-                return (nil,"第 \(i+1) 组眼眉索引越界。头层共 \(art.shapes.count) 笔，眼 1–9 笔、眉 1–2 笔、移动瞳孔 0–5 笔，眼部总笔数需大于瞳孔笔数。")
+                return (nil,"第 \(i+1) 组眼眉索引越界。头层共 \(art.shapes.count) 笔，眼 1–9 笔、眉 1–2 笔、移动瞳孔 0–5 笔，眼部总笔数需大于瞳孔笔数。",i)
             }
             guard occupied.isDisjoint(with:range) else {
-                return (nil,"第 \(i+1) 组眼眉与前一组或可动发束共用了笔迹。请把各自的路径和索引分开。")
+                return (nil,"第 \(i+1) 组眼眉与前一组或可动发束共用了笔迹。请把各自的路径和索引分开。",i)
             }
             guard let (eye,brow)=group.boxes(in:art),!eye.isEmpty,!brow.isEmpty else {
-                return (nil,"第 \(i+1) 组眼眉未形成完整轮廓。")
+                return (nil,"第 \(i+1) 组眼眉未形成完整轮廓。",i)
             }
             guard eye.width>=3,eye.height>=3 else {
-                return (nil,"第 \(i+1) 组固定眼形为 \(value(eye.width))×\(value(eye.height))，宽和高都应至少 \(value(3))。")
+                return (nil,"第 \(i+1) 组固定眼形为 \(value(eye.width))×\(value(eye.height))，宽和高都应至少 \(value(3))。",i)
             }
-            guard brow.maxY<=eye.minY else {
-                return (nil,"第 \(i+1) 组眉毛侵入固定眼形 \(value(brow.maxY-eye.minY))，请拉开眉毛下缘与眼线的垂直距离。")
+            let distance=group.clearance(in:art,eye:eye,brow:brow)
+            guard distance>=0 else {
+                return (nil,"第 \(i+1) 组眉毛侵入固定眼形 \(value(-distance))，请拉开眉毛下缘与眼线的垂直距离。",i)
             }
             guard abs(brow.center.x-eye.center.x)<=max(brow.width,eye.width)*0.55 else {
-                return (nil,"第 \(i+1) 组眉心和眼心横向相差 \(value(abs(brow.center.x-eye.center.x)))，请让眉毛在对应眼睛上方。")
+                return (nil,"第 \(i+1) 组眉心和眼心横向相差 \(value(abs(brow.center.x-eye.center.x)))，请让眉毛在对应眼睛上方。",i)
             }
             occupied.formUnion(range)
             boxes.append(eye)
@@ -257,38 +315,38 @@ struct DirectorPart: Codable {
                 let start=group.first+group.eye-group.pupil
                 let aperture=DirectorInk.paintBox([art.shapes[start-1]])
                 let iris=DirectorInk.paintBox([art.shapes[start]])
-                return (nil,"第 \(i+1) 组瞳孔无法安全移动。眼白 \(value(aperture.width))×\(value(aperture.height))，虹膜 \(value(iris.width))×\(value(iris.height))。眼白紧接在虹膜之前，让虹膜中心落在眼白内部，虹膜至少露出四成，高光靠近虹膜。")
+                return (nil,"第 \(i+1) 组瞳孔无法安全移动。眼白 \(value(aperture.width))×\(value(aperture.height))，虹膜 \(value(iris.width))×\(value(iris.height))。眼白紧接在虹膜之前，让虹膜中心落在眼白内部，虹膜至少露出四成，高光靠近虹膜。",i)
             }
             groups.append(.init(first:group.first,eye:group.eye,brow:group.brow,pupil:moving ? group.pupil : 0,inkBounds:group.inkBounds))
         }
         guard occupied.count<art.shapes.count else {
-            return (nil,"眼眉和发束占用了全部路径，请保留独立的脸部底稿。")
+            return (nil,"眼眉和发束占用了全部路径，请保留独立的脸部底稿。",nil)
         }
         let skull=VectorArt(shapes:art.shapes.indices.filter { !occupied.contains($0) }.map { art.shapes[$0] }).bounds
-        guard !skull.isEmpty else { return (nil,"头部底稿缺少面积。") }
+        guard !skull.isEmpty else { return (nil,"头部底稿缺少面积。",nil) }
         for (i,group) in groups.enumerated() {
-            guard let (eye,brow)=group.boxes(in:art) else { return (nil,"眼眉路径索引无效。") }
+            guard let (eye,brow)=group.boxes(in:art) else { return (nil,"眼眉路径索引无效。",i) }
             let box=eye.union(brow)
             guard skull.contains(Vec2(box.minX,box.minY)),skull.contains(Vec2(box.maxX,box.maxY)) else {
-                return (nil,"第 \(i+1) 组眼眉超出头部底稿。检查最外侧眼角、眉梢和高光。")
+                return (nil,"第 \(i+1) 组眼眉超出头部底稿。检查最外侧眼角、眉梢和高光。",i)
             }
             guard eye.width<=skull.width*0.42,eye.height<=skull.height*0.4 else {
-                return (nil,"第 \(i+1) 组眼形 \(value(eye.width))×\(value(eye.height)) 超出头部允许范围 \(value(skull.width*0.42))×\(value(skull.height*0.4))。")
+                return (nil,"第 \(i+1) 组眼形 \(value(eye.width))×\(value(eye.height)) 超出头部允许范围 \(value(skull.width*0.42))×\(value(skull.height*0.4))。",i)
             }
             guard brow.width<=skull.width*0.55,brow.height<=skull.height*0.22 else {
-                return (nil,"第 \(i+1) 组眉毛超出头部允许范围 \(value(skull.width*0.55))×\(value(skull.height*0.22))。")
+                return (nil,"第 \(i+1) 组眉毛超出头部允许范围 \(value(skull.width*0.55))×\(value(skull.height*0.22))。",i)
             }
         }
         if boxes.count==2 {
             let a=boxes[0],b=boxes[1]
             guard a.maxX<b.minX || b.maxX<a.minX else {
-                return (nil,"两组眼形水平重合 \(value(min(a.maxX,b.maxX)-max(a.minX,b.minX)))。两眼的固定轮廓之间需要真实间隔。")
+                return (nil,"两组眼形水平重合 \(value(min(a.maxX,b.maxX)-max(a.minX,b.minX)))。两眼的固定轮廓之间需要真实间隔。",nil)
             }
             guard abs(a.center.y-b.center.y)<=max(a.height,b.height)*0.65,(0.4...2.5).contains(a.height/b.height) else {
-                return (nil,"双眼高度分别为 \(value(a.height))、\(value(b.height))，眼心高差 \(value(abs(a.center.y-b.center.y)))。高差不超过较高一眼高度的 65%，高度比在 0.4–2.5 内。")
+                return (nil,"双眼高度分别为 \(value(a.height))、\(value(b.height))，眼心高差 \(value(abs(a.center.y-b.center.y)))。高差不超过较高一眼高度的 65%，高度比在 0.4–2.5 内。",nil)
             }
         }
-        return (groups,nil)
+        return (groups,nil,nil)
     }
 
     /// Unitless landmarks survive a different canvas origin or camera size.
@@ -1727,12 +1785,14 @@ struct DirectorDrawing:Decodable {
             let brow=source.directPaths ? DirectorInk.paintBox(marks) : VectorArt(shapes:marks).bounds
             let head = VectorArt(shapes:Array(shapes.dropLast(counts[0]+counts[1]))).bounds
             let all = eye.union(brow).union(mouths)
+            let space=eye.minY-brow.maxY
+            let gap=source.directPaths ? DirectorPart.EyeGroup.clearance(Array(drawn.dropLast(moving)),marks,boxGap:space) : space
             guard !head.isEmpty, !eye.isEmpty, !brow.isEmpty,
                   head.contains(Vec2(all.minX,all.minY)), head.contains(Vec2(all.maxX,all.maxY)),
                   eye.width >= 3, eye.height >= 3, eye.width <= head.width*0.42, eye.height <= head.height*0.4,
                   brow.width <= head.width*0.55, brow.height <= head.height*0.22,
                   abs(brow.center.x-eye.center.x) <= max(eye.width,brow.width)*0.6,
-                  brow.maxY <= eye.minY, eye.maxY < mouths.minY else { return nil }
+                  gap >= 0, eye.maxY < mouths.minY else { return nil }
             let pupil = pupilInk.flatMap { DirectorPart.EyeGroup.movingCounts.contains($0) && $0 < counts[0] ? $0 : nil }
             var guide=Guide(eyes:counts[0],brows:counts[1],pupilInk:pupil)
             // A repaired or split contour can shift every subsequent
@@ -3591,7 +3651,7 @@ struct DirectorDrawing:Decodable {
                   let dark=DirectorCelPaint.rgb(art.shapes[slot+1].fillHex) else { return unchanged }
             let b=socket.bounds
             let diff=zip(white,dark).map { $0.0-$0.1 }
-            let gap=boxes.eye.minY-boxes.brow.maxY
+            let gap=group.clearance(in:art,eye:boxes.eye,brow:boxes.brow)
             guard b.width>=8,b.height>=4,b.width>=b.height*0.85,gap>=1.5,
                   21*diff[0]+72*diff[1]+7*diff[2]>=5600,
                   socket.contains(iris.bounds.center,includeEdge:false),iris.bounds.width<=b.width*0.72,
@@ -4910,9 +4970,9 @@ struct DirectorDrawing:Decodable {
                 notes.append("角色有近景。若眼睛可见，请把眼白、虹膜和眉毛分别画出，按当前格式标记 eyeGroups 或 faceInk，保留清楚的眉眼间距。若眼睛被遮挡，请保持原设定")
             } else if eyes.contains(where:{ eye in
                 guard let boxes=eye.boxes(in:head.art) else { return false }
-                return boxes.eye.minY-boxes.brow.maxY<1.5
+                return eye.clearance(in:head.art,eye:boxes.eye,brow:boxes.brow)<1.5
             }) {
-                notes.append("眉眼过近，无法添加上眼睑线。请让眉毛最低点与眼白最高点至少相距 4 个绘图单位，曲线控制点也要留出间距")
+                notes.append("眉眼过近，无法添加上眼睑线。请在同一横坐标处给眉毛与固定眼形留出笔线和动作所需的间距")
             } else if eyes.contains(where:{ eye in
                 guard let slots=eye.range(in:head.art),eye.eye>=2 else { return true }
                 return !head.art.shapes[slots.lowerBound].commands.contains { segment in
@@ -6753,6 +6813,100 @@ extension DirectorScenery {
         return result
     }
 
+    /// Compare the final composite on the two sides of each visible
+    /// contour. A continuous material can disappear against a neighbouring
+    /// colour, even with perfect attachment to its moving part. Report
+    /// evidence at the source coordinates. Only the artist can decide
+    /// whether losing an edge is intentional.
+    private struct BoundarySample {
+        let plate,stroke:Int
+        let rgb:Vec2
+        let blue:Double
+        func difference(_ other:Self) -> Double {
+            max(abs(rgb.x-other.rgb.x),abs(rgb.y-other.rgb.y),abs(blue-other.blue))*255
+        }
+    }
+
+    private static func boundaryNotes(_ plates:[ProductionPiece],base:HexColor.RGBA,
+                                      candidates:[(plane:Int,row:Int,source:Int)]) throws -> [String] {
+        func sample(_ p:Vec2) -> BoundarySample {
+            var r=0.0,g=0.0,b=0.0,remain=1.0,peak=0.0
+            var layer = -1,path = -1
+            for i in plates.indices.reversed() {
+                guard let (j,c)=plates[i].hit(p) else { continue }
+                let weight=remain*plates[i].opacity*c.a
+                if weight>peak { peak=weight;layer=i;path=j }
+                r+=weight*c.r;g+=weight*c.g;b+=weight*c.b
+                remain-=weight
+                if remain<=0.0001 { break }
+            }
+            if remain>peak { layer = -1;path = -1 }
+            return .init(plate:layer,stroke:path,rgb:Vec2(r+remain*base.r,g+remain*base.g),blue:b+remain*base.b)
+        }
+        struct Finding {
+            let fraction:Double
+            let length:Double
+            let label:String
+        }
+        var notes=[Finding](),samples=0
+        for (i,j,source) in candidates.prefix(96) {
+            try Task.checkCancellation()
+            let mark=plates[i].ink[j]
+            var length=0.0
+            var edges=[(a:Vec2,b:Vec2,until:Double)]()
+            for line in mark.lines where line.count>=3 {
+                guard var previous=line.last else { continue }
+                for p in line {
+                    let size=p.distance(to:previous)
+                    if size>0.001 {
+                        length+=size
+                        edges.append((previous,p,length))
+                    }
+                    previous=p
+                }
+            }
+            guard length>=12,length.isFinite else { continue }
+            var n=0,outer=0,edge=0
+            var weakest=Double.infinity,near=Vec2.zero
+            var low=[Vec2]()
+            for k in 0..<20 {
+                let s=length*(Double(k)+0.5)/20
+                while edge<edges.count && edges[edge].until<s { edge+=1 }
+                guard edge<edges.count else { break }
+                let (a,b,end)=edges[edge]
+                let delta=b-a,span=a.distance(to:b)
+                let m=b-delta*((end-s)/span)
+                guard m.x>=1,m.x<=1919,m.y>=1,m.y<=1079 else { continue }
+                let offset=Vec2(-delta.y,delta.x)*(0.75/span)
+                let x=sample(m-offset),y=sample(m+offset)
+                let left=x.plate==i && x.stroke==j,right=y.plate==i && y.stroke==j
+                guard left != right else { continue }
+                n+=1;samples+=1
+                let difference=x.difference(y)
+                guard difference<18 else { continue }
+                low.append(m)
+                if x.plate != y.plate { outer+=1 }
+                if difference<weakest { weakest=difference;near=m }
+            }
+            guard n>=3,low.count>=2,outer>0 || low.count*2>=n else { continue }
+            let fraction=Double(low.count)/Double(n)
+            let label="layer \(source) path \(j) · \(low.count)/\(n) weak, \(outer) between planes, min \(Int(weakest.rounded())) near [\(Int(near.x.rounded())),\(Int(near.y.rounded()))]"
+            notes.append(.init(fraction:fraction,length:length,label:label))
+        }
+        #if ANIMUSE_FILM_HOST
+        if GLM54LiveTest.enabled {
+            print("Online edge readback · \(samples) visible boundary pairs · \(min(12,notes.count)) weak edge notes")
+        }
+        #endif
+        guard !notes.isEmpty else { return [] }
+        let ranked=notes.sorted {
+            if $0.fraction != $1.fraction { return $0.fraction>$1.fraction }
+            if $0.length != $1.length { return $0.length>$1.length }
+            return $0.label<$1.label
+        }
+        return ["Boundary samples on your photographed or moving layers. Weak means the largest RGB change was under 18/255 across the painted edge. Minimum value and point use canvas coordinates. Keep intended lost edges. Check whether important forms or connections accidentally vanish. The decision and any edit are yours."]+ranked.prefix(12).map(\.label)
+    }
+
     /// The artist receives measurements from the actual composited
     /// drawing. In particular, an almost fully covered group can still
     /// pass the gross visibility test. Include the neighboring strokes
@@ -6766,6 +6920,7 @@ extension DirectorScenery {
             guard map.updateValue(i,forKey:piece.name)==nil else { throw DirectionFailure("请为每个景层指定不同的名称。") }
         }
         var sampled=0,reports=0
+        var focusEdges=[(plane:Int,row:Int,source:Int)](),otherEdges=focusEdges
         for (i,layer) in plates.enumerated() {
             try Task.checkCancellation()
             guard let id=map[layer.name] else { continue }
@@ -6792,6 +6947,10 @@ extension DirectorScenery {
                 note(read,"shot \(row[0]) paths \(a)…\(run.upperBound-1)")
             }
             guard !selected.isEmpty || pieces[id].movement != nil else { continue }
+            for j in layer.ink.indices {
+                if selected.contains(j) { focusEdges.append((i,j,id)) }
+                else { otherEdges.append((i,j,id)) }
+            }
             for j in layer.ink.indices.prefix(112) where sampled<192 && reports<18 {
                 let read=Self.readFocus(j..<(j+1),in:i,plates:plates,coarse:true)
                 sampled+=1
@@ -6800,6 +6959,7 @@ extension DirectorScenery {
                 reports+=1
             }
         }
+        report+=try Self.boundaryNotes(plates,base:base,candidates:focusEdges+otherEdges)
         var values=[String]()
         for y in 0..<27 {
             try Task.checkCancellation()

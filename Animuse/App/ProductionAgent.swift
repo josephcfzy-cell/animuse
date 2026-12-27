@@ -1613,7 +1613,7 @@ struct DirectorBoard: Codable, Equatable {
                   handBeat==nil,handPace==nil,handoff==nil,duel==nil,listenerReaction==nil,
                   originalPerformance?.isEmpty != false,gestureTiming?.isEmpty != false else { return false }
             if let detail=DetailLens(rawValue:lens) { return detail == .face || detail == .eyes }
-            return faceBeat?.actor==0 && DirectorBoard.lenses.contains(lens)
+            return (faceBeat?.actor==0 || eyeTrack(0) != nil) && DirectorBoard.lenses.contains(lens)
         }
         // Absent on legacy boards. cueAt is a percentage of this shot's
         // final duration, NOT an absolute timestamp or a frame count.
@@ -2017,6 +2017,50 @@ struct DirectorBoard: Codable, Equatable {
             return view.angle == .front && view.actor==faceBeat?.actor &&
                 turnIntoView != true && moves.allSatisfy { ["静候","表情"].contains($0) }
         }
+        var inkFocus:Int? = nil
+        var eyeTracks:[EyeTrack]? = nil
+        func eyeTrack(_ actor:Int) -> EyeTrack? { eyeTracks?.first { $0.actor==actor } }
+
+        /// The actor supplies the actual aperture, eye line and brow poses.
+        /// Percentages are registered once on the shot's production clock.
+        /// Per-interval easing stays in the convex hull of the two poses,
+        /// including simultaneous horizontal and vertical pupil travel.
+        struct EyeTrack:Codable,Equatable {
+            let actor:Int
+            let keys:[[Int]]
+            var valid:Bool {
+                guard (1...16).contains(keys.count),keys.allSatisfy({ p in
+                    p.count==6 && (0...100).contains(p[0]) && (0...120).contains(p[1]) &&
+                    (-100...100).contains(p[2]) && (-100...100).contains(p[3]) &&
+                    (-45...60).contains(p[4]) && (-30...30).contains(p[5])
+                }),keys.first?[0]==0,keys.count==1 || keys.last?[0]==100 else { return false }
+                return zip(keys,keys.dropFirst()).allSatisfy { $0[0]<$1[0] }
+            }
+            var aims:Bool { keys.contains { $0.count==6 && ($0[2] != 0 || $0[3] != 0) } }
+            func frames(_ cut:Range<Int>) throws -> [Int] {
+                guard valid,cut.count>0,cut.count<=1440 else { throw DirectionFailure("eyeTracks 的数值或镜头长度格式错误。") }
+                let times=keys.map { cut.lowerBound+((cut.count-1)*$0[0]+50)/100 }
+                guard zip(times,times.dropFirst()).allSatisfy({ $0<$1 }) else {
+                    throw DirectionFailure("eyeTracks 演员 \(actor) 在 \(cut.count) 帧内有两组眼神指令落在同一帧。拉开百分比。")
+                }
+                return times
+            }
+            func sample(_ frame:Int,times:[Int],mirrored:Bool) -> DirectorStage.EyePose {
+                guard !times.isEmpty,times.count==keys.count else { return .init() }
+                let hi=times.firstIndex(where:{ $0>=frame }) ?? times.count-1
+                let lo=max(0,hi-1)
+                let x=max(0,min(1,Double(frame-times[lo])/Double(max(1,times[hi]-times[lo]))))
+                let t=x*x*(3-2*x)
+                func value(_ i:Int) -> Double { Double(keys[lo][i])*(1-t)+Double(keys[hi][i])*t }
+                let height=value(1)/100
+                let aim=Vec2(value(2)*(mirrored ? -1 : 1),value(3))/100
+                let unit=aim/max(1,aim.length)
+                let closed=max(0,1-height)
+                return .init(height:max(0.08,height),lift:value(4)/100,tilt:value(5),gaze:unit.x,gazeY:unit.y,
+                             lids:.init(closure:closed))
+            }
+        }
+
         var faceBeat:FaceBeat? = nil
 
         // The gesture is an event. Hold the result through subsequent
@@ -2075,6 +2119,9 @@ struct DirectorBoard: Codable, Equatable {
     // Route provenance for saved projects. The planning client sets it
     // after decoding the response. A model field cannot select its route.
     var novelLayout:Bool? = nil
+    // Do not reinterpret expressions in an older saved board. Only a new
+    // live commission owns all eye keys, including an explicit rest.
+    var issuedExpressions:Bool? = nil
     func requiresSharedGrips(_ name:String) -> Bool {
         novelLayout==true && shots.contains { shot in
             shot.prop==name && shot.moves.contains(where:{ ["共同抬举","共同搬运","共同推拉"].contains($0) })
@@ -2211,10 +2258,12 @@ struct DirectorBoard: Codable, Equatable {
                 + (treatment.map { "\nTitle of this film's drawing treatment (data): "+$0 } ?? "")
         }
 
-        static let instructions = """
+        static let painting = """
         This is the original artwork production path. In the same storyboard JSON, provide a top-level originalLook object with required fields key, shadow, mid, light, accent, air and motif. motif is 4–100 characters specific to the novel. For shadow, mid, light, accent and air choose five different opaque #RRGGBB colours. Key must be upperLeft, upperRight, overhead or diffuse. Use a clear read from shadow to midtone to light; the light-to-shadow luma span must be at least 40% of an 8-bit scale and each intermediate gap at least 14%. Accent is for a limited foreground or actor focal region. Air is for distant forms. The absolute differences between their 8-bit red, green and blue channels must sum to at least 90. Motif is a concrete original silhouette/material echo across the character and sets, not a rating, genre label, template or text to draw. Retain any user-specified colors. Keep a validated originalLook unchanged in storyboard revisions. Correct rejected fields before commissioning any assets.
         Choose the light from the story in screen space. Keep the source consistent across the actors, props and location including changes of view. Preserve the character's actual skin and hair colours. The artist will use your choices to draw the shadow shapes, highlights and reflected light.
         Each cast[].design is the approved design brief for that actor. The novel remains the source for physical traits. In at most 180 characters retain the story's specific face, body proportions, posture, hair and costume details including footwear. For humans give one stable facial cue and one body silhouette cue. Keep the person’s occupation, stated age and identity clear. Choose a plausible silhouette, fit and grooming from the story. Preserve the period. An ink painting can show contemporary work clothes. Do not add robes, armour, long hair or uniforms on style alone. Carry explicit age cues into the design, including a stated age or an older version of a character. Keep the stated hair colour independent of age. If the story explicitly specifies a strict side profile for the actor's main view, retain that one-eye profile in the design. Do not infer it from a glance or a head turn. Retain explicit clothing fit separately from body build, even for people in matching uniforms. Preserve intentional resemblance or disguise. Keep passing expressions in the shots.
+        """
+        static let instructions=painting+"\n"+"""
         For an important emotional change in a quiet shot, optionally add a faceBeat object on the shot. Its required fields are actor (zero-based index), mood and peak. Choose one visible actor in focus, with move 表情, 静候, 点头 or 摇头. Use only when supported by the story. mood must be 惊讶, 担心, 开心 or 生气. Optional settle is a DIFFERENT one of those or 平静. Required peak is an integer percentage 20–50 of the shot. When the character looks at a specific partner, optionally set "toward" to that OTHER actor's zero-based index. The partner must be at a different end position and stationary (静候, 表情, 点头 or 摇头). For a deliberate single blink after the peak, optionally set "blink":true on a shot of at least 24 frames. Omit both when unsupported. Allow at least 12 frames. Omit on listenerReaction, propAction, handoff, duel, turns, rear views and interactions. For a stationary facial reaction while holding an established prop, omit prop and carry on this shot. The grip persists. An explicitly requested static front view can carry a faceBeat for the same silent actor. Never add a view just to get a facial beat. For explicitly described acting only, optional faceBeat.detail may be 含泪 (wet eyes), 落泪 (a tear explicitly rolls down a cheek, allow at least 24 frames) or 强忍 (holding back tears) with mood 担心, or 爆发 (an outburst) with mood 生气. Leave detail out for ordinary worry or anger. Do not put dialogue or voice settings here.
         For visible joy in the text, distinguish a restrained smile from a full laugh. When mood or settle is 开心, choose faceBeat.smile to fit the prose. 浅笑 keeps the lips together, 露齿 reveals the upper teeth, 开怀 opens the jaw in a laugh. Read the degree of release in the story. Do not add speech, sound, a wider grin or a laugh unless the passage supports it. Omit smile without a happy beat.
         """
@@ -2610,7 +2659,7 @@ struct DirectorBoard: Codable, Equatable {
     /// first actor's head when the director omitted or mistyped it.
     static func focusIndex(_ shot:Shot,count:Int) -> Int? {
         if count==2,let lens=DetailLens(rawValue:shot.lens),lens == .eyes || lens == .face,
-           let face=shot.faceBeat,(0..<count).contains(face.actor) { return face.actor }
+           let actor=shot.inkFocus ?? shot.faceBeat?.actor,(0..<count).contains(actor) { return actor }
         return focusIndex(shot.lens,count:count)
     }
 
@@ -3194,7 +3243,7 @@ struct DirectorBoard: Codable, Equatable {
                 if pair {
                     guard Self.focusIndex(s,count:cast.count) != nil,s.gestureTiming?.isEmpty != false,
                           s.end.count==2,s.end[0] != s.end[1] else {
-                        throw DirectionFailure("\(shot) 的双人表演特写需用 faceBeat.actor 指明注视或反应的演员。两人站位分开，省略 gestureTiming。没有表情指令请用主角或对手。")
+                        throw DirectionFailure("\(shot) 的双人表演特写需用 \(novelLayout==true ? "inkFocus" : "faceBeat.actor") 指明注视或反应的演员。两人站位分开，省略 gestureTiming。没有表情指令请用主角或对手。")
                     }
                 }
                 if detail.isInsert,s.faceBeat != nil {
@@ -3222,7 +3271,7 @@ struct DirectorBoard: Codable, Equatable {
                       s.moves.allSatisfy({ ["静候","表情","点头","摇头"].contains($0) }),
                       (detail == .held ? (s.prop != nil && s.carry==0) : ((s.prop==nil && s.carry==nil) || continuesGrip(at:i))),
                       !detail.isInsert || shots.contains(where:{ DetailLens(rawValue:$0.lens)?.isInsert != true })
-                else { throw DirectionFailure("\(shot) 的局部特写只用于原画静止表演，无视角切换、道具互动或运镜参数。双人仅支持有明确 faceBeat.actor 的面部特写与眼神特写。物件特写不演表情，其他镜头须有人物。可改用全景或主角。") }
+                else { throw DirectionFailure("\(shot) 的局部特写只用于原画静止表演，无视角切换、道具互动或运镜参数。双人仅支持有明确 \(novelLayout==true ? "inkFocus" : "faceBeat.actor") 的面部特写与眼神特写。物件特写不演表情，其他镜头须有人物。可改用全景或主角。") }
             } else if !Self.lenses.contains(s.lens) || (s.lens=="中间角色" && cast.count != 3) {
                 throw DirectionFailure("\(shot) 的机位 lens 不支持，请选用\(Self.lenses.joined(separator:"、"))。")
             }
@@ -3638,7 +3687,8 @@ struct DirectorBoard: Codable, Equatable {
     // The editor can still play old named poses. Fresh novel motion is
     // expressed in joint space. Keep the solvers for displacements, floor
     // contact and two-body or object constraints.
-    static let inkMoves = moves.filter { !["挥手","前行挥手","点头","摇头","鞠躬","回望","蓄力"].contains($0) }
+    static let inkMoves = ["静候","表情","前行","退场","奔跑","奔跑急停","助跑起跳","扑跃",
+                           "前扑撑起","腾空前扑","抛出","接住","握手","共同抬举","共同搬运","共同推拉","拥抱"]
 
     /// Return only the contiguous group of marks that can be affected
     /// by a rejected position, including the preceding arrival. Do not
@@ -3689,11 +3739,34 @@ struct DirectorBoard: Codable, Equatable {
             guard shot.handshakeBeat==nil,shot.moves.contains("握手") == (shot.palmPath != nil) else {
                 throw DirectionFailure(label+"两人握手请由你指定 palmPath，2–9 行 [整镜百分比,横向位移,纵向位移]。从接触到分开的时刻和位移均由剧情决定。不要用 handshakeBeat。其他动作省略 palmPath。")
             }
+            guard shot.faceBeat==nil,shot.listenerReaction==nil,shot.handBeat==nil,
+                  shot.handPace==nil,shot.duel==nil else {
+                throw DirectionFailure(label+"请用 eyeTracks、originalPerformance 和真实指关节关键帧。省略 faceBeat、listenerReaction、handBeat、handPace 和 duel。")
+            }
+            if let actor=shot.inkFocus {
+                guard cast.indices.contains(actor),let lens=DetailLens(rawValue:shot.lens),lens == .face || lens == .eyes else {
+                    throw DirectionFailure(label+"inkFocus 仅用于面部或眼神特写，填实际出镜角色的下标。")
+                }
+            }
+            let tracks=shot.eyeTracks ?? []
+            guard Set(tracks.map(\.actor)).count==tracks.count,tracks.count<=cast.count else {
+                throw DirectionFailure(label+"eyeTracks 每人最多一组。")
+            }
+            for track in tracks {
+                guard cast.indices.contains(track.actor),cast[track.actor].visibleEyes != 0,
+                      DetailLens(rawValue:shot.lens)?.isInsert != true,track.valid else {
+                    throw DirectionFailure(label+"eyeTracks 仅给眼睛可见且出镜的人物。"+Self.eyeContract)
+                }
+            }
             guard shot.moves.allSatisfy(Self.inkMoves.contains),shot.gestureTiming?.isEmpty != false else {
                 throw DirectionFailure(label+"请直接提交关节动作。原地表演用表情和 originalPerformance.curves，移动中表演用前行和 travel。接触动作仅使用已列出的指令，省略 gestureTiming。")
             }
         }
     }
+
+    static let eyeContract="""
+    Author any visible eyelid, brow or pupil change in shot.eyeTracks. It is an array of { "actor": zero-based index, "keys": [...] }. One track per visible actor. Each key is six integers [timePercent, openness, screenX, screenY, browLift, browTilt]. Openness 0–120 percent of the drawn eye, 100 at rest, 0 fully shut. Direction x and y in -100…100 percent of safe iris travel (right and down positive, limited to the unit disc). Zero x and y throughout allow tracking a drawn target. Brow lift -45…60 percent of eye height (positive up), tilt -30…30 degrees relative to the drawn brow. Use one key at 0 for a held pose or 2–16 ordered keys starting at 0 and ending at 100. Choose timing, glances and closures yourself. No expression or blink will be added. Omit for a neutral hold, hidden eyes or an insert. No faceBeat, listenerReaction, handBeat, handPace or duel. Use joint curves to act and react.
+    """
 
     static var novelInstructions:String {
         """
@@ -3703,6 +3776,7 @@ struct DirectorBoard: Codable, Equatable {
         shots is an ordered array of 3-8 shots following the given rows. Each shot needs beat (visible event and subject, 1–90 characters), lens from \(lenses), moves from \(inkMoves), end, weight (integer 1–8, relative duration). Start in setting. Only specify location on a change, preserving the exact name for a return and any explicit place marks. At most six locations.
         moves and end are arrays, each with EXACTLY one entry per actor, in cast order in every shot. end uses integer x percentages 12–88, strictly increasing with gaps at least 18 except the close contact constraints. Keep the same marks for a stationary actor across cuts. Use travel only for actual displacement. 主角 targets cast index zero, 对手 the last, 中间角色 index one of three. A close-up still has the whole cast in moves and end.
         Optional cameraTiming is ONLY for 推进 and 拉远 and only to time part of that move. If included give integer start and end percentages from 0 to 100, at least 25 apart, and curve linear, easeIn, easeOut or easeInOut. Omit on all inserts, single-character and wide shots. Omit focusTiming unless a focus pull is explicitly requested.
+        \(eyeContract)
         A free gesture is not a move name. Describe the intention in beat and author the limb or head keys yourself. 表情 is the free acting channel. 静候 holds a pose. Do not use gestureTiming or select named nods, shakes, waves or bows. For a solo walker acting while travelling in a full shot, use 前行 and originalPerformance.travel equal to the signed change of the end mark in percentage points, with your curves. Omit body, stride and steps for automatic foot support during such travel. For independent stationary upper body acting, use 表情 and author actual trajectories on originalPerformance, an array with one entry per active actor. Each entry has actor (zero-based) and curves. Each curve needs joint and keys. Joint names head, nearShoulder, nearElbow, nearWrist, farShoulder, farElbow, farWrist, with local degree limits ±35, ±125, ±100, ±55, ±125, ±100, ±55 respectively. Use 3–9 [percent,degrees] integer pairs per joint, at least 8 percent apart. \(cutPoseInstructions) For an exact change of speed give an optional third item [x1,y1,x2,y2] on a key, outgoing cubic Bézier controls to the next pose in integer percentages. Use 0<x1≤x2<100 and 0≤y1≤y2≤100. Omit on the last key. Give a nonzero pose and allow time for it (maximum 360 degrees per second). Time the lead, follow-through and pauses individually. Optional phrasing is fluid or precise. Give the preparation, accents and recovery as keys. For a deliberate finger pose use a wrist key object with at, degrees and fingers (six 0–100 percentages, zero at endpoints). On a planted weight shift a body array may accompany curves, each key has at, x (-36…36), y (-12…48), lean (-16…16). Use neutral endpoints for body. No originalPerformance on a prop, carry or contact shot. Keep stillness where it belongs.
         Draw stationary fixtures and loose independently moving forms in the scenery. Describe their shape, position, depth and motion in the appropriate beat, omit prop for them. Never give an object to a character just to show it. The optional shot prop is a stable ID for one item physically held, transferred or jointly moved by the cast. Describe each such item in top-level propDesigns keyed by ID, including silhouette, material and colour. At most eight distinct props. A carried object has carry equal to the holder's cast index. Preserve ownership across cuts. On a stationary direct exchange, handoff is give for a transfer or withdraw for an offer pulled back. Use 抛出 and 接住 together in a full shot with the same prop and no carry. Background details belong in the scenery.
         Only if the text involves physical contact: show both actors, approach before stationary contact, keep both on their marks. For palm-to-palm contact use 握手 for both actors, 12–18 percentage points apart in both the preceding and current shot, 全景 or 双人, no prop. Author the shared point in shot.palmPath as 2–9 ordered [percent,dx,dy] integer keys. First key starts contact, last key ends contact. Use times 8–92, at least 4 percentage points apart. End at 100 only for contact through the cut. Offsets are pixels within ±120 relative to a reachable origin between the shoulders on a 1920×1080 stage, x right and y down. Decide the timing, direction, repetition and amplitude yourself. A held position has unchanged offsets. Never use handshakeBeat. Omit palmPath for other actions. 拥抱 needs 8–12 on approach and contact. Only when the story calls for it, two people may support a single rigid object by two drawn grips. Give it your own stable prop ID with design. No carry, handoff or propAction on a shared grip. Set both moves to 共同抬举 for lifting on the spot or 共同推拉 for pushing or pulling on the spot, or 共同搬运 for a short shared walk (same signed shift of 1–5 percent for both). Both cast members must first take their marks in the preceding shot. Use 全景 or 双人. Keep a single shared shot, except a carry can continue across a second cut with a change of lens and total displacement at most 5 percent. Keep the same prop ID across those two shots. For paired combat include duel with boolean counter and an optional strikes count for consecutive blows, use 反击 with 闪避 or 受击. Only describe the contacts present. Running and full body jumps need visible feet and adequate room to land.
@@ -3811,6 +3885,12 @@ struct DirectorBoard: Codable, Equatable {
             let (shot,cut)=pair
             if shot.handBeat == .zipUp,cut.count<24 {
                 throw DirectionFailure("拉上拉链需要伸手、捏住、拉合和垂手四段，至少留 24 帧，请增加本镜权重。")
+            }
+            if issuedExpressions==true {
+                for track in shot.eyeTracks ?? [] {
+                    do { _=try track.frames(cut) }
+                    catch let failure as DirectionFailure { throw DirectionFailure("第 \(index+1) 镜 "+failure.message) }
+                }
             }
             if let face=shot.faceBeat,Shot.FaceBeat.landmarks(cut,peak:face.peak)==nil {
                 throw DirectionFailure("faceBeat 需要至少 12 帧及 20–50 的峰值百分比，请调整镜头时长或删除表情安排。")
@@ -4042,7 +4122,7 @@ extension DirectorBoard.OriginalPerformance {
 // missing art direction is refused by name; neither is a decoding failure whose
 // reason the model never gets to see.
 extension DirectorBoard {
-    private enum Keys: String, CodingKey { case title, setting, cast, shots, lockedShotFrames, propDesigns, artDirection, originalLook, plotThreads, novelLayout }
+    private enum Keys: String, CodingKey { case title, setting, cast, shots, lockedShotFrames, propDesigns, artDirection, originalLook, plotThreads, novelLayout, issuedExpressions }
     init(from decoder: Decoder) throws {
         let box = try decoder.container(keyedBy: Keys.self)
         title = (try? box.decode(String.self, forKey: .title)) ?? ""
@@ -4052,6 +4132,7 @@ extension DirectorBoard {
         lockedShotFrames = try? box.decode([Int].self, forKey: .lockedShotFrames)
         propDesigns = try? box.decode([String:String].self, forKey: .propDesigns)
         novelLayout = try? box.decode(Bool.self,forKey:.novelLayout)
+        issuedExpressions = try? box.decode(Bool.self,forKey:.issuedExpressions)
         artDirection = try? box.decode(String.self, forKey: .artDirection)
         originalLook = try box.decodeIfPresent(OriginalLook.self, forKey: .originalLook)
         plotThreads = try? box.decode([PlotThread].self, forKey: .plotThreads)
@@ -4151,7 +4232,8 @@ struct DirectorService {
         guard reviewPNGs.isEmpty || visual else { throw DirectionFailure("仅视觉审片允许发送生成帧。") }
         let gripReview=type == DirectorGripRevision.self
         let rehearsal=type == DirectorRehearsal.self
-        let gestures=type == DirectorGestures.self || rehearsal
+        let acting=type == DirectorGestures.self
+        let gestures=acting || rehearsal
         let finishing=type == DirectorFinish.self
         let insert=type == DirectorInsertDrawing.self
         let detail=type == DirectorDetail.self || insert
@@ -4171,14 +4253,14 @@ struct DirectorService {
         // A late geometry error may surface only after a malformed row
         // has been corrected. Extra replies can replace at most three
         // named pieces of the same actor or just its mouth bank.
-        let localPoses=glm && type==DirectorBoard.self && (novelLayout || system.contains(DirectorBoard.OriginalLook.instructions))
+        let localPoses=glm && type==DirectorBoard.self && (novelLayout || system.contains(DirectorBoard.OriginalLook.painting))
         // Local windows pay for at most two small sets of addressed lines
         // beyond their regular limit. A full replacement still has only
         // the original attempts, even when one of the patches is rejected.
         // A scene can require a final exposure decision after a motion
         // correction. Only an index/metadata response gets the extra turn.
         let layoutRepair=localPoses && novelLayout && revision==nil
-        let regularLimit = standardAttempts+(scenery ? 3 : (drawing || detail || layoutRepair) ? 2 : (finishing || localPoses) ? 1 : 0)
+        let regularLimit = standardAttempts+(scenery ? 3 : (drawing || detail || layoutRepair) ? 2 : (finishing || localPoses || acting) ? 1 : 0)
         // A late misspelled pen command may consume one very small reply
         // beyond this limit. No extra full commission or layer is allowed.
         let attempts=regularLimit+((drawing || prop) ? 1 : 0)
@@ -4187,7 +4269,10 @@ struct DirectorService {
         if glm,type==DirectorBoard.self {
             instructions += "\nReturn a compact JSON object with every required field. Preserve the original order, dialogue and actions. Describe shared designs once at the top level. Keep each beat to its visible change. Omit unused optional fields, repeated instructions and commentary."
         }
-        if glm,type==DirectorBoard.self,system.contains(DirectorBoard.OriginalLook.instructions) {
+        if glm,type==DirectorBoard.self,system.contains(DirectorBoard.OriginalLook.painting) {
+            let portraitContract=novelLayout ?
+                "For one or two stationary actors, use 眼神特写 or 面部特写 to isolate one face. Specify inkFocus, the zero-based actor index. Keep both marks and moves. Use eyeTracks for a change in eye action, independent of focus. Stationary joint acting on the selected actor uses 表情 with originalPerformance. Omit body, steps and travel." :
+                "For one or two stationary actors you can isolate one face with 眼神特写 or 面部特写. Set faceBeat.actor to the visible zero-based actor. Use faceBeat.mood 惊讶/担心/开心/生气, required integer peak 20–50 and optional settle only for a subsequent change (including 平静). Choose detail 垂眼 for a change of gaze alone and 低头 for an actual downward head turn. Use toward for looking at the other actor. Keep both actors in moves and end, with unchanged marks. Keep physical actions, speech and expressions in the shots where the text places them. In a face or eye close-up, you can carry the visible actor's stationary joint curves through the cut with 表情 and originalPerformance. The frame will measure your moving pose. Omit body, travel and steps. Do not pair curves with 低头, which already controls the head."
             let active:[DirectorBoard.DetailLens]=[.eyes,.face,.fixture,.held]
             let options=DirectorBoard.lenses+active.map(\.rawValue)
             instructions=instructions.replacingOccurrences(of:"lens from \(DirectorBoard.lenses)",with:"lens from \(options)")
@@ -4195,7 +4280,7 @@ struct DirectorService {
 
             A prop is for hands only. For each held item give one visual design in the top-level propDesigns dictionary. Each key is exactly the shot prop ID, each value is a separate plain string of up to 180 characters, never an object, never only the ID. All other objects belong to the set painter. Keep those in beat, including their actual motion, and omit their prop and propDesigns fields.
             Choose lens from \(options.joined(separator:" / ")). Choose staging, duration, order, subject and expression from the text. Support explicit dialogue and changes of state without adding events. For unsupported inserts keep the subject visible in context. Reserve a close view for a change that matters. Never add content merely because a control exists.
-            For one or two stationary actors you can isolate one face with 眼神特写 or 面部特写. Set faceBeat.actor to the visible zero-based actor. Use faceBeat.mood 惊讶/担心/开心/生气, required integer peak 20–50 and optional settle only for a subsequent change (including 平静). Choose detail 垂眼 for a change of gaze alone and 低头 for an actual downward head turn. Use toward for looking at the other actor. Keep both actors in moves and end, with unchanged marks. Keep physical actions, speech and expressions in the shots where the text places them. In a face or eye close-up, you can carry the visible actor's stationary joint curves through the cut with 表情 and originalPerformance. The frame will measure your moving pose. Omit body, travel and steps. Do not pair curves with 低头, which already controls the head.
+            \(portraitContract)
             For 眼神特写, 面部特写 and 主景特写 you direct the framing with optional "inkFrame":[openingFill,closingFill,screenX,screenY]. Four integer percentages. Fill 40…94 of the limiting dimension of the pictured subject; use equal values for a hold. Screen position 15…85 from left and top. Decide how space and change of scale serve the moment. Camera limits keep the selected drawing and image edges inside the frame. Omit to hold on centre.
             With one stationary actor, choose 主景特写 to show ONLY the original painted location, with the actor and its ground layer off for the duration of that shot. Name the exact story-significant target in beat. This can be ANY visible object or mark. Keep it in the original set. Use ["静候"], no faceBeat, dialogue, carry, prop, originalPerformance or actorView on that insert. No extra action or new object just for the sake of a shot.
             Use 手持物特写 when a small object carried by a single actor matters. Name it consistently in prop and propDesigns with carry:0 from the establishing shot in hand. Keep moves ["静候"] and end unchanged, no actorView, dialogue or faceBeat on inserts. If it has a moving lid, use propAction "open" or "close" only where the action happens, once per change. Preserve any stated design and reading. A held object persists during intervening reactions. Leave scenery in the set, never duplicate it as cast or a carried object.
@@ -4371,7 +4456,7 @@ struct DirectorService {
                     receipts=[document]
                     #endif
                 }
-                if drawing || scenery || finishing || localPoses || detail || novelLayout { previous=value }
+                if drawing || scenery || finishing || localPoses || detail || novelLayout || acting { previous=value }
                 decoded=true
                 let issued=try ink?.proof(value)
                 if let fit=issued?.registration {
@@ -4404,19 +4489,20 @@ struct DirectorService {
                 }
                 if var board = value as? DirectorBoard {
                     board.novelLayout=novelLayout ? true : nil
+                    board.issuedExpressions=novelLayout ? true : nil
                     if novelLayout { try board.requireNovelLayout() }
-                    if novelLayout || system.contains(DirectorBoard.OriginalLook.instructions) {
+                    if novelLayout || system.contains(DirectorBoard.OriginalLook.painting) {
                         // Check before legacy normalization can stand in a
                         // bare key for a missing art direction.
                         try board.requireInkProps()
                     }
-                    if novelLayout || system.contains(DirectorBoard.OriginalLook.instructions),
+                    if novelLayout || system.contains(DirectorBoard.OriginalLook.painting),
                        board.shots.contains(where:{ $0.originalPerformance?.contains(where:{
                            $0.curves.contains(where:{ $0.phrasing == .accented })
                        })==true }) {
                         throw DirectionFailure("直接原画的强调动作请画出每个关键姿势，省略 accented，使用具体角度、时间与可选的 ease 曲线。")
                     }
-                    if glm,attempt<attempts,system.contains(DirectorBoard.OriginalLook.instructions) {
+                    if glm,attempt<attempts,system.contains(DirectorBoard.OriginalLook.painting) {
                         cutReminder=board.cutReminder
                     }
                     // A provider may suggest relative weights, never a locked
@@ -4498,7 +4584,7 @@ struct DirectorService {
                     try await GLM54LiveTest.shared.confirmDetail(receipts,detail:proposal)
                 }
                 if let issue=value as? DirectorGestures {
-                    try await GLM54LiveTest.shared.confirmAction(document,issue:issue)
+                    try await GLM54LiveTest.shared.confirmAction(document,issue:issue,receipts:receipts)
                 }
                 if let extra=value as? DirectorFinish {
                     try await GLM54LiveTest.shared.confirmPass(document,extra:extra,receipts:receipts)
@@ -4559,7 +4645,7 @@ struct DirectorService {
                 }
                 heldStrokes=nil
                 guard attempt<regularLimit else { throw DirectionFailure(reason) }
-                if drawing || scenery || finishing || localPoses || detail,let previous {
+                if drawing || scenery || finishing || localPoses || detail || acting,let previous {
                     // A malformed patch doesn't consume its predecessor.
                     // A new, unrelated structural fault can still request a
                     // whole sheet within the original three-response limit.
@@ -4587,7 +4673,8 @@ struct DirectorService {
                         else { bindingOffered=true }
                     }
                     if detail,site?.localDrawing != true { site=nil }
-                    if let site,attempt<standardAttempts || site.metadataOnly || (scenery && site.surfacePatch && attempt<standardAttempts+2) ||
+                    if acting,site?.actingOnly != true { site=nil }
+                    if let site,attempt<standardAttempts || site.metadataOnly || (acting && site.actingOnly) || (scenery && site.surfacePatch && attempt<standardAttempts+2) ||
                        (detail && site.localDrawing) || (finishing && site.localFinish) || (drawing && site.smallActorPatch),
                        let data=site.input(previous) {
                         correction=site
@@ -4604,7 +4691,7 @@ struct DirectorService {
                     reference=""
                 }
                 guard attempt<standardAttempts else {
-                    if finishing || detail { throw DirectorFinish.Rejected(note:reason) }
+                    if finishing || detail || acting { throw DirectorFinish.Rejected(note:reason) }
                     throw DirectionFailure(reason)
                 }
                 if ink != nil || finishing,error is DecodingError || reason.contains("JSON") {
@@ -4620,7 +4707,7 @@ struct DirectorService {
                         hint += "\n重新生成单个可解析的 JSON 对象。只用英文双引号包围键和字符串，文字内引号请转义。每镜是 shots 数组内的一个对象，镜与镜用逗号分隔。不要加行内注释、省略号、尾逗号或第二份答案。"
                     }
                     hint += "\n保留原文情节与先后次序。顶层含 title、setting、artDirection、cast、shots。每位演员写 name 与 design。每镜先写 beat、lens、moves、end、weight，按剧情需要补充可选字段。moves 与 end 都是按演员顺序排列的数组。每个 beat 只描述这一镜的变化。"
-                    if system.contains(DirectorBoard.OriginalLook.instructions) {
+                    if system.contains(DirectorBoard.OriginalLook.painting) {
                         if reason.contains("originalLook") {
                             hint += "\n补齐顶层 originalLook，只修改校验失败的字段。保留已选风格与光源，按原文重新选择不合格的色样。"
                         } else {

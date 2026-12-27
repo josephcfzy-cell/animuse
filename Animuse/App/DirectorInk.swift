@@ -21,7 +21,8 @@ enum DirectorInk:String,Sendable {
 
         DRAW THE ART YOURSELF. Paint every visible form, internal edge and ornament with your own paths. The renderer has no subjects to select. Give each paths array at least one painted contour. One row per contour, one colour per row. For M use at least two segments before Z. No asset IDs, measurement records, layout, paint, portrait or casework. Angles, coordinates, widths, rhythm, palette and composition are yours. Follow only the supplied story and approved shot data.
         To reuse a shape YOU ALREADY DREW in this same paths array, issue "RRGGBB D index" (zero-based earlier path number only). Optionally append dx dy to translate in pixels, or dx dy scalePercent degrees pivotX pivotY to scale and rotate around that point before translating. Never use D for a first stroke or outside the current layer.
-        Prefer closed M L Q C contours for filled shapes. Inside such paths, standard SVG H/V axes, S/T smooth continuations and lowercase relative segments are also valid. Always close a contour with Z. A paths row may also be a pressure line "RRGGBB T x y w x y w x y w ..." without Z. Supply 2–12 ordered knots, each with position and FULL width 0.25–32, optionally 0 for a sharp first or last tip. Space the knots apart and avoid reversals. The pen smooths both edges through them. Use to vary thick and thin in one stroke. All line edges must stay inside the canvas. You can use up to three decimal places in paths for delicate strokes. Keep all anchors, bindings, indices and animation keys integral.
+        For a line that must follow a contour you already drew in the SAME paths array, you may use "RRGGBB R index startPercent endPercent startWidth middleWidth endWidth". Index is zero-based. The brush follows that earlier boundary in drawing order from M, along the requested part of its arc length. 0≤start<end≤100. Widths 0.1…32, either or both tips may be zero. Omit middleWidth for simple interpolation with at least one nonzero end. Use this only when the precise edge is important to the drawing.
+        Prefer closed M L Q C contours for filled shapes. Inside such paths, standard SVG H/V axes, S/T smooth continuations and lowercase relative segments are also valid. Always close a contour with Z. A paths row may also be a pressure line "RRGGBB T x y w x y w x y w ..." without Z. Supply 2–12 ordered knots, each with position and FULL width 0.1–32, optionally 0 for a sharp first or last tip. Space the knots apart and avoid reversals. The pen smooths both edges through them. Use to vary thick and thin in one stroke. All line edges must stay inside the canvas. You can use up to three decimal places in paths for delicate strokes. Keep all anchors, bindings, indices and animation keys integral.
         """
         switch self {
         case .scenery:
@@ -621,6 +622,10 @@ enum DirectorInk:String,Sendable {
         let raw=row.trimmingCharacters(in:.whitespacesAndNewlines)
         let text=raw.first=="#" ? raw.dropFirst() : raw[...]
         let body=text.dropFirst(6).drop(while:{ $0.isWhitespace })
+        if body.first=="R" {
+            let words=text.split(whereSeparator:{ $0.isWhitespace || $0=="," })
+            return try DirectorFinish.trace(words,paths:previous,pen:self)
+        }
         guard body.first=="D" else { return try compile(row,magnification:magnification) }
         let color=text.prefix(6)
         let fields=body.split(whereSeparator:{ $0.isWhitespace || $0=="," })
@@ -705,8 +710,8 @@ enum DirectorInk:String,Sendable {
             guard (i==0 || a != b),(i==n-1 || b != c) else {
                 throw DirectionFailure("T 笔画第 \(i+1) 点和相邻点重合。")
             }
-            guard w<=limit,w>=0.25 || (w==0 && (i==0 || i==n-1)) else {
-                throw DirectionFailure("T 笔画第 \(i+1) 点宽度 \(w) 超出 0.25…\(Int(limit))。只有首尾可以收尖到 0。")
+            guard w<=limit,w>=0.1 || (w==0 && (i==0 || i==n-1)) else {
+                throw DirectionFailure("T 笔画第 \(i+1) 点宽度 \(w) 超出 0.1…\(Int(limit))。只有首尾可以收尖到 0。")
             }
             let before=i==0 ? (c-b).normalized : (b-a).normalized
             let after=i==n-1 ? before : (c-b).normalized
@@ -1354,7 +1359,7 @@ extension DirectorInk {
                         // A dependent copy may already be valid when its
                         // original is repaired. Keep its actual command.
                         let tokens=row.split(whereSeparator:{ $0.isWhitespace || $0=="," })
-                        let pending=copy && tokens.count>=3 && tokens[1]=="D" &&
+                        let pending=copy && tokens.count>=3 && (tokens[1]=="D" || tokens[1]=="R") &&
                             Int(tokens[2]).map { checked.indices.contains($0) && checked[$0].isEmpty }==true
                         if !pending {
                             let reason=(error as? DirectionFailure)?.message ?? "指令格式无效"
@@ -1442,7 +1447,7 @@ extension DirectorInk {
                     let tokens=command.split(whereSeparator:{ $0.isWhitespace || $0=="," })
                     // Preserve an explicit downstream copy. It will be
                     // rechecked against the replacement before acceptance.
-                    let pending=tokens.count>=3 && tokens[1]=="D" &&
+                    let pending=tokens.count>=3 && (tokens[1]=="D" || tokens[1]=="R") &&
                         Int(tokens[2]).map { checked.indices.contains($0) && checked[$0].isEmpty }==true
                     if !pending { needed.append(i) }
                     checked.append("")
@@ -1461,6 +1466,7 @@ extension DirectorInk {
         private struct Mark:Decodable { let shot:Int, end:[Int] }
         case poses(Int,[Int])
         case placement([Int])
+        case acting([Int])
         case objectDesign
         case localLines([DirectorLineFault])
         case detailPigment
@@ -1487,6 +1493,7 @@ extension DirectorInk {
             case .poses: return "关节接切"
             case .objectDesign: return "手持物设计"
             case .placement: return "镜间站位"
+            case .acting: return "补充动作"
             case let .localLines(rows): return "特写错笔 × "+String(rows.count)
             case let .run(i,_): return "精描第 \(i+1) 组"
             case .track: return "场景运动"
@@ -1507,6 +1514,11 @@ extension DirectorInk {
             if case .detailPigment=self { return true }
             if case .detailSection=self { return true }
             if case .localLines=self { return true }
+            return false
+        }
+
+        var actingOnly:Bool {
+            if case .acting=self { return true }
             return false
         }
 
@@ -1568,6 +1580,15 @@ extension DirectorInk {
                 return "\nValid addresses only: "+face.pigmentAddresses.joined(separator:", ")+"\nIssued pigment data:\n"+String(decoding:bytes,as:UTF8.self)
             }
             if case let .localLines(rows)=self { return DirectorLineFault.input(rows) }
+            if case let .acting(rows)=self,let source=source as? DirectorGestures {
+                guard (1...6).contains(rows.count),rows.allSatisfy(source.actions.indices.contains),
+                      let all=try? JSONEncoder().encode(source),all.count<=72_000 else { return nil }
+                let labels=rows.map { i in
+                    let row=source.actions[i]
+                    return "(shot \(row.shot), actor \(row.actor))"
+                }.joined(separator:", ")
+                return "\nEarlier actions as data. Repair ONLY \(labels) in this order.\n"+String(decoding:all,as:UTF8.self)
+            }
             if case let .placement(indices)=self,let board=source as? DirectorBoard {
                 struct Position:Encodable {
                     let shot:Int
@@ -1762,7 +1783,7 @@ extension DirectorInk {
                   names.contains("头"),names.contains("躯干") else { return nil }
             let chosen:[DirectorDrawing.Piece]
             switch self {
-            case .strokes,.track,.stacking,.marks,.run,.tones,.finishMotion,.poses,.placement,.objectDesign,.localLines,.detailPigment,.detailSection,.targets,.planes,.surfacePaint: return nil
+            case .strokes,.track,.stacking,.marks,.run,.tones,.finishMotion,.poses,.placement,.acting,.objectDesign,.localLines,.detailPigment,.detailSection,.targets,.planes,.surfacePaint: return nil
             case .eyeBinding:
                 if let a=source as? DirectorDrawing.Speaking,a.eyeBoundary != nil { return nil }
                 guard let head=pieces.first(where:{ $0.part=="头" }),head.directPaths else { return nil }
@@ -1800,6 +1821,10 @@ extension DirectorInk {
             case .detailPigment:
                 return "LOCAL PIGMENT REVISION. Only return the corrected pigment object inside a single JSON object with sole key pigment. Preserve all approved drawing commands. "+DirectorDetail.paintContract
             case .poses: return DirectorPoseRevision.instructions
+            case .acting:
+                return DirectorGestures.Commission.instructions+"""
+                \nLOCAL ACTING REVISION. Return only {"actions":[...]} with the specified shot/actor pairs in the requested order. Give complete corrected curves and keep the other issued body or step keys on those actions unless they also failed. Read all other actions for continuity. Leave every unlisted action out of this reply. Its existing keys are locked. An empty reply is not a correction.
+                """
             case .placement:
                 return """
                 POSITION REVISION. Return only {"placements":[{"shot":integer,"end":[integers]}]}. Use each editable shot number exactly once. Leave cast, actions, lenses, events, timing, object ownership and all non-editable positions untouched. Choose stage x percentages in cast order, 12…88, strictly increasing. Keep stationary actors on the same mark at every cut. Preserve explicit travel when present. In particular the arrival and the subsequent standing contact use identical marks. Keep other pairs at least 18 percentage points apart, 12–18 for 握手, 8–12 for 拥抱, including their approach and fixed holds. Keep all valid existing positions if possible.
@@ -1923,6 +1948,23 @@ extension DirectorInk {
                 if let result=face as? T { return result }
             case let .localLines(rows):
                 return try DirectorLineFault.applying(raw,rows,to:draft)
+            case let .acting(rows):
+                let invalid=DirectionFailure("仅在 actions 中依次提交列出的镜号和演员，保留两项编号，并重交各自完整曲线。",redraw:self)
+                guard let source=draft as? DirectorGestures,data.count<=48_000,Set(raw.keys)==["actions"],
+                      let entries=raw["actions"] as? [[String:Any]],entries.count==rows.count,
+                      entries.allSatisfy({ entry in
+                          let names=Set(entry.keys)
+                          return names.isSuperset(of:["shot","actor","curves"]) &&
+                              names.isSubset(of:["shot","actor","curves","body","steps","allowPelvisFit"])
+                      }),
+                      let fix=try? decoder.decode(DirectorGestures.self,from:data) else { throw invalid }
+                var revised=source.actions
+                for (i,proposal) in zip(rows,fix.actions) {
+                    guard revised.indices.contains(i),revised[i].shot==proposal.shot,revised[i].actor==proposal.actor else { throw invalid }
+                    revised[i]=proposal
+                }
+                guard revised != source.actions,let result=DirectorGestures(actions:revised) as? T else { throw invalid }
+                return result
             case let .placement(indices):
                 let invalid=DirectionFailure("仅重交指定镜头的 placements，每行只含 shot 和 end，按演员顺序给出完整站位。",redraw:self)
                 guard var board=draft as? DirectorBoard,data.count<=8192,Set(raw.keys)==["placements"],
@@ -2179,7 +2221,7 @@ extension DirectorInk {
     /// The outer lid and white retain those keys. Invert their vertical
     /// compression on the iris group only, keeping the artist's unclipped
     /// pupil motion and highlights rigid under the closing lids.
-    static func profileAperture(_ layer:inout Layer,count:Int,cuts:[Range<Int>],clock:FrameClock) throws {
+    static func profileAperture(_ layer:inout Layer,count:Int,cuts:[Range<Int>],clock:FrameClock,maskRest:Bool=false) throws {
         guard let art=layer.art,art.shapes.allSatisfy({ $0.liquidMode == .normal || $0.liquidMode == .clip }),
               let pupil=DirectorDrawing.Speaking.PupilTravel(art:art,count:count) else { return }
         let iris=pupil.firstShape..<art.shapes.count
@@ -2219,8 +2261,14 @@ extension DirectorInk {
             }
             previous=posed
         }
-        guard changed else { return }
+        guard changed || maskRest else { return }
         let masked=try aperture(art,iris:[iris])
+        if !changed {
+            if let old { try old.validate(for:masked) }
+            layer.art=masked
+            layer.tags.append(eyeClip)
+            return
+        }
         try track.validate(for:masked)
         layer.pointAnimation=track
         layer.art=masked
@@ -2439,6 +2487,45 @@ extension DirectorInk {
             if span>0 { width=max(width,abs(area)/(2*span)) }
         }
         return width
+    }
+
+    /// Shared contour subdivision for artist-specified edge pens and
+    /// geometric clearance. A second move cannot join two independent fills.
+    static func measuredLoop(_ source:VectorShape,tolerance:Double=0.08) throws -> (line:[Vec2],distance:[Double],length:Double) {
+        let bad=DirectionFailure("该闭合曲线未能形成可测的单一轮廓。")
+        guard let command=source.commands.first,case let .move(first)=command else { throw bad }
+        var line=[first],distance=[0.0]
+        var length=0.0
+        func append(_ p:Vec2) throws {
+            guard line.count<4096 else { throw bad }
+            let d=p.distance(to:line[line.count-1])
+            guard d.isFinite else { throw bad }
+            if d<0.001 { return }
+            line.append(p)
+            length+=d
+            distance.append(length)
+        }
+        func curve(_ p:Vec2,_ u:Vec2,_ v:Vec2,_ q:Vec2,_ depth:Int) throws {
+            let flat=max(p.lerp(q,1.0/3).distance(to:u),p.lerp(q,2.0/3).distance(to:v))
+            if flat<=tolerance { try append(q);return }
+            guard depth<12 else { throw bad }
+            let e=p.lerp(u,0.5),f=u.lerp(v,0.5),g=v.lerp(q,0.5)
+            let h=e.lerp(f,0.5),k=f.lerp(g,0.5),mid=h.lerp(k,0.5)
+            try curve(p,e,h,mid,depth+1)
+            try curve(mid,k,g,q,depth+1)
+        }
+        for command in source.commands.dropFirst() {
+            let anchor=line[line.count-1]
+            switch command {
+            case .move: throw bad
+            case .line(let q): try append(q)
+            case .quad(let c,let q): try curve(anchor,anchor.lerp(c,2.0/3),q.lerp(c,2.0/3),q,0)
+            case .cubic(let u,let v,let q): try curve(anchor,u,v,q,0)
+            case .close: try append(first)
+            }
+        }
+        try append(first)
+        return (line,distance,length)
     }
 
     static func paintBox(_ shapes:[VectorShape]) -> Rect {

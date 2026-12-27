@@ -3214,7 +3214,7 @@ enum FilmAgentStory {
                                       cuts:[Range<Int>], cues:[String], moods:[DrawnMood],
                                       listeners:[Listening?],duelGaze:[Int:Double],phrases:[Int:FacePhrase],
                                       root:Layer?,project:Project,fixation:DirectorStage.ProfileFixation?,
-                                      rays:[Int:Vec2]) throws {
+                                      rays:[Int:Vec2],issued:[Int:DirectorBoard.Shot.EyeTrack]?=nil) throws {
         guard let art = eye.art, let travel = DirectorDrawing.Speaking.PupilTravel(art:art,count:count) else { return }
         let points = PointEditing.points(in:art)
         var track = VectorPointAnimation(art:art)
@@ -3236,6 +3236,20 @@ enum FilmAgentStory {
                 let positions = points.map { $0.ref.shape < travel.firstShape ? $0.position : $0.position+delta }
                 track.keys.append(VectorPointKey(time:project.frameClock.seconds(frame),positions:positions,
                                                  easing:easing,hold:frame == last))
+            }
+            if let issued,issued[k]?.aims==true || fixation==nil || rays[start]==nil {
+                let channel=issued[k]
+                let times=try channel?.frames(cut) ?? []
+                for frame in cut {
+                    if channel==nil,frame != start,frame != last { continue }
+                    let t=project.frameClock.seconds(frame)
+                    let reflected=(root?.anim.scaleX.value(at:t) ?? 1)<0
+                    let key=channel?.sample(frame,times:times,mirrored:reflected) ?? .init()
+                    let gaze=Vec2(key.gaze,key.gazeY)
+                    pose(frame,gaze*travel.radius,easing:.linear)
+                    if gaze != .zero { moved=true }
+                }
+                continue
             }
             if let fixation,rays[start] != nil {
                 let acquire=start>0 && rays[start-1]==nil
@@ -3364,7 +3378,7 @@ enum FilmAgentStory {
     static func performDrawing(_ target:UUID, for actor:Int, name:String,
                                guide:DirectorDrawing.Speaking.Guide?, cuts:[Range<Int>],
                                slots:[VoicePlan.Slot], roles:[Int:Int], shots:[DirectorBoard.Shot] = [],
-                               refined:Bool=false,repair:DirectorShotRepair? = nil,
+                               refined:Bool=false,issuedExpressions:Bool=false,repair:DirectorShotRepair? = nil,
                                measuredHead:DirectorPart? = nil,look:DirectorBoard.OriginalLook? = nil,
                                fixtures:[Int:Vec2]=[:],tracking:[Int:DirectorStage.InkTarget]=[:],in p:inout Project) throws -> Int {
         var pupilKeys = 0
@@ -3403,12 +3417,18 @@ enum FilmAgentStory {
             }
         }
         var phrases=[Int:FacePhrase]()
-        if refined {
+        if refined,!issuedExpressions {
             for k in cuts.indices where shots.indices.contains(k) {
                 phrases[k]=FacePhrase(actor:actor,shot:shots[k],cut:cuts[k],cue:cues[k])
             }
         }
-        let moods = cues.map(DrawnMood.init)
+        // Speech still exposes exactly the actor's own four painted cels.
+        // Descriptive language cannot introduce a second eye or lip pose.
+        let moods = issuedExpressions ? Array(repeating:DrawnMood.neutral,count:cues.count) : cues.map(DrawnMood.init)
+        var authored=[Int:DirectorBoard.Shot.EyeTrack]()
+        if issuedExpressions {
+            for (k,shot) in shots.enumerated() { authored[k]=shot.eyeTrack(actor) }
+        }
         let lip = p.layers[owner].bounds, head = ink.bounds
         guard !lip.isEmpty, !head.isEmpty, head.contains(Vec2(lip.minX,lip.minY)),
               head.contains(Vec2(lip.maxX,lip.maxY)) else { throw invalid }
@@ -3426,8 +3446,18 @@ enum FilmAgentStory {
                 ? DirectorPortrait.ProfileEye(measuredHead) : nil
             var closures=[Int:Double]()
             let e = eye.bounds, b = brow.bounds
-            guard !e.isEmpty, !b.isEmpty, b.maxY <= e.minY, e.maxY < lip.minY else { throw invalid }
-            let gap = e.minY-b.maxY
+            // A speaking profile uses two overlay layers. Use the same
+            // aperture and clearance as the original direct-ink binding.
+            // The separate layers' padded control boxes may intersect.
+            let gap:Double
+            if let measuredHead,measuredHead.art==ink,
+               let group=measuredHead.profileEye,group.inkBounds==true,
+               let sockets=group.boxes(in:ink) {
+                gap=group.clearance(in:ink,eye:sockets.eye,brow:sockets.brow)
+            } else {
+                gap=e.minY-b.maxY
+            }
+            guard !e.isEmpty,!b.isEmpty,gap>=0,e.maxY<lip.minY else { throw invalid }
             let clearance = min(b.minX-head.minX,head.maxX-b.maxX,b.minY-head.minY,gap)
             let turn = max(0,clearance)*0.45 / hypot(b.width/2,b.height/2) * Angle.rad2deg
             // Leave room for the brow above, and for both an enlarged eye
@@ -3447,6 +3477,25 @@ enum FilmAgentStory {
             for (k,cut) in cuts.enumerated() {
                 try Task.checkCancellation()
                 let first = cut.lowerBound, last = cut.upperBound-1
+                if issuedExpressions {
+                    listeners.append(nil)
+                    let channel=authored[k]
+                    let times=try channel?.frames(cut) ?? []
+                    for frame in cut {
+                        if channel==nil,frame != first,frame != last { continue }
+                        let stamp=p.frameClock.seconds(frame)
+                        let mirrored=(root?.anim.scaleX.value(at:stamp) ?? 1)<0
+                        let key=channel?.sample(frame,times:times,mirrored:mirrored) ?? .init()
+                        let ease:Easing=frame==last ? .segmentStep : .linear
+                        let rise=min((b.minY-head.minY)*0.5,max(-gap*0.2,key.lift*e.height))
+                        let scale=min(maxHeight,key.height)
+                        eye.anim.scaleY.setKey(time:stamp,value:scale,easing:ease)
+                        eye.anim.y.setKey(time:stamp,value:key.lids.offset(scale:scale,height:e.height),easing:ease)
+                        brow.anim.y.setKey(time:stamp,value:-rise,easing:ease)
+                        brow.anim.rotation.setKey(time:stamp,value:facing*min(turn,max(-turn,key.tilt)),easing:ease)
+                    }
+                    continue
+                }
                 if refined,phrases[k]==nil {
                     // Fence the animated lid offset on both sides of any
                     // unrelated shot, including protected handoffs.
@@ -3550,7 +3599,7 @@ enum FilmAgentStory {
                 }
                 try keyDrawnPupil(&eye,count:count,facing:facing,cuts:cuts,cues:cues,moods:moods,
                                   listeners:listeners,duelGaze:duelGaze,phrases:phrases,root:root,project:p,
-                                  fixation:fixation,rays:rays)
+                                  fixation:fixation,rays:rays,issued:issuedExpressions ? authored : nil)
                 if fixation != nil { eye.tags.append("director:profile-fixation") }
                 if fixation != nil,!tracking.isEmpty,eye.pointAnimation != nil {
                     eye.tags.append("director:ink-gaze")
@@ -3559,9 +3608,12 @@ enum FilmAgentStory {
                 if let profile {
                     try profile.blink(&eye,closures:closures,cuts:cuts,clock:p.frameClock)
                 } else if root?.tags.contains("director:ink-actor")==true,measuredHead?.portrait==nil {
-                    try DirectorInk.profileAperture(&eye,count:count,cuts:cuts,clock:p.frameClock)
+                    try DirectorInk.profileAperture(&eye,count:count,cuts:cuts,clock:p.frameClock,maskRest:issuedExpressions)
                 }
                 pupilKeys = eye.pointAnimation?.keys.count ?? 0
+            }
+            if issuedExpressions,!authored.isEmpty {
+                eye.tags.append("director:eye-keys:\(actor)")
             }
             let remaining = VectorArt(shapes:Array(ink.shapes.dropLast(top.count)))
             if let hair = p.layers[h].pointAnimation {
