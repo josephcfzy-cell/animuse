@@ -222,6 +222,8 @@ struct DirectorFinish:Decodable,Sendable,Equatable {
             A key is [shot,percent,dx,dy,degrees,scalePercent] with 6 integers. Shot numbers in the acting list start at 1. Give 2–8 ordered keys per affected shot, starting at 0 and ending at 100 percent. dx and dy are offsets from the rest drawing up to ±160. Clockwise rotation, scale 25…200, 100 unchanged. Hold the last pose across unlisted shots. Use movement.pivot [x,y] in actor coordinates, or [fixedX,fixedY,freeX,freeY] for bending around a fixed end. Omit pivot for rotation about the layer centre. Never use run. Optional movement.opacity is a separate array of 0…100 percentages, one per key. The first value holds until the first key and the last thereafter. Omit for opaque paint.
             """ : ""
             let glazing=ink == .scenery ? """
+            For light crossing multiple shapes or several planes you can direct a shared light field. A scenery wash on a run or a tones range can use "axis":[x0,y0,x1,y1] IN PLACE of angle or radial. Give two distinct integer positions on the original 1920 by 1080 canvas (even for a quad). Every shape starts in its own painted colour on the perpendicular through the first point and reaches "to" on the perpendicular through the second point. Reuse your chosen axis on different surfaces to keep illumination continuous, selecting colours appropriate to each material. The light is baked into editable local paint at rest and travels with its layer.
+            To control the light's spacing, use optional "ramp":[{"at":integer,"rgb":"six hex digits"},...] instead of via and peak. Supply 1…6 intermediate colours in order, at percentages 1…99. Two adjacent stops at the same percentage give a sharp edge. You can use it on an axis, angled or radial wash. Choose which transitions should be hard or soft. Use the visible area and colour measurements below. Keep deliberate open shapes quiet. Reconsider repetitive marks and unintentional uniform areas in relation to the focus of this shot.
             Paint the form first. Most strokes should be visible opaque details, varying line weights, clear angular planes, broken contact shadows and highlights emerging from the design. Use curves to break boxy silhouettes. Paint in the coordinates of the focal surfaces. A small number of glazes can integrate them. Avoid repeating the same fade on an entire drawing. Test how a stroke will contrast with the paint beneath it. The engine measures actual visible changes through the layers.
             """ : ""
             let pigment="""
@@ -466,6 +468,7 @@ struct DirectorFinish:Decodable,Sendable,Equatable {
         let run:Int
         let row:Int
         let stroke:String
+        let cause:String?
     }
 
     /// A local plane contains no built-in paint. Its transform may refer
@@ -555,20 +558,47 @@ struct DirectorFinish:Decodable,Sendable,Equatable {
 
     /// A malformed pressure triple or a broken edge in an otherwise
     /// complete pass must not cost the artist all unrelated work.
-    private func needed(on canvas:Canvas) -> DirectorInk.Correction? {
+    private func needed(on canvas:Canvas,at active:Int) -> DirectorInk.Correction? {
         guard runs.reduce(0,{ $0+$1.paths.count })<=320 else { return nil }
-        var marks=[Mark]()
-        for (i,r) in runs.enumerated() {
-            guard let plate=canvas.layers.first(where:{ $0.name==r.on }) else { return nil }
-            if r.quad != nil { continue }
+        var marks=[Mark](),bytes=0
+        scan: for i in active..<runs.count {
+            let r=runs[i]
+            // Interpolation pairs need matching topology. A native brush
+            // has its own centre-line contract. Neither can be edited as
+            // independent contours.
+            guard r.toward==nil,r.at==nil,r.brush==nil,
+                  let plate=canvas.layers.first(where:{ $0.name==r.on }) else { continue }
+            let window:Surface?
+            do { window=try Surface(r.quad,on:plate,pen:canvas.ink) }
+            catch { continue }
+            var local=[String]()
             for (j,raw) in r.paths.enumerated() {
-                if (try? Self.draw(raw,on:plate,pen:canvas.ink)) != nil { continue }
-                // Paired paths need simultaneous, matching topology.
-                guard r.toward==nil,r.at==nil,marks.count<16,raw.utf8.count<=1200 else { return nil }
-                marks.append(.init(run:i,row:j,stroke:raw))
+                guard raw.utf8.count<=1200 else { break }
+                do {
+                    if let window {
+                        let command=raw.split(whereSeparator:{ $0.isWhitespace || $0=="," })
+                        guard command.count>1,command[1] != "R" else {
+                            throw DirectionFailure("局部画板用 0–960 的独立坐标绘制。不能引用画板外的边缘。")
+                        }
+                        local.append(try canvas.ink.resolve(raw,over:local,magnification:window.zoom))
+                    } else { _=try Self.draw(raw,on:plate,pen:canvas.ink) }
+                } catch let failure as DirectionFailure {
+                    // Preserve D indices without supplying substitute ink.
+                    local.append("")
+                    let cause=String(failure.message.prefix(128))
+                    bytes+=cause.utf8.count+raw.utf8.count
+                    if marks.count==32 || bytes>28_000 { break scan }
+                    marks.append(.init(run:i,row:j,stroke:raw,cause:cause))
+                } catch { return nil }
             }
         }
-        return marks.isEmpty ? nil : .marks(marks)
+        guard marks.first?.run==active else { return nil }
+        #if ANIMUSE_FILM_HOST
+        if GLM54LiveTest.enabled {
+            print("Online finish faults · \(marks.count) marks · \(Set(marks.map(\.run)).count) groups · addresses and validation reasons")
+        }
+        #endif
+        return .marks(marks)
     }
 
     /// A replacement is a new stroke from the same painter. Index space
@@ -672,7 +702,7 @@ struct DirectorFinish:Decodable,Sendable,Equatable {
             }
             if let wash=run.wash {
                 var probe=VectorShape(fillHex:"#000000",commands:[])
-                try wash.paint(&probe)
+                try wash.paint(&probe,scene:pen == .scenery,probe:true)
             }
             let brush=try run.brush?.paint(run,using:pen)
             let groups=run.at.map { $0.count+2 } ?? 1
@@ -749,13 +779,13 @@ struct DirectorFinish:Decodable,Sendable,Equatable {
                 } catch let failure as DirectionFailure {
                     #if ANIMUSE_FILM_HOST
                     if GLM54LiveTest.enabled {
-                        let op=words.count>1 && ["T","M","E","R","D","S","B","P","A","m"].contains(words[1]) ? String(words[1]) : "?"
+                        let op=words.count>1 && ["T","K","M","E","R","D","S","B","P","A","m"].contains(words[1]) ? String(words[1]) : "?"
                         let flags=["点宽度","重合","折返","双尖","曲线柄","越界","组 x y","路径","压力","超过"].filter { failure.message.contains($0) }
                         if !flags.isEmpty { print("Online finish issue · "+flags.joined(separator:"/")) }
                         print("Online finish error · run \(i+1) · row \(j+1) · \(op) · \(max(0,words.count-2)) arguments")
                     }
                     #endif
-                    throw DirectionFailure(address+"第 \(j+1) 笔。"+failure.message,redraw:surface==nil ? needed(on:canvas) : nil)
+                    throw DirectionFailure(address+"第 \(j+1) 笔。"+failure.message,redraw:needed(on:canvas,at:i))
                 }
             }
             if let last=run.toward,let p=run.at {
@@ -827,7 +857,7 @@ struct DirectorFinish:Decodable,Sendable,Equatable {
                     throw DirectionFailure("lights、cel 和 tones 都占用路径，同一笔只能有一次色阶。每层 wash 和 tones 共至多三十二组。")
                 }
                 var probe=VectorShape(fillHex:"#000000",commands:[])
-                try tone.wash.paint(&probe)
+                try tone.wash.paint(&probe,scene:pen == .scenery,probe:true)
                 bands[tone.on,default:[]].append(band)
             } catch let error as DirectionFailure {
                 conflicts.append("第 \(index+1) 组 "+error.message)
@@ -936,7 +966,7 @@ struct DirectorGestures:Codable,Equatable {
         Only if the actor actually steps off and back onto their mark, couple body to 2–6 ordered steps {foot,start,end,x,lift}. Foot near or far, times 8–92 percent, at least 4 percent between steps. Each step lasts at least 12 percent and 6 frames. Move that foot 8–64 px from its last x to a new x in -64…64, lift 12–40 px. Both feet finish on their original zero x. Do not use allowPelvisFit or linked cut poses with steps. Omit body, steps and allowPelvisFit if the slot does not have weight:true.
         On an eye or face close-up only key gestures that are actually visible or continue earlier motion. Keep the face in frame. Do not invent a gesture in a quiet interval.
         Output exactly one JSON object with key "actions". Its value is an array. If no such motion remains in the available beats, return {"actions":[]}. Every entry needs "shot" (integer), "actor" (integer) and "curves" (array). One entry per available pair. Each curve has "joint" (string), "keys" (array of poses), optional "phrasing" ("precise" for literal timing, "fluid" for staggered follow-through). Joint names head, nearShoulder, nearElbow, nearWrist, farShoulder, farElbow, farWrist. Limits ±35, ±125, ±100, ±55, ±125, ±100, ±55 degrees respectively. A relaxed arm hangs down. In y-down space negative shoulder degrees lift that arm toward screen right, positive toward screen left. Choose the visible arm and rotate the elbow relative to it. Judge the resulting silhouette of the whole chain. Separate intention, preparation, the clearest pose, a hold if needed and recovery. Repetition of a value is a hold.
-        Every key uses INTEGER percent and INTEGER degrees (no decimal easing coefficients, no unit symbols). A key is [percent,degrees]. Control the spacing of in-betweens yourself with an optional third item on a key, [x1,y1,x2,y2], giving outgoing Bézier time and distance controls to the next key as integer percentages. Keep 0<x1≤x2<100 and 0≤y1≤y2≤100. Omit on the last key. Decide where force, drag or a sudden stop calls for uneven spacing. Never add movement merely to use the control. Each moving joint has 3–9 keys. \(DirectorBoard.cutPoseInstructions) Strictly increasing percentages, at least 8 apart and separated by at least two frames. One joint curve per joint per action. Every curve must have a nonzero pose. A held pose may span a whole cut. At 24 frames per second allow at most 15 degrees per frame. No list of named animations. No other fields or text.
+        Every key uses INTEGER percent and INTEGER degrees (no decimal easing coefficients, no unit symbols). A key is [percent,degrees]. Control the spacing of in-betweens yourself with an optional third item on a key, [x1,y1,x2,y2], giving outgoing Bézier time and distance controls to the next key as integer percentages. Keep 0<x1≤x2<100 and 0≤y1≤y2≤100. Omit on the last key. Decide where force, drag or a sudden stop calls for uneven spacing. Never add movement merely to use the control. Each moving joint has 3–9 keys. \(DirectorBoard.cutPoseInstructions) Strictly increasing percentages, at least 8 apart and separated by at least two frames. One joint curve per joint per action. Every curve must have a nonzero pose. A held pose may span a whole cut. At 24 frames per second allow at most 15 degrees per frame even at peak instantaneous velocity. A steep ease needs more frames than a uniform change. Divide the segment's angle difference by its actual duration in frames, and allow for the steepest dy/dx on its ease curve. Use precise phrasing for linear motion without explicit ease. No list of named animations. No other fields or text.
         """
 
         func input(_ brief:String) throws -> String {
@@ -979,11 +1009,18 @@ struct DirectorGestures:Codable,Equatable {
                             throw DirectionFailure("需要保持已有接触和脚步。只能给 \(channels) 写自由关节曲线，首尾分别是 [0,0] 和 [100,0]，省略 link。")
                         }
                     }
+                    var timing=[String]()
                     for curve in row.curves {
                         do { _=try curve.motion(cuts[i]) }
                         catch let cause as DirectionFailure {
-                            throw DirectionFailure(curve.joint.rawValue+" · \(cuts[i].count) 帧 · "+cause.message)
+                            timing.append(curve.joint.rawValue+" · \(cuts[i].count) 帧 · "+cause.message)
                         }
+                    }
+                    if !timing.isEmpty {
+                        #if ANIMUSE_FILM_HOST
+                        if GLM54LiveTest.enabled { print("Online timing feedback · \(timing.count) curves · \(cuts[i].count) frames") }
+                        #endif
+                        throw DirectionFailure(timing.joined(separator:"\n"))
                     }
                 } catch let failure as DirectionFailure {
                     invalid.append(index)
@@ -1409,7 +1446,7 @@ struct DirectorDetail:Decodable,Sendable,Equatable {
             Local drawing space is square with x 0…960, y \(upper)…960 increasing down. Use ONLY this coordinate system for every point and handle. The reference extent gives the previous [left, top, right, bottom]. Keep within roughly the same extent. The pivot is the neck joint. Paint across it so the head still overlaps the visible neck or collar of the torso. Do not repaint the fixed surrounding layers. Draw actual overlapping shapes through to their joins. Avoid isolated strokes floating over bare skin.
             Think in three dimensions. Construct the visible features on turning planes in the given perspective. Preserve proportion, age, anatomy and expression. Carry the approved drawing language and actual material response through the close shot. Keep the volume readable after occlusion. Let overlapping forms describe depth. Use edge weight and contrast deliberately at the final scale. No text.
             Return only one JSON object with paths, faceSurface, eyes and mouths. Aim for \(aim) purposeful contours with a total limit of \(limit) for paths plus eyes. Use "paths" for ALL fresh head shapes in back-to-front order except the separately listed eyes, brows and lips. Each string is a 6-digit RGB hex colour and a space followed by M x y then any number of L x y, Q cx cy x y or C cx cy cx cy x y, ending Z. An ellipse can instead use E cx cy rx ry with radii 1…\(radius). A tapered brush can use B x0 y0 cx cy x1 y1 width (width 1…\(widthLimit), control projects between ends, width no greater than endpoint distance). E and B use no Z.
-            Precise edge work can use "RRGGBB R index startPercent endPercent width0 widthMiddle width1" to follow the exact boundary of a contour you drew earlier in the SAME array. Follow the source direction from M by arc length, 0≤start<end≤100, widths 0.1…32 in this local 960 space, zero allowed at the tips. This gives control over selected lost and found edges. Do not outline the entire drawing.
+            Precise edge work can use "RRGGBB R index startPercent endPercent width0 widthMiddle width1" to follow the exact boundary of a contour you drew earlier in the SAME array. Follow the source direction from M by arc length, 0≤start<end≤100, widths 0.1…32 in this local 960 space, zero allowed at the tips. An R stroke always follows its source even where later fills bury the edge. Place it before those fills or select only the exposed interval. Check what is behind and in front of each traced edge.
             Optional foreground is a separate array of finished contours painted ABOVE all eyes and brows but below lips. Use when the actual pose calls for a foreground overlap, for example locks crossing part of a visible eye. Give their real shape and material. Keep the issued number of eyes readable. Omit if not needed. The same total stroke limit includes this array. A gradient on this layer is addressed as foreground#i.
             "faceSurface" is a REQUIRED array of zero-based indices into paths. Identify the actual painted face and its value planes that support the eye openings and the visible lips. Include the cheek, forehead, temple and shadow shapes where relevant. Do not count hair, neck, outline, clothing or accessories. Check where the surface is still exposed after all the paths are painted. Draw every visible eye ON that exposed surface, never floating on a lock of hair or across the far contour. Foreshorten the receding eye and leave out a fully hidden eye.
             "eyes" contains exactly \(openEyes) objects, one per approved open eye in this view. Each has fields "fixed", "iris", "brow", all arrays of painted path strings. Fixed holds lid ink, then the white LAST. Give the white a convex curved aperture and clean corners. Draw the moving group in iris with 1–5 paths. The first defines the full coloured iris. Design the internal value changes, pupil, reflected colour and light accents for this particular subject. Use the same light source on both eyes. In fixed, design a tapered outer eyelid, inner canthus and lash rhythm around the sclera as appropriate for your style. Inspect the top and bottom curves of the opening rather than stamping a disc on the face. Place the iris centre well inside the aperture. The eyelids can cover part of the iris. At least half of the iris should show. Keep the pupil and highlights within the iris, clear of the edges. Leave room for gaze travel. The renderer will clip at the aperture. Keep the mobile group in registration yourself. Use 2–9 paths TOTAL for fixed and iris. Do not repeat those features or brows in the base paths. Full eye width at most \(eyeRoom) units. A brow uses 1–2 additional paths fully ABOVE the eye with a clear gap of \(clearance) units. Leave the eyes unobstructed. If both are visible, draw both and foreshorten the far one. When no open eye can be articulated or the design should stay unchanged, return {"paths":[],"eyes":[],"mouths":[]} to keep the approved rough.
@@ -1654,6 +1691,12 @@ extension DirectorFinish {
         var radial:[Int]?
         var via:String?
         var peak:Int?
+        // A shared set-space axis across any number of painted shapes.
+        // The colour keys are the artist's own. Adjacent equal positions
+        // deliberately form a hard edge.
+        struct ColourKey:Codable,Equatable,Sendable { let at:Int;let rgb:String }
+        var axis:[Int]?
+        var ramp:[ColourKey]?
 
         private func rgb(_ text:String) throws -> String {
             guard let value=DirectorCelPaint.rgb(text) else {
@@ -1669,7 +1712,7 @@ extension DirectorFinish {
             }
         }
 
-        func paint(_ shape:inout VectorShape) throws {
+        func paint(_ shape:inout VectorShape,scene:Bool=false,probe:Bool=false) throws {
             let a=alpha ?? 100,b=end ?? a
             guard (0...100).contains(a),(0...100).contains(b),max(a,b)>0 else {
                 throw DirectionFailure("wash.alpha 与 end 是 0–100 的不透明度整数，至少一端大于 0。")
@@ -1680,7 +1723,22 @@ extension DirectorFinish {
             guard (-360...360).contains(angle ?? 0) else { throw DirectionFailure("wash.angle 用 -360…360 的整数角度。") }
             guard (1...99).contains(peak ?? 50) else { throw DirectionFailure("wash.peak 在渐变两端之间，用 1…99 的整数百分比。") }
             guard shape.gradient==nil else { throw DirectionFailure("wash 目标已有渐变。请保留已有笔色或选择另一笔。") }
-            if to==nil,a==b,via==nil {
+            if let axis {
+                guard scene,axis.count==4,axis.allSatisfy({ (-4096...4096).contains($0) }),
+                      axis[0] != axis[2] || axis[1] != axis[3],angle==nil,radial==nil,
+                      to != nil || a != b || via != nil || ramp != nil else {
+                    throw DirectionFailure("布景 wash.axis 是全画幅两点 [x0,y0,x1,y1]。两点要不同，不同时指定 angle 或 radial。需有颜色或透明度变化。")
+                }
+            }
+            if let ramp {
+                guard scene,via==nil,peak==nil,(1...6).contains(ramp.count),
+                      ramp.allSatisfy({ (1...99).contains($0.at) }),
+                      zip(ramp,ramp.dropFirst()).allSatisfy({ $0.at<=$1.at }),
+                      ramp.indices.dropFirst(2).allSatisfy({ ramp[$0-2].at<ramp[$0].at }) else {
+                    throw DirectionFailure("布景 wash.ramp 用 1–6 个 at 和 rgb 对象，at 为 1–99 的非递减百分数。相邻两个同位置色标可形成硬边。请省略 via 和 peak。")
+                }
+            }
+            if to==nil,a==b,via==nil,ramp==nil {
                 guard peak==nil else { throw DirectionFailure("单色平涂不使用 wash.peak。") }
                 // Direction is immaterial for two identical stops. Still
                 // validate its geometry in case the artist supplied one.
@@ -1697,7 +1755,12 @@ extension DirectorFinish {
                 return value+String(format:"%02X",(strength*255+50)/100)
             }
             var stops=[GradientStop(offset:0,hex:try colour(shape.fillHex,a))]
-            if let via {
+            if let ramp {
+                for key in ramp {
+                    let alpha=(a*(100-key.at)+b*key.at+50)/100
+                    stops.append(.init(offset:Double(key.at)/100,hex:try colour(key.rgb,alpha)))
+                }
+            } else if let via {
                 let p=peak ?? 50
                 let alpha=(a*(100-p)+b*p+50)/100
                 stops.append(GradientStop(offset:Double(p)/100,hex:try colour(via,alpha)))
@@ -1712,7 +1775,29 @@ extension DirectorFinish {
                 stops.append(GradientStop(offset:Double(peak)/100,hex:mid))
             }
             stops.append(.init(offset:1,hex:try colour(to ?? shape.fillHex,b)))
-            if let radial {
+            if let axis {
+                if probe { return }
+                let box=DirectorInk.paintBox([shape])
+                guard !box.isEmpty,box.width>=0.0001,box.height>=0.0001 else {
+                    throw DirectionFailure("布景轴向色阶需要一个有面积的轮廓。")
+                }
+                let origin=Vec2(Double(axis[0]),Double(axis[1]))
+                let direction=Vec2(Double(axis[2]),Double(axis[3]))-origin
+                // SVG and Core Graphics apply this gradient in normalised
+                // paint-box space. Transform the *gradient* of its scalar
+                // field, not the endpoints, so diagonal bands meet across
+                // silhouettes of different aspect ratios.
+                let scale=direction.dot(direction)
+                let g=Vec2(direction.x*box.width,direction.y*box.height)*(1/scale)
+                let span=g*(1/g.dot(g))
+                let t=(box.center-origin).dot(direction)/scale
+                let start=Vec2(0.5,0.5)-span*t
+                let end=start+span
+                guard [start.x,start.y,end.x,end.y].allSatisfy({ $0.isFinite && abs($0)<1e7 }) else {
+                    throw DirectionFailure("渐变跨度相对于笔画尺寸过大，请缩短 axis 或改在面积较大的色面上。")
+                }
+                shape.gradient=Gradient(stops:stops,start:start,end:end)
+            } else if let radial {
                 try checkRadial()
                 let anchor=Vec2(Double(radial[0])/100,Double(radial[1])/100)
                 shape.gradient=Gradient(stops:stops,start:anchor,end:anchor,radial:true,radius:Double(radial[2])/100)
@@ -2590,7 +2675,16 @@ struct DirectorLineFault:Encodable,Sendable {
 
     static func rejection(_ rows:[Self]) -> DirectionFailure {
         let first=rows[0]
-        let correction:DirectorInk.Correction?=rows.count<=10 ? .localLines(rows) : nil
+        // Keep each address in the original namespace. A later validation
+        // can request a second batch from the same sheet.
+        let batch=Array(rows.prefix(32))
+        let correction:DirectorInk.Correction? = .localLines(batch)
+        #if ANIMUSE_FILM_HOST
+        if GLM54LiveTest.enabled {
+            let reasons=["坐标","六位","闭合","控制柄","画板","辨认","压力","笔触","轮廓","画幅","颜色","起笔"].filter { word in rows.contains { $0.reason.contains(word) } }
+            print("Online local faults · \(batch.count)/\(rows.count) · "+reasons.joined(separator:"/"))
+        }
+        #endif
         return DirectionFailure("局部画板 "+first.address+" · "+first.reason +
                                 "。按指定画板检查坐标与控制柄。",redraw:correction)
     }
@@ -2601,10 +2695,17 @@ struct DirectorLineFault:Encodable,Sendable {
     """
 
     static func input(_ rows:[Self]) -> String? {
-        guard !rows.isEmpty,rows.count<=10,
+        guard !rows.isEmpty,rows.count<=32,
               rows.allSatisfy({ $0.line.utf8.count<=1800 }),
-              let data=try? JSONEncoder().encode(rows),data.count<=32_768 else { return nil }
-        return "\nLocal drawing data. Replace only these addresses.\n"+String(decoding:data,as:UTF8.self)
+              let data=try? JSONEncoder().encode(rows) else { return nil }
+        let payload:Data
+        if data.count<=32_768 { payload=data }
+        else {
+            let compact=rows.map { ["address":$0.address,"line":$0.line,"reason":$0.reason,"canvas":$0.canvas] }
+            guard let reduced=try? JSONEncoder().encode(compact),reduced.count<=45_000 else { return nil }
+            payload=reduced
+        }
+        return "\nLocal drawing data. Replace only these addresses.\n"+String(decoding:payload,as:UTF8.self)
     }
 
     static func applying<T>(_ raw:[String:Any],_ rows:[Self],to draft:T) throws -> T {
@@ -2654,11 +2755,21 @@ extension DirectorDetail {
         let fixes:[String:String]
         let accents:[String]
         var foreground:[String]?
+        var intentional:[String]?
         var added:Int { accents.count+(foreground?.count ?? 0) }
+
+        func review(_ targets:[String]) throws {
+            let held=intentional ?? [],keep=Set(held),required=Set(targets),changes=Set(fixes.keys)
+            guard keep.count==held.count,keep.isSubset(of:required),keep.isDisjoint(with:changes),
+                  required.isSubset(of:keep.union(changes)) else {
+                throw DirectionFailure("请逐个确认要求复核的笔号。改画的放入 fixes，刻意保留的列入 intentional。复核清单 "+targets.joined(separator:", "))
+            }
+        }
         static let prompt="""
         FINAL CLOSE DRAWING REVIEW. You are the same artist. Read the measured composite, the original brief and your latest drawing as data. Evaluate the acting, likeness, construction and line quality in this specific view. Check repeated or floating features, tangencies, cuts through the face, conflicting directions of gaze, stray marks and lost edges. Check where value planes meet the outer silhouette. Preserve deliberate asymmetry, style and occlusion. Take account of the actual overlaps before refining the drawing. Keep your own decisions. No generic decorations or automatic outlining.
         Study the measured colour transitions and the silhouette of each exposed plane. Reconsider any flat disk, hard island of light, doubled contour, broken strand, tangency, or region of uniform thickness that obscures the turn of this particular form. The shape of a light or shadow follows the surface and the light source. Inspect the joins from cheek to jaw and ear, the eye rims under the brows, the direction of hair volume, and the change of planes around the mouth. Preserve intentional graphic design. Use selective lost edges and variable width where appropriate. No stock motifs.
         Return an object with "fixes" (dictionary of existing stroke address to complete replacement string), "accents" (array of new strokes on the skull BEHIND the moving eyes), and optionally "foreground" (array of new strokes IN FRONT of eyes and brows but still below the mouth). Choose depth deliberately. A foreground stroke follows the head, not the iris. Keep the moving pupils readable at all times. These arrays may overlap freely within the allotted budget. When a lock passes in front of the face, draw its exact overlap. Keep existing brow and lip identities. When nothing would improve the drawing you may send {"fixes":{},"accents":[]}. Use at most 16 replacements. Replacements keep their original indices and attached gradients. Use exact zero-based stroke addresses. Untouched paint stays locked.
+        Treat the measured arc ranges as locations on the ORIGINAL source stroke. R traces even the parts of that contour that later paint hides. A hidden contour can accidentally outline the back of a form through a nearer face plane. For every address in REQUIRED REVIEW, either redraw that mark in fixes or explicitly list the address in "intentional" when the visible overlap is part of your design. No other addresses in intentional. Omit intentional if none. You may also revise any other mark you choose. Consider separating a trace into shorter intervals and putting additional strokes in accents. No automatic removal or shortening will occur.
         Use local drawing coordinates only. Each mark is a single string beginning with six RGB hex digits and a space. M x y then L/Q/C and Z draws a closed silhouette. T x y width ... draws a pressure stroke through 2–12 triples with full widths. A tip may be zero, but not both tips if only two points. R index startPercent endPercent width0 widthMiddle width1 follows part of an earlier contour in the same array, useful for precise tapering. K x0 y0 ax ay bx by x1 y1 width0 widthMid width1 draws an exact cubic pressure stroke. Use the colour, pressure, direction and edge selection you judge appropriate.
         """
 
@@ -2698,7 +2809,7 @@ extension DirectorDetail.Window {
         max(0,min(24,limit-drawing.pieces[index].paths.count))
     }
 
-    func polishInput(_ original:DirectorDetail,subject:Subject,brief:String) throws -> String? {
+    func polishInput(_ original:DirectorDetail,subject:Subject,brief:String) throws -> (text:String,check:[String])? {
         guard let data=DirectorDetail.Section.surface.sample(original) else { return nil }
         let skull=subject.pieces[index]
         let lips=subject.mouths.first ?? []
@@ -2721,8 +2832,11 @@ extension DirectorDetail.Window {
             guard let shown=try? masked.resolvingLiquidShapes(),shown.shapes.count==labels.count else { return nil }
             art=shown
         }
-        let inspection=try DirectorScenery.faceReadback(art,addresses:labels,toLocal:toLocal)
-        return brief+data+"\n"+inspection+"\nCoordinates x 0…960 and y \(upper)…960. At most \(accentRoom(subject)) new strokes shared between accents and foreground."
+        let inspection=try DirectorScenery.faceReadback(art,addresses:labels,drawing:original,toLocal:toLocal)
+        var text=brief+data+"\n"+inspection.text
+        text+="\nREQUIRED REVIEW (fixes or intentional): "+(inspection.check.isEmpty ? "none" : inspection.check.joined(separator:", "))
+        text+="\nCoordinates x 0…960 and y \(upper)…960. At most \(accentRoom(subject)) new strokes shared between accents and foreground."
+        return (text,inspection.check)
     }
 }
 
@@ -3727,6 +3841,7 @@ struct DirectorFloorInk:Codable,Equatable,Sendable {
     let palms:[Int]
     let poses:[[Int]]
     var air:[Int]?
+    var hands:[[Int]]? = nil
 
     static let contract="""
     This one original biped uses both palms on the ground in a single 全景. Give the physical support score as floorInk. Use palms:[firstHandOn,bothOn,firstHandOff,bothOff] in integer shot percent, 18…82, ordered, at least 8 percent of double contact. The far hand is first. Equal times mean simultaneous. Give poses as 4–14 arrays of 11 integers each [percent,forwardHipShift,hipDrop,torsoAngle,headAngle,nearShoulder,nearElbow,nearWrist,farShoulder,farElbow,farWrist]. Time from 0 to 100 with gaps of at least 4 percent. Start and end standing, all ten controls zero. Specify your own path of approach, any pause or change of effort, and recovery. Hip shift -20…60 and drop 0…55 in percent of hip to ankle height. Keep hips within leg reach. Torso -15…85 and head -35…90 are independent angles in degrees, measured from standing, positive leans forward. Keep the head off the floor. Lower and lean enough to reach the floor with two palms. Arm controls are local angles relative to the painted pose, negative shoulder angles reach forward from a hanging arm. Limits ±125, ±100, ±55. The app plants hands through the indicated intervals and otherwise follows your keys.
@@ -3746,6 +3861,12 @@ struct DirectorFloorInk:Codable,Equatable,Sendable {
         a.dropFirst().allSatisfy({ $0==0 }),b.dropFirst().allSatisfy({ $0==0 }),
         zip(poses,poses.dropFirst()).allSatisfy({ $1[0]-$0[0]>=4 }) else {
             throw DirectionFailure("floorInk.poses 写 4…14 行，每行时间加十项身体控制。首尾回到立姿，时间从 0 到 100，间隔至少 4%。")
+        }
+        if let hands {
+            guard hands.count==2,hands.allSatisfy({ row in
+                row.count==4 && (-40...85).contains(row[0]) && (0...60).contains(row[1]) &&
+                (3...10).contains(row[2]) && (3...10).contains(row[3])
+            }) else { throw DirectionFailure("hands 按远、近手各给 [腕点前移百分比,掌心斜角,入撑帧数,离撑帧数]。") }
         }
         if let air {
             guard air.count==7,(0...palms[0]-10).contains(air[0]),(palms[1]...palms[2]).contains(air[1]),
@@ -4080,4 +4201,322 @@ struct DirectorGripInk:Codable,Equatable,Sendable {
     Reply only with JSON containing paths, split and optionally objectOver. paths is an ordered array of up to 28 filled contours, back to front. Each string starts with six RGB hex digits, a space, then M x y, at least two L x y or Q cx cy x y or C ax ay bx by x y segments and Z. For a tapered line use RRGGBB K x0 y0 ax ay bx by x1 y1 startWidth middleWidth endWidth, no Z. Keep coordinates and controls in 0…960. Use your existing palette where appropriate.
     split true puts JUST the new painted shapes in front of the object, exposing the object over the rest of the hand. Draw solid skin patches there, with details on those patches. split false without objectOver retains your previous armOver depth decision and adds only surface details to the hand. You may deliberately keep the current image with paths empty and split false. No engine-drawn marks will be added.
     """
+}
+
+
+/// Contact timing given in the artist's shot time. The engine may
+/// solve reach and ballistic height, never select a performance rhythm.
+struct DirectorFootwork:Codable,Equatable,Sendable {
+    let actor:Int
+    var steps:[Int]?
+    var pace:[Int]?
+    var air:[Int]?
+    var walk:[[Int]]?
+    let loads:[[Int]]
+
+    static let contract="""
+    Submit footwork as an array. One record per running or jumping actor only, with that actor's zero-based actor. All values are integers. All times are ABSOLUTE percentages of this shot from 0 to 100. You choose the motion and rhythm. This field controls feet and body weight. Give head and upper limb acting separately in freePerformance or the acting pass.
+    For 奔跑, 奔跑急停 or 助跑起跳 give steps, the ordered times of alternating foot contacts. The first is 0. Author 3…20 strides (4…21 times) at least 4 apart, ending at 40…96, reserving room to settle. Vary the spacing freely. Also give pace:[accelerationDuration,brakingDuration,plant,lift]. Acceleration lasts 2…35 percent of the shot. Braking lasts 1…35 percent BEFORE the last contact, or 0 for a running jump. Neither may overlap. Plant 16…45 is the percentage on each side of a contact spent on the ground, relative to EACH step. Lift 15…100 controls swing foot clearance in percent of the reachable knee bend. Give these decisions yourself even for a sudden stop.
+    For 扑跃 (two-foot takeoff, no run) omit steps and pace. For 扑跃 or 助跑起跳 give air:[launchTime,landingTime,nearTuck,farTuck], each tuck 0…100 percent of available knee fold. Launch at or after 8, land by 96. Allow 0.32…1.20 seconds in flight. For 助跑起跳 launch exactly at the final step time. Other moves omit air.
+    Each record needs loads, 3…24 ordered [time,compression] pairs, at least 2 apart, first [0,0] and last [100,0]. Direct the actual weight changes. Compression uses 0…100 percent of available leg bend. Include a positive load. For air include launch and landing times as zero-load keys, give no compression in flight and bend after landing. Never change the shot, cast, lens, end or other performances here.
+    """
+
+    static func needs(_ move:String) -> Bool { DirectorBoard.isSprint(move) || move=="扑跃" }
+
+    static func walks(_ move:String) -> Bool { move=="前行" || move=="退场" }
+
+    // Walking has no aerial phase. Each lifting foot, arc, planted
+    // location and pelvis station is a decision of the original animator.
+    static let walkingContract="""
+    Return shot and actor as given. Return one footwork OBJECT with actor, walk and loads. Integer numbers only. All times are absolute percentages of this shot. Travel distance is abs(travel)*19.2 drawing units. Choose the lead foot, locations, weight shifts, timing and pauses. Use the actual joint lengths. Don't draw a running flight.
+    walk is 2…24 rows [foot,release,apex,landing,station,height,pitch] in chronological order. foot is 0 for 近腿 or 1 for 远腿. From a grounded start, alternating feet lift at release, reach the highest point at apex and plant at landing. Times 0…100. Each half takes at least 2 percent and 1 frame. One foot must always be on the floor, so release is at or after the previous landing. station is the new toe position as a percentage of total signed travel from that foot's neutral position. Advance along 0…100. Finish BOTH feet at station 100, so the LAST TWO rows both have station 100. height is peak toe clearance, 1…64 drawing units. pitch at apex in degrees relative to rest, -30…30 (positive rotates the toe toward the floor in forward direction). Smaller clearances need smaller angles.
+    loads is 3…24 keys [time,progress,compression]. Start [0,0,0], end [100,100,0]. Times increase by 2 or more, progress from 0…100 percent of travel cannot reverse. Compression 0…100 percent of available pelvis drop. This is your root trajectory and weight, not a copy of the advancing foot. Keep the body between the feet while both feet are down. Use enough footfalls that neither planted foot is left beyond leg reach. A pause needs matching progress values.
+    """
+
+    private func checkWalking(_ rows:[[Int]]) throws {
+        guard steps==nil,pace==nil,air==nil,(2...24).contains(rows.count) else {
+            throw DirectionFailure("步行只用 walk 和 loads。至少两步，至多 24 步。")
+        }
+        guard (3...24).contains(loads.count),loads.first==[0,0,0],loads.last==[100,100,0],
+              loads.allSatisfy({ $0.count==3 && $0.allSatisfy { (0...100).contains($0) } }),
+              zip(loads,loads.dropFirst()).allSatisfy({ $1[0]-$0[0]>=2 && $1[1]>=$0[1] }) else {
+            throw DirectionFailure("步行 loads 为 3…24 组 [时间,身体行进,下沉]，从 [0,0,0] 到 [100,100,0]。时间间隔至少 2，行进单调，均为百分数。")
+        }
+        var last = -1,end=0,placed=[0,0]
+        for (i,row) in rows.enumerated() {
+            guard row.count==7,(0...1).contains(row[0]),row[0] != last,
+                  row[1...4].allSatisfy({ (0...100).contains($0) }),row[1]>=end,
+                  row[2]-row[1]>=2,row[3]-row[2]>=2,row[4]>placed[row[0]],
+                  (1...64).contains(row[5]),(-30...30).contains(row[6]) else {
+                throw DirectionFailure("walk 第 \(i+1) 步需要交替的脚号 0 或 1，给 [脚号,离地,最高,着地,该脚到达百分比,抬脚高度,转角]。脚不能同时离地，各段至少 2%，每只脚向目标前进。")
+            }
+            last=row[0]
+            end=row[3]
+            placed[last]=row[4]
+        }
+        guard placed==[100,100] else { throw DirectionFailure("最后两步必须分别把两脚放在各自终点，两个 station 都是 100。") }
+    }
+
+    func check(_ move:String) throws {
+        if Self.walks(move),let walk { try checkWalking(walk);return }
+        guard walk==nil else { throw DirectionFailure("只有独立步行任务可给 walk。") }
+        let run=DirectorBoard.isSprint(move),jump=move=="助跑起跳" || move=="扑跃"
+        guard Self.needs(move),run==(steps != nil),run==(pace != nil),jump==(air != nil) else {
+            throw DirectionFailure("footwork 跑动给 steps、pace，跳跃给 air，助跑起跳三项都给。")
+        }
+        guard (3...24).contains(loads.count),loads.first==[0,0],loads.last==[100,0],
+              loads.allSatisfy({ $0.count==2 && $0.allSatisfy { (0...100).contains($0) } }),
+              loads.contains(where:{ $0[1]>0 }),zip(loads,loads.dropFirst()).allSatisfy({ $1[0]-$0[0]>=2 }) else {
+            throw DirectionFailure("footwork.loads 需 3…24 行 [时间,下沉百分比]，间隔至少 2，包含正负重，首尾 [0,0]、[100,0]。")
+        }
+        if let steps,let pace {
+            guard (4...21).contains(steps.count),steps.first==0,let stop=steps.last,(40...96).contains(stop),
+                  steps.allSatisfy({ (0...96).contains($0) }),
+                  zip(steps,steps.dropFirst()).allSatisfy({ $1-$0>=4 }),
+                  pace.count==4,(2...35).contains(pace[0]),
+                  (jump ? pace[1]==0 : (1...35).contains(pace[1])),
+                  pace[0]+pace[1]<stop,(16...45).contains(pace[2]),(15...100).contains(pace[3]) else {
+                throw DirectionFailure("footwork.steps 给 4…21 个落脚时刻，第一个是 0，末项 40…96，间隔至少 4。pace 是起速时长、制动时长、支撑百分比 16…45、提脚幅度 15…100。")
+            }
+        }
+        if let air {
+            guard air.count==4,(8...90).contains(air[0]),(12...96).contains(air[1]),
+                  air[1]-air[0]>=4,air.suffix(2).allSatisfy({ (0...100).contains($0) }),
+                  !run || air[0]==steps?.last,loads.contains([air[0],0]),loads.contains([air[1],0]),
+                  loads.allSatisfy({ $0[0]<air[0] || $0[0]>air[1] || $0[1]==0 }),
+                  loads.contains(where:{ $0[0]>air[1] && $0[1]>0 }) else {
+                throw DirectionFailure("footwork.air 给起跳、落地时刻和两腿收起百分比。助跑最后一步起跳。loads 在离地和落地各有一个 0，空中为 0，落地后有缓冲。")
+            }
+        }
+    }
+
+    struct Score:Sendable {
+        let source:DirectorFootwork
+        let duration:Double
+        let contacts:[Double]
+
+        init?(_ source:DirectorFootwork,move:String,cut:Range<Int>) {
+            guard cut.count>=3,cut.count<=1440,(try? source.check(move)) != nil else { return nil }
+            let scale=Double(cut.count-1)/2400
+            if let air=source.air {
+                let flight=Double(air[1]-air[0])*scale
+                guard (0.32...1.20).contains(flight) else { return nil }
+            }
+            self.source=source
+            duration=Double(cut.count-1)/24
+            if let walk=source.walk {
+                for row in walk where Double(min(row[2]-row[1],row[3]-row[2]))*scale<1.0/24-1e-8 { return nil }
+            }
+            contacts=(source.steps ?? []).map { Double($0)*scale }
+            guard zip(contacts,contacts.dropFirst()).allSatisfy({ $1-$0>=2.0/24 }) else { return nil }
+        }
+
+        func seconds(_ percent:Int) -> Double { Double(percent)*duration/100 }
+        var events:[Double] { source.loads.map { seconds($0[0]) } }
+        // Monotone Hermite interpolation hits all artist-specified
+        // positions, retains holds, and cannot overshoot a station.
+        func progression(_ t:Double) -> Double {
+            let keys=source.loads
+            guard source.walk != nil,t>0 else { return 0 }
+            guard t<duration,let j=keys.firstIndex(where:{ seconds($0[0])>=t }),j>0 else { return 1 }
+            func slope(_ k:Int) -> Double {
+                Double(keys[k+1][1]-keys[k][1])/seconds(keys[k+1][0]-keys[k][0])
+            }
+            func speed(_ k:Int) -> Double {
+                guard k>0,k<keys.count-1 else { return 0 }
+                let a=slope(k-1),b=slope(k)
+                return a>0 && b>0 ? 2*a*b/(a+b) : 0
+            }
+            let a=keys[j-1],b=keys[j]
+            let dt=seconds(b[0]-a[0])
+            let u=max(0,min(1,(t-seconds(a[0]))/dt))
+            let base=Double(a[1])+Double(b[1]-a[1])*u*u*(3-2*u)
+            let velocity=dt*u*(1-u)*((1-u)*speed(j-1)-u*speed(j))
+            return (base+velocity)/100
+        }
+
+        func foot(_ which:Int,time t:Double,distance:Double) -> (station:Double,height:Double,pitch:Double) {
+            func blend(_ u:Double) -> Double { u*u*(3-2*u) }
+            var station=0.0
+            for step in source.walk ?? [] where step[0]==which {
+                let start=seconds(step[1]),apex=seconds(step[2]),end=seconds(step[3])
+                if t<=start { break }
+                let target=Double(step[4])*distance/100
+                if t<end {
+                    let lift=blend(t<=apex ? (t-start)/(apex-start) : (end-t)/(end-apex))
+                    let x=station+(target-station)*blend((t-start)/(end-start))
+                    return (x,Double(step[5])*lift,Double(step[6])*Angle.deg2rad*lift)
+                }
+                station=target
+            }
+            return (station,0,0)
+        }
+
+        var walkTimes:[Double] {
+            events+(source.walk ?? []).flatMap { row in row[1...3].map { seconds($0) } }
+        }
+
+        func phase(_ time:Double) -> Double {
+            guard time>0,let j=contacts.firstIndex(where:{ $0>=time }),j>0 else {
+                return time<=0 ? 0 : Double(max(0,contacts.count-1))
+            }
+            return Double(j-1)+(time-contacts[j-1])/(contacts[j]-contacts[j-1])
+        }
+        func instant(_ phase:Double) -> Double {
+            guard phase>0,contacts.count>=2 else { return 0 }
+            let i=Int(phase)
+            guard contacts.indices.contains(i+1) else { return contacts.last ?? 0 }
+            return contacts[i]+(phase-Double(i))*(contacts[i+1]-contacts[i])
+        }
+        func load(_ t:Double) -> Double {
+            guard t>0,t<duration else { return 0 }
+            let keys=source.loads
+            guard let j=keys.firstIndex(where:{ seconds($0[0])>=t }),j>0 else { return 0 }
+            let a=keys[j-1],b=keys[j]
+            let dt=seconds(b[0]-a[0])
+            let u=max(0,min(1,(t-seconds(a[0]))/dt))
+            let channel=source.walk==nil ? 1 : 2
+            return (Double(a[channel])+Double(b[channel]-a[channel])*u*u*(3-2*u))/100
+        }
+    }
+}
+
+
+/// Only the artist can change requested contacts after the real bone
+/// lengths and the currently signed motion have become available.
+struct DirectorContactPass:Decodable,Equatable {
+    let shot,actor:Int
+    var floorInk:DirectorFloorInk?
+    var footwork:DirectorFootwork?
+
+    struct Sheet:Encodable {
+        let shot,actor,frames,travel:Int
+        let move,beat:String
+        let floorInk:DirectorFloorInk?
+        let footwork:DirectorFootwork?
+        let bones:[String:[Int]]
+        let poseChecks:[[Int]]
+        let feedback:String
+
+        init(_ board:DirectorBoard,index:Int,actor:Int,parts:[DirectorPart],
+             cut:Range<Int>,travel:Int,feedback:String) throws {
+            let row=board.shots[index]
+            shot=index+1
+            self.actor=actor
+            frames=cut.count
+            move=row.moves[actor]
+            self.travel=travel
+            beat=row.beat
+            floorInk=row.floorInk
+            footwork=row.footworkFor(actor)
+            self.feedback=feedback
+            var joints=[String:[Int]]()
+            func number(_ n:Double) -> Int { Int(n.rounded()) }
+            for part in parts where ["近臂","远臂","近腿","远腿"].contains(part.joint) {
+                guard let limb=part.limb,let tip=limb.end else { throw DirectorInk.required }
+                let axis=[part.pivot,limb.hinge,limb.tip,tip]
+                let lengths=zip(axis,axis.dropFirst()).map { number($0.distance(to:$1)) }
+                joints[part.joint]=axis.flatMap { [number($0.x),number($0.y)] } + lengths
+            }
+            guard joints.count==4 else { throw DirectorInk.required }
+            bones=joints
+            var samples=[[Int]]()
+            let legs=parts.filter { ["近腿","远腿"].contains($0.joint) }
+            let arms=parts.filter { ["近臂","远臂"].contains($0.joint) }.sorted { $0.joint=="远臂" && $1.joint=="近臂" }
+            if let marks=floorInk,let score=DirectorFloorInk.Score(marks,cut),legs.count==2,arms.count==2 {
+                let center=(legs[0].pivot+legs[1].pivot)*0.5
+                let height=legs.compactMap { part in part.limb.map { $0.tip.y-part.pivot.y } }.min() ?? 0
+                guard height>0 else { throw DirectorInk.required }
+                let pct=Set(marks.palms+marks.poses.map { $0[0] }).sorted()
+                for at in pct {
+                    let t=Double(cut.lowerBound+((cut.count-1)*at+50)/100)
+                    let dx=height*score.sample(t,1)*0.01
+                    let dy=height*score.sample(t,2)*0.01
+                    let lean=score.sample(t,3)*Angle.deg2rad
+                    let needed=legs.compactMap { leg -> Double? in
+                        guard let track=leg.limb else { return nil }
+                        return DirectorStage.drawnReachInterval(hip:leg.pivot,ankle:track.tip-Vec2(dx,0),
+                            upper:leg.pivot.distance(to:track.hinge),lower:track.hinge.distance(to:track.tip))?.lowerBound
+                    }
+                    let minDrop=needed.count==2 ? max(0,number((needed.max() ?? 0)/height*100)) : 101
+                    var checks=[at,minDrop]
+                    for arm in arms {
+                        let shoulder=center+(arm.pivot-center).rotated(by:lean)+Vec2(dx,dy)
+                        checks+=[number(shoulder.x),number(-shoulder.y)]
+                    }
+                    samples.append(checks)
+                }
+            }
+            poseChecks=samples
+        }
+
+        func input(_ brief:String) throws -> String {
+            let encoder=JSONEncoder()
+            encoder.outputFormatting=[.sortedKeys,.withoutEscapingSlashes]
+            return DirectorBoard.storyField(brief)+"\nMeasured pose data:\n"+String(decoding:try encoder.encode(self),as:UTF8.self)
+        }
+
+        func applying(_ issue:DirectorContactPass,to board:DirectorBoard,cut:Range<Int>) throws -> DirectorBoard {
+            let i=shot-1
+            var next=board
+            guard issue.shot==shot,issue.actor==actor else {
+                throw DirectionFailure("请保留指定镜号和演员编号。")
+            }
+            if let old=floorInk {
+                guard let ink=issue.floorInk,ink.hands != nil,issue.footwork==nil,
+                      (ink.air==nil)==(old.air==nil),ink != old else {
+                    throw DirectionFailure("请只修正 floorInk 并明确给出 hands，保留原有腾空或原地支撑类型。")
+                }
+                try ink.validate()
+                guard DirectorFloorInk.Score(ink,cut) != nil else {
+                    throw DirectionFailure("支撑时刻出界，镜头开始和结束分别预留至少 10 帧。")
+                }
+                next.shots[i].floorInk=ink
+            } else {
+                guard let item=issue.footwork,item.actor==actor,issue.floorInk==nil,item != footwork,
+                      footwork != nil || (board.issuedWalking==true && DirectorFootwork.walks(move)) else {
+                    throw DirectionFailure("仅改指定演员的 footwork，不改其他分镜。")
+                }
+                try item.check(move)
+                guard DirectorFootwork.Score(item,move:move,cut:cut) != nil else {
+                    throw DirectionFailure("请核算步长和滞空帧数。")
+                }
+                if DirectorBoard.isSprint(move) {
+                    guard let clock=DirectorStage.SprintClock(action:move,cut:cut,drawing:item),
+                          clock.accepts(Double(travel)*19.2) else {
+                        throw DirectionFailure("实测跑动速度过高，请增加可用跑动时间。")
+                    }
+                }
+                var records=next.shots[i].footwork ?? []
+                if let slot=records.firstIndex(where:{ $0.actor==actor }) { records[slot]=item }
+                else { records.append(item) }
+                next.shots[i].footwork=records
+            }
+            return next
+        }
+
+        func instructions() -> String {
+            let general="""
+            You are the same animator, now staging YOUR drawings at their real size. Keep choreography, direction, story and all shots. Reply with exactly shot, actor and the single requested support field as JSON. Each bones entry has [x0,y0,x1,y1,x2,y2,x3,y3,L1,L2,L3] in actor coordinates from proximal joint to toe or palm, followed by actual segment lengths. Ground y=0, positive y down. travel is signed percentage points of stage width. Only modify these joint constraints, never draw replacement art.
+            """
+            if floorInk != nil {
+                return general+"\n"+DirectorFloorInk.contract+"""
+
+                Return the whole revised floorInk. Also include floorInk.hands, two arrays FAR THEN NEAR. Each is [wristAdvance,tilt,enter,exit]. You must place both hands. wristAdvance (-40…85) is forward wrist x from its shoulder when first planted, in PERCENT of that arm's L1+L2. tilt (0…60 degrees) is downward from horizontal toward the ground. enter and exit (3…10 frames each) specify your transition into and out of this hand's contact. Keep both wrists reachable for all contact frames. Near wrist should be ahead of the far hand tip by at least 8 units. Keep both palms ahead of hips.
+                poseChecks gives [timePercent,minimumHipDropPercent,farShoulderX,farShoulderHeight,nearShoulderX,nearShoulderHeight] using the supplied poses. Minimum drop 101 means out of reach. Compare shoulder height with actual L1+L2 and allow space for elbow bend. If too high during contact, revise hip drop and forward torso lean or shorten the hold. Check both ends of the contact. A shift may require drop even halfway between keys. The solver checks interpolated positions. Keep the rest of your drawing and movement intact.
+                """
+            }
+            if DirectorFootwork.walks(move) {
+                let leg=["近腿","远腿"].compactMap { bones[$0] }
+                let lengths=leg.map { $0[8]+$0[9] }
+                let span=abs(Double(travel)*19.2)
+                let extent=lengths.min() ?? 0
+                return general+"\n"+DirectorFootwork.walkingContract+"\nActual travel \(Int(span.rounded())) units. Shorter leg including upper and lower links measures \(extent) units. Allow additional steps for close stance or straight legs."
+            }
+            return general+"\n"+DirectorFootwork.contract+"""
+
+            In THIS correction return one footwork OBJECT only, for the current actor. Match frames and travel to the measured leg length. Adjust step length, contacts and compression to address feedback. Other actors are preserved.
+            """
+        }
+    }
 }

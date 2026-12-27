@@ -690,12 +690,14 @@ enum DirectorInk:String,Sendable {
         let clean=row.trimmingCharacters(in:.whitespacesAndNewlines)
         let text=clean.hasPrefix("#") ? clean.dropFirst() : clean[...]
         let color=text.prefix(6)
-        guard row.utf8.count<=1200,color.utf8.count==6,
-              color.allSatisfy({ $0.isASCII && $0.isHexDigit }) else { throw Self.required }
+        guard row.utf8.count<=1200 else { throw DirectionFailure("单笔超过 1200 字节，请简化同一条轮廓。") }
+        guard color.utf8.count==6,color.allSatisfy({ $0.isASCII && $0.isHexDigit }) else {
+            throw DirectionFailure("每笔先写六位十六进制 RGB 颜色，再写绘画指令和坐标。不能使用颜色名称、简写或透明度。")
+        }
         let source=text.dropFirst(6).drop(while:{$0.isWhitespace})
         if source.first=="M" || source.first=="m" { return try path(source,color:color) }
         let words=[color]+source.split(whereSeparator:{ $0.isWhitespace || $0=="," })
-        guard words.count>=2 else { throw Self.required }
+        guard words.count>=2 else { throw DirectionFailure("六位 RGB 后缺少绘画指令和坐标。") }
         if words[1]=="T" { return try pressure(words,limit:zoom*32) }
         if words[1]=="K" { return try Self.cubicInk(words,limit:zoom*32) }
         guard ["B","P","A","S","E"].contains(words[1]) else {
@@ -1113,7 +1115,8 @@ extension DirectorInk {
                     throw DirectionFailure("独立层 movement.opacity 需要与 keys 一一对应的 0…100 不透明度，至少一处可见，不能同时指定 run。")
                 }
             }
-            var prior=0,at=100,n=0
+            var prior=0
+            var clock=[Int:[Int]]()
             for (i,row) in keys.enumerated() {
                 let fields=6+controls.count*2
                 guard row.count==fields else {
@@ -1127,18 +1130,23 @@ extension DirectorInk {
                     throw DirectionFailure("movement.keys 第 \(i+1) 行超出范围。时间 0–100，位移 x ±3840、y ±2160，角度 ±360，缩放 10–300，原大小写 100。")
                 }
                 if !controls.isEmpty { try checkOffsets(row,at:i,handles:controls) }
-                if row[0] != prior {
-                    guard at==100 else { throw DirectionFailure("movement 本场第 \(prior) 镜的最后一行时间须为 100。") }
-                    guard row[1]==0 else { throw DirectionFailure("movement 本场第 \(row[0]) 镜第一行时间须为 0。") }
-                    n=0
-                } else if row[1]<=at || n>=8 {
-                    throw DirectionFailure("movement 本场第 \(prior) 镜需 2–8 行，百分比严格递增。第 \(i+1) 行紧随 \(at)% 之后。")
-                }
+                clock[row[0],default:[]].append(row[1])
                 prior=row[0]
-                at=row[1]
-                n+=1
             }
-            guard at==100 else { throw DirectionFailure("movement 本场第 \(prior) 镜必须有时间为 100 的终点。") }
+            var errors=[String]()
+            for shot in clock.keys.sorted() {
+                guard let times=clock[shot] else { continue }
+                if !(2...8).contains(times.count) || times.first != 0 || times.last != 100 ||
+                    !zip(times,times.dropFirst()).allSatisfy({ $1>$0 }) {
+                    errors.append("第 \(shot) 镜实际 \(times)")
+                }
+            }
+            if !errors.isEmpty {
+                #if ANIMUSE_FILM_HOST
+                if GLM54LiveTest.enabled { print("Online movement timing · \(errors.count) invalid cuts · \(clock.count) submitted") }
+                #endif
+                throw DirectionFailure("movement 本场 "+errors.joined(separator:"、")+"。每个有运动的镜头都独立给 2–8 行，从 0 到 100 严格递增。不能把一个镜头内的时间分配给多个镜号。请保留完整物体轨迹。")
+            }
         }
 
         // Preflight and the timeline use identical rest coordinates,
@@ -1628,12 +1636,12 @@ extension DirectorInk {
     /// Only the named production fields can be reissued. This keeps a
     /// correction to a hand or an eye from reauthoring other shots.
     enum Revision:Sendable {
-        case views, palette, owner(Int), optics(Int), joints(Int), exchange(Int), floor(Int)
+        case views, palette, owner(Int), optics(Int), joints(Int), exchange(Int), floor(Int), stepClock(Int), entrance(Int), duration(Int)
 
         var index:Int? {
             switch self {
             case .views,.palette: return nil
-            case let .owner(i),let .optics(i),let .joints(i),let .exchange(i),let .floor(i): return i
+            case let .owner(i),let .optics(i),let .joints(i),let .exchange(i),let .floor(i),let .stepClock(i),let .entrance(i),let .duration(i): return i
             }
         }
 
@@ -1643,6 +1651,9 @@ extension DirectorInk {
             case .palette: return ["originalLook"]
             case .owner: return ["carry"]
             case .floor: return ["floorInk"]
+            case .stepClock: return ["footwork"]
+            case .entrance: return ["inkStart"]
+            case .duration: return ["weight"]
             case .exchange: return ["moves","lens","prop","carry","handoff","throwArc","flight","freePerformance"]
             case .optics: return ["lens","inkFrame","inkFocus","eyeTracks"]
             case .joints: return ["moves","originalPerformance","freePerformance","flight","palmPath"]
@@ -1655,6 +1666,9 @@ extension DirectorInk {
             case .palette: return "美术说明"
             case .owner: return "持有人"
             case .floor: return "地面接触与身体曲线"
+            case .stepClock: return "动作支撑时钟"
+            case .entrance: return "起始站位"
+            case .duration: return "镜头时长权重"
             case .optics: return "机位与眼神"
             case .joints: return "关节轨道"
             case .exchange: return "物体飞行与双方关节"
@@ -1677,6 +1691,12 @@ extension DirectorInk {
                 rule+="Use a lens from "+(DirectorBoard.lenses+["面部特写","眼神特写","主景特写","手持物特写"]).joined(separator:", ")+". Use inkFocus for the actual actor index of a portrait or eye close-up. Object inserts have no inkFocus or eyeTracks. Keep both moves and marks. Use ordinary framing on active physical interactions. "+DirectorBoard.eyeContract
             case .floor:
                 rule+=DirectorFloorInk.contract
+            case .stepClock:
+                rule+=DirectorFootwork.contract
+            case .entrance:
+                rule+="inkStart is one integer x percentage per actor, in cast order, in the range 12 to 88. Choose each initial position for this entrance from the story, the intended travel and the existing end position. Keep still actors at their exact end. If this shot continues an existing location, remove a redundant start with null."
+            case .duration:
+                rule+="weight is a single integer from 1 to 8. Relative weights share time between shots. Use the supplied frame counts when selecting it. Do not alter other fields."
             case .exchange:
                 rule+="Correct ONLY this shot. Keep the same prop name, thrower and recipient. For a throw the lens must be 全景. The moves for the two actors are 抛出 and 接住 in cast order. Remove conflicting carry, handoff or throwArc by sending null for EACH one that is present. Do not send the rest of the shot. Give a single flight and a full freePerformance array. Each item has actor (integer cast index) and curves (array). Each curve has joint (exactly nearShoulder or nearElbow for the required arm, optional head, nearWrist, farShoulder, farElbow or farWrist) and keys (pairs of integer percent and angle degrees). Shoulders ±125, elbows ±100, wrists ±55, head ±35. "+DirectorBoard.flightContract
             case .joints:
@@ -1713,10 +1733,20 @@ extension DirectorInk {
             }
             let sheet=Context(cast:board.cast,artDirection:board.artDirection,originalLook:board.originalLook,cuts:cuts)
             guard let data=try? JSONEncoder().encode(sheet),data.count<=48_000 else { return nil }
-            return "\nCurrent board data only. Shot numbers from 1, cast indices from 0.\n"+String(decoding:data,as:UTF8.self)
+            var note=""
+            if case let .optics(i)=self {
+                let shot=board.shots[i]
+                if shot.authoredSupport { note="\nThis support shot requires lens 全景 and no inkFrame or inkFocus." }
+                else if shot.moves.contains(where:{ DirectorBoard.isSprint($0) || $0=="扑跃" }) {
+                    note="\nThis shot includes running or jumping. Use a full-body lens 全景 or 双人 only. No inkFrame or inkFocus."
+                }
+            }
+            return "\nCurrent board data only. Shot numbers from 1, cast indices from 0.\n"+String(decoding:data,as:UTF8.self)+note
         }
 
         private struct Edit:Decodable {
+            let inkStart:[Int]?
+            let weight:Int?
             let carry:Int?
             let lens:String?
             let inkFrame:[Int]?
@@ -1727,6 +1757,7 @@ extension DirectorInk {
             let freePerformance:[DirectorBoard.OriginalPerformance]?
             let flight:DirectorBoard.Shot.Flight?
             let floorInk:DirectorFloorInk?
+            let footwork:[DirectorFootwork]?
             let palmPath:[[Int]]?
         }
 
@@ -1780,7 +1811,12 @@ extension DirectorInk {
                         s.prop=name
                     }
                 }
-                if patch["carry"] != nil { s.carry=edit.carry }
+                if patch["inkStart"] != nil { s.inkStart=edit.inkStart }
+            if patch["weight"] != nil {
+                guard let n=edit.weight,(1...8).contains(n),board.lockedShotFrames==nil else { throw bad }
+                s.weight=n
+            }
+            if patch["carry"] != nil { s.carry=edit.carry }
                 if patch["lens"] != nil { guard let lens=edit.lens else { throw bad };s.lens=lens }
                 if patch["inkFrame"] != nil { s.inkFrame=edit.inkFrame }
                 if patch["inkFocus"] != nil { s.inkFocus=edit.inkFocus }
@@ -1790,6 +1826,7 @@ extension DirectorInk {
                 if patch["freePerformance"] != nil { s.freePerformance=edit.freePerformance }
                 if patch["flight"] != nil { s.flight=edit.flight }
                 if patch["floorInk"] != nil { s.floorInk=edit.floorInk }
+                if patch["footwork"] != nil { s.footwork=edit.footwork }
                 if patch["palmPath"] != nil { s.palmPath=edit.palmPath }
                 board.shots[i]=s
             }
@@ -2070,6 +2107,8 @@ extension DirectorInk {
                     let run:Int
                     let row:Int
                     let stroke:String
+                    let reason:String?
+                    let local960:Bool
                     let before:String?
                     let after:String?
                 }
@@ -2078,8 +2117,11 @@ extension DirectorInk {
                     guard paint.runs.indices.contains(bad.run) else { return nil }
                     let run=paint.runs[bad.run],j=bad.row
                     guard run.paths.indices.contains(j),run.paths[j]==bad.stroke else { return nil }
+                    let context=rows.count<=10
                     targets.append(.init(on:run.on,run:bad.run,row:j,stroke:bad.stroke,
-                                         before:j==0 ? nil : run.paths[j-1],after:j+1<run.paths.count ? run.paths[j+1] : nil))
+                                         reason:bad.cause,local960:run.quad != nil,
+                                         before:context && j>0 ? run.paths[j-1] : nil,
+                                         after:context && j+1<run.paths.count ? run.paths[j+1] : nil))
                 }
                 guard let data=try? JSONEncoder().encode(targets),data.count<=45000 else { return nil }
                 return "\nDATA. Repair only these \(targets.count) invalid marks. before and after are context.\n"+String(decoding:data,as:UTF8.self)
@@ -2312,8 +2354,8 @@ extension DirectorInk {
                 """
             case .marks:
                 return """
-                LOCAL FINISH REDRAW. You are the artist of the supplied drawing. A few marks of your own final ink pass cannot be compiled. Return ONE object with a single key "fixes", an array. For each listed mark in order, copy its zero-based "run" and "row" numbers and draw a corrected "stroke" string. Each element has exactly those THREE keys, no extra fields. Do not return the whole pass, surrounding marks or movement. Keep intended placement, weight, colour and style. Match the current drawing's coordinate system.
-                Use a complete filled contour with six RGB hex digits, space, M x y, at least two L x y, Q cx cy x y or C cx cy cx cy x y segments then Z. Or use six RGB digits followed by T x y width x y width for two distinct points. One width per point, each 0.25 to 32. Coordinates use at most three decimals. No comments.
+                LOCAL FINISH REDRAW. You are the artist of the supplied drawing. Each requested mark failed validation for the stated reason. Where local960 is true use x and y in 0…960 on that local panel. Otherwise use the original painting coordinates. Return ONE object with a single key "fixes", an array. For each listed mark in order, copy its zero-based "run" and "row" numbers and draw a corrected "stroke" string. Each element has exactly those THREE keys, no extra fields. Do not return the whole pass, surrounding marks or movement. Keep intended placement, weight, colour and style. Match the current drawing's coordinate system.
+                Use a complete filled contour with six RGB hex digits, space, M x y, at least two L x y, Q cx cy x y or C cx cy cx cy x y segments then Z. Or use six RGB digits followed by T x y width x y width for two distinct points. One width per point, each 0.25 to 32. A cubic K requires exactly 11 numbers, four x y pairs then start, middle, end widths. Coordinates use at most three decimals. No comments.
                 """
             case .track:
                 return """
@@ -2637,7 +2679,7 @@ extension DirectorInk {
                     let i=prior.run,j=prior.row
                     guard patch.run==i,patch.row==j,paint.runs.indices.contains(i),
                           paint.runs[i].paths.indices.contains(j),paint.runs[i].paths[j]==prior.stroke,
-                          !patch.stroke.isEmpty,patch.stroke.utf8.count<=1200 else { throw invalid }
+                          !patch.stroke.isEmpty,patch.stroke != prior.stroke,patch.stroke.utf8.count<=1200 else { throw invalid }
                     paint.runs[i].paths[j]=patch.stroke
                 }
                 if let result=paint as? T { return result }

@@ -29,6 +29,10 @@ enum FilmSceneContinuity {
         let standard=initial(board.cast.count)
         guard let first=board.shots.first,(1...3).contains(board.cast.count),
               first.end.count==board.cast.count,first.moves.count==board.cast.count else { return standard }
+        if board.issuedWalking==true {
+            if let entrance=first.inkStart,entrance.count==first.end.count { return entrance }
+            return first.end
+        }
         let lines=FilmAgentStory.storyBody(brief).map(FilmAgentStory.storyBeats) ?? []
         if let marks=FilmWalkMatch.openingMarks(lines,cast:board.cast) { return marks }
         guard board.originalLook?.name != nil,allowed(first.end),recalledShots(brief).isEmpty,
@@ -73,10 +77,59 @@ enum FilmSceneContinuity {
         return result
     }
 
+    /// Preserve both ends of the artist's blocking. A new location
+    /// can open on a held composition. Any travel there requires an
+    /// authored start. A same-location cut retains the previous end.
+    private static func issued(_ board:DirectorBoard,places:[String]) throws -> [Staging] {
+        var result=[Staging]()
+        for (i,shot) in board.shots.enumerated() {
+            try Task.checkCancellation()
+            let count=board.cast.count
+            guard shot.moves.count==count,shot.end.count==count else {
+                throw DirectionFailure("镜 \(i+1) 请给每位演员提交动作和终点。")
+            }
+            let enters=i==0 || places[i] != places[i-1]
+            let travel=shot.moves.indices.filter { actor in
+                let move=shot.moves[actor]
+                return DirectorBoard.isWalk(move) || move=="扑跃" || shot.airborneCatch
+            }
+            let reply=DirectorInk.Correction.fields(.entrance(i))
+            let start:[Int]
+            if !enters {
+                start=result[i-1].end
+                if let v=shot.inkStart,v != start {
+                    throw DirectionFailure("第 \(i+1) 镜延续上镜实际终点 \(start)，请撤回冲突的 inkStart。",redraw:reply)
+                }
+            } else if let v=shot.inkStart {
+                guard v.count==count,allowed(v) else {
+                    throw DirectionFailure("第 \(i+1) 镜的 inkStart 按出场顺序给出 \(count) 个 12–88 的整数，间隔至少 18。",redraw:reply)
+                }
+                start=v
+            } else {
+                guard travel.isEmpty else {
+                    throw DirectionFailure("第 \(i+1) 镜当前位置第一次出现。请按剧情给出起点 inkStart，演员序号 \(travel) 要实际移动，终点 \(shot.end)。",redraw:reply)
+                }
+                start=shot.end
+            }
+            for actor in shot.moves.indices {
+                let moving=travel.contains(actor)
+                if shot.moves[actor] != "扑跃",(start[actor] != shot.end[actor]) != moving {
+                    let label="第 \(i+1) 镜演员 \(actor) \(shot.moves[actor])，从 \(start[actor]) 到 \(shot.end[actor])。"
+                    let message=label+(moving ? "有走位必须明确移动距离。" : "此动作没有走位。请保持同一落点，切镜本身不会移动人物。")
+                    if enters { throw DirectionFailure(message,redraw:reply) }
+                    throw board.placementIssue(message,at:i)
+                }
+            }
+            result.append(.init(start:start,end:shot.end,recalled:nil,matchCamera:false,limited:false))
+        }
+        return result
+    }
+
     static func plan(_ board:DirectorBoard,brief:String,places:[String]) throws -> [Staging] {
         guard places.count == board.shots.count, (1...3).contains(board.cast.count) else {
             throw DirectionFailure("镜头与场地无法对应。")
         }
+        if board.issuedWalking==true { return try issued(board,places:places) }
         var old = opening(board,brief:brief), current = old
         var heading = [Int?](repeating:nil,count:board.cast.count)
         var exits: [String:Exit] = [:]

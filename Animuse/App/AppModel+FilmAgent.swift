@@ -2966,6 +2966,29 @@ extension AppModel {
                         (shot.originalPerformance ?? []).contains { $0.body != nil && $0.travel==nil }
                     }
                     let clock=voicePlan.paced(staged).cuts(seconds)
+                    if staged.issuedWalking==true,staged.shots.contains(where:{ $0.moves.contains(where:DirectorFootwork.walks) }) {
+                        let places=try FilmAgentStory.locations(brief,board:staged)
+                        let marks=try FilmSceneContinuity.plan(staged,brief:brief,places:places)
+                        for i in staged.shots.indices {
+                            for actor in staged.shots[i].moves.indices {
+                                let shot=staged.shots[i]
+                                guard DirectorFootwork.walks(shot.moves[actor]),marks[i].end[actor] != marks[i].start[actor],
+                                      shot.footworkFor(actor)==nil else { continue }
+                                guard sources.indices.contains(actor),case let .drawing(parts)=sources[actor],
+                                      DirectorPartLayout.issuedOrder(parts) else {
+                                    throw DirectionFailure("无法按角色实际腿长安排落点。")
+                                }
+                                try check()
+                                update("按实际腿长编排行走",0.37)
+                                let request=DirectionFailure("按原文、角色腿长和实际路程，给出本镜走位与每次换脚，包含停顿。")
+                                staged=try await client.reviseContact(staged,actor:actor,index:i,parts:parts,seconds:seconds,
+                                                                     brief:brief,issue:request,measuredCuts:clock)
+                                try check()
+                                try await checkpointDirection()
+                                filmAgent.steps.append("模型指定镜 \(i+1) 的行走 · \(staged.shots[i].footworkFor(actor)?.walk?.count ?? 0) 次落脚")
+                            }
+                        }
+                    }
                     for name in originalProps.keys.sorted() where staged.requiresGrasp(name) {
                         guard let prop=originalProps[name],prop.lid==nil,prop.casework==nil else { continue }
                         guard let measurements=try DirectorHandling.Window(name:name,board:staged,model:prop,
@@ -3248,7 +3271,9 @@ extension AppModel {
             let count = board.shots.count
             update("编排动作与镜头",0.38)
             var contactArtist:DirectorService?
-            if !freshCommonObjects.isEmpty || freshPerformance,board.novelLayout==true,!isEpisode,dubbing==nil,
+            let measuredSupport=board.issuedFootwork==true && saved==nil && resume==nil &&
+                assets.actorIDs.isEmpty && board.shots.contains { $0.authoredSupport || $0.footwork?.isEmpty==false }
+            if !freshCommonObjects.isEmpty || freshPerformance || measuredSupport,board.novelLayout==true,!isEpisode,dubbing==nil,
                !assets.hasBackdrop,!reusedAssembledArt,script.shotRepair==nil {
                 let manual=configured.trimmingCharacters(in:.whitespacesAndNewlines)
                 if let model=manual.isEmpty ? CloudWire.pickModel(detectedModels) : manual,!model.isEmpty {
@@ -3257,7 +3282,7 @@ extension AppModel {
                 }
             }
             let staging=try await worker.compileWithContacts(actingScript(),brief:brief,seconds:seconds,source:source,
-                hasBackdrop:assets.hasBackdrop,trace:trace,eligible:freshCommonObjects,rebalance:freshPerformance,artist:contactArtist)
+                hasBackdrop:assets.hasBackdrop,trace:trace,eligible:freshCommonObjects,rebalance:freshPerformance,measure:measuredSupport,artist:contactArtist)
             try check()
             var film=staging.film
             let reviewed=staging.reviewed
@@ -3266,8 +3291,10 @@ extension AppModel {
                 script.board=measured
                 for i in measured.shots.indices {
                     voiceScript.board.shots[i].originalPerformance=measured.shots[i].originalPerformance
+                    voiceScript.board.shots[i].floorInk=measured.shots[i].floorInk
+                    voiceScript.board.shots[i].footwork=measured.shots[i].footwork
                 }
-                filmAgent.steps.append("模型已根据完整原画的支撑范围修订重心，画稿、运镜和上身表演保持不变")
+                filmAgent.steps.append("模型已按实际骨长修订支撑动作，保留原画和运镜")
             }
             // Only publish a revision once the whole shot, including both
             // wrists and the camera, compiles with the model's new controls.
@@ -3374,6 +3401,8 @@ extension AppModel {
                snapshot.board.shots.count==board.shots.count {
                 for i in board.shots.indices {
                     snapshot.board.shots[i].originalPerformance=board.shots[i].originalPerformance
+                    snapshot.board.shots[i].floorInk=board.shots[i].floorInk
+                    snapshot.board.shots[i].footwork=board.shots[i].footwork
                 }
                 snapshot.board.inkHandling=board.inkHandling
                 progress=snapshot
@@ -5423,7 +5452,7 @@ private actor FilmAgentWorker {
     // Only this run's model-produced common contacts or body curves are eligible.
     // No library assets, resume material or edits leave the device.
     func compileWithContacts(_ script:FilmAgentStory.Script,brief:String,seconds:Int,source:Project,
-                             hasBackdrop:Bool,trace:ProductionTrace,eligible:Set<String>,rebalance:Bool,
+                             hasBackdrop:Bool,trace:ProductionTrace,eligible:Set<String>,rebalance:Bool,measure:Bool,
                              artist:DirectorService?) async throws -> (film:Project,reviewed:[String:DirectorPropDrawing],balanced:DirectorBoard?) {
         var proposed=script
         // A new commission can only position a shared drawing once both
@@ -5439,13 +5468,31 @@ private actor FilmAgentWorker {
         // Review each kind of failure only once on this draft.
         var reachChecked=Set<String>(),visibilityChecked=Set<String>()
         var attempts=[Int:[Int:Int]]()
+        var contactChecks=[Int:[Int:Int]]()
         while true {
             try Task.checkCancellation()
             do {
                 let film=try await compile(proposed,brief:brief,seconds:seconds,source:source,
                                            hasBackdrop:hasBackdrop,trace:trace)
-                return (film,reviewed,attempts.isEmpty ? nil : proposed.board)
+                return (film,reviewed,attempts.isEmpty && contactChecks.isEmpty ? nil : proposed.board)
             } catch let error as DirectionFailure {
+                if let stage=error.contact,measure,let artist {
+                    let baseline=proposed.board
+                    let i=stage.index,actor=stage.actor
+                    guard baseline.issuedFootwork==true,baseline.shots.indices.contains(i),
+                          proposed.sources.indices.contains(actor),
+                          case let .drawing(parts)=proposed.sources[actor],DirectorPartLayout.issuedOrder(parts),
+                          (contactChecks[i]?[actor] ?? 0)<4 else { throw error }
+                    contactChecks[i,default:[:]][actor,default:0]+=1
+                    let note="实测接触 · 镜 \(i+1) · "+error.message
+                    trace.step(note)
+                    #if ANIMUSE_GLM_LIVE
+                    print("Online contact check · "+note)
+                    #endif
+                    proposed.board=try await artist.reviseContact(baseline,actor:actor,index:i,parts:parts,
+                                                                 seconds:seconds,brief:brief,issue:error)
+                    continue
+                }
                 // A body curve can pass the early leg-distance check and
                 // still fail on the final rig, e.g. a rotated silhouette
                 // moves its projected centre of mass outside both feet.

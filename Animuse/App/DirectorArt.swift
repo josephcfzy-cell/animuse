@@ -6447,7 +6447,7 @@ struct DirectorScenery: Codable, Sendable {
                 for band in bands {
                     for spot in try band.indices(shapes.count) {
                         guard painted.insert(spot).inserted else { throw DirectionFailure("不能给同一笔重复设置 wash。") }
-                        try band.wash.paint(&shapes[spot])
+                        try band.wash.paint(&shapes[spot],scene:true)
                     }
                 }
             }
@@ -6824,8 +6824,10 @@ extension DirectorScenery {
         let stops:[(Double,HexColor.RGBA)]
         let startPoint,endPoint:Vec2?
         let radius:Double
+        let pigmentBox:Rect
 
         init(_ shape:VectorShape) {
+            pigmentBox=shape.gradient?.stops==nil ? .zero : DirectorInk.paintBox([shape])
             startPoint=shape.gradient?.start
             endPoint=shape.gradient?.end
             radius=shape.gradient?.radius ?? 0.5
@@ -6858,13 +6860,14 @@ extension DirectorScenery {
             guard let end else { return base }
             // Conservative coarse paint sampling; clip and geometry are native.
             // This deliberately does not claim a Metal gradient/pixel match.
-            let u=(p.x-bounds.minX)/max(1,bounds.width)-0.5
-            let v=(p.y-bounds.minY)/max(1,bounds.height)-0.5
+            let field=pigmentBox.isEmpty ? bounds : pigmentBox
+            let u=(p.x-field.minX)/max(1e-6,field.width)-0.5
+            let v=(p.y-field.minY)/max(1e-6,field.height)-0.5
             let t:Double
             if let start=startPoint,let finish=endPoint,!stops.isEmpty {
                 let d=Vec2(u+0.5,v+0.5)-start
                 let axis=finish-start
-                t=radial ? min(1,d.length/max(1e-9,radius)) : min(1,max(0,d.dot(axis)/max(1e-9,axis.dot(axis))))
+                t=radial ? min(1,d.length/max(1e-9,radius)) : min(1,max(0,d.dot(axis)/max(1e-20,axis.dot(axis))))
             } else {
                 t=radial ? min(1,2*hypot(u,v)) :
                     min(1,max(0,0.5+(u*direction.x+v*direction.y)/max(1,abs(direction.x)+abs(direction.y))))
@@ -7302,11 +7305,118 @@ extension DirectorScenery {
         return ["Boundary samples on your photographed or moving layers. Weak means the largest RGB change was under 18/255 across the painted edge. Minimum value and point use canvas coordinates. Keep intended lost edges. Check whether important forms or connections accidentally vanish. The decision and any edit are yours."]+ranked.prefix(12).map(\.label)
     }
 
+    /// Inspect the *submitted* contour and the visible stack. Return
+    /// addresses and coordinates to the artist. These signals never
+    /// delete paint or guess what a prop, hair lock or scar should be.
+    private static func surfaceCrossings(_ art:VectorArt,marks:[ProductionContour],labels:[String],drawing:DirectorDetail,
+                                         fit:DirectorInk.Registration) throws -> (rows:[String],check:[String]) {
+        let planes=Set(drawing.faceSurface ?? []).filter { marks.indices.contains($0) }
+        let face=Rect.bounding(points:planes.flatMap { marks[$0].lines.flatMap { $0 } })
+        guard !planes.isEmpty,!face.isEmpty,face.width>0,face.height>0 else { return ([],[]) }
+        var notes=[String](),check=[String]()
+        let top=Array(marks.indices.reversed().filter { marks[$0].opacity>0 })
+        func owner(_ p:Vec2) -> Int? { top.first { marks[$0].contains(p) } }
+        func point(_ p:Vec2) -> String {
+            let u=p.x*fit.scale+fit.dx,v=p.y*fit.scale+fit.dy
+            guard abs(u)<1_000_000,abs(v)<1_000_000 else { return "?" }
+            return "[\(Int(u.rounded())),\(Int(v.rounded()))]"
+        }
+        func flag(_ name:String) {
+            if !check.contains(name),check.count<12 { check.append(name) }
+        }
+
+        // R follows the entire source outline even when later fills
+        // have hidden part of it. Measure the original arc-length
+        // parameter in the painter's local coordinates.
+        let original=try DirectorInk.character.layer(drawing.paths,magnification:fit.scale)
+        for (slot,raw) in drawing.paths.enumerated() {
+            try Task.checkCancellation()
+            let text=raw.trimmingCharacters(in:.whitespacesAndNewlines)
+            let words=(text.hasPrefix("#") ? text.dropFirst() : text[...]).split(whereSeparator:{ $0.isWhitespace || $0=="," })
+            guard words.count>=5,words[1]=="R",let id=Int(words[2]),id>=0,id<slot,
+                  let first=Double(words[3]),let last=Double(words[4]),first<last,
+                  let outline=DirectorPart("",0,0,original[id]).art.shapes.first,
+                  let loop=try? DirectorInk.measuredLoop(outline) else { continue }
+            var j=1,blocked=[(Int,Int,Int)]()
+            for tick in 0..<200 {
+                let s=loop.length*(Double(tick)+0.5)/200
+                while j<loop.line.count-1,loop.distance[j]<s { j+=1 }
+                let u=loop.line[j-1],v=loop.line[j]
+                let d=loop.distance[j]-loop.distance[j-1]
+                guard d>0 else { continue }
+                let q=u.lerp(v,(s-loop.distance[j-1])/d)
+                let p=Vec2((q.x-fit.dx)/fit.scale,(q.y-fit.dy)/fit.scale)
+                let off=Vec2(u.y-v.y,v.x-u.x)*(1.5/(fit.scale*d))
+                // A later fill must bury *both* banks of the trace.
+                guard let barrier=top.first(where:{ $0<slot && $0>id && marks[$0].contains(p-off) && marks[$0].contains(p+off) }) else { continue }
+                if let current=blocked.last,current.2==barrier,current.1==tick {
+                    blocked[blocked.count-1].1=tick+1
+                } else { blocked.append((tick,tick+1,barrier)) }
+            }
+            let buried=blocked.filter { $0.1-$0.0>=4 && Double($0.0)<last*2 && Double($0.1)>first*2 }
+            if buried.isEmpty { continue }
+            let chart=buried.prefix(7).map { "\(Double($0.0)/2)…\(Double($0.1)/2)% under "+labels[$0.2] }
+            notes.append(labels[slot]+" traces "+labels[id]+" \(first)…\(last)%. Source edge already covered at "+chart.joined(separator:", ")+".")
+            if buried.contains(where:{ planes.contains($0.2) && min(last*2,Double($0.1))-max(first*2,Double($0.0))>=6 }) {
+                flag(labels[slot])
+            }
+        }
+
+        // Widths often fall between successive brightness-grid centres.
+        // Intersect each rendered edge with vertical scanlines, then ask
+        // which filled planes are actually visible on either side.
+        var transverse=0
+        for i in marks.indices where !planes.contains(i) {
+            guard labels[i].hasPrefix("paths#") || labels[i].hasPrefix("foreground#"),
+                  marks[i].bounds.width>=face.width*0.24 else { continue }
+            try Task.checkCancellation()
+            var band=[Vec2](),longest=[Vec2]()
+            for tick in 0..<64 {
+                let x=face.minX+face.width*(Double(tick)+0.5)/64
+                var cuts=[Double]()
+                for line in marks[i].lines {
+                    for (a,b) in zip(line,line.dropFirst()) where (a.x<=x && b.x>x) || (b.x<=x && a.x>x) {
+                        cuts.append(a.y+(b.y-a.y)*(x-a.x)/(b.x-a.x))
+                    }
+                }
+                cuts.sort()
+                var match:Vec2?
+                for (lo,hi) in zip(cuts,cuts.dropFirst()) where hi-lo<face.height*0.056 && hi-lo>0.0001 {
+                    let p=Vec2(x,(lo+hi)*0.5),pad=0.85/fit.scale
+                    if let tail=band.last,abs(p.y-tail.y)>face.height*0.08 { continue }
+                    guard owner(p)==i,let left=owner(Vec2(x,lo-pad)),let right=owner(Vec2(x,hi+pad)),
+                          planes.contains(left),planes.contains(right) else { continue }
+                    let c=marks[i].color(p),a=marks[left].color(Vec2(x,lo-pad)),b=marks[right].color(Vec2(x,hi+pad))
+                    func contrast(_ v:HexColor.RGBA) -> Double {
+                        abs(0.2126*(v.r-c.r)+0.7152*(v.g-c.g)+0.0722*(v.b-c.b))
+                    }
+                    guard min(contrast(a),contrast(b))>0.18 else { continue }
+                    match=p
+                    break
+                }
+                if let match { band.append(match) } else { band.removeAll(keepingCapacity:true) }
+                if band.count>longest.count { longest=band }
+            }
+            if longest.count>=15,let start=longest.first,let end=longest.last {
+                let center=longest[longest.count/2]
+                notes.append(labels[i]+" narrow high-contrast mark inside the visible face running through "+point(start)+" "+point(center)+" "+point(end)+". Exposed face paint on BOTH sides across \(longest.count*100/64)% of the face width.")
+                transverse+=1
+                flag(labels[i])
+            }
+        }
+        #if ANIMUSE_FILM_HOST
+        if GLM54LiveTest.enabled {
+            print("Online contour probes · \(notes.count-transverse) covered source arcs · \(transverse) internal bands · \(check.count) addressed decisions")
+        }
+        #endif
+        return (notes,check)
+    }
+
     /// Measure a second-pass drawing using the actual ink, including
     /// clipped pupils and the gradients in the user's editable project.
     /// Output is coordinate and coverage data for the same text artist.
     /// It carries no samples of an imported image or surrounding project.
-    static func faceReadback(_ art:VectorArt,addresses:[String],toLocal fit:DirectorInk.Registration) throws -> String {
+    static func faceReadback(_ art:VectorArt,addresses:[String],drawing:DirectorDetail,toLocal fit:DirectorInk.Registration) throws -> (text:String,check:[String]) {
         let marks=art.shapes.map(ProductionContour.init)
         guard marks.count==addresses.count,marks.count<=80,fit.scale>0 else { throw DirectorInk.required }
         let reverse=Array(marks.indices.reversed())
@@ -7401,13 +7511,93 @@ extension DirectorScenery {
         #if ANIMUSE_FILM_HOST
         if GLM54LiveTest.enabled { print("Online portrait readback · \(notes.count) marks · \(dim) largely covered · \(near) low contrast") }
         #endif
-        return """
+        let crossing=try surfaceCrossings(art,marks:marks,labels:addresses,drawing:drawing,fit:fit)
+        let text="""
         Visible head and resting mouth on the local 960 square. Grid cells are 24 units, y down. Dot is empty. Values range from 0 dark to 9 light. A small accent may lie between cell centres.
         \(rows.joined(separator:"\n"))
         Per address [left,top,right,bottom] after clipping, visible/inside probes in an independent 8 by 8 sample of that shape. Under identifies a covering stroke. Faint means little colour difference from the underlying paint. Both can be intentional.
         Edge ΔY is the signed mean brightness jump in 0…255 units from visible neighbouring paint into that contour. Positive means brighter. An oval or an isolated value can be intentional. Judge whether each prominent shape belongs to the chosen surface and whether it is attached to the form in this view.
         \(notes.joined(separator:"\n"))
+        \(crossing.rows.joined(separator:"\n"))
         """
+        return (text,crossing.check)
+    }
+
+    private struct SurfaceSample {
+        let address:String
+        let rgb:SIMD3<Double>
+    }
+
+    /// Give the artist visible areas after masks, occluders and glaze.
+    /// Measure broad unmodulated regions separately from stroke counts.
+    /// The input is the sampled composite, never an existing background.
+    private static func coverageMap(_ grid:[[SurfaceSample]]) throws -> [String] {
+        guard let width=grid.first?.count,width>0,!grid.isEmpty,
+              grid.allSatisfy({ $0.count==width }) else { return [] }
+        let total=width*grid.count
+        var area=[String:Int]()
+        for row in grid {
+            for point in row { area[point.address,default:0]+=1 }
+        }
+        let sorted=area.keys.sorted {
+            let a=area[$0,default:0],b=area[$1,default:0]
+            return a==b ? $0<$1 : a>b
+        }
+        var output=["Dominant visible paint by sampled area, in original layer and path indices. A translucent overlap is attributed to the strongest contributing plate."]
+        let portions=sorted.prefix(12).compactMap { name -> String? in
+            let percent=100*area[name,default:0]/total
+            return percent<1 ? nil : name+" \(percent)%"
+        }
+        output.append(portions.joined(separator:", "))
+        typealias RGB=SIMD3<Double>
+        func low(_ a:RGB,_ b:RGB) -> RGB { RGB(min(a.x,b.x),min(a.y,b.y),min(a.z,b.z)) }
+        func high(_ a:RGB,_ b:RGB) -> RGB { RGB(max(a.x,b.x),max(a.y,b.y),max(a.z,b.z)) }
+        func similar(_ a:RGB,_ b:RGB) -> Bool { max(a.x-b.x,a.y-b.y,a.z-b.z)<=12.0/255.0 }
+        var best=[String:(cells:Int,box:[Int])]()
+        for top in grid.indices {
+            try Task.checkCancellation()
+            var lo=grid[top].map(\.rgb),hi=lo
+            var same=Array(repeating:true,count:width)
+            for end in top..<grid.count {
+                for x in 0..<width where same[x] {
+                    let sample=grid[end][x]
+                    lo[x]=low(lo[x],sample.rgb)
+                    hi[x]=high(hi[x],sample.rgb)
+                    same[x]=sample.address==grid[top][x].address && similar(hi[x],lo[x])
+                }
+                if end==top { continue }
+                for x in 0..<width where same[x] {
+                    let key=grid[top][x].address
+                    var a=lo[x],b=hi[x],right=x
+                    while right<width,same[right],grid[top][right].address==key {
+                        let nextA=low(a,lo[right]),nextB=high(b,hi[right])
+                        guard similar(nextB,nextA) else { break }
+                        a=nextA
+                        b=nextB
+                        right+=1
+                    }
+                    let n=(right-x)*(end-top+1)
+                    if right-x>=3,n*50>=total,n>(best[key]?.cells ?? 0) {
+                        best[key]=(n,[x*40,top*40,right*40,(end+1)*40])
+                    }
+                }
+            }
+        }
+        let regions=best.keys.sorted {
+            let a=best[$0]?.cells ?? 0,b=best[$1]?.cells ?? 0
+            return a==b ? $0<$1 : a>b
+        }
+        for key in regions.prefix(5) {
+            guard let entry=best[key] else { continue }
+            output.append(key+" nearly uniform over \(entry.box) (up to 12/255 channel variation, \(100*entry.cells/total)% of the screen).")
+        }
+        #if ANIMUSE_FILM_HOST
+        if GLM54LiveTest.enabled {
+            let largest=best.values.map(\.cells).max() ?? 0
+            print("Online colour spans · \(area.count) dominant surfaces · \(regions.count) broad fields · largest \(100*largest/total)%")
+        }
+        #endif
+        return output
     }
 
     /// The artist receives measurements from the actual composited
@@ -7463,23 +7653,32 @@ extension DirectorScenery {
             }
         }
         report+=try Self.boundaryNotes(plates,base:base,candidates:focusEdges+otherEdges)
-        var values=[String]()
+        var values=[String](),grid=[[SurfaceSample]]()
         for y in 0..<27 {
             try Task.checkCancellation()
-            var line=""
+            var line="",samples=[SurfaceSample]()
             for x in 0..<48 {
                 let p=Vec2(Double(40*x+20),Double(40*y+20))
-                var c=base.r*0.21+base.g*0.72+base.b*0.07
+                var rgb=SIMD3(base.r,base.g,base.b)
+                var owner="canvas",contribution=1.0
                 for plate in plates {
-                    guard let (_,pigment)=plate.hit(p) else { continue }
+                    guard let (slot,pigment)=plate.hit(p) else { continue }
                     let a=pigment.a*plate.opacity
-                    let tone=pigment.r*0.21+pigment.g*0.72+pigment.b*0.07
-                    c=c*(1-a)+tone*a
+                    contribution*=1-a
+                    if a>contribution,let id=map[plate.name] {
+                        owner="layer \(id) path \(slot)"
+                        contribution=a
+                    }
+                    rgb=rgb*(1-a)+SIMD3(pigment.r,pigment.g,pigment.b)*a
                 }
+                let c=rgb.x*0.21+rgb.y*0.72+rgb.z*0.07
                 line+=String(max(0,min(9,Int(c*10))))
+                samples.append(.init(address:owner,rgb:rgb))
             }
+            grid.append(samples)
             values.append(line)
         }
+        report+=try Self.coverageMap(grid)
         #if ANIMUSE_FILM_HOST
         if GLM54LiveTest.enabled { print("Online scene readback · \(sampled) path probes · \(reports) occlusion notes · \(Set(values.joined()).count) values") }
         #endif
