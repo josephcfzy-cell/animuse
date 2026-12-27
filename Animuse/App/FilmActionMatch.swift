@@ -75,7 +75,7 @@ enum FilmActionMatch {
     }
 
     static func pairs(_ board:DirectorBoard,brief:String,seconds:Int,staging:[FilmSceneContinuity.Staging]) throws -> [Pair] {
-        guard hasRequest(brief), let body = FilmAgentStory.storyBody(brief) else { return [] }
+        guard board.novelLayout != true,hasRequest(brief), let body = FilmAgentStory.storyBody(brief) else { return [] }
         let beats = FilmAgentStory.storyBeats(body)
         let cuts = board.cuts(seconds)
         guard cuts.count == staging.count, beats.count <= cuts.count else {
@@ -422,7 +422,7 @@ enum FilmWalkMatch {
     // A single clock straddles the cut. The first actor returns to
     // neutral while the partner begins to answer on the incoming shot.
     static func exchanges(_ board:DirectorBoard,brief:String,seconds:Int) throws -> [Exchange] {
-        guard requestsPair(brief) || board.shots.contains(where:{ $0.walkExchange != nil }) else { return [] }
+        guard board.issuedWalking != true,requestsPair(brief) || board.shots.contains(where:{ $0.walkExchange != nil }) else { return [] }
         try board.validateClock(seconds)
         let beats = FilmAgentStory.storyBody(brief).map { continuityBeats(FilmAgentStory.storyBeats($0)) } ?? []
         let cuts = board.cuts(seconds)

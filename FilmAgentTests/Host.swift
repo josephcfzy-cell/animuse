@@ -248,7 +248,7 @@ actor GLM54LiveTest {
         if stage=="gestures" {
             if let text=try? CloudWire.extractText(provider:.anthropic,data:data),
                let a=text.firstIndex(of:"{"),let b=text.lastIndex(of:"}"),a<b {
-                gestureHistory=Array((gestureHistory+[Data(text[a...b].utf8)]).suffix(3))
+                gestureHistory=Array((gestureHistory+[Data(text[a...b].utf8)]).suffix(6))
             }
         }
         if stage=="finish" {
@@ -514,6 +514,21 @@ actor GLM54LiveTest {
             try amend("eyes[\(j)].brow",&old.eyes[j].brow)
         }
         for j in old.mouths.indices { try amend("mouths[\(j)]",&old.mouths[j]) }
+        let before=old
+        let tint=change.glaze ?? [:],remove=change.flatten ?? []
+        var paint=[String:DirectorFinish.Wash](),bind=[String:String]()
+        if tint.isEmpty && remove.isEmpty {
+            paint=before.pigment ?? [:]
+        } else {
+            guard Set(remove).count==remove.count,Set(remove).isDisjoint(with:tint.keys),
+                  Set(remove).isSubset(of:Set((before.pigment ?? [:]).keys)) else { throw FilmRequestError.failed }
+            for key in before.pigmentAddresses where !remove.contains(key) {
+                paint[key]=tint[key] ?? before.pigment?[key]
+            }
+            old.pigment=paint.isEmpty ? nil : paint
+        }
+        for n in change.accents.indices { bind["accents#\(n)"]="paths#\(n+before.paths.count)" }
+        for n in (change.foreground ?? []).indices { bind["newFront#\(n)"]="foreground#\(n+before.foreground.count)" }
         old.paths+=change.accents
         old.foreground+=change.foreground ?? []
         var touched=Set<Int>(),rimCount=0,movingCount=0
@@ -525,6 +540,8 @@ actor GLM54LiveTest {
             let prior=base+String(old.eyes[i].fixed.count)
             let lid=addition.rim ?? [],pigment=addition.iris ?? []
             guard !lid.isEmpty || !pigment.isEmpty else { throw FilmRequestError.failed }
+            for n in lid.indices { bind["eyeInk[\(i)].rim#\(n)"]=base+String(old.eyes[i].fixed.count+n) }
+            for n in pigment.indices { bind["eyeInk[\(i)].iris#\(n)"]="eyes[\(i)].iris#\(old.eyes[i].iris.count+n)" }
             old.eyes[i].fixed+=lid
             let new=base+String(old.eyes[i].fixed.count)
             old.eyes[i].fixed.append(opening)
@@ -536,6 +553,16 @@ actor GLM54LiveTest {
                 old.pigment?[new]=wash
                 old.pigment?[prior]=nil
             }
+        }
+        if !tint.isEmpty || !remove.isEmpty {
+            paint=old.pigment ?? [:]
+            for (key,wash) in tint where !before.pigmentAddresses.contains(key) {
+                guard let address=bind[key],paint[address]==nil else { throw FilmRequestError.failed }
+                paint[address]=wash
+            }
+            old.pigment=paint.isEmpty ? nil : paint
+            guard paint.count<=18,Set(paint.keys).isSubset(of:Set(old.pigmentAddresses)) else { throw FilmRequestError.failed }
+            print("Online portrait pigments · \(tint.count) directed · \(remove.count) flattened · \(paint.count) retained after indexing")
         }
         let count=change.accents.count+(change.foreground?.count ?? 0)+rimCount+movingCount
         guard count<=room,count==change.added,claimed==Set(change.fixes.keys),old==submitted else {
@@ -733,7 +760,14 @@ actor GLM54LiveTest {
             guard Set(raw.keys)==["originalLook"],let paint=raw["originalLook"] as? [String:Any] else {
                 throw FilmRequestError.failed
             }
-            expected.originalLook=try JSONDecoder().decode(DirectorBoard.OriginalLook.self,from:JSONSerialization.data(withJSONObject:paint))
+            let art=try JSONDecoder().decode(DirectorBoard.OriginalLook.self,from:JSONSerialization.data(withJSONObject:paint))
+            guard let submitted=(paint["style"] ?? paint["treatment"]) as? String,
+                  art.name==submitted,art==result.originalLook,(1...36).contains(submitted.count),
+                  submitted.utf8.count<=120,submitted.rangeOfCharacter(from:.controlCharacters)==nil,
+                  submitted.rangeOfCharacter(from:.newlines)==nil else { throw FilmRequestError.failed }
+            expected.originalLook=art
+            directedStyle=submitted
+            print("Online director · field revision · "+submitted)
             keys=["originalLook"]
         default:
             guard let i=unit.index,original.shots.indices.contains(i),raw["shot"] as? Int==i+1,
@@ -751,7 +785,7 @@ actor GLM54LiveTest {
 
     func checkPlacement(_ bytes:Data,_ original:DirectorBoard,_ result:DirectorBoard,allowed:[Int]) throws {
         guard bytes==issuedBoardBytes,let raw=try JSONSerialization.jsonObject(with:bytes) as? [String:Any],
-              raw.count==1,let entries=raw["placements"] as? [[String:Any]],entries.count==allowed.count else {
+              raw.count==1,let entries=raw["placements"] as? [[String:Any]],!entries.isEmpty,entries.count<=allowed.count else {
             throw FilmRequestError.failed
         }
         var copy=original,seen=Set<Int>(),changed=0
@@ -818,6 +852,7 @@ actor GLM54LiveTest {
     }
 
     private var gestureHistory=[Data]()
+    private var keyProvenance=[Data:Data]()
     private var reachBytes:Data?
 
     func confirmGrip(_ controls:DirectorGripRevision,base:DirectorPropDrawing,final:DirectorPropDrawing) throws {
@@ -1097,12 +1132,44 @@ actor GLM54LiveTest {
         return "\(all.count) curves · \(all.reduce(0){ $0+$1.keys.count }) keys"
     }
 
+    func confirmKeyDraft(_ draft:DirectorGestures.KeyDraft,reply:Data,final:Data) throws {
+        guard gestureHistory.last==reply,gestureHistory.dropLast().contains(draft.source),
+              let changes=try JSONSerialization.jsonObject(with:reply) as? [String:Any],
+              let keyed=changes["keys"] as? [String:Any],changes.count==1,
+              let source=try JSONSerialization.jsonObject(with:draft.source) as? [String:Any],
+              var actions=source["actions"] as? [[String:Any]],
+              let result=try JSONSerialization.jsonObject(with:final) as? [String:Any] else { throw FilmRequestError.failed }
+        var replaced=Set<String>(),retained=0
+        for i in actions.indices {
+            guard var curves=actions[i]["curves"] as? [[String:Any]] else { throw FilmRequestError.failed }
+            for j in curves.indices {
+                guard var rows=curves[j]["keys"] as? [Any] else { throw FilmRequestError.failed }
+                for k in rows.indices {
+                    let id="a\(i).c\(j).k\(k)"
+                    if let pose=keyed[id] {
+                        guard replaced.insert(id).inserted else { throw FilmRequestError.failed }
+                        rows[k]=pose
+                    } else { retained+=1 }
+                }
+                curves[j]["keys"]=rows
+            }
+            actions[i]["curves"]=curves
+        }
+        var expected=source
+        expected["actions"]=actions
+        guard replaced==Set(keyed.keys),replaced==Set(draft.faults.map(\.id)),
+              try JSONSerialization.data(withJSONObject:expected,options:.sortedKeys) ==
+                  JSONSerialization.data(withJSONObject:result,options:.sortedKeys) else { throw FilmRequestError.failed }
+        keyProvenance[final]=reply
+        print("Online joint rows · \(replaced.count) corrected · \(retained) preserved · exact curve addresses")
+    }
+
     func confirmAction(_ doc:Data,issue:DirectorGestures,receipts:[Data]) throws {
-        guard doc==gestureHistory.last,receipts.last==doc,let initial=receipts.first else { throw FilmRequestError.failed }
+        guard (keyProvenance[doc] ?? doc)==gestureHistory.last,receipts.last==doc,let initial=receipts.first else { throw FilmRequestError.failed }
         var witness=try JSONDecoder().decode(DirectorGestures.self,from:initial).actions
         var wires=gestureHistory[...]
         for (n,reply) in receipts.enumerated() {
-            guard let i=wires.firstIndex(of:reply) else { throw FilmRequestError.failed }
+            guard let i=wires.firstIndex(of:keyProvenance[reply] ?? reply) else { throw FilmRequestError.failed }
             wires=wires.suffix(from:i+1)
             guard n>0 else { continue }
             let patches=try JSONDecoder().decode(DirectorGestures.self,from:reply).actions
@@ -1116,6 +1183,7 @@ actor GLM54LiveTest {
         }
         guard witness==issue.actions else { throw FilmRequestError.failed }
         gestureHistory=[]
+        keyProvenance=[:]
         approvedActions=issue.actions
         let all=issue.actions.flatMap(\.curves)
         print("Online gesture commission · \(issue.actions.count) actions · \(all.count) curves · \(all.reduce(0){ $0+$1.keys.count }) keys · exact response")

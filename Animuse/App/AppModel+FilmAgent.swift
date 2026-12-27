@@ -2168,7 +2168,10 @@ extension AppModel {
                 // before the first drawing request.
                 func reviewStoryboard() async throws -> DirectorBoard {
                     let language=prose ? DirectorBoard.novelInstructions : DirectorBoard.instructions
-                    var instruction = language + DirectorBoard.lightInstructions(brief) + DirectorBoard.continuousWalkInstruction(brief)
+                    // A character mentioning a shot or a gait in fiction does
+                    // not enable the legacy production-command interpreter.
+                    var instruction = language
+                    if !prose { instruction += DirectorBoard.lightInstructions(brief) + DirectorBoard.continuousWalkInstruction(brief) }
                     if refinedArt { instruction += "\n" + (prose ? DirectorBoard.OriginalLook.painting : DirectorBoard.OriginalLook.instructions) }
                     if assets.actorIDs.isEmpty && !controls.turnaround && refinedArt {
                         instruction += prose ? DirectorBoard.novelViewPrompt : DirectorBoard.inkViewPrompt
@@ -2218,8 +2221,8 @@ extension AppModel {
                     if FilmDialogueOverlap.hasRequest(brief) {
                         instruction += "\n对白提前 (J cut) places a listener's close-up BEFORE the speaking shot. 对白延续 (L cut) places it AFTER. Keep the named listener in close-up with the speaker off screen, and show the speaker in the speaking shot. The app moves the audio, never the picture cuts. No extra timing fields or dialogue."
                     }
-                    let matchingAction = FilmActionMatch.hasRequest(brief)
-                    let continuityLocks = FilmActionMatch.reservedShots(brief).union(FilmSceneContinuity.recalledShots(brief))
+                    let matchingAction = !prose && FilmActionMatch.hasRequest(brief)
+                    let continuityLocks:Set<Int> = prose ? [] : FilmActionMatch.reservedShots(brief).union(FilmSceneContinuity.recalledShots(brief))
                     if !continuityLocks.isEmpty {
                         let numbers = continuityLocks.sorted().map { String($0+1) }.joined(separator:",")
                         instruction += "\nContinuity locks (one-based shots): " + numbers +
@@ -2689,7 +2692,7 @@ extension AppModel {
                 // drawing was paid for. It is settled once more against the
                 // artwork that came back: a curve for an arm the drawing never
                 // articulated leaves its shot, and the shot keeps its moves.
-                let trial = DirectorStage.SupportTrial(cuts:voicePlan.paced(board).cuts(seconds),brief:brief)
+                let trial = DirectorStage.SupportTrial(cuts:voicePlan.paced(board).cuts(seconds),brief:brief,issued:board.issuedWalking==true)
                 // Only newly drawn actors in this run contribute to later
                 // design prompts. No imported or saved project data.
                 var staged = board
@@ -2747,7 +2750,7 @@ extension AppModel {
                                 return shot.forwardCatch || DirectorBoard.isSprint(move) || move=="扑跃" ||
                                     (move=="受击" && shot.duel?.fallAndRise==true)
                             }
-                            let specification = DirectorDrawing.instructions + (board.walkingDrawing(i) ? DirectorBoard.walkArtInstruction(brief) : "") +
+                            let specification = DirectorDrawing.instructions + (board.issuedWalking != true && board.walkingDrawing(i) ? DirectorBoard.walkArtInstruction(brief) : "") +
                                 board.turnArtHint(i) + DirectorBoard.hingeArtInstruction + board.performanceArtInstruction(i) + (needArm ? DirectorDrawing.timedArmInstruction : "") + board.palmBrief(i)
                             var refined=board.originalLook == nil ? "" : DirectorDrawing.originalQualityInstructions
                             if !refined.isEmpty,board.shots.contains(where:{ $0.faceBeat?.actor==i }) {
@@ -3273,7 +3276,7 @@ extension AppModel {
                 returned = try FilmSceneContinuity.plan(board,brief:brief,places:locations)
             } else { returned = [] }
             let actionMatches: [FilmActionMatch.Pair]
-            if FilmActionMatch.hasRequest(brief) {
+            if board.novelLayout != true,FilmActionMatch.hasRequest(brief) {
                 let blocking = returned.isEmpty ? try FilmSceneContinuity.plan(board,brief:brief,places:locations) : returned
                 actionMatches = try FilmActionMatch.pairs(board,brief:brief,seconds:seconds,staging:blocking)
             } else { actionMatches = [] }
@@ -3552,7 +3555,7 @@ extension AppModel {
                                 }
                             }
                             let art = try await reviewer.redrawOriginalActor(i,board:board,speaking:drawnMouths[i] != nil,original:revisedSources[i],
-                                trial:DirectorStage.SupportTrial(cuts:board.cuts(seconds),brief:brief),
+                                trial:DirectorStage.SupportTrial(cuts:board.cuts(seconds),brief:brief,issued:board.issuedWalking==true),
                                 modelParts:savedActor?.modelParts,design:savedActor?.role.design,scope:scope,
                                 retainedMouths:drawnMouths[i],retainedGuide:eyeGuides[i],wardrobe:colors,existingAngles:approvedAngles)
                             try check()
@@ -4152,7 +4155,7 @@ extension AppModel {
             try await renderPreview()
             try check()
             if assets.previewOnly {
-                if board.needsPalm || board.needsAutomaticWalk || FilmWalkMatch.requestsPair(brief) {
+                if board.needsPalm || board.needsAutomaticWalk || (board.issuedWalking != true && FilmWalkMatch.requestsPair(brief)) {
                     let contacts = try await worker.handshakeNotes(board,brief:brief,seconds:seconds,film:contactProofProject(film))
                     try check()
                     filmAgent.steps.append(contentsOf:contacts)
@@ -4543,7 +4546,7 @@ extension AppModel {
                 guard try DirectorStage.timedLensNotes(board,brief:brief,seconds:seconds,in:film) == cameraNotes else {
                     throw DirectionFailure("声音制作后镜头时段已变化，未保存。")
                 }
-                if board.needsPalm || board.needsAutomaticWalk || FilmWalkMatch.requestsPair(brief) {
+                if board.needsPalm || board.needsAutomaticWalk || (board.issuedWalking != true && FilmWalkMatch.requestsPair(brief)) {
                     let contacts = try await worker.handshakeNotes(board,brief:brief,seconds:seconds,film:contactProofProject(film))
                     try check()
                     filmAgent.steps.append(contentsOf:contacts)
@@ -4621,7 +4624,7 @@ extension AppModel {
                 if let markers = film.markers, markers.count == board.shots.count {
                     let declaredCamera = ["固定机位","锁定机位","保留机位","横移","摇镜","推近","拉远","俯拍","仰拍"]
                     let staging = try FilmSceneContinuity.plan(board,brief:brief,places:locations)
-                    let lockedShots = FilmActionMatch.reservedShots(brief).union(FilmSceneContinuity.cameraLocks(staging))
+                    let lockedShots = board.actionLocks(brief).union(FilmSceneContinuity.cameraLocks(staging))
                     let protected = film.camera.multiplane != nil ||
                         declaredCamera.contains(where:FilmAgentStory.routingBrief(brief).contains) ||
                         !script.sources.allSatisfy { if case .drawing = $0 { return true }; return false }
@@ -5518,7 +5521,7 @@ private actor FilmAgentWorker {
                       case let .drawing(parts)=proposed.sources[witness.actor],DirectorPartLayout.issuedOrder(parts),
                       (attempts[witness.index]?[witness.actor] ?? 0)<2 else { throw error }
                 attempts[witness.index,default:[:]][witness.actor,default:0] += 1
-                let trial=DirectorStage.SupportTrial(cuts:before.cuts(seconds),brief:brief)
+                let trial=DirectorStage.SupportTrial(cuts:before.cuts(seconds),brief:brief,issued:before.issuedWalking==true)
                 trace.step("实测重心 · "+error.message)
                 #if ANIMUSE_GLM_LIVE
                 print("Online support proof · "+error.message)

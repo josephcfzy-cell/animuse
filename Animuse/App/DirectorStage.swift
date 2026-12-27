@@ -9716,10 +9716,10 @@ enum DirectorStage {
         let allowsFit:Bool
         let pairedWalk:Bool
 
-        init(cuts:[Range<Int>],brief:String) {
+        init(cuts:[Range<Int>],brief:String,issued:Bool=false) {
             self.cuts = cuts
-            pairedWalk = FilmWalkMatch.requestsPair(brief)
-            allowsFit = DirectorStage.allowsPelvisAdjustment(FilmAgentStory.routingBrief(brief).lowercased())
+            pairedWalk = !issued && FilmWalkMatch.requestsPair(brief)
+            allowsFit = !issued && DirectorStage.allowsPelvisAdjustment(FilmAgentStory.routingBrief(brief).lowercased())
         }
 
         private func checkStride(_ motion:DirectorBoard.OriginalPerformance,cut:Range<Int>,
@@ -10098,7 +10098,7 @@ enum DirectorStage {
     /// Test the actual root and both toe tracks on both sides of every
     /// edit. A cut changes the camera, never the actors' gait clock.
     static func pairedWalkNotes(_ board:DirectorBoard,brief:String,seconds:Int,in p:Project) throws -> [String] {
-        guard FilmWalkMatch.requestsPair(brief) else { return [] }
+        guard board.issuedWalking != true,FilmWalkMatch.requestsPair(brief) else { return [] }
         let walks = try board.validateContinuousWalk(brief:brief,seconds:seconds)
         let failure = DirectionFailure("双人行走接切的角色朝向、脚尖或走位与原分镜不一致。")
         guard board.cast.count == 2, !walks.isEmpty, p.duration == Double(seconds) else { throw failure }

@@ -2078,23 +2078,36 @@ extension DirectorInk {
                     let editable:Bool
                     let moves:[String]
                     let end:[Int]
-                    let travel:[Int]
+                    let inkStart:[Int]?
+                    let startsPlace:Bool
+                    let displacement:[String]
+                    let currentGap:Int
                     let beat:String
                     let lens:String
                 }
-                guard let a=indices.first,let b=indices.last,b-a<8,
+                guard let a=indices.first,let b=indices.last,b-a<24,
                       board.shots.indices.contains(a),board.shots.indices.contains(b) else { return nil }
                 var sheet=[Position]()
                 for i in max(0,a-1)...min(board.shots.count-1,b+1) {
                     let shot=board.shots[i]
-                    let travel=board.cast.indices.map { actor in
-                        shot.originalPerformance?.first { $0.actor==actor }?.travel ?? 0
+                    let motion=shot.moves.indices.map { actor -> String in
+                        let move=shot.moves[actor]
+                        if let amount=shot.originalPerformance?.first(where:{ $0.actor==actor })?.travel {
+                            return "exact \(amount)"
+                        }
+                        if shot.airborneCatch { return "absolute 5 to 10" }
+                        if move=="扑跃" { return "jump, may stay" }
+                        if move=="共同搬运" { return "absolute 1 to 5, equal for both" }
+                        if DirectorBoard.isWalk(move) { return "must change" }
+                        return "same"
                     }
                     sheet.append(.init(shot:i+1,editable:indices.contains(i),moves:shot.moves,end:shot.end,
-                                       travel:travel,beat:shot.beat,lens:shot.lens))
+                                       inkStart:shot.inkStart,startsPlace:i==0 || shot.location != nil,
+                                       displacement:motion,currentGap:board.minimumGap(at:i),beat:shot.beat,lens:shot.lens))
                 }
                 guard let bytes=try? JSONEncoder().encode(sheet),bytes.count<=24_000 else { return nil }
-                return "\nYour shots in order. Data only.\n"+String(decoding:bytes,as:UTF8.self)
+                let open=indices.map { String($0+1) }.joined(separator:", ")
+                return "\nEditable end positions in shots [\(open)]. Only include changed shot numbers. Each end array must have \(board.cast.count) entries. All values are percentages. Data only.\n"+String(decoding:bytes,as:UTF8.self)
             }
             if case .objectDesign=self,let board=source as? DirectorBoard {
                 struct Item:Encodable {
@@ -2387,7 +2400,7 @@ extension DirectorInk {
                 """
             case .placement:
                 return """
-                POSITION REVISION. Return only {"placements":[{"shot":integer,"end":[integers]}]}. Use each editable shot number exactly once. Leave cast, actions, lenses, events, timing, object ownership and all non-editable positions untouched. Choose stage x percentages in cast order, 12…88, strictly increasing. Keep stationary actors on the same mark at every cut. Preserve explicit travel when present. In particular the arrival and the subsequent standing contact use identical marks. Keep other pairs at least 18 percentage points apart, 12–18 for 握手, 8–12 for 拥抱, including their approach and fixed holds. Keep all valid existing positions if possible.
+                POSITION REVISION. Return only {"placements":[{"shot":integer,"end":[integers]}]}. Include only changed shots. Each must be editable and appear exactly once. A shot starts at the preceding end, except at the start of a place, where it starts at inkStart if present, else its own end. displacement is per actor. Same means no change between start and end even on inserts. Preserve entry points. currentGap gives the minimum separation between actors at the current marks. Leave cast, actions, lenses, events, timing, object ownership and all non-editable positions untouched. Choose stage x percentages in cast order, 12…88, strictly increasing. Keep stationary actors on the same mark at every cut. Preserve explicit travel when present. In particular the arrival and the subsequent standing contact use identical marks. Keep other pairs at least 18 percentage points apart, 12–18 for 握手, 8–12 for 拥抱, including their approach and fixed holds. Keep all valid existing positions if possible.
                 """
             case .objectDesign:
                 return """
@@ -2649,22 +2662,32 @@ extension DirectorInk {
                 guard let board=draft as? DirectorBoard else { throw bad }
                 if let result=try unit.applying(data,raw:raw,to:board) as? T { return result }
             case let .placement(indices):
-                let invalid=DirectionFailure("仅重交指定镜头的 placements，每行只含 shot 和 end，按演员顺序给出完整站位。",redraw:self)
+                let openList=indices.map { String($0+1) }.joined(separator:", ")
+                func retry(_ why:String) -> DirectionFailure {
+                    DirectionFailure(why+"。仅改镜号 [\(openList)] 内需要调整的落点，placements 每行只含 shot 和 end。其他镜号不要重复提交。",redraw:self)
+                }
                 guard var board=draft as? DirectorBoard,data.count<=8192,Set(raw.keys)==["placements"],
-                      let objects=raw["placements"] as? [[String:Any]],objects.count==indices.count,
+                      let objects=raw["placements"] as? [[String:Any]],!objects.isEmpty,
                       objects.allSatisfy({ Set($0.keys)==["shot","end"] }),
-                      let rows=try? decoder.decode([String:[Mark]].self,from:data)["placements"] else { throw invalid }
+                      let rows=try? decoder.decode([String:[Mark]].self,from:data)["placements"] else {
+                    throw retry("placements 必须为非空数组，shot 用整数，end 用整数组成的数组")
+                }
                 var open=Set(indices),changed=false
                 for row in rows {
                     let shot=row.shot,end=row.end
-                    guard shot>0,shot<=board.shots.count,
-                          open.remove(shot-1) != nil,end.count==board.cast.count,
-                          end.allSatisfy({ (12...88).contains($0) }),
-                          zip(end,end.dropFirst()).allSatisfy({ $0<$1 }) else { throw invalid }
+                    guard shot>0,shot<=board.shots.count,open.remove(shot-1) != nil else {
+                        throw retry("镜号 \(shot) 不在允许范围内或已提交过")
+                    }
+                    guard end.count==board.cast.count,end.allSatisfy({ (12...88).contains($0) }),
+                          zip(end,end.dropFirst()).allSatisfy({ $0<$1 }) else {
+                        throw retry("镜 \(shot) 需要 \(board.cast.count) 个严格递增、介于 12 和 88 的整数")
+                    }
                     if board.shots[shot-1].end != end { changed=true }
                     board.shots[shot-1].end=end
                 }
-                guard open.isEmpty,changed,let result=board as? T else { throw invalid }
+                guard changed,let result=board as? T else {
+                    throw retry("刚才的落点与原分镜完全相同，未解决位移冲突。请逐镜核算相邻 end 的差值和 displacement")
+                }
                 return result
             case .objectDesign:
                 let invalid=DirectionFailure("仅提交 propDesigns 对象，键逐字使用指定 id，值为 1–180 字的模型设计。",redraw:self)

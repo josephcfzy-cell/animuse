@@ -602,6 +602,12 @@ struct DirectorBoard: Codable, Equatable {
     }
 
     func validateLight(_ brief:String) throws {
+        if novelLayout==true {
+            guard shots.allSatisfy({ $0.lightCue==nil }) else {
+                throw DirectionFailure("小说原画由你选择光源与色阶并在画稿中绘制。请省略旧版 lightCue 滤镜。")
+            }
+            return
+        }
         if Self.lightRequested(brief) {
             guard shots.contains(where:{ $0.lightCue == .amber || $0.lightCue == .cool }) else {
                 throw DirectionFailure("光色接力至少需要一镜 lightCue 为 amber 或 cool，回原色用 neutral。")
@@ -3041,6 +3047,14 @@ struct DirectorBoard: Codable, Equatable {
     }
     static let moves = ["静候","前行","前行挥手","奔跑","奔跑急停","助跑起跳","蓄力","扑跃","前扑撑起","腾空前扑","闪避","反击","受击","回望","退场","挥手","点头","摇头","鞠躬","抛出","接住","表情","握手","共同抬举","共同搬运","共同推拉","拥抱"]
     static func isSprint(_ action:String) -> Bool { ["奔跑","奔跑急停","助跑起跳"].contains(action) }
+    func actionLocks(_ brief:String) -> Set<Int> {
+        novelLayout==true ? [] : FilmActionMatch.reservedShots(brief)
+    }
+
+    func recallLocks(_ brief:String) -> Set<Int> {
+        issuedWalking==true ? [] : FilmSceneContinuity.recalledShots(brief)
+    }
+
     static func isWalk(_ action:String) -> Bool { ["前行","前行挥手","退场","共同搬运"].contains(action) || isSprint(action) }
     func verifyCast(_ required:[String]) throws {
         let names = Set(cast.map(\.name))
@@ -3196,15 +3210,15 @@ struct DirectorBoard: Codable, Equatable {
     @discardableResult
     mutating func omitUnusablePerformances(brief:String, cuts:[Range<Int>],
                                           revisit:((Int)->Void)? = nil) -> [Int] {
-        let recalled = FilmSceneContinuity.recalledShots(brief)
-        let lockedShots = FilmActionMatch.reservedShots(brief).union(recalled)
+        let recalled = recallLocks(brief)
+        let lockedShots = actionLocks(brief).union(recalled)
         // A reveal never occupies a hand. A carried prop follows its owner
         // even on shots with no prop field. checked() rejects invalid histories.
         let holders = try? propHolders()
         // A walk cut owns its two adjoining shots. Elsewhere an authored
         // body/step curve is independent of the procedural walk solver.
         var walkShots = Set<Int>()
-        if let body = FilmAgentStory.storyBody(brief) {
+        if issuedWalking != true,let body = FilmAgentStory.storyBody(brief) {
             for (i,beat) in FilmWalkMatch.continuityBeats(FilmAgentStory.storyBeats(body)).enumerated() where FilmWalkMatch.flagged(beat) {
                 walkShots.insert(i)
                 if i > 0 { walkShots.insert(i-1) }
@@ -3540,8 +3554,8 @@ struct DirectorBoard: Codable, Equatable {
         guard actorViews.count <= 3 else { throw DirectionFailure("一部短片最多追加三份独立角色角度原画。") }
         let carryRun = try sharedCarryRun(brief:brief)
         let holders = try propHolders()
-        let matchedShots = FilmActionMatch.reservedShots(brief)
-        let recalledShots = FilmSceneContinuity.recalledShots(brief)
+        let matchedShots = actionLocks(brief)
+        let recalledShots = recallLocks(brief)
         let sample = cast.count == 1 ? "[50]" : cast.count == 2 ? "[30,70]" : "[20,50,80]"
         let gestures=handTransitions
         for (i,s) in shots.enumerated() {
@@ -3678,7 +3692,7 @@ struct DirectorBoard: Codable, Equatable {
             }
             try s.checkedCue(number:i+1)
             if let exchange = s.walkExchange {
-                guard i > 0,exchange.valid,cast.count == 2,FilmWalkMatch.requestsPair(brief),
+                guard issuedWalking != true,i > 0,exchange.valid,cast.count == 2,FilmWalkMatch.requestsPair(brief),
                       s.moves == ["前行","前行"],shots[i-1].moves == s.moves else {
                     throw DirectionFailure("\(shot) 的 walkExchange 只能用于双人同向前行的接入镜头。delay 为 2–8 帧，strength 和 replyStrength 为 40–100。")
                 }
@@ -4155,14 +4169,14 @@ struct DirectorBoard: Codable, Equatable {
     func placementIssue(_ message:String,at i:Int) -> DirectionFailure {
         guard novelLayout==true,shots.indices.contains(i) else { return DirectionFailure(message) }
         func holds(_ shot:Shot) -> Bool {
-            shot.location==nil && shot.moves.allSatisfy {
-                ["静候","表情","握手","拥抱","共同抬举","共同推拉"].contains($0)
-            }
+            shot.location==nil && !shot.airborneCatch &&
+            shot.originalPerformance?.contains(where:{ $0.travel != nil }) != true &&
+            shot.moves.allSatisfy { !Self.isWalk($0) && $0 != "扑跃" }
         }
         var a=i,b=i
         while a>0,holds(shots[a]) { a-=1 }
         while b+1<shots.count,holds(shots[b+1]) { b+=1 }
-        guard b-a<8 else { return DirectionFailure(message) }
+        guard b-a<24 else { return DirectionFailure(message) }
         return DirectionFailure(message,redraw:.placement(Array(a...b)))
     }
 
@@ -4817,7 +4831,12 @@ struct DirectorService {
         // A separately commissioned support record does not spend a
         // repair. Credit it once per cut only, regardless of retries.
         var submittedCuts=Set<Int>()
-        var paintLimit:Int { regularLimit+extra+submittedCuts.count }
+        var keyDraft:DirectorGestures.KeyDraft?
+        var keyRequests=0
+        // A malformed pose on a single curve should not spend the
+        // remaining opportunity to repair reach at actual shot speed.
+        var keyCredit:Int { keyRequests>0 ? 1 : 0 }
+        var paintLimit:Int { regularLimit+extra+submittedCuts.count+keyCredit }
         // Facial registration is checked against the final accepted head.
         // Reserve two narrowly scoped revisions even after a long sequence
         // of limb repairs. These cannot request another body or head.
@@ -4866,7 +4885,7 @@ struct DirectorService {
         #if ANIMUSE_GLM_LIVE
         var receipts=[Data]()
         #endif
-        for attempt in 1...(attempts+(layoutRepair ? 24 : 0)) {
+        for attempt in 1...(attempts+(layoutRepair ? 24 : (acting ? 1 : 0))) {
             guard attempt<=attempts else { break }
             try Task.checkCancellation()
             let label=type==DirectorNovelAdaptation.self ? "改编小说" : stage
@@ -4875,11 +4894,11 @@ struct DirectorService {
                 activity?(attempt==1 ? label : "\(label) · 第 \(attempt) 次请求")
             }
             trace.step("\(T.self) · \(wire.rawValue) · \(ProductionTrace.token(model)) · 第 \(attempt) 次")
-            let contract=heldStrokes==nil ?
+            let contract=keyDraft != nil ? DirectorGestures.KeyDraft.instructions : heldStrokes==nil ?
                 (correction?.contract(speaking:type==DirectorDrawing.Speaking.self) ?? instructions) :
                 DirectorInk.StrokeDraft.instructions
             var request = CloudWire.ChatInput(provider:wire,baseURL:url,apiKey:key,model:model,
-                                               system:contract+hint,user:input+(heldStrokes?.input ?? reference))
+                                               system:contract+hint,user:input+(keyDraft?.input ?? heldStrokes?.input ?? reference))
             request.generation = generation
             request.drawingJSON = drawing || finishing || detail
             // Full plates can exceed the drawing timeout at high reasoning
@@ -4982,7 +5001,13 @@ struct DirectorService {
                 }
                 let response=Data(raw[a...b].utf8)
                 let document:Data
-                if let draft=heldStrokes {
+                if let draft=keyDraft {
+                    document=try draft.applying(response)
+                    #if ANIMUSE_GLM_LIVE
+                    try await GLM54LiveTest.shared.confirmKeyDraft(draft,reply:response,final:document)
+                    #endif
+                    keyDraft=nil
+                } else if let draft=heldStrokes {
                     document=try draft.applying(response)
                     #if ANIMUSE_GLM_LIVE
                     try await GLM54LiveTest.shared.confirmStrokes(draft,reply:response,final:document)
@@ -5067,13 +5092,13 @@ struct DirectorService {
                 if polish {
                     guard document.count<=24_000,
                           let packet=try? JSONSerialization.jsonObject(with:document) as? [String:Any],
-                          Set(packet.keys).isSubset(of:["fixes","accents","foreground","intentional","eyeInk"]),
+                          Set(packet.keys).isSubset(of:DirectorDetail.Polish.CodingKeys.allCases.map(\.stringValue)),
                           packet["fixes"] != nil,packet["accents"] != nil else {
-                        throw DirectionFailure("特写复核只交 fixes 字典、accents 与可选 foreground、eyeInk、intentional 数组。刻意保留的复核笔号放入 intentional。")
+                        throw DirectionFailure("特写复核请交 fixes 字典和 accents 数组。可选 glaze 字典、flatten 数组、foreground、eyeInk、intentional 数组。刻意保留的复核笔号放入 intentional。")
                     }
                     if let list=packet["eyeInk"] {
                         guard let groups=list as? [[String:Any]],groups.count<=2,
-                              groups.allSatisfy({ Set($0.keys).isSubset(of:["index","rim","iris"]) }) else {
+                              groups.allSatisfy({ Set($0.keys).isSubset(of:DirectorDetail.Polish.EyeInk.CodingKeys.allCases.map(\.stringValue)) }) else {
                             throw DirectionFailure("eyeInk 应为数组，每项用 index 指定眼组，用 rim 或 iris 提交附加笔画。")
                         }
                     }
@@ -5377,6 +5402,17 @@ struct DirectorService {
                     GLM54LiveTest.drawingFailure(reason,notes:notes)
                     #endif
                 }
+                if glm,acting,keyRequests<2,attempt<attempts || keyRequests==0,
+                   let recovery=keyDraft ?? submitted.flatMap({ DirectorGestures.KeyDraft($0) }) {
+                    keyDraft=recovery
+                    keyRequests+=1
+                    hint=keyRequests==1 ? "" : "\n仅重交前述 id 的完整关键帧。"+reason
+                    let note="模型重交关节关键帧 · \(recovery.faults.count) 键"
+                    trace.step(note)
+                    await inkReport?(note)
+                    continue
+                }
+                keyDraft=nil
                 if attempt == attempts {
                     if finishing || gestures || detail { throw DirectorFinish.Rejected(note:reason) }
                     throw DirectionFailure(reason)
@@ -5396,7 +5432,7 @@ struct DirectorService {
                     }
                 }
                 heldStrokes=nil
-                if attempt>=regularLimit+submittedCuts.count {
+                if attempt>=regularLimit+submittedCuts.count+keyCredit {
                     let fault=error as? DirectionFailure
                     let action=fault?.correction ?? (decoded ? nil : correction)
                     let canClose=detail && !polish && (fault?.close != nil || action?.localDrawing==true)
@@ -7208,8 +7244,8 @@ struct DirectorShotRepair: Codable, Sendable {
         let targets=camera.union(gestures.keys)
         let owners=try board.propHolders()
         guard camera.count+gestures.values.reduce(0,{$0+$1.count})<=3,
-              targets.isDisjoint(with:FilmActionMatch.reservedShots(brief)),
-              targets.isDisjoint(with:FilmSceneContinuity.recalledShots(brief)),
+              targets.isDisjoint(with:board.actionLocks(brief)),
+              targets.isDisjoint(with:board.recallLocks(brief)),
               targets.allSatisfy({ i in
                   guard board.shots.indices.contains(i) else { return false }
                   let shot=board.shots[i]

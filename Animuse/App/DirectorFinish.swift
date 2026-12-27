@@ -898,6 +898,82 @@ struct DirectorGestures:Codable,Equatable {
     }
     let actions:[Action]
 
+    /// Some responses have one malformed key on an otherwise approved
+    /// trajectory. Ask only for those exact rows, including their easing.
+    /// Neither a missing control nor an angle can be inferred by the player.
+    struct KeyDraft {
+        typealias Pose=DirectorBoard.OriginalPerformance.Key
+        struct Slot:Hashable {
+            let action,curve,key:Int
+            var id:String { "a\(action).c\(curve).k\(key)" }
+        }
+        let source:Data
+        let faults:[Slot]
+        let input:String
+
+        static let instructions="""
+        LOCAL JOINT KEY REVISION. The prior gesture sheet is data. Only correct the malformed keys listed below, one complete row per id. Return {"keys":{"id":[percent,degrees]}}. Copy each id exactly. Use TWO integers per key. No text, labels, strings, units or easing coefficients inside the array. If you require custom timing, the only other format is [percent,degrees,[x1,y1,x2,y2]] where the WHOLE third element is an array of four integer percentages with 0 < x1 <= x2 < 100 and 0 <= y1 <= y2 <= 100. Omit it for the final key. Maintain the action's own timing, pose, angles, continuity and the surrounding keys. No other changes.
+        """
+
+        init?(_ bytes:Data) {
+            guard bytes.count<=48_000,let obj=try? JSONSerialization.jsonObject(with:bytes) as? [String:Any],
+                  Set(obj.keys)==["actions"],let actions=obj["actions"] as? [[String:Any]],(1...72).contains(actions.count) else { return nil }
+            var errors=[Slot](),context=[[String:Any]]()
+            let decoder=JSONDecoder()
+            for (a,action) in actions.enumerated() {
+                guard let number=action["shot"] as? Int,let actor=action["actor"] as? Int,
+                      let curves=action["curves"] as? [[String:Any]],curves.count<=7 else { return nil }
+                for (c,curve) in curves.enumerated() {
+                    guard let joint=curve["joint"] as? String,joint.utf8.count<=48,
+                          let keys=curve["keys"] as? [Any],(2...9).contains(keys.count) else { return nil }
+                    var ids=[String]()
+                    for (k,key) in keys.enumerated() {
+                        if let data=try? JSONSerialization.data(withJSONObject:key,options:[.fragmentsAllowed]),
+                           let value=try? decoder.decode(Pose.self,from:data),value.hasTiming { continue }
+                        // A wrist with an explicit finger score needs the full
+                        // acting channel. Never reduce it to an angle alone.
+                        guard let row=key as? [Any],(1...7).contains(row.count) else { return nil }
+                        let fault=Slot(action:a,curve:c,key:k)
+                        errors.append(fault)
+                        ids.append(fault.id)
+                    }
+                    if !ids.isEmpty {
+                        context.append(["shot":number,"actor":actor,"joint":joint,"priorKeys":keys,"replace":ids])
+                    }
+                }
+            }
+            guard (1...32).contains(errors.count),
+                  let contextData=try? JSONSerialization.data(withJSONObject:context,options:[.sortedKeys]),
+                  contextData.count<=24_000 else { return nil }
+            source=bytes
+            faults=errors
+            input="\nYour prior curves and replacement ids. Each k in an id is a ZERO-based index in that row's priorKeys.\n"+String(decoding:contextData,as:UTF8.self)
+        }
+
+        func applying(_ response:Data) throws -> Data {
+            let invalid=DirectionFailure("只重交标记的关键帧。keys 中每个 id 对应一个完整数组，首两项为整型时间和角度。省略命名缓动与小数。")
+            guard response.count<=10_000,let obj=try? JSONSerialization.jsonObject(with:response) as? [String:Any],
+                  Set(obj.keys)==["keys"],let changes=obj["keys"] as? [String:Any],
+                  Set(changes.keys)==Set(faults.map(\.id)),
+                  var sourceObj=try? JSONSerialization.jsonObject(with:source) as? [String:Any],
+                  var actions=sourceObj["actions"] as? [[String:Any]] else { throw invalid }
+            let decoder=JSONDecoder()
+            for slot in faults {
+                guard let row=changes[slot.id] as? [Any],(2...3).contains(row.count),
+                      let data=try? JSONSerialization.data(withJSONObject:row),
+                      let pose=try? decoder.decode(Pose.self,from:data),pose.hasTiming,
+                      row.count==2 || pose.ease != nil,
+                      var curves=actions[slot.action]["curves"] as? [[String:Any]],
+                      var keys=curves[slot.curve]["keys"] as? [Any] else { throw invalid }
+                keys[slot.key]=row
+                curves[slot.curve]["keys"]=keys
+                actions[slot.action]["curves"]=curves
+            }
+            sourceObj["actions"]=actions
+            return try JSONSerialization.data(withJSONObject:sourceObj,options:[.sortedKeys,.withoutEscapingSlashes])
+        }
+    }
+
     struct Slot:Encodable {
         let shot,actor,frames:Int
         let name,design,beat,lens,place:String
@@ -915,7 +991,7 @@ struct DirectorGestures:Codable,Equatable {
         init?(_ board:DirectorBoard,brief:String,cuts:[Range<Int>]) throws {
             guard board.originalLook?.name != nil,board.shots.count==cuts.count else { return nil }
             let hands=try board.propHolders()
-            let locked=FilmActionMatch.reservedShots(brief).union(FilmSceneContinuity.recalledShots(brief))
+            let locked=board.actionLocks(brief).union(board.recallLocks(brief))
             var start=FilmSceneContinuity.opening(board,brief:brief)
             let places=try FilmAgentStory.locations(brief,board:board)
             guard places.count==board.shots.count else { return nil }
@@ -971,7 +1047,7 @@ struct DirectorGestures:Codable,Equatable {
         Only if the actor actually steps off and back onto their mark, couple body to 2–6 ordered steps {foot,start,end,x,lift}. Foot near or far, times 8–92 percent, at least 4 percent between steps. Each step lasts at least 12 percent and 6 frames. Move that foot 8–64 px from its last x to a new x in -64…64, lift 12–40 px. Both feet finish on their original zero x. Do not use allowPelvisFit or linked cut poses with steps. Omit body, steps and allowPelvisFit if the slot does not have weight:true.
         On an eye or face close-up only key gestures that are actually visible or continue earlier motion. Keep the face in frame. Do not invent a gesture in a quiet interval.
         Output exactly one JSON object with key "actions". Its value is an array. If no such motion remains in the available beats, return {"actions":[]}. Every entry needs "shot" (integer), "actor" (integer) and "curves" (array). One entry per available pair. Each curve has "joint" (string), "keys" (array of poses), optional "phrasing" ("precise" for literal timing, "fluid" for staggered follow-through). Joint names head, nearShoulder, nearElbow, nearWrist, farShoulder, farElbow, farWrist. Limits ±35, ±125, ±100, ±55, ±125, ±100, ±55 degrees respectively. A relaxed arm hangs down. In y-down space negative shoulder degrees lift that arm toward screen right, positive toward screen left. Choose the visible arm and rotate the elbow relative to it. Judge the resulting silhouette of the whole chain. Separate intention, preparation, the clearest pose, a hold if needed and recovery. Repetition of a value is a hold.
-        Every key uses INTEGER percent and INTEGER degrees (no decimal easing coefficients, no unit symbols). A key is [percent,degrees]. Control the spacing of in-betweens yourself with an optional third item on a key, [x1,y1,x2,y2], giving outgoing Bézier time and distance controls to the next key as integer percentages. Keep 0<x1≤x2<100 and 0≤y1≤y2≤100. Omit on the last key. Decide where force, drag or a sudden stop calls for uneven spacing. Never add movement merely to use the control. Each moving joint has 3–9 keys. \(DirectorBoard.cutPoseInstructions) Strictly increasing percentages, at least 8 apart and separated by at least two frames. One joint curve per joint per action. Every curve must have a nonzero pose. A held pose may span a whole cut. At 24 frames per second allow at most 15 degrees per frame even at peak instantaneous velocity. A steep ease needs more frames than a uniform change. Divide the segment's angle difference by its actual duration in frames, and allow for the steepest dy/dx on its ease curve. Use precise phrasing for linear motion without explicit ease. No list of named animations. No other fields or text.
+        Every key uses INTEGER percent and INTEGER degrees (no decimal easing coefficients, no unit symbols). Use two integers [percent,degrees]. The ONLY optional format is [percent,degrees,[x1,y1,x2,y2]] for outgoing Bézier time and distance controls to the next key as four integer percentages in one nested array. Never put an easing word, a single number or a decimal in position three. Keep 0<x1≤x2<100 and 0≤y1≤y2≤100. Omit on the last key. Decide where force, drag or a sudden stop calls for uneven spacing. Never add movement merely to use the control. Each moving joint has 3–9 keys. \(DirectorBoard.cutPoseInstructions) Strictly increasing percentages, at least 8 apart and separated by at least two frames. One joint curve per joint per action. Every curve must have a nonzero pose. A held pose may span a whole cut. At 24 frames per second allow at most 15 degrees per frame even at peak instantaneous velocity. A steep ease needs more frames than a uniform change. Divide the segment's angle difference by its actual duration in frames, and allow for the steepest dy/dx on its ease curve. Use precise phrasing for linear motion without explicit ease. No list of named animations. No other fields or text.
         """
 
         func input(_ brief:String) throws -> String {
@@ -2219,7 +2295,7 @@ extension DirectorFinish {
         let head:Int?
         let mouth:Rect?
 
-        init(_ entries:[(String,[String],[Int]?,[DirectorFinish.Band]?)],closed:[String]?) throws {
+        init(_ entries:[(String,[String],[Int]?,[DirectorFinish.Band]?)],closed:[String]?,visibleHead:VectorArt?=nil) throws {
             var paint=[Mark]()
             let top=entries.firstIndex { $0.0=="头" }
             var lips:Rect?
@@ -2230,6 +2306,10 @@ extension DirectorFinish {
                 guard shapes.count==paths.count else { throw DirectorInk.required }
                 for band in entry.3 ?? [] {
                     for slot in try band.indices(entry.1.count) { try band.wash.paint(&shapes[slot]) }
+                }
+                if i==top,let shown=visibleHead {
+                    guard shown.shapes.count==shapes.count else { throw DirectorInk.required }
+                    shapes=shown.shapes
                 }
                 for (j,shape) in shapes.enumerated() {
                     try Task.checkCancellation()
@@ -2284,6 +2364,109 @@ extension DirectorFinish {
             return describe(area,fit:fit)+"\n"+lines.joined(separator:"\n")
         }
 
+        /// The isolated head may look intact while a later collar,
+        /// scarf, strand or hand cuts into it. Compare the actual painter
+        /// order with the exposed head at the same point. No semantic
+        /// label, automatic depth change or neutral skin palette.
+        func junction(at pivot:Vec2,scale:Double,fit:DirectorInk.Registration?=nil,labels:[String]=[]) throws -> (text:String,masked:[String]) {
+            guard let head,scale>0,scale.isFinite else { return ("",[]) }
+            let step=scale/30,cols=38,rows=30
+            let left=pivot.x-step*19,top=pivot.y-step*14
+            let window=Rect(minX:left,minY:top,maxX:left+step*Double(cols),maxY:top+step*Double(rows))
+            let visible=marks.indices.reversed().filter {
+                let b=marks[$0].box
+                return b.minX<window.maxX && b.minY<window.maxY && b.maxX>left && b.maxY>top && marks[$0].field.opacity>0
+            }
+            guard visible.contains(where:{ marks[$0].layer==head }),
+                  visible.contains(where:{ marks[$0].layer != head }) else { return ("",[]) }
+            var raster=[[Int]](),counts=[Int:Int](),under=[Int:Int](),hidden=[Int:[Int:Int]]()
+            var sums=[Int:Vec2](),blue=[Int:Double]()
+            for y in 0..<rows {
+                try Task.checkCancellation()
+                let v=top+step*(Double(y)+0.5)
+                let band=visible.filter { marks[$0].box.minY<=v && marks[$0].box.maxY>=v }
+                var line=[Int]()
+                for x in 0..<cols {
+                    let p=Vec2(left+step*(Double(x)+0.5),v)
+                    var first:Int?,local:Int?
+                    for i in band where marks[i].field.contains(p) {
+                        if first==nil { first=i }
+                        if marks[i].layer==head { local=i;break }
+                        if marks[i].layer<head { break }
+                    }
+                    guard let id=first else { line.append(-1);continue }
+                    if let key=local,id != key {
+                        hidden[key,default:[:]][id,default:0]+=1
+                        under[id,default:0]+=1
+                    }
+                    counts[id,default:0]+=1
+                    let c=marks[id].field.color(p)
+                    sums[id]=(sums[id] ?? .zero)+Vec2(c.r,c.g)
+                    blue[id,default:0]+=c.b
+                    line.append(id)
+                }
+                raster.append(line)
+            }
+            func name(_ i:Int) -> String {
+                let m=marks[i]
+                if m.layer==head {
+                    if m.row<0 { return "closedMouth" }
+                    if labels.indices.contains(m.row) { return labels[m.row] }
+                }
+                return layers[m.layer]+"#"+String(m.row)
+            }
+            func point(_ p:Vec2) -> [Int] {
+                let q=p*(fit?.scale ?? 1)+Vec2(fit?.dx ?? 0,fit?.dy ?? 0)
+                return [Int(q.x.rounded()),Int(q.y.rounded())]
+            }
+            var notes=[String](),legend=[String]()
+            let symbols=Array("ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789")
+            var code=[Int:Character]()
+            let order=counts.keys.sorted { i,j in
+                let a=counts[i] ?? 0,b=counts[j] ?? 0
+                return a==b ? i<j : a>b
+            }
+            for (k,id) in order.prefix(28).enumerated() {
+                let total=Double(counts[id] ?? 1),rg=sums[id] ?? .zero
+                let components=[rg.x,rg.y,blue[id] ?? 0]
+                let rgb=components.map { value in
+                    String(format:"%02X",max(0,min(255,Int((value/total*255).rounded()))))
+                }.joined()
+                let key=symbols[k]
+                code[id]=key
+                let above=marks[id].layer>head,below=marks[id].layer<head
+                let plane=above ? "above" : (below ? "behind" : "head")
+                let covered=under[id] ?? 0
+                let overlap=covered>0 ? " overlaps head in \(covered) cells" : ""
+                legend.append("\(key) \(name(id)) \(rgb) \(plane)"+overlap)
+            }
+            var masked=[String]()
+            for id in hidden.keys.sorted() {
+                guard let occluders=hidden[id] else { continue }
+                let many=occluders.values.reduce(0,+)
+                let names=occluders.keys.sorted().map { name($0)+" x"+String(occluders[$0] ?? 0) }
+                let address=name(id)
+                notes.append(address+" hidden in \(many) cells by "+names.joined(separator:", "))
+                if marks[id].row>=0,labels.indices.contains(marks[id].row),
+                   many>=2 || (counts[id] ?? 0)==0 { masked.append(address) }
+            }
+            let visual=raster.map { row in String(row.map { $0<0 ? Character(".") : (code[$0] ?? Character("+")) }) }
+            let grid=describe(window,fit:fit)
+            let text="""
+
+            DETAIL AT HEAD ATTACHMENT. Same coordinates as this drawing. Bind pose in actual back-to-front order. Pivot \(point(pivot)), grid [left,top,right,bottom] \(grid), \(cols) columns by \(rows) rows, downwards. Outside the drawing square is context only. Dot transparent, + small forms. Each symbol is one visible stroke, with mean RGB and relation to the head. Inspect the negative space and where each plane ends.
+            \(visual.joined(separator:"\n"))
+            \(legend.joined(separator:"\n"))
+            \(notes.prefix(14).joined(separator:"\n"))
+            """
+            #if ANIMUSE_FILM_HOST
+            if GLM54LiveTest.enabled {
+                print("Online junction · \(counts.count) visible strokes · \(hidden.count) overlapped · \(under.values.reduce(0,+)) covered cells · \(masked.count) for review")
+            }
+            #endif
+            return (text,masked)
+        }
+
         func portrait(_ part:DirectorDrawing.Piece,fit:DirectorInk.Registration,box:Rect) throws -> String {
             guard let head else { return "" }
             var text=Self.key+"\nVisible composite in the close drawing coordinates. " +
@@ -2322,6 +2505,15 @@ extension DirectorFinish {
             let all=marks.dropFirst().reduce(first.box){ $0.union($1.box) }
             let n=max(10,min(38,Int((38*all.width/max(1,all.height)).rounded())))
             var text=Self.key+"\nComposite "+(try grid(all,columns:n,rows:38))
+            if let head,list.indices.contains(head),let pivot=list[head].anchors?.first,pivot.count==2,
+               let start=marks.first(where:{ $0.layer==head }) {
+                let extent=marks.filter({ $0.layer==head }).reduce(start.box){ $0.union($1.box) }
+                let read=try junction(at:Vec2(Double(pivot[0]),Double(pivot[1])),scale:max(extent.width,extent.height))
+                if !read.text.isEmpty {
+                    text+=read.text
+                    text+="\nCheck collar, jaw, hair, cast light and the pivot as a single silhouette. Inspect the marked transitions. Redraw any unlocked neighbouring contour in edits when it creates an unwanted edge, gap or overlap. Respect all locked shapes and deliberate occlusions."
+                }
+            }
             let dy=DirectorDrawing.stageOffset(list.flatMap(\.paths))
             text+="\nRegistered y range \(-520-dy)…\(-dy) INCLUDING handles, brush width and shading contours. At the outer edge draw inward or clip to your original surface. Preserve the existing feet."
             for (i,layer) in list.enumerated() {
@@ -2757,6 +2949,9 @@ extension DirectorDetail {
     /// measures the actual visible drawing. All other stroke addresses,
     /// registrations, expression channels, hair anchors and cels stay put.
     struct Polish:Decodable,Equatable {
+        enum CodingKeys:String,CodingKey,CaseIterable {
+            case fixes,accents,foreground,intentional,eyeInk,glaze,flatten
+        }
         let fixes:[String:String]
         let accents:[String]
         var foreground:[String]?
@@ -2764,12 +2959,60 @@ extension DirectorDetail {
         /// Separate eyelid and moving pigment runs. Never infer the
         /// articulation of a free stroke from its name or position.
         struct EyeInk:Decodable,Equatable {
+            enum CodingKeys:String,CodingKey,CaseIterable { case index,rim,iris }
             let index:Int
             var rim:[String]?
             var iris:[String]?
             var marks:[String] { (rim ?? [])+(iris ?? []) }
         }
         var eyeInk:[EyeInk]?
+        // Address approved paint by its PRE-insertion name. New ink has
+        // names in the returned arrays, independent of packing order.
+        var glaze:[String:DirectorFinish.Wash]?
+        var flatten:[String]?
+
+        func revisedPaint(_ source:DirectorDetail) throws -> [String:DirectorFinish.Wash]? {
+            let input=glaze ?? [:],remove=flatten ?? []
+            guard !input.isEmpty || !remove.isEmpty else { return source.pigment }
+            let old=Set(source.pigmentAddresses),names=Set(input.keys)
+            let bad=DirectionFailure("glaze 用原笔号或本次新增数组的地址。只用 flatten 移除已有渐变。同一地址不可同时填两处。全稿最多 18 笔渐变。")
+            guard Set(remove).count==remove.count,names.isDisjoint(with:remove),
+                  remove.count+input.count<=18 else { throw bad }
+            var pigments=source.pigment ?? [:]
+            for name in remove {
+                guard pigments.removeValue(forKey:name) != nil else { throw bad }
+            }
+            // New lid names are registered after old apertures have
+            // moved. All existing addresses still denote old strokes.
+            for name in names.intersection(old) { pigments[name]=input[name] }
+            return pigments.isEmpty ? nil : pigments
+        }
+
+        func applyNewPaint(_ face:inout DirectorDetail,original:DirectorDetail) throws {
+            guard let glaze,!glaze.isEmpty else { return }
+            let old=Set(original.pigmentAddresses)
+            var addresses=[String:String]()
+            for i in accents.indices { addresses["accents#\(i)"]="paths#\(original.paths.count+i)" }
+            for i in (foreground ?? []).indices { addresses["newFront#\(i)"]="foreground#\(original.foreground.count+i)" }
+            for row in eyeInk ?? [] {
+                let i=row.index,eye=original.eyes[i]
+                for j in (row.rim ?? []).indices {
+                    addresses["eyeInk[\(i)].rim#\(j)"]="eyes[\(i)].fixed#\(eye.fixed.count-1+j)"
+                }
+                for j in (row.iris ?? []).indices {
+                    addresses["eyeInk[\(i)].iris#\(j)"]="eyes[\(i)].iris#\(eye.iris.count+j)"
+                }
+            }
+            var map=face.pigment ?? [:]
+            for (name,value) in glaze where !old.contains(name) {
+                guard let id=addresses[name],map[id]==nil else {
+                    throw DirectionFailure("新增渐变 \(name) 请按本次新增的笔号填写 accents#i、newFront#i 或 eyeInk[眼组序号].rim#i、eyeInk[眼组序号].iris#i。")
+                }
+                map[id]=value
+            }
+            face.pigment=map.isEmpty ? nil : map
+            _ = try face.paints()
+        }
         var eyeMarks:Int { (eyeInk ?? []).reduce(0){ $0+$1.marks.count } }
         var added:Int { accents.count+(foreground?.count ?? 0)+eyeMarks }
 
@@ -2785,6 +3028,9 @@ extension DirectorDetail {
         Study the measured colour transitions and the silhouette of each exposed plane. Reconsider any flat disk, hard island of light, doubled contour, broken strand, tangency, or region of uniform thickness that obscures the turn of this particular form. The shape of a light or shadow follows the surface and the light source. Inspect the joins from cheek to jaw and ear, the eye rims under the brows, the direction of hair volume, and the change of planes around the mouth. Preserve intentional graphic design. Use selective lost edges and variable width where appropriate. No stock motifs.
         Return an object with "fixes" (dictionary of existing stroke address to complete replacement string), "accents" (array of new strokes on the skull BEHIND the moving eyes), and optionally "foreground" (array of new strokes IN FRONT of eyes and brows but still below the mouth). Choose depth deliberately. A foreground stroke follows the head, not the iris. Keep the moving pupils readable at all times. These arrays may overlap freely within the allotted budget. When a lock passes in front of the face, draw its exact overlap. Keep existing brow and lip identities. When nothing would improve the drawing you may send {"fixes":{},"accents":[]}. Use at most 16 replacements. Replacements keep their original indices and attached gradients. Use exact zero-based stroke addresses. Untouched paint stays locked.
         You may add articulated marks using "eyeInk", an array of {index,rim,iris}. One item per eye you choose to refine. Index is the zero-based position in eyes, never a guessed side. Both rim and iris are optional arrays of complete path strings in the same head coordinates. Rim moves with the lid just BEFORE the existing white. Iris appends paint INSIDE the existing mobile iris and follows the gaze, clipped by the white. Study each enlargement for the hierarchy of lights and darks, the cut of the lid across the iris, reflected colour and the acting. Decide which marks serve this shot. Use fixes for existing strokes including an opening or the base iris itself. Do not duplicate those shapes. Final fixed + iris at most 16 marks per eye, of which up to 9 may move. Preserve brow clearance. The engine retains all linked pigment. Empty areas are allowed. The entire new-mark budget is shared with accents and foreground.
+        Study the actual junction map. Check the occlusion of the lower face and the planes that lead into the neck and shoulders at the pivot. Contour breaks, abrupt straight cuts and gradients are visible at this lens size. Respect intentional occlusions. You can redraw the contributing HEAD contours but adjacent layers are reference only. Consider edge thickness, turning colour, and reflected light where two materials meet.
+        Optional "glaze" maps EXISTING pigment addresses to gradient objects as below, and may add or replace a gradient on that precise stroke. For paint you ADD in this response use accents#i or newFront#i or eyeInk[j].rim#i or eyeInk[j].iris#i instead. Here j is the original eye index and i counts from zero within each NEW array. Original fixed indices always refer to the original aperture BEFORE insertion. Optional "flatten" is an array of old addresses whose gradient you want removed to reveal that stroke's flat colour. Omission keeps the original. No duplicate or conflicting requests. Up to 18 gradient commands and up to 18 gradients in the resulting drawing.
+        \(DirectorDetail.paintContract.replacingOccurrences(of:"\"pigment\"",with:"\"glaze\""))
         Treat the measured arc ranges as locations on the ORIGINAL source stroke. R traces even the parts of that contour that later paint hides. A hidden contour can accidentally outline the back of a form through a nearer face plane. For every address in REQUIRED REVIEW, either redraw that mark in fixes or explicitly list the address in "intentional" when the visible overlap is part of your design. No other addresses in intentional. Omit intentional if none. You may also revise any other mark you choose. Consider separating a trace into shorter intervals and putting additional strokes in accents. No automatic removal or shortening will occur.
         Use local drawing coordinates only. Each mark is a single string beginning with six RGB hex digits and a space. M x y then L/Q/C and Z draws a closed silhouette. T x y width ... draws a pressure stroke through 2–12 triples with full widths. A tip may be zero, but not both tips if only two points. R index startPercent endPercent width0 widthMiddle width1 follows part of an earlier contour in the same array, useful for precise tapering. K x0 y0 ax ay bx by x1 y1 width0 widthMid width1 draws an exact cubic pressure stroke. Use the colour, pressure, direction and edge selection you judge appropriate.
         """
@@ -2819,6 +3065,7 @@ extension DirectorDetail {
             guard faults.count==fixes.count else { throw invalid }
             var next=original
             if !fixes.isEmpty { next=try DirectorLineFault.applying(["fixes":fixes],faults,to:original) }
+            next.pigment=try revisedPaint(original)
             next.paths+=accents
             next.foreground+=foreground ?? []
             for layer in extra {
@@ -2843,6 +3090,7 @@ extension DirectorDetail {
                 eye.iris+=mobile
                 next.eyes[i]=eye
             }
+            try applyNewPaint(&next,original:original)
             return next
         }
     }
@@ -2877,10 +3125,15 @@ extension DirectorDetail.Window {
             art=shown
         }
         let inspection=try DirectorScenery.faceReadback(art,addresses:labels,drawing:original,toLocal:toLocal)
-        var text=brief+data+"\n"+inspection.text
-        text+="\nREQUIRED REVIEW (fixes or intentional): "+(inspection.check.isEmpty ? "none" : inspection.check.joined(separator:", "))
+        let entries=subject.pieces.map { ($0.part,$0.paths,$0.cel,$0.washes) }
+        let gauge=try DirectorFinish.InkGauge(entries,closed:subject.mouths.first,visibleHead:art)
+        let joint=try gauge.junction(at:Vec2(Double(skull.x),Double(skull.y)),scale:max(box.width,box.height),
+                                     fit:toLocal,labels:labels)
+        let targets=Array(Set(inspection.check+joint.masked)).sorted()
+        var text=brief+data+"\n"+inspection.text+joint.text
+        text+="\nREQUIRED REVIEW (fixes or intentional): "+(targets.isEmpty ? "none" : targets.joined(separator:", "))
         text+="\nCoordinates x 0…960 and y \(upper)…960. At most \(accentRoom(subject)) new strokes shared between accents, foreground and all eyeInk entries."
-        return (text,inspection.check)
+        return (text,targets)
     }
 }
 
