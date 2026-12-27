@@ -623,11 +623,30 @@ actor GLM54LiveTest {
             let expected=base.rows[i].map { base.registration?.path($0) ?? $0 }
             guard expected==final.rows[i] else { throw FilmRequestError.failed }
         }
+        var underpainting=0
         // Independently compare the unbound head and lip contours with
         // the raw provider paths through the recorded coordinate map.
         for paths in [issue.paths,issue.foreground]+issue.mouths+issue.eyes.flatMap({ [$0.fixed,$0.iris,$0.brow] }) {
             try Self.checkFills(paths,medium:.character,magnification:area.toLocal.scale)
+            try Self.checkCubicInk(paths,medium:.character)
+            let words=paths.map { $0.split(whereSeparator:{ $0.isWhitespace || $0=="," }) }
+            for (i,original) in words.enumerated() where original.count>=3 && original[2]=="last" {
+                var row=original
+                guard i+1<paths.count,let last=paths.last,
+                      let source=try DirectorInk.character.layer([last],magnification:area.toLocal.scale).first else {
+                    throw FilmRequestError.failed
+                }
+                if row[0].hasPrefix("#") { row[0]=row[0].dropFirst() }
+                row[2]="0"
+                let flat=try DirectorInk.character.resolve(row.joined(separator:" "),over:[source],
+                                                            magnification:area.toLocal.scale)
+                guard try DirectorInk.character.layer(paths,magnification:area.toLocal.scale)[i]==flat else {
+                    throw FilmRequestError.failed
+                }
+                underpainting+=1
+            }
         }
+        if underpainting>0 { print("Online underlying strokes · \(underpainting) forward references matched isolated contour") }
         let head=try DirectorInk.character.layer(issue.paths,magnification:area.toLocal.scale).map(area.toStage.path)
         let lips=try issue.mouths.map { try DirectorInk.character.layer($0,magnification:area.toLocal.scale).map(area.toStage.path) }
         var expected=head
@@ -732,7 +751,7 @@ actor GLM54LiveTest {
                   shot.inkFocus==check.inkFocus,shot.eyeTracks==check.eyeTracks,shot.faceBeat==check.faceBeat,
                   shot.beat==check.beat,shot.cameraTiming==check.cameraTiming,shot.focusTiming==check.focusTiming,
                   shot.prop==check.prop,shot.carry==check.carry,shot.handoff==check.handoff,
-                  shot.palmPath==check.palmPath,shot.handshakeBeat==check.handshakeBeat,
+                  shot.palmPath==check.palmPath,shot.palmAngles==check.palmAngles,shot.handshakeBeat==check.handshakeBeat,
                   shot.flight==check.flight,shot.throwArc==check.throwArc,
                   shot.floorInk==check.floorInk,shot.linkKeys==check.linkKeys,shot.footwork==check.footwork,shot.catchPerformance==check.catchPerformance,
                   shot.propAction==check.propAction,shot.actorView==check.actorView else {
@@ -1934,7 +1953,10 @@ actor GLM54LiveTest {
         }
         for i in rows {
             let row=commands[i],w=fields(row)
-            guard w.count==7 || w.count==9,let slot=Int(w[2]),local.indices.contains(slot),plates != nil || slot<i,
+            guard w.count==7 || w.count==9 else { throw FilmRequestError.failed }
+            let forward=plates==nil && w[2]=="last" && i+1<commands.count
+            guard let slot=forward ? Optional(commands.count-1) : Int(w[2]),
+                  local.indices.contains(slot),forward || plates != nil || slot<i,
                   let a=Double(w[3]),let b=Double(w[4]),
                   let source=DirectorPart("",0,0,local[slot]).art.shapes.first else { throw FilmRequestError.failed }
             let result=try plates==nil ? local[i] : medium.resolve(row,over:local)
@@ -2758,6 +2780,7 @@ actor GLM54LiveTest {
                   board.shots.map(\.end)==expected.shots.map(\.end),
                   board.shots.map(\.floorInk)==expected.shots.map(\.floorInk),
                   board.shots.map(\.linkKeys)==expected.shots.map(\.linkKeys),
+                  board.shots.map(\.palmAngles)==expected.shots.map(\.palmAngles),
                   board.shots.map(\.footwork)==expected.shots.map(\.footwork) else { throw FilmRequestError.failed }
         }
         if board.issuedContacts==true {
@@ -4311,6 +4334,25 @@ actor GLM54LiveTest {
         }
     }
 
+    // Compare the emitted screen vector, including any reflection,
+    // with the two independent directions on the signed storyboard.
+    private static func palmError(_ pose:Pose,_ m:AffineTransform,_ bone:Bone,actor:Int,
+                                  angles:[Int]?,required:Bool) throws -> Double {
+        guard let angles else {
+            if required { throw FilmRequestError.failed }
+            return 0
+        }
+        guard angles.count==2,angles.indices.contains(actor),(-180...180).contains(angles[actor]) else {
+            throw FilmRequestError.failed
+        }
+        let reach=m.apply(pose.boneTail(bone))-m.apply(pose.boneHead(bone))
+        guard reach.length>0.001 else { throw FilmRequestError.failed }
+        let goal=Double(angles[actor])*Angle.deg2rad
+        let error=abs(Angle.difference(atan2(reach.y,reach.x),goal))*Angle.rad2deg
+        guard error.isFinite,error<0.001 else { throw FilmRequestError.failed }
+        return error
+    }
+
     private static func inspectPalmPath(_ p:Project,_ board:DirectorBoard,_ cuts:[Range<Int>]) throws {
         guard board.novelLayout==true else { return }
         for (i,shot) in board.shots.enumerated() where shot.moves.contains("握手") {
@@ -4324,11 +4366,14 @@ actor GLM54LiveTest {
                 hands.append((arm,tip))
             }
             let a=p.frameClock.seconds(cuts[i].lowerBound),b=p.frameClock.seconds(cuts[i].upperBound-1)
-            var origin:Vec2?,worst=0.0,samples=0
+            var origin:Vec2?,worst=0.0,samples=0,turn=0.0
             func read(_ percent:Double,_ offset:Vec2) throws {
                 let pose=Pose(project:p,time:a+(b-a)*percent/100)
-                for (arm,tip) in hands {
+                for (actor,pair) in hands.enumerated() {
+                    let (arm,tip)=pair
                     guard pose.isVisible(arm),let m=pose.layerTransform[arm.id] else { throw FilmRequestError.failed }
+                    let error=try palmError(pose,m,tip,actor:actor,angles:shot.palmAngles,required:board.issuedPalmAngles)
+                    turn=max(turn,error)
                     let actual=m.apply(pose.boneTail(tip))-offset
                     if let origin { worst=max(worst,actual.distance(to:origin)) }
                     else { origin=actual }
@@ -4348,6 +4393,7 @@ actor GLM54LiveTest {
                 try read(percent,offset)
             }
             guard samples>=2*rows.count,worst<0.01 else { throw FilmRequestError.failed }
+            if let angles=shot.palmAngles { print("Online meeting axes · \(angles) · maximum error \(turn) degrees") }
             print("Online palm path · \(rows.count) authored keys · \(samples) palms · maximum error \(worst) px")
         }
     }
@@ -4426,7 +4472,9 @@ actor GLM54LiveTest {
                 }
                 return from+(to-from)*u
             }
-            var worst=0.0,samples=0
+            let axes=board.shots[first].palmAngles
+            guard indices.allSatisfy({ board.shots[$0].palmAngles==axes }) else { throw FilmRequestError.failed }
+            var worst=0.0,samples=0,turn=0.0
             var motion=[Vec2](repeating:.zero,count:authored.count)
             let walk=board.shots[first].moves.contains("共同搬运")
             var sharedEvents=[Double]()
@@ -4474,6 +4522,8 @@ actor GLM54LiveTest {
                           let palm=pose.layerTransform[arm.id],let item=pose.layerTransform[object.id] else {
                         throw FilmRequestError.failed
                     }
+                    let error=try palmError(pose,palm,tip,actor:actor,angles:axes,required:board.issuedPalmAngles)
+                    turn=max(turn,error)
                     worst=max(worst,item.apply(point).distance(to:palm.apply(pose.boneTail(tip))))
                     if walk,n<authored.count {
                         motion[n]=motion[n]+(palm.translation-initial.translation)*0.5
@@ -4494,6 +4544,7 @@ actor GLM54LiveTest {
                 if let registration { worst=max(worst,origin.distance(to:registration)) }
                 else { registration=origin }
             }
+            if let axes { print("Online support axes · \(axes) · maximum error \(turn) degrees") }
             print("Online shared grips · \(samples) samples · \(keys.count) authored keys · maximum error \(worst) px · ink matched")
             guard samples>=2*keys.count,worst<0.01 else { throw FilmRequestError.failed }
         }
@@ -4772,6 +4823,12 @@ actor GLM54LiveTest {
                 throw FilmRequestError.failed
             }
             let window=direct && (lens == .eyes || lens == .face || lens == .fixture || (lens == .held && board.issuedBindings==true))
+            if direct,board.issuedViews==true,lens == .eyes || lens == .face {
+                let selected=board.cast.count==1 ? 0 : (board.shots[i].inkFocus ?? -1)
+                guard board.cast.indices.contains(selected),layer.tags.contains("director:body:头"),
+                      layer.name.hasPrefix(board.cast[selected].name+" · ") else { throw FilmRequestError.failed }
+                print("Online portrait selection · \(board.cast.count) actors · \(selected) registered head · shot \(i+1)")
+            }
             let cue=board.inkWindow(i) ?? [74,74,50,50]
             var priorZoom:Double?
             let target:Layer,paths:[Int]

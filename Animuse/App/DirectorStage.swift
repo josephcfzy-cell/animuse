@@ -6179,9 +6179,18 @@ enum DirectorStage {
             guard rest.restTail(a).distance(to:rest.restHead(b))<1e-7,
                   rest.restTail(b).distance(to:wrist)<1e-7 else { return rejected() }
             let bend = abs(b.restAngle)>1e-6 ? (b.restAngle>0 ? -1.0 : 1.0) : (actor == 0 ? 1.0 : -1.0)
+            let targetAngle:Double
+            if let angles=support?.palmAngles {
+                // The authored axis is on screen. Undo only the linear
+                // part of the validated diagonal layer transform.
+                let axis=Double(angles[actor])*Angle.deg2rad
+                targetAngle=atan2(sin(axis)/m.d,cos(axis)/m.a)
+            } else {
+                targetAngle=(actor==0) == (m.a>0) ? 0 : .pi
+            }
             arms.append(.init(chain:chain,layer:layer,placement:m,upper:a,lower:b,palm:d,
                               shoulder:shoulder,wrist:wrist,tip:tip,restYaw:yaw,bend:bend,
-                              goalYaw:(actor==0) == (m.a>0) ? 0 : .pi))
+                              goalYaw:targetAngle))
         }
         let left = arms[0],right = arms[1]
         let prop:Layer?
@@ -11669,7 +11678,7 @@ enum DirectorStage {
                 }
             }
             if shot.moves.contains("握手") {
-                let palms=try shot.palmPath.map { try DirectorPropDrawing.Support($0,palms:true) }
+                let palms=try shot.palmPath.map { try DirectorPropDrawing.Support($0,palms:true,palmAngles:shot.palmAngles) }
                 guard from == end,possessions.isEmpty,rigs.count == 2,sources.allSatisfy({ source in
                     if case .drawing = source { return true }; return false
                 }),try lockDrawnHandshake(rigs,cut:cut,in:&p,handshakeBeat:shot.handshakeBeat,support:palms) else {
@@ -11688,7 +11697,7 @@ enum DirectorStage {
                 }
                 let art=try propArt(name)
                 let binding=board.requiresSharedGrips(name) || drawing.grips != nil ? try drawing.sharedBinding(art) : nil
-                let support=try binding.map { _ in try DirectorPropDrawing.Support(drawing.contact,exposure:drawing.exposure) }
+                let support=try binding.map { _ in try DirectorPropDrawing.Support(drawing.contact,exposure:drawing.exposure,palmAngles:shot.palmAngles) }
                 let size=binding?.size ?? 125
                 // Exactly the source-to-local transform used by makeLayer.
                 let factor=size/max(art.bounds.width,art.bounds.height,1)
@@ -12168,10 +12177,11 @@ enum DirectorStage {
                 inserts[i]=p.layers[slot].id
             }
         }
-        if rigs.count==2,board.originalLook != nil,directedInk || !requestsStageFocus(brief) {
+        let trio=rigs.count==3 && directedInk && board.issuedBindings==true && board.novelLayout==true
+        if rigs.count==2 || trio,board.originalLook != nil,directedInk || !requestsStageFocus(brief) {
             func single(_ i:Int) -> Int? {
                 let shot=board.shots[i]
-                guard !explicitCamera,eligible(i),shot.lens=="主角" || shot.lens=="对手",
+                guard rigs.count==2,!board.exactCamera,!explicitCamera,eligible(i),shot.lens=="主角" || shot.lens=="对手",
                       let actor=DirectorBoard.focusIndex(shot,count:2),
                       shot.faceBeat==nil || shot.faceBeat?.actor==actor,
                       shot.moves.allSatisfy({ ["静候","表情","点头","摇头"].contains($0) }),
@@ -12203,8 +12213,8 @@ enum DirectorStage {
                     }
                 }
             }
-            // A close-up within a pair is an optical cut. Do not move
-            // either mark, hide the listener, or exchange the drawings.
+            // An isolated close-up is an optical cut. Keep every
+            // actor on their mark and frame the selected drawing.
             for (i,cut) in cuts.enumerated() where eligible(i) {
                 let shot=board.shots[i]
                 guard let lens=DirectorBoard.DetailLens(rawValue:shot.lens),lens == .eyes || lens == .face,
@@ -12215,7 +12225,7 @@ enum DirectorStage {
                 // of the eye line, before any shot-level reflection.
                 guard let target=try detailLens(lens,base:rigs[actor].base,index:index,head:skull,
                         cut:cut,location:locations[i],set:nil,reversed:skull.portrait.map { $0.view == .left } ?? (actor==1),inkFrame:board.inkWindow(i),in:&p)
-                else { throw DirectionFailure("镜 \(i+1) 双人表演特写无法完整保留指定演员的眼睛或面孔，请调整站位或使用普通近景。") }
+                else { throw DirectionFailure("镜 \(i+1) 多人同场特写无法完整保留指定演员的眼睛或面孔，请调整站位或使用普通近景。") }
                 p.layers[target].tags.append("director:detail:\(i+1):"+lens.rawValue)
                 portraits.insert(i)
             }

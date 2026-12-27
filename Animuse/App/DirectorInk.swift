@@ -663,7 +663,8 @@ enum DirectorInk:String,Sendable {
     func layer(_ rows:[String],magnification:Double=1) throws -> [String] {
         var output=[String]()
         for row in rows {
-            do { output.append(try resolve(row,over:output,magnification:magnification)) }
+            do { output.append(try resolve(row,over:output,magnification:magnification,
+                                           terminal:output.count+1<rows.count ? rows.last : nil)) }
             catch let issue as DirectionFailure {
                 throw DirectionFailure("第 \(output.count+1) 笔 · "+issue.message)
             }
@@ -766,18 +767,26 @@ enum DirectorInk:String,Sendable {
         return try compile(row)
     }
 
-    func resolve(_ row:String,over previous:[String],magnification:Double=1) throws -> String {
+    /// A contour may be deliberately painted behind its support.
+    /// Only the literal last, independently drawn shape can be
+    /// referenced ahead of paint order. Compilation is nonrecursive.
+    func resolve(_ row:String,over previous:[String],magnification:Double=1,terminal:String?=nil) throws -> String {
         guard row.utf8.count<=1200 else { throw Self.required }
         let raw=row.trimmingCharacters(in:.whitespacesAndNewlines)
         let text=raw.first=="#" ? raw.dropFirst() : raw[...]
         let body=text.dropFirst(6).drop(while:{ $0.isWhitespace })
-        if body.first=="F" {
-            let words=text.split(whereSeparator:{ $0.isWhitespace || $0=="," })
-            return try joinedFill(words,over:previous)
-        }
-        if body.first=="R" {
-            let words=text.split(whereSeparator:{ $0.isWhitespace || $0=="," })
-            return try DirectorFinish.trace(words,paths:previous,pen:self)
+        if body.first=="F" || body.first=="R" {
+            var words=text.split(whereSeparator:{ $0.isWhitespace || $0=="," })
+            var references=previous
+            if words.count>2,words[2]=="last" {
+                guard let terminal,let anchor=try? compile(terminal,magnification:magnification) else {
+                    throw DirectionFailure("last 只能从前面的笔画引用同一数组最后的独立轮廓。最后一笔请直接给出轮廓，不能依赖 R、F 或 D。")
+                }
+                words[2]="0"
+                references=[anchor]
+            }
+            if body.first=="F" { return try joinedFill(words,over:references) }
+            return try DirectorFinish.trace(words,paths:references,pen:self)
         }
         guard body.first=="D" else { return try compile(row,magnification:magnification) }
         let color=text.prefix(6)
@@ -1787,12 +1796,12 @@ extension DirectorInk {
     /// Only the named production fields can be reissued. This keeps a
     /// correction to a hand or an eye from reauthoring other shots.
     enum Revision:Sendable {
-        case views, angles([Int]), palette, owner(Int), optics(Int), joints(Int), exchange(Int), floor(Int), links(Int), stepClock(Int), entrance(Int), duration(Int)
+        case views, angles([Int]), palette, owner(Int), optics(Int), joints(Int), exchange(Int), floor(Int), links(Int), palmAngles(Int), stepClock(Int), entrance(Int), duration(Int)
 
         var index:Int? {
             switch self {
             case .views,.angles,.palette: return nil
-            case let .owner(i),let .optics(i),let .joints(i),let .exchange(i),let .floor(i),let .links(i),let .stepClock(i),let .entrance(i),let .duration(i): return i
+            case let .owner(i),let .optics(i),let .joints(i),let .exchange(i),let .floor(i),let .links(i),let .palmAngles(i),let .stepClock(i),let .entrance(i),let .duration(i): return i
             }
         }
 
@@ -1804,6 +1813,7 @@ extension DirectorInk {
             case .owner: return ["carry"]
             case .floor: return ["floorInk"]
             case .links: return ["linkKeys"]
+            case .palmAngles: return ["palmAngles"]
             case .stepClock: return ["footwork"]
             case .entrance: return ["inkStart"]
             case .duration: return ["weight"]
@@ -1821,6 +1831,7 @@ extension DirectorInk {
             case .owner: return "持有人"
             case .floor: return "地面接触与身体曲线"
             case .links: return "各手的接触曲线"
+            case .palmAngles: return "双方的掌向"
             case .stepClock: return "动作支撑时钟"
             case .entrance: return "起始站位"
             case .duration: return "镜头时长权重"
@@ -1846,12 +1857,14 @@ extension DirectorInk {
             case .owner:
                 rule+="The earlier holder keeps the item until an actual transfer. carry is the zero-based actor index, never a name. For a throw omit carry by setting it to null."
             case .optics:
-                rule+="Use a lens from "+(DirectorBoard.lenses+["面部特写","眼神特写","主景特写","手持物特写"]).joined(separator:", ")+". Use inkFocus for the actual actor index of a portrait or eye close-up. Object inserts have no inkFocus or eyeTracks. Keep both moves and marks. Use ordinary framing on active physical interactions. "+DirectorBoard.eyeContract
+                rule+="Use a lens from "+(DirectorBoard.lenses+["面部特写","眼神特写","主景特写","手持物特写"]).joined(separator:", ")+". Use inkFocus for the actual actor index of a portrait or eye close-up. Object inserts have no inkFocus or eyeTracks. Keep moves and marks for the entire cast. Use ordinary framing on active physical interactions. "+DirectorBoard.eyeContract
             case .floor:
                 rule+=DirectorFloorInk.contract
                 rule+="\nReturn exactly shot \(i+1) and set. The ONLY key of set is floorInk. Inside that ONE nested object give forward (integer), bend (two integers), palms (four integers), poses (rows of eleven integers), and air ONLY for an airborne approach. The hands field is commissioned later, once the arms have been drawn. Do not return commands as siblings of floorInk."
             case .links:
                 rule+=DirectorContactWeights.contract
+            case .palmAngles:
+                rule+=DirectorBoard.palmAngleContract+" Return only palmAngles inside set. Keep the existing paths and motion keys unchanged."
             case .stepClock:
                 rule+=DirectorFootwork.contract
                 rule+="\nThe only key in set is footwork. Its value is an ARRAY of objects. Nest bend and every timing field inside its corresponding actor's record."
@@ -1946,6 +1959,7 @@ extension DirectorInk {
             let linkKeys:[[Int]]?
             let footwork:[DirectorFootwork]?
             let palmPath:[[Int]]?
+            let palmAngles:[Int]?
         }
 
         func applying(_ data:Data,raw:[String:Any],to source:DirectorBoard) throws -> DirectorBoard {
@@ -2028,6 +2042,7 @@ extension DirectorInk {
                 if patch["linkKeys"] != nil { s.linkKeys=edit.linkKeys }
                 if patch["footwork"] != nil { s.footwork=edit.footwork }
                 if patch["palmPath"] != nil { s.palmPath=edit.palmPath }
+                if patch["palmAngles"] != nil { s.palmAngles=edit.palmAngles }
                 board.shots[i]=s
             }
             guard source != board else {

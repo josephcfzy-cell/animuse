@@ -254,7 +254,7 @@ struct DirectorBoard: Codable, Equatable {
 
     static let novelViewPrompt="""
 
-    In each cast entry choose visibleEyes (0, 1 or 2 exposed animated eyes) according to the anatomy, occlusion and view you choose for the drawing. Give each cast entry your own integer yaw from -90 to 90, including motion, props, partner interactions and bystanders. It is the actual drawing angle, not a rotation effect. Zero faces the viewer. Negative values face screen left and positive values screen right. Absolute 90 is a full profile. Choose the angle according to the performance and direction of attention. The same drawing retains its handedness when it moves. Stage travel and gaze independently. For interaction choose a view showing the required reach and contact landmarks. Separate turn drawings and the two-palm ground solver use their own registration. Only for those rigs omit yaw.
+    In each cast entry choose visibleEyes (0, 1 or 2 exposed animated eyes) according to the anatomy, occlusion and view you choose for the drawing. Give each cast entry your own integer yaw from -90 to 90, including motion, props, partner interactions and bystanders. It is the actual drawing angle, not a rotation effect. Zero faces the viewer. Negative values face screen left and positive values screen right. Absolute 90 is a full profile. Choose the angle according to the performance and direction of attention. The same drawing retains its handedness when it moves. Stage travel and gaze independently. For interaction choose a view showing the required reach and contact landmarks. Ground support also needs your drawn yaw. The support axis in floorInk describes the direction of the physical movement independently. Only a separately drawn turn uses a different registration.
     """
 
     // A signed travel direction does not describe a drawing's viewing
@@ -1976,6 +1976,9 @@ struct DirectorBoard: Codable, Equatable {
         // Authored palm-to-palm contact, in the same units as prop contact.
         // Existing boards without the field keep their archived playback.
         var palmPath:[[Int]]? = nil
+        // World-space vectors, independently signed by the animator
+        // for the two near hands. Keep the same pair across a held cut.
+        var palmAngles:[Int]? = nil
         var linkKeys:[[Int]]? = nil
         var throwArc:ThrowArc? = nil
         /// Unlike legacy high/low arcs, all quantities belong to the
@@ -2496,6 +2499,7 @@ struct DirectorBoard: Codable, Equatable {
     // mandatory channels from the contents of an archived drawing.
     var drawingVersion:Int? = nil
     var projectedJoints:Bool { (drawingVersion ?? 0)>=1 }
+    var issuedPalmAngles:Bool { (drawingVersion ?? 0)>=3 }
     var exactCamera:Bool { (drawingVersion ?? 0)>=2 && inkCamera != nil }
     // Persist the separate, signed-off shot list with the board. A board
     // read from an older project retains its own lens semantics.
@@ -2901,7 +2905,21 @@ struct DirectorBoard: Codable, Equatable {
     }
 
     func needsPortraitDetail(_ actor:Int) -> Bool {
-        originalLook?.name != nil && !omitsLinework(actor,brief:"") && !portraitShots(actor).isEmpty
+        guard originalLook?.name != nil,!portraitShots(actor).isEmpty else { return false }
+        if novelLayout==true,issuedViews==true,cast.indices.contains(actor) {
+            return (cast[actor].visibleEyes ?? 0)>0
+        }
+        return !omitsLinework(actor,brief:"")
+    }
+
+    /// Even in a wide shot a face drawn on the small body grid may
+    /// benefit from its own local coordinates. A declared eye count,
+    /// independent of keywords or a named style, enables the pass.
+    func offersHeadDrawing(_ actor:Int) -> Bool {
+        if novelLayout==true,issuedViews==true,cast.indices.contains(actor) {
+            return originalLook?.name != nil && (cast[actor].visibleEyes ?? 0)>0
+        }
+        return needsPortraitDetail(actor)
     }
 
     func portraitShots(_ actor:Int) -> [Int] {
@@ -2909,6 +2927,7 @@ struct DirectorBoard: Codable, Equatable {
             let shot=shots[i]
             guard shot.moves.indices.contains(actor) else { return false }
             if let view=shot.actorView,view.actor==actor,view.angle == .back { return false }
+            if novelLayout==true,DetailLens(rawValue:shot.lens)?.isInsert==true { return false }
             return shot.faceBeat?.actor==actor || Self.focusIndex(shot,count:cast.count)==actor
         }
     }
@@ -3135,8 +3154,10 @@ struct DirectorBoard: Codable, Equatable {
     /// A reverse close-up has a named subject. Never borrow the
     /// first actor's head when the director omitted or mistyped it.
     static func focusIndex(_ shot:Shot,count:Int) -> Int? {
-        if count==2,let lens=DetailLens(rawValue:shot.lens),lens == .eyes || lens == .face,
-           let actor=shot.inkFocus ?? shot.faceBeat?.actor,(0..<count).contains(actor) { return actor }
+        if let lens=DetailLens(rawValue:shot.lens),lens == .eyes || lens == .face {
+            if (2...3).contains(count),let actor=shot.inkFocus,(0..<count).contains(actor) { return actor }
+            if count==2,let actor=shot.faceBeat?.actor,(0..<count).contains(actor) { return actor }
+        }
         return focusIndex(shot.lens,count:count)
     }
 
@@ -3759,11 +3780,17 @@ struct DirectorBoard: Codable, Equatable {
                 if detail == .hand,gestures[i]==nil {
                     throw DirectionFailure("\(shot) 的手部特写需要本镜 handBeat 或同场延续的抚胸、握拳、夹住拉片的动作。没有对应动作请改用一般机位。")
                 }
-                let pair=cast.count==2 && (detail == .face || detail == .eyes)
-                if pair {
-                    guard Self.focusIndex(s,count:cast.count) != nil,s.gestureTiming?.isEmpty != false,
-                          s.end.count==2,s.end[0] != s.end[1] else {
-                        throw DirectionFailure("\(shot) 的双人表演特写需用 \(novelLayout==true ? "inkFocus" : "faceBeat.actor") 指明注视或反应的演员。两人站位分开，省略 gestureTiming。没有表情指令请用主角或对手。",redraw:.fields(.optics(i)))
+                let group=(cast.count==2 || (cast.count==3 && novelLayout==true && issuedBindings==true)) &&
+                    (detail == .face || detail == .eyes)
+                if group {
+                    guard let selected=Self.focusIndex(s,count:cast.count),s.gestureTiming?.isEmpty != false else {
+                        throw DirectionFailure("\(shot) 请用 \(novelLayout==true ? "inkFocus" : "faceBeat.actor") 指定此特写出镜演员，取 0 到 \(cast.count-1) 的整数。省略 gestureTiming。",redraw:.fields(.optics(i)))
+                    }
+                    guard s.end.count==cast.count,Set(s.end).count==cast.count else {
+                        throw placementIssue("\(shot) 请保留所有演员的独立站位。",at:i)
+                    }
+                    if detail == .eyes,cast[selected].visibleEyes==0 {
+                        throw DirectionFailure("\(shot) 指定的演员没有登记可见眼睛。请按实际视图选择机位。",redraw:.fields(.optics(i)))
                     }
                 }
                 if detail.isInsert,s.faceBeat != nil {
@@ -3792,11 +3819,11 @@ struct DirectorBoard: Codable, Equatable {
                 }
                 let held=issuedBindings==true && detail == .held && s.carry != nil && s.prop != nil
                 let plate=issuedBindings==true && detail == .fixture
-                guard originalLook?.name != nil,cast.count==1 || pair || held || plate,s.moves.count==cast.count,
+                guard originalLook?.name != nil,cast.count==1 || group || held || plate,s.moves.count==cast.count,
                       s.moves.allSatisfy({ ["静候","表情","点头","摇头"].contains($0) }),
                       (detail == .held ? (held || (s.prop != nil && s.carry==0)) : ((s.prop==nil && s.carry==nil) || continuesGrip(at:i) || referencesShared(s))),
                       !detail.isInsert || shots.contains(where:{ DetailLens(rawValue:$0.lens)?.isInsert != true })
-                else { throw DirectionFailure("\(shot) 的局部特写只用于原画静止表演，无视角切换、道具互动或运镜参数。双人仅支持有明确 \(novelLayout==true ? "inkFocus" : "faceBeat.actor") 的面部特写与眼神特写。物件特写不演表情，其他镜头须有人物。可改用全景或主角。",redraw:.fields(.optics(i))) }
+                else { throw DirectionFailure("\(shot) 的局部特写只用于原画静止表演，无视角切换、道具互动或运镜参数。多人同场需有明确 \(novelLayout==true ? "inkFocus" : "faceBeat.actor") 的面部特写与眼神特写。物件特写不演表情，其他镜头须有人物。可改用全景或主角。",redraw:.fields(.optics(i))) }
             } else if !Self.lenses.contains(s.lens) || (s.lens=="中间角色" && cast.count != 3) {
                 throw DirectionFailure("\(shot) 的机位 lens 不支持，请选用\(Self.lenses.joined(separator:"、"))。",redraw:.fields(.optics(i)))
             }
@@ -4183,6 +4210,7 @@ struct DirectorBoard: Codable, Equatable {
                     }
                 }
             }
+            try checkPalmAngles(i)
             if let path=s.palmPath {
                 guard s.moves==["握手","握手"],s.handshakeBeat==nil else {
                     throw DirectionFailure("\(shot) 的 palmPath 只适用于双手接触，两位角色都选择握手，并省略 handshakeBeat。")
@@ -4327,6 +4355,26 @@ struct DirectorBoard: Codable, Equatable {
         return DirectionFailure(message,redraw:.placement(Array(a...b)))
     }
 
+    static let palmAngleContract="For 握手, 共同抬举, 共同搬运 and 共同推拉 give shot.palmAngles, exactly two signed integers in cast order. This is the actual angle of each near hand from wrist to the contact point while touching, in degrees clockwise from screen right in the range -180 to 180. Screen down is positive 90. Choose each angle independently for the action, reach and grasp. Preserve both unchanged across a continuous carry cut. Omit in all other shots."
+
+    private func checkPalmAngles(_ i:Int) throws {
+        guard issuedPalmAngles,shots.indices.contains(i) else { return }
+        let shot=shots[i]
+        let scope=DirectorInk.Correction.fields(.palmAngles(i))
+        if shot.sharedContact || shot.moves.contains("握手") {
+            guard let angles=shot.palmAngles,angles.count==2,
+                  angles.allSatisfy({ (-180...180).contains($0) }) else {
+                throw DirectionFailure("第 \(i+1) 镜请按出场顺序指定双方掌向 palmAngles，用两个整数表示从手腕到接触点相对画面向右的顺时针角度，范围 -180…180。",redraw:scope)
+            }
+            if i>0,shot.moves.contains("共同搬运"),shots[i-1].moves.contains("共同搬运"),
+               shot.prop==shots[i-1].prop,let prior=shots[i-1].palmAngles,prior != angles {
+                throw DirectionFailure("第 \(i+1) 镜延续同一物件的握持，请保持上镜的掌向 \(prior)。",redraw:scope)
+            }
+        } else if shot.palmAngles != nil {
+            throw DirectionFailure("第 \(i+1) 镜没有握手或共同持物，请用 null 撤回 palmAngles。",redraw:scope)
+        }
+    }
+
     func requireNovelLayout() throws {
         guard (1...3).contains(cast.count),(1...24).contains(shots.count) else {
             throw DirectionFailure("请先核对演员数 1–3 和镜头表行数，至多 24 镜。")
@@ -4356,6 +4404,7 @@ struct DirectorBoard: Codable, Equatable {
                     throw placementIssue(label+"原地接触的 end 和上镜到达位置不同。请让双方先抵达你决定的握点，再保持站位。",at:i)
                 }
             }
+            try checkPalmAngles(i)
             if issuedContacts==true,shot.moves==["拥抱","拥抱"] {
                 do { _=try DirectorContactWeights(shot.linkKeys,channels:4) }
                 catch let issue as DirectionFailure {
@@ -4423,6 +4472,7 @@ struct DirectorBoard: Codable, Equatable {
         For running or a two-foot leap use a full-body 全景 or 双人, no prop or contact. Allow at least two seconds. Use 扑跃 for a two-foot leap, 助跑起跳 for a takeoff after running. Keep every bystander stationary. Describe timing and intention in beat. You will supply footwork (the actual contacts, load, air and speed schedule) separately for these moves. Leave it out of the initial pass. Upper body acting belongs in freePerformance.
         For a single actor who braces with both palms on the floor, use 双掌支撑 in a 全景 lasting at least three seconds, no other body performance or props in the same shot. Omit floorInk, poses and palms from this first response. You will issue the actual floorInk poses, hand contacts and weight transfer in a separate request for that shot. Keep end unchanged unless an actual airborne approach moves the actor by 5–10 percentage points. Never give catchPerformance.
         In a shot carrying a single object without handoff, you may direct the holding arm with freePerformance as well. The grasp follows the 近臂 palm precisely. Choose the reach or withdrawal yourself. Do not use a default pose to stand in for an action described in the story. Each actor uses only one of originalPerformance or freePerformance. Give 3–9 keys per joint, at least 8 percent apart, zero at each end. For stationary grips and the arms of a throw or catch, link may keep matching nonzero poses across a cut. No freePerformance for a joint locked to a partner.
+        \(palmAngleContract)
         Only if the text involves physical contact: show both actors, approach before stationary contact, keep both on their marks. For palm-to-palm contact use 握手 for both actors, 12–18 percentage points apart in both the preceding and current shot, 全景 or 双人, no prop. Author the shared point in shot.palmPath as 2–9 ordered [percent,dx,dy] integer keys. First key starts contact, last key ends contact. Use times 8–92, at least 4 percentage points apart. End at 100 only for contact through the cut. Offsets are pixels within ±120 relative to a reachable origin between the shoulders on a 1920×1080 stage, x right and y down. Decide the timing, direction, repetition and amplitude yourself. A held position has unchanged offsets. Never use handshakeBeat. Omit palmPath for other actions. 拥抱 needs 8–12 on approach and contact. Leave linkKeys out of the layout. You will specify all four hand contact curves of this action separately. Only when the story calls for it, two people may support a single rigid object by two drawn grips. Give it your own stable prop ID with design. No carry, handoff or propAction on a shared grip. Set both moves to 共同抬举 for lifting on the spot or 共同推拉 for pushing or pulling on the spot, or 共同搬运 for a short shared walk (same signed shift of 1–5 percent for both). Both cast members must first take their marks in the preceding shot. Use 全景 or 双人. Use one shot for the physical operation. A cut showing this same shared object before or after contact may repeat its prop ID for visibility only, without any carry or contact action. A carry can continue across a second cut with a change of lens and total displacement at most 5 percent. Keep the same prop ID across those two shots. For opposing movement direct each actor with joint keys. Omit duel. Only describe the contacts present. Running and full body jumps need visible feet and adequate room to land.
         """
     }
@@ -5016,7 +5066,7 @@ struct DirectorService {
         }
         if glm,type==DirectorBoard.self,system.contains(DirectorBoard.OriginalLook.painting) {
             let portraitContract=novelLayout ?
-                "For one or two stationary actors, use 眼神特写 or 面部特写 to isolate one face. Specify inkFocus, the zero-based actor index. Keep both marks and moves. Describe the gaze in beat and leave eyeTracks for the measured drawing pass. Stationary joint acting on the selected actor uses 表情 with originalPerformance. Omit body, steps and travel." :
+                "With any cast of one to three stationary actors you can isolate one face using 眼神特写 or 面部特写. Specify inkFocus, the zero-based actor index. Keep the end and moves entries for every actor. The chosen actor needs visible eyes for an eye close-up. Describe the gaze in beat and leave eyeTracks for the measured drawing pass. Stationary joint acting on the selected actor uses 表情 with originalPerformance. Omit body, steps and travel." :
                 "For one or two stationary actors you can isolate one face with 眼神特写 or 面部特写. Set faceBeat.actor to the visible zero-based actor. Use faceBeat.mood 惊讶/担心/开心/生气, required integer peak 20–50 and optional settle only for a subsequent change (including 平静). Choose detail 垂眼 for a change of gaze alone and 低头 for an actual downward head turn. Use toward for looking at the other actor. Keep both actors in moves and end, with unchanged marks. Keep physical actions, speech and expressions in the shots where the text places them. In a face or eye close-up, you can carry the visible actor's stationary joint curves through the cut with 表情 and originalPerformance. The frame will measure your moving pose. Omit body, travel and steps. Do not pair curves with 低头, which already controls the head."
             let heldContract=novelLayout ?
                 "For 手持物特写 choose the actual held prop and its current carry actor, including after a transfer. Any cast size. Keep each actor on their mark. Use freePerformance curves for any hand or arm motion. Do not transfer, turn, add eyeTracks or add dialogue during an insert. Use inkFrame to direct the object in the same units as a portrait. For one actor operating one real hinged object use propAction open or close once per change. The held item persists on intervening shots." :
@@ -5066,9 +5116,9 @@ struct DirectorService {
             request.generation = generation
             request.drawingJSON = drawing || finishing || detail
             // Full plates can exceed the drawing timeout at high reasoning
-            // levels. Short, bounded corrections of a face or a grip can use
-            // the service's selected effort, including an explicit fast level.
-            let focusedArt=glm && (polish || handInk)
+            // levels. A single registered head, its local corrections,
+            // or a grip can use the selected effort, including fast.
+            let focusedArt=glm && (type==DirectorDetail.self || polish || handInk)
             if artwork,!focusedArt,let level=generation.reasoning,level != .fast {
                 request.generation.reasoning = .fast
                 trace.step("\(stage) · 思考档位 \(level.title) → 快速 · 绘画不做长推理")
@@ -5379,6 +5429,8 @@ struct DirectorService {
                         let entry=board.shots[i]
                         var delivered=false
                         switch unit {
+                        case .palmAngles:
+                            if let pair=entry.palmAngles,pair.count==2 { delivered=pair.allSatisfy { (-180...180).contains($0) } }
                         case .links:
                             delivered=(try? DirectorContactWeights(entry.linkKeys,channels:4)) != nil
                         case .floor:
@@ -5406,7 +5458,7 @@ struct DirectorService {
                     board.issuedWalking=novelLayout ? true : nil
                     board.issuedViews=novelLayout ? true : nil
                     board.issuedContacts=novelLayout ? true : nil
-                    board.drawingVersion=novelLayout ? 2 : nil
+                    board.drawingVersion=novelLayout ? 3 : nil
                     if novelLayout,board.shots.contains(where:{ $0.footwork?.contains(where:{ $0.walk != nil })==true }) {
                         throw DirectionFailure("步行落点要等角色原画完成后按实际腿长提交，本轮请省略 walk。")
                     }

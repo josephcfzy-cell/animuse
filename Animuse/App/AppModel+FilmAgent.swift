@@ -2779,7 +2779,7 @@ extension AppModel {
                                 $0.listenerReaction?.actor == i || ($0.faceBeat?.actor == i && $0.actorView == nil)
                             }
                             if needsMouth || reacts {
-                                let detail=board.needsPortraitDetail(i)
+                                let detail=board.offersHeadDrawing(i)
                                 var acting = paragraph ? "\n" + DirectorDrawing.Speaking.actingInstructions : ""
                                 if paragraph,board.originalLook != nil,role.visibleEyes == nil || role.visibleEyes == 1 {
                                     acting += "\n" + DirectorDrawing.Speaking.expressionInstructions
@@ -2816,7 +2816,7 @@ extension AppModel {
                             } else {
                                 let drawing = try await client.ask(DirectorDrawing.self,
                                     system:specification + refined,input:description,groundFeet:groundFeet,finishInk:board.originalLook != nil,
-                                    detailInk:board.novelLayout==true && board.needsPortraitDetail(i),separateGrip:separateGrip,
+                                    detailInk:board.novelLayout==true && board.offersHeadDrawing(i),separateGrip:separateGrip,
                                     validate:{ drawing in
                                         let parts = try drawing.parts()
                                         try board.requireFaceScale(i,parts:parts,cels:[])

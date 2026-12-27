@@ -7619,10 +7619,73 @@ extension DirectorScenery {
     /// A whole-head thumbnail can hide the aperture behind one cell.
     /// Read what actually survives iris clipping, brow and overpaint in
     /// the neutral exposure. These are reports, not drawing commands.
+    /// Lid paint is behind the aperture. Read back the exposed edge
+    /// at sub-grid resolution, after clipping and later paint. A mark
+    /// which appears to float may be a deliberate crease. Leave that
+    /// distinction and the full stroke geometry to the artist.
+    private static func lidBoundary(_ eye:DirectorDetail.Eye,white:Int,marks:[ProductionContour],
+                                    labels:[String],fit:DirectorInk.Registration,
+                                    owner:(Vec2)->Int?) throws -> (String,[String]) {
+        let rows=try DirectorInk.character.layer(eye.fixed,magnification:fit.scale)
+        guard let path=rows.last,let shape=DirectorPart("",0,0,path).art.shapes.first,
+              let loop=try? DirectorInk.measuredLoop(shape),loop.length>0.01,
+              let chart=DirectorInk.arcPositions(shape) else { return ("",[]) }
+        let range=(white+1-rows.count)..<white
+        guard range.lowerBound>=0,marks.indices.contains(white) else { throw DirectorInk.required }
+        var hit=[Int:Int](),gap=[Int:Int](),covered=[Int:Int]()
+        var code="",j=1
+        // The path may be clockwise or anticlockwise. Measure both
+        // banks against the submitted face, never assume a screen side.
+        for tick in 0..<80 {
+            let arc=(Double(tick)+0.5)*loop.length/80
+            while j+1<loop.line.count,loop.distance[j]<arc { j+=1 }
+            let a=loop.line[j-1],b=loop.line[j],span=loop.distance[j]-loop.distance[j-1]
+            guard span>0 else { return ("",[]) }
+            let point=a.lerp(b,(arc-loop.distance[j-1])/span)
+            let p=Vec2((point.x-fit.dx)/fit.scale,(point.y-fit.dy)/fit.scale)
+            let n=Vec2(a.y-b.y,b.x-a.x)*(1/(span*fit.scale))
+            var near:Int?,far:Int?,under:Int?
+            for sign in [-1.0,1.0] {
+                for offset in [0.65,1.5,3.0,6.0] {
+                    let q=p+n*(sign*offset)
+                    if marks[white].contains(q) {
+                        if under==nil { under=range.reversed().first(where:{ marks[$0].contains(q) }) }
+                    } else if let k=owner(q),range.contains(k) {
+                        if offset<=1.5 { near=k }
+                        else if far==nil { far=k }
+                    }
+                }
+            }
+            if tick>0,tick%8==0 { code+=" " }
+            if let near { hit[near,default:0]+=1;code+="+" }
+            else if let far { gap[far,default:0]+=1;code+="~" }
+            else if let under { covered[under,default:0]+=1;code+="x" }
+            else { code+="." }
+        }
+        var notes=[String](),review=[String]()
+        for k in range {
+            let join=hit[k,default:0],away=gap[k,default:0],lost=covered[k,default:0]
+            notes.append(labels[k]+" \(join) near, \(away) beyond gap, \(lost) behind aperture only")
+            if lost+away>=5,join*2<lost+away { review.append(labels[k]) }
+        }
+        #if ANIMUSE_FILM_HOST
+        if GLM54LiveTest.enabled {
+            print("Online rim exposure · \(labels[white]) · \(hit.values.reduce(0,+))/80 edge · \(gap.values.reduce(0,+)) separated · \(covered.values.reduce(0,+)) hidden only · \(review.count) to review")
+        }
+        #endif
+        let report="""
+        \(labels[white]) last, perimeter positions at 0,10,…90% in your own path order (100%=0%): \(chart).
+        Visible fixed ink outside this opening. Each block spans 10% in the same order. + within 1.5 units, ~ found only 3–6 units away, x under the later aperture only, . no matching paint nearby. These probes measure proximity, including deliberate breaks, without prescribing which edges to ink.
+        \(code)
+        \(notes.joined(separator:"\n"))
+        """
+        return (report,review)
+    }
+
     private static func apertureViews(_ art:VectorArt,marks:[ProductionContour],addresses:[String],
                                       drawing:DirectorDetail,fit:DirectorInk.Registration,
-                                      owner:(Vec2)->Int?) throws -> [String] {
-        var views=[String]()
+                                      owner:(Vec2)->Int?) throws -> (rows:[String],check:[String]) {
+        var views=[String](),check=[String]()
         for (i,eye) in drawing.eyes.enumerated() {
             let group="eyes[\(i)]."
             guard !eye.fixed.isEmpty,
@@ -7660,6 +7723,9 @@ extension DirectorScenery {
                 lines.append(line)
             }
             guard sclera+covered+cells.reduce(0,+)==opening else { throw DirectorInk.required }
+            let boundary=try lidBoundary(eye,white:white,marks:marks,labels:addresses,fit:fit,owner:owner)
+            views.append(boundary.0)
+            check+=boundary.1
             views.append("""
             \(group) detail at rest \(bounds), 24 by 16, same light scale. Aperture cells \(opening), white visible \(sclera), iris visible by original stroke index \(cells), covered by other layers \(covered). A zero may be sub-pixel.
             \(lines.joined(separator:"\n"))
@@ -7668,7 +7734,7 @@ extension DirectorScenery {
             if GLM54LiveTest.enabled { print("Online aperture view · \(opening) samples · \(sclera) white · \(cells) moving · \(covered) occluded") }
             #endif
         }
-        return views
+        return (views,check)
     }
 
     /// Relate the artist's named marks to the actual planes underneath.
@@ -7862,14 +7928,14 @@ extension DirectorScenery {
         let text="""
         Visible head and resting mouth on the local 960 square. Grid cells are 24 units, y down. Dot is empty. Values range from 0 dark to 9 light. A small accent may lie between cell centres.
         \(rows.joined(separator:"\n"))
-        \(views.joined(separator:"\n"))
+        \(views.rows.joined(separator:"\n"))
         \(construction.joined(separator:"\n"))
         Per address [left,top,right,bottom] after clipping, visible/inside probes in an independent 8 by 8 sample of that shape. Under identifies a covering stroke. Faint means little colour difference from the underlying paint. Both can be intentional.
         Edge ΔY is the signed mean brightness jump in 0…255 units from visible neighbouring paint into that contour. Positive means brighter. An oval or an isolated value can be intentional. Judge whether each prominent shape belongs to the chosen surface and whether it is attached to the form in this view.
         \(notes.joined(separator:"\n"))
         \(crossing.rows.joined(separator:"\n"))
         """
-        return (text,crossing.check)
+        return (text,crossing.check+views.check)
     }
 
     private struct SurfaceSample {
@@ -8866,7 +8932,14 @@ struct DirectorPropDrawing: Codable, Sendable {
 
         let firstCenter:Vec2?
         let needsPlacement:Bool
-        init(_ keys:[[Int]]?,palms:Bool=false,exposure:Exposure?=nil) throws {
+        let palmAngles:[Int]?
+        init(_ keys:[[Int]]?,palms:Bool=false,exposure:Exposure?=nil,palmAngles:[Int]?=nil) throws {
+            if let pair=palmAngles {
+                guard pair.count==2,pair.allSatisfy({ (-180...180).contains($0) }) else {
+                    throw DirectionFailure("两手接触需要两项有效掌向。")
+                }
+            }
+            self.palmAngles=palmAngles
             needsPlacement=exposure?.awaitingCenter==true
             if let pair=exposure?.center {
                 guard pair.count==2,(0...1920).contains(pair[0]),(0...1080).contains(pair[1]) else {
@@ -9093,6 +9166,9 @@ struct DirectorPropDrawing: Codable, Sendable {
                 guard s.prop==name,s.sharedContact,s.end.count==2 else { continue }
                 let gap=19.2*(Double(s.end[1])-Double(s.end[0]))
                 let positions=s.end.map { Int((19.2*Double($0)).rounded()) }
+                if let angles=s.palmAngles {
+                    shared+="\nTheir approved wrist-to-contact angles are \(angles) degrees clockwise from screen right. Place real support surfaces for these grips."
+                }
                 shared+="\nActors' marks on the 1920-wide stage \(positions) px. Gap \(Int(gap.rounded())) px. Actions \(s.moves)."
             }
         }
