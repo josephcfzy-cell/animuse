@@ -4970,9 +4970,15 @@ struct DirectorService {
                 if polish {
                     guard document.count<=24_000,
                           let packet=try? JSONSerialization.jsonObject(with:document) as? [String:Any],
-                          Set(packet.keys).isSubset(of:["fixes","accents","foreground","intentional"]),
+                          Set(packet.keys).isSubset(of:["fixes","accents","foreground","intentional","eyeInk"]),
                           packet["fixes"] != nil,packet["accents"] != nil else {
-                        throw DirectionFailure("特写复核只交 fixes 字典、accents 与可选 foreground、intentional 数组。刻意保留的复核笔号放入 intentional。")
+                        throw DirectionFailure("特写复核只交 fixes 字典、accents 与可选 foreground、eyeInk、intentional 数组。刻意保留的复核笔号放入 intentional。")
+                    }
+                    if let list=packet["eyeInk"] {
+                        guard let groups=list as? [[String:Any]],groups.count<=2,
+                              groups.allSatisfy({ Set($0.keys).isSubset(of:["index","rim","iris"]) }) else {
+                            throw DirectionFailure("eyeInk 应为数组，每项用 index 指定眼组，用 rim 或 iris 提交附加笔画。")
+                        }
                     }
                 }
                 if let correction,let previous {
@@ -7297,7 +7303,7 @@ extension DirectorService {
                 #if ANIMUSE_GLM_LIVE
                 try await GLM54LiveTest.shared.confirmPolish(review,room:room,submitted:selected,targets:report.check)
                 #endif
-                let change="模型特写复核 · 修订 \(review.fixes.count) 笔，底层 \(review.accents.count) 笔，前景 \(review.foreground?.count ?? 0) 笔"
+                let change="模型特写复核 · 修订 \(review.fixes.count) 笔，底层 \(review.accents.count) 笔，前景 \(review.foreground?.count ?? 0) 笔，眉眼 \(review.eyeMarks) 笔"
                 trace.step(change)
                 await inkReport?(change)
             } catch let declined as DirectorFinish.Rejected {

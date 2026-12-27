@@ -812,7 +812,7 @@ enum DirectorStage {
                 guard layer.bindingMode == .smooth,let weights = layer.weightOverrides,
                       weights.count == points.count else { throw bad }
                 for (i,point) in points.enumerated() {
-                    let values = limb.weights(at:point,from:driver.pivot)
+                    let values = driver.bindingWeights(limb,at:point)
                     guard let row = weights[i],row.count == values.count,
                           layer.boundBoneIDs.count == values.count else { throw bad }
                     for (id,value) in zip(layer.boundBoneIDs,values) {
@@ -3561,7 +3561,7 @@ enum DirectorStage {
                         let grid = layer.meshSpec()
                         let points = MeshBuilder.grid(bounds:grid.bounds,columns:grid.columns,rows:grid.rows).positions
                         layer.weightOverrides = Dictionary(uniqueKeysWithValues:points.enumerated().map { i,point in
-                            let weights = limb.weights(at:point,from:driver.pivot)
+                            let weights = driver.bindingWeights(limb,at:point)
                             return (i,Dictionary(uniqueKeysWithValues:zip(ids,weights)))
                         })
                         if driver.trail == nil,["近臂","远臂","近腿","远腿"].contains(driver.joint) {
@@ -4009,7 +4009,13 @@ enum DirectorStage {
         return times.sorted()
     }
 
-    private enum DrawnWalkAttempt: Equatable { case installed, invalid, inkTooLow }
+    private enum DrawnWalkAttempt: Equatable {
+        case installed, invalid, inkTooLow, measured(String)
+        var feedback:String? {
+            if case let .measured(note)=self { return note }
+            return nil
+        }
+    }
 
     /// An independently drawn broad boot can dip below its planted toe
     /// even if the FK readback proves that both ankle and toe are exact.
@@ -4137,6 +4143,14 @@ enum DirectorStage {
         var candidate = p
         var marks:[[Vec2]] = []
         var rolls=[[Double]]()
+        let measure=walking != nil || sprint?.score != nil
+        func number(_ value:Double) -> String {
+            value.isFinite ? String((value*10).rounded()/10) : "?"
+        }
+        func stamp(_ time:Double,_ leg:Int) -> String {
+            let at=(time-first)/(last-first)
+            return "时刻"+number(100*at)+"% 第"+number((time-first)*24+1)+"帧 "+(leg==0 ? "近腿" : "远腿")
+        }
         let forward=direction*(sx<0 ? -1.0 : 1.0)
         var priorAngles = [[0.0,0,0],[0.0,0,0]]
         var previousProgress = 0.0
@@ -4247,9 +4261,18 @@ enum DirectorStage {
             if !endpoint {
                 for (i,leg) in legs.enumerated() {
                     let ankle = local(targets[i],x:x,y:baselineY)-offsets[i]
+                    let reach=leg.upper.length+leg.lower.length
+                    let gap=abs(ankle.x-leg.hip.x)
                     guard let interval = drawnReachInterval(hip:leg.hip,ankle:ankle,
-                        upper:leg.upper.length,lower:leg.lower.length) else { return .invalid }
+                        upper:leg.upper.length,lower:leg.lower.length) else {
+                        if !measure { return .invalid }
+                        return .measured(stamp(time,i)+" 髋踝横距"+number(gap)+"，两段腿总长"+number(reach)+"。使身体进度更接近脚的落点。")
+                    }
                     lo = max(lo,interval.lowerBound); hi = min(hi,interval.upperBound)
+                    if lo>hi,measure {
+                        let range=number(interval.lowerBound)+" 至 "+number(interval.upperBound)
+                        return .measured(stamp(time,i)+" 髋踝横距"+number(gap)+"，可行髋部下移 "+range+"，与共同限位相差"+number(lo-hi)+"。缩短支撑跨度，调整身体进度或下沉。")
+                    }
                 }
                 guard lo<=hi else { return .invalid }
             }
@@ -4284,8 +4307,12 @@ enum DirectorStage {
                 for (j,index) in leg.chain.enumerated() {
                     let prior = priorAngles[i][j]
                     let angle = prior+Angle.difference(angles[j]*Angle.deg2rad,prior*Angle.deg2rad)*Angle.rad2deg
-                    guard angle.isFinite,abs(angle-prior)<180,
-                          abs((candidate.bones[index].constraints?.clamp(angle) ?? angle)-angle)<1e-6 else { return .invalid }
+                    let clipped=candidate.bones[index].constraints?.clamp(angle) ?? angle
+                    guard angle.isFinite,abs(angle-prior)<180,abs(clipped-angle)<1e-6 else {
+                        if !measure { return .invalid }
+                        let link=["髋","膝","踝"][j]
+                        return .measured(stamp(time,i)+" "+link+"关节从"+number(prior)+"°变到"+number(angle)+"°，限位后"+number(clipped)+"°。减小该步跨度或收腿幅度。")
+                    }
                     priorAngles[i][j] = angle
                     candidate.bones[index].anim.rotation.setKey(time:time,value:angle,easing:.linear)
                 }
@@ -4296,6 +4323,7 @@ enum DirectorStage {
             marks.append(targets)
         }
         var inkTooLow = false
+        var worstSole=[Int:(error:Double,note:String)]()
         var airborne=Set<Int>()
         var stanceAnchors=[Int:Vec2]()
         for (i,time) in times.enumerated() {
@@ -4350,20 +4378,35 @@ enum DirectorStage {
                 }
                 if walking != nil || freeWalk || continuous != nil || stride != nil || sprint != nil {
                     guard let ink=VectorPointPose(layer:layer,pose:pose) else { return .invalid }
-                    if freeWalk,ink.canvas.bounds.maxY>startY+leg.toe.y+3 { inkTooLow=true }
-                    if walking != nil {
-                        let floor=(pivot+Vec2(startX,startY)+scaled(leg.toe-pivot)).y
-                        if ink.canvas.bounds.maxY>floor+3 || abs(ink.canvas.bounds.maxY-marks[i][j].y)>10 { inkTooLow=true }
-                    }
-                    let bounds = ink.canvas.bounds
+                    let canvas=ink.canvas,bounds=canvas.bounds
                     guard !bounds.isEmpty,bounds.maxY.isFinite else { return .invalid }
-                    if bounds.maxY > startY+leg.toe.y+10 { inkTooLow = true }
-                    if sprint != nil,abs(bounds.maxY-marks[i][j].y)>10 { return .invalid }
+                    if measure {
+                        // VectorArt.bounds includes editing handles, antialias
+                        // padding and the widest pen on the entire leg. Use
+                        // the painted curve extrema of each actual contour.
+                        guard let bottom=DirectorInk.paintBottom(canvas.shapes) else { return .invalid }
+                        let floor=(pivot+Vec2(startX,startY)+scaled(leg.toe-pivot)).y
+                        let drift=bottom-marks[i][j].y
+                        let breach=max(bottom-floor-3,abs(drift)-10)
+                        if breach>1e-6,breach>(worstSole[j]?.error ?? 0) {
+                            let tip=number(floor-marks[i][j].y)
+                            let angle=number(roll*Angle.rad2deg)
+                            let detail="，脚尖离地"+tip+"，鞋底离地"+number(floor-bottom)+"，鞋底减脚尖 y="+number(drift)+"，脚掌转角"+angle+"°。"
+                            worstSole[j]=(breach,stamp(time,j)+detail)
+                        }
+                    } else {
+                        if freeWalk,bounds.maxY>startY+leg.toe.y+3 { inkTooLow=true }
+                        if bounds.maxY > startY+leg.toe.y+10 { inkTooLow = true }
+                        if sprint != nil,abs(bounds.maxY-marks[i][j].y)>10 { return .invalid }
+                    }
                 }
             }
         }
         if let sprint {
             guard airborne.count==sprint.steps,stanceAnchors.count==sprint.steps+1 else { return .invalid }
+        }
+        if !worstSole.isEmpty {
+            return .measured(legs.indices.compactMap { worstSole[$0]?.note }.joined()+"鞋底离地至少 -3，距脚尖纵向不超过 10。请核对脚掌转角、脚尖高度和身体进度。")
         }
         guard !inkTooLow else { return .inkTooLow }
         if freeWalk {
@@ -11321,8 +11364,7 @@ enum DirectorStage {
                     let result=try solveDrawnWalk(rigs[i],cut:cut,in:&p,shutter:true,continuous:nil,stride:nil,
                                                   pelvisPreference:0,walking:walking)
                     guard result == .installed else {
-                        let fault=result == .inkTooLow ? "足部原画下缘偏离落点。减小脚掌转角或增加抬脚高度。" :
-                            "脚步超出腿长或关节限位。核对每一落脚处的身体进度，缩短跨度或增加步数。"
+                        let fault=result.feedback ?? "脚步超出腿长或关节限位。核对每一落脚处的身体进度，缩短跨度或增加步数。"
                         throw DirectionFailure("镜 \(k+1) 演员 \(i) "+fault).forContact(k,i)
                     }
                     let count=walking.source.walk?.count ?? 0
@@ -11335,7 +11377,8 @@ enum DirectorStage {
                         continuous:nil,stride:nil,pelvisPreference:0,sprint:sprint)
                     let verified=result == .installed
                     if !verified,sprint.score != nil {
-                        throw DirectionFailure("镜 \(k+1) 演员 \(i) 的步点未通过落脚、抬脚间隙或腿长约束，未采用预设跑动。").forContact(k,i)
+                        let fault=result.feedback ?? "步点未通过落脚、抬脚间隙或腿长约束，未采用预设跑动。"
+                        throw DirectionFailure("镜 \(k+1) 演员 \(i) "+fault).forContact(k,i)
                     }
                     let status=verified ? "shutter" : "fallback"
                     p.layers[rigs[i].base].tags.append("director:sprint:\(k+1):\(sprint.action):\(sprint.steps):"+status)

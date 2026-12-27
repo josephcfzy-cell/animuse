@@ -483,7 +483,7 @@ actor GLM54LiveTest {
     private var studyBytes=[Data]()
     private var polishBytes:Data?
     func confirmPolish(_ change:DirectorDetail.Polish,room:Int,submitted:DirectorDetail,targets:[String]) throws {
-        guard let bytes=polishBytes,var old=approvedDetail,change.accents.count+(change.foreground?.count ?? 0)<=room,
+        guard let bytes=polishBytes,var old=approvedDetail,
               try JSONDecoder().decode(DirectorDetail.Polish.self,from:bytes)==change else {
             throw FilmRequestError.failed
         }
@@ -509,7 +509,34 @@ actor GLM54LiveTest {
         for j in old.mouths.indices { try amend("mouths[\(j)]",&old.mouths[j]) }
         old.paths+=change.accents
         old.foreground+=change.foreground ?? []
-        guard claimed==Set(change.fixes.keys),old==submitted else { throw FilmRequestError.failed }
+        var touched=Set<Int>(),rimCount=0,movingCount=0
+        for addition in change.eyeInk ?? [] {
+            let i=addition.index
+            guard touched.insert(i).inserted,old.eyes.indices.contains(i),
+                  let opening=old.eyes[i].fixed.popLast() else { throw FilmRequestError.failed }
+            let base="eyes[\(i)].fixed#"
+            let prior=base+String(old.eyes[i].fixed.count)
+            let lid=addition.rim ?? [],pigment=addition.iris ?? []
+            guard !lid.isEmpty || !pigment.isEmpty else { throw FilmRequestError.failed }
+            old.eyes[i].fixed+=lid
+            let new=base+String(old.eyes[i].fixed.count)
+            old.eyes[i].fixed.append(opening)
+            old.eyes[i].iris+=pigment
+            rimCount+=lid.count
+            movingCount+=pigment.count
+            if new != prior,let wash=old.pigment?[prior] {
+                guard old.pigment?[new]==nil else { throw FilmRequestError.failed }
+                old.pigment?[new]=wash
+                old.pigment?[prior]=nil
+            }
+        }
+        let count=change.accents.count+(change.foreground?.count ?? 0)+rimCount+movingCount
+        guard count<=room,count==change.added,claimed==Set(change.fixes.keys),old==submitted else {
+            throw FilmRequestError.failed
+        }
+        if !touched.isEmpty {
+            print("Online eye revisions · \(touched.count) groups · \(rimCount) lid · \(movingCount) mobile · aperture pigments verified")
+        }
         let held=change.intentional ?? []
         guard Set(held).count==held.count,Set(held).isSubset(of:Set(targets)),Set(held).isDisjoint(with:claimed),
               targets.allSatisfy({ held.contains($0) || claimed.contains($0) }) else { throw FilmRequestError.failed }
@@ -1412,6 +1439,8 @@ actor GLM54LiveTest {
                     $0.parentID==nil && $0.order==30+actor*50 && $0.name==board.cast[actor].name
                 }) else { throw FilmRequestError.failed }
                 let duration=Double(cut.count-1)/24
+                var floorY=[String:Double](),bottomChecks=0
+                var low=0.0,offset=0.0
                 func toes(_ percent:Double) throws -> [Vec2] {
                     let time=Double(cut.lowerBound)/24+duration*percent/100
                     let pose=Pose.unprojected(project:p,time:time)
@@ -1419,7 +1448,31 @@ actor GLM54LiveTest {
                         guard let layer=p.layers.first(where:{ $0.parentID==root.id && $0.name==root.name+" · "+name }),
                               let transform=pose.layerTransform[layer.id],
                               let foot=layer.boundBoneIDs.last.flatMap(p.bone) else { throw FilmRequestError.failed }
-                        return transform.apply(pose.boneTail(foot))
+                        let toe=transform.apply(pose.boneTail(foot))
+                        if record.walk != nil || record.steps != nil {
+                            guard let canvas=VectorPointPose.reference(layer,in:pose)?.canvas,
+                                  let exact=DirectorInk.paintBottom(canvas.shapes) else { throw FilmRequestError.failed }
+                            // Probe a separate presentation mesh and the HTML
+                            // renderer's polyline approximation on the same
+                            // live curves. The path must enclose every sample.
+                            var bottom = -Double.infinity
+                            for path in canvas.shapes where path.opacity>0 {
+                                let pad=path.strokeHex==nil ? 0 : max(0,path.strokeWidth/2)
+                                for ring in HTMExport.flatten(path.commands) {
+                                    for v in ring { bottom=max(bottom,v.y+pad) }
+                                }
+                            }
+                            if percent==0 { floorY[name]=toe.y }
+                            guard let ground=floorY[name],bottom.isFinite,bottom<=exact+1e-5,
+                                  exact-ground<3.001,abs(exact-toe.y)<10.001 else {
+                                print("Online sole failure · pose \(percent) · leg \(name) · y \(exact) / \(toe.y) · sampled \(bottom)")
+                                throw FilmRequestError.failed
+                            }
+                            low=max(low,exact-ground)
+                            offset=max(offset,abs(exact-toe.y))
+                            bottomChecks+=1
+                        }
+                        return toe
                     }
                 }
                 let rest=try toes(0)
@@ -1475,6 +1528,9 @@ actor GLM54LiveTest {
                     guard peak<0.001 else { throw FilmRequestError.failed }
                     commits+=2
                     flights+=1
+                }
+                if bottomChecks>0 {
+                    print("Online soles · \(bottomChecks) bounds compared · max penetration \(low) · max toe separation \(offset)")
                 }
                 print("Online footwork · \(record.loads.count) loads · \(commits) contacts · \(flights) flights · landing drift \(peak)")
             }

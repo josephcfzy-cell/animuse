@@ -3205,6 +3205,17 @@ extension DirectorInk {
         return (line,distance,length)
     }
 
+    static func paintBottom(_ shapes:[VectorShape]) -> Double? {
+        var bottom:Double?
+        for shape in shapes where shape.opacity>0 && !shape.commands.isEmpty {
+            let pad=shape.strokeHex==nil ? 0 : max(0,shape.strokeWidth/2)
+            let extent=paintBox([shape]).maxY+pad
+            guard extent.isFinite else { return nil }
+            bottom=max(extent,bottom ?? extent)
+        }
+        return bottom
+    }
+
     static func paintBox(_ shapes:[VectorShape]) -> Rect {
         var extrema=[Vec2]()
         func roots(_ a:Double,_ b:Double,_ c:Double) -> [Double] {

@@ -170,8 +170,8 @@ struct DirectorPart: Codable {
     struct EyeGroup:Codable,Equatable {
         // Fixed eyelid ink and the white precede the mobile paint.
         // The entire iris travels under one artist-drawn aperture.
-        static let eyeCounts=1...9
-        static let movingCounts=1...5
+        static let eyeCounts=1...16
+        static let movingCounts=1...9
         let first:Int
         let eye:Int
         let brow:Int
@@ -290,7 +290,7 @@ struct DirectorPart: Codable {
         }
         for (i,group) in requested.enumerated() {
             guard let range=group.range(in:art) else {
-                return (nil,"第 \(i+1) 组眼眉索引越界。头层共 \(art.shapes.count) 笔，眼 1–9 笔、眉 1–2 笔、移动瞳孔 0–5 笔，眼部总笔数需大于瞳孔笔数。",i)
+                return (nil,"第 \(i+1) 组眼眉索引越界。头层共 \(art.shapes.count) 笔，眼 1–16 笔、眉 1–2 笔、移动瞳孔 0–9 笔，眼部总笔数需大于瞳孔笔数。",i)
             }
             guard occupied.isDisjoint(with:range) else {
                 return (nil,"第 \(i+1) 组眼眉与前一组或可动发束共用了笔迹。请把各自的路径和索引分开。",i)
@@ -445,6 +445,21 @@ struct DirectorPart: Codable {
     }
     let trail:Trail?
     var skinChain:Limb? { limb ?? trail?.chain }
+
+    /// A planted sole belongs to the terminal link even behind the ankle.
+    /// A bisector alone assigns the heel to the shin in a side view. Blend
+    /// only below the issued ankle, ending in a rigid sole at the ground.
+    /// Both the native mesh and point-pose evaluator use this same field.
+    func bindingWeights(_ chain:Limb,at point:Vec2) -> [Double] {
+        let raw=chain.weights(at:point,from:pivot)
+        guard inkIndex != nil,trail==nil,joint=="近腿" || joint=="远腿",
+              let toe=chain.end,abs(toe.y)<=2,abs(art.bounds.maxY)<=3,
+              toe.y>chain.tip.y,point.y>chain.tip.y,raw.count==3 else { return raw }
+        let u=min(1,(point.y-chain.tip.y)/(toe.y-chain.tip.y))
+        let sole=u*u*(3-2*u)
+        let thigh=raw[0]*(1-sole),shin=raw[1]*(1-sole)
+        return [thigh,shin,raw[2]*(1-sole)+sole]
+    }
     // Two authored torso contact landmarks, upper then lower.
     let embrace:[Vec2]?
     private init(joint:String, pivot:Vec2, art:VectorArt,limb:Limb? = nil,trail:Trail? = nil,embrace:[Vec2]? = nil) {
@@ -7416,6 +7431,61 @@ extension DirectorScenery {
     /// clipped pupils and the gradients in the user's editable project.
     /// Output is coordinate and coverage data for the same text artist.
     /// It carries no samples of an imported image or surrounding project.
+    /// A whole-head thumbnail can hide the aperture behind one cell.
+    /// Read what actually survives iris clipping, brow and overpaint in
+    /// the neutral exposure. These are reports, not drawing commands.
+    private static func apertureViews(_ art:VectorArt,marks:[ProductionContour],addresses:[String],
+                                      drawing:DirectorDetail,fit:DirectorInk.Registration,
+                                      owner:(Vec2)->Int?) throws -> [String] {
+        var views=[String]()
+        for (i,eye) in drawing.eyes.enumerated() {
+            let group="eyes[\(i)]."
+            guard !eye.fixed.isEmpty,
+                  let white=addresses.firstIndex(of:group+"fixed#"+String(eye.fixed.count-1)),
+                  !eye.iris.isEmpty,white+eye.iris.count<marks.count else { throw DirectorInk.required }
+            let aperture=DirectorInk.paintBox([art.shapes[white]])
+            guard !aperture.isEmpty else { continue }
+            let start=white+1,end=start+eye.iris.count
+            guard addresses[start]==group+"iris#0" else { throw DirectorInk.required }
+            let box=aperture.insetBy(-aperture.width/8,-aperture.height/4)
+            let coordinates=[box.minX*fit.scale+fit.dx,box.minY*fit.scale+fit.dy,
+                             box.maxX*fit.scale+fit.dx,box.maxY*fit.scale+fit.dy]
+            guard coordinates.allSatisfy({ $0.isFinite && abs($0)<1_000_000 }) else { throw DirectorInk.required }
+            let bounds=coordinates.map { Int($0.rounded()) }
+            var cells=[Int](repeating:0,count:eye.iris.count)
+            var opening=0,sclera=0,covered=0,lines=[String]()
+            for y in 0..<16 {
+                try Task.checkCancellation()
+                var line=""
+                for x in 0..<24 {
+                    let u=box.minX+(Double(x)+0.5)*box.width/24
+                    let v=box.minY+(Double(y)+0.5)*box.height/16
+                    let p=Vec2(u,v)
+                    guard let top=owner(p) else { line+=".";continue }
+                    if marks[white].contains(p) {
+                        opening+=1
+                        if top==white { sclera+=1 }
+                        else if top>=start && top<end { cells[top-start]+=1 }
+                        else { covered+=1 }
+                    }
+                    let rgb=marks[top].color(p)
+                    let luma=rgb.r*0.2126+rgb.g*0.7152+rgb.b*0.0722
+                    line+=String(max(0,min(9,Int(luma*10))))
+                }
+                lines.append(line)
+            }
+            guard sclera+covered+cells.reduce(0,+)==opening else { throw DirectorInk.required }
+            views.append("""
+            \(group) detail at rest \(bounds), 24 by 16, same light scale. Aperture cells \(opening), white visible \(sclera), iris visible by original stroke index \(cells), covered by other layers \(covered). A zero may be sub-pixel.
+            \(lines.joined(separator:"\n"))
+            """)
+            #if ANIMUSE_FILM_HOST
+            if GLM54LiveTest.enabled { print("Online aperture view · \(opening) samples · \(sclera) white · \(cells) moving · \(covered) occluded") }
+            #endif
+        }
+        return views
+    }
+
     static func faceReadback(_ art:VectorArt,addresses:[String],drawing:DirectorDetail,toLocal fit:DirectorInk.Registration) throws -> (text:String,check:[String]) {
         let marks=art.shapes.map(ProductionContour.init)
         guard marks.count==addresses.count,marks.count<=80,fit.scale>0 else { throw DirectorInk.required }
@@ -7511,10 +7581,12 @@ extension DirectorScenery {
         #if ANIMUSE_FILM_HOST
         if GLM54LiveTest.enabled { print("Online portrait readback · \(notes.count) marks · \(dim) largely covered · \(near) low contrast") }
         #endif
+        let views=try apertureViews(art,marks:marks,addresses:addresses,drawing:drawing,fit:fit,owner:owner)
         let crossing=try surfaceCrossings(art,marks:marks,labels:addresses,drawing:drawing,fit:fit)
         let text="""
         Visible head and resting mouth on the local 960 square. Grid cells are 24 units, y down. Dot is empty. Values range from 0 dark to 9 light. A small accent may lie between cell centres.
         \(rows.joined(separator:"\n"))
+        \(views.joined(separator:"\n"))
         Per address [left,top,right,bottom] after clipping, visible/inside probes in an independent 8 by 8 sample of that shape. Under identifies a covering stroke. Faint means little colour difference from the underlying paint. Both can be intentional.
         Edge ΔY is the signed mean brightness jump in 0…255 units from visible neighbouring paint into that contour. Positive means brighter. An oval or an isolated value can be intentional. Judge whether each prominent shape belongs to the chosen surface and whether it is attached to the form in this view.
         \(notes.joined(separator:"\n"))

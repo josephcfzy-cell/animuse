@@ -1088,7 +1088,7 @@ struct DirectorDetail:Decodable,Sendable,Equatable {
             case let .eye(i):
                 return common+"""
 
-                Return {"eye":{"index":\(i),"fixed":[...],"iris":[...],"brow":[...]}}. Redraw this one eye only. Keep independent colours for light, iris and pupil. Preserve all existing pigment addresses and group lengths unless a length itself is invalid. The last fixed stroke is the white, a convex almond opening around the movable iris. Draw the iris fill first in iris. Keep the pupil and glints on that fill. Leave room for motion and a clear gap between brow and lids. Keep the eye on visible face paint and out from under overlapping hair. Use 1–5 moving iris marks, at least one fixed mark, 2–9 fixed and iris marks together, and 1–2 brow marks.
+                Return {"eye":{"index":\(i),"fixed":[...],"iris":[...],"brow":[...]}}. Redraw this one eye only. Keep independent colours for light, iris and pupil. Preserve all existing pigment addresses and group lengths unless a length itself is invalid. The last fixed stroke is the white, a convex almond opening around the movable iris. Draw the iris fill first in iris. Keep the pupil and glints on that fill. Leave room for motion and a clear gap between brow and lids. Keep the eye on visible face paint and out from under overlapping hair. Use 1–9 moving iris marks, at least one fixed mark, 2–16 fixed and iris marks together, and 1–2 brow marks.
                 """
             case .pair:
                 return common+"""
@@ -1449,7 +1449,7 @@ struct DirectorDetail:Decodable,Sendable,Equatable {
             Precise edge work can use "RRGGBB R index startPercent endPercent width0 widthMiddle width1" to follow the exact boundary of a contour you drew earlier in the SAME array. Follow the source direction from M by arc length, 0≤start<end≤100, widths 0.1…32 in this local 960 space, zero allowed at the tips. An R stroke always follows its source even where later fills bury the edge. Place it before those fills or select only the exposed interval. Check what is behind and in front of each traced edge.
             Optional foreground is a separate array of finished contours painted ABOVE all eyes and brows but below lips. Use when the actual pose calls for a foreground overlap, for example locks crossing part of a visible eye. Give their real shape and material. Keep the issued number of eyes readable. Omit if not needed. The same total stroke limit includes this array. A gradient on this layer is addressed as foreground#i.
             "faceSurface" is a REQUIRED array of zero-based indices into paths. Identify the actual painted face and its value planes that support the eye openings and the visible lips. Include the cheek, forehead, temple and shadow shapes where relevant. Do not count hair, neck, outline, clothing or accessories. Check where the surface is still exposed after all the paths are painted. Draw every visible eye ON that exposed surface, never floating on a lock of hair or across the far contour. Foreshorten the receding eye and leave out a fully hidden eye.
-            "eyes" contains exactly \(openEyes) objects, one per approved open eye in this view. Each has fields "fixed", "iris", "brow", all arrays of painted path strings. Fixed holds lid ink, then the white LAST. Give the white a convex curved aperture and clean corners. Draw the moving group in iris with 1–5 paths. The first defines the full coloured iris. Design the internal value changes, pupil, reflected colour and light accents for this particular subject. Use the same light source on both eyes. In fixed, design a tapered outer eyelid, inner canthus and lash rhythm around the sclera as appropriate for your style. Inspect the top and bottom curves of the opening rather than stamping a disc on the face. Place the iris centre well inside the aperture. The eyelids can cover part of the iris. At least half of the iris should show. Keep the pupil and highlights within the iris, clear of the edges. Leave room for gaze travel. The renderer will clip at the aperture. Keep the mobile group in registration yourself. Use 2–9 paths TOTAL for fixed and iris. Do not repeat those features or brows in the base paths. Full eye width at most \(eyeRoom) units. A brow uses 1–2 additional paths fully ABOVE the eye with a clear gap of \(clearance) units. Leave the eyes unobstructed. If both are visible, draw both and foreshorten the far one. When no open eye can be articulated or the design should stay unchanged, return {"paths":[],"eyes":[],"mouths":[]} to keep the approved rough.
+            "eyes" contains exactly \(openEyes) objects, one per approved open eye in this view. Each has fields "fixed", "iris", "brow", all arrays of painted path strings. Fixed holds lid ink, then the white LAST. Give the white a convex curved aperture and clean corners. Draw the moving group in iris with 1–9 paths. The first defines the full coloured iris. Design the internal value changes, pupil, reflected colour and light accents for this particular subject. Use the same light source on both eyes. In fixed, design a tapered outer eyelid, inner canthus and lash rhythm around the sclera as appropriate for your style. Inspect the top and bottom curves of the opening rather than stamping a disc on the face. Place the iris centre well inside the aperture. The eyelids can cover part of the iris. At least half of the iris should show. Keep the pupil and highlights within the iris, clear of the edges. Leave room for gaze travel. The renderer will clip at the aperture. Keep the mobile group in registration yourself. Use 2–16 paths TOTAL for fixed and iris. Leave room in the head budget for facial structure, hair and model-specific features. Do not repeat those features or brows in the base paths. Full eye width at most \(eyeRoom) units. A brow uses 1–2 additional paths fully ABOVE the eye with a clear gap of \(clearance) units. Leave the eyes unobstructed. If both are visible, draw both and foreshorten the far one. When no open eye can be articulated or the design should stay unchanged, return {"paths":[],"eyes":[],"mouths":[]} to keep the approved rough.
             Keep the graphic shadows and turning planes distinct. Where the material calls for graduated colour, especially on the iris and softly lit surfaces, choose the hues and direction of the light yourself. \(DirectorDetail.paintContract)
             \(mouthPrompt) Independent drawn layers stay registered. Optional hair rows are [first,count,rootX,rootY,tipX,tipY,flex] for 1–3 separately drawn, movable locks, index from 0, count 1–5, flex 1–100. Omit controls you cannot support.
             """
@@ -1555,7 +1555,7 @@ extension DirectorDetail.Window {
             do {
                 guard !group.fixed.isEmpty,DirectorPart.EyeGroup.movingCounts.contains(group.iris.count),
                       DirectorPart.EyeGroup.eyeCounts.contains(n),(1...2).contains(group.brow.count) else {
-                    throw DirectionFailure("每组眼睛的 fixed 和 iris 共 2–9 笔，iris 占 1–5 笔。眉毛另画 1–2 笔。")
+                    throw DirectionFailure("每组眼睛的 fixed 和 iris 共 2–16 笔，iris 占 1–9 笔。眉毛另画 1–2 笔。")
                 }
                 let fixed=eyePaint[eye].fixed
                 let mobile=eyePaint[eye].iris
@@ -2756,7 +2756,17 @@ extension DirectorDetail {
         let accents:[String]
         var foreground:[String]?
         var intentional:[String]?
-        var added:Int { accents.count+(foreground?.count ?? 0) }
+        /// Separate eyelid and moving pigment runs. Never infer the
+        /// articulation of a free stroke from its name or position.
+        struct EyeInk:Decodable,Equatable {
+            let index:Int
+            var rim:[String]?
+            var iris:[String]?
+            var marks:[String] { (rim ?? [])+(iris ?? []) }
+        }
+        var eyeInk:[EyeInk]?
+        var eyeMarks:Int { (eyeInk ?? []).reduce(0){ $0+$1.marks.count } }
+        var added:Int { accents.count+(foreground?.count ?? 0)+eyeMarks }
 
         func review(_ targets:[String]) throws {
             let held=intentional ?? [],keep=Set(held),required=Set(targets),changes=Set(fixes.keys)
@@ -2769,14 +2779,21 @@ extension DirectorDetail {
         FINAL CLOSE DRAWING REVIEW. You are the same artist. Read the measured composite, the original brief and your latest drawing as data. Evaluate the acting, likeness, construction and line quality in this specific view. Check repeated or floating features, tangencies, cuts through the face, conflicting directions of gaze, stray marks and lost edges. Check where value planes meet the outer silhouette. Preserve deliberate asymmetry, style and occlusion. Take account of the actual overlaps before refining the drawing. Keep your own decisions. No generic decorations or automatic outlining.
         Study the measured colour transitions and the silhouette of each exposed plane. Reconsider any flat disk, hard island of light, doubled contour, broken strand, tangency, or region of uniform thickness that obscures the turn of this particular form. The shape of a light or shadow follows the surface and the light source. Inspect the joins from cheek to jaw and ear, the eye rims under the brows, the direction of hair volume, and the change of planes around the mouth. Preserve intentional graphic design. Use selective lost edges and variable width where appropriate. No stock motifs.
         Return an object with "fixes" (dictionary of existing stroke address to complete replacement string), "accents" (array of new strokes on the skull BEHIND the moving eyes), and optionally "foreground" (array of new strokes IN FRONT of eyes and brows but still below the mouth). Choose depth deliberately. A foreground stroke follows the head, not the iris. Keep the moving pupils readable at all times. These arrays may overlap freely within the allotted budget. When a lock passes in front of the face, draw its exact overlap. Keep existing brow and lip identities. When nothing would improve the drawing you may send {"fixes":{},"accents":[]}. Use at most 16 replacements. Replacements keep their original indices and attached gradients. Use exact zero-based stroke addresses. Untouched paint stays locked.
+        You may add articulated marks using "eyeInk", an array of {index,rim,iris}. One item per eye you choose to refine. Index is the zero-based position in eyes, never a guessed side. Both rim and iris are optional arrays of complete path strings in the same head coordinates. Rim moves with the lid just BEFORE the existing white. Iris appends paint INSIDE the existing mobile iris and follows the gaze, clipped by the white. Study each enlargement for the hierarchy of lights and darks, the cut of the lid across the iris, reflected colour and the acting. Decide which marks serve this shot. Use fixes for existing strokes including an opening or the base iris itself. Do not duplicate those shapes. Final fixed + iris at most 16 marks per eye, of which up to 9 may move. Preserve brow clearance. The engine retains all linked pigment. Empty areas are allowed. The entire new-mark budget is shared with accents and foreground.
         Treat the measured arc ranges as locations on the ORIGINAL source stroke. R traces even the parts of that contour that later paint hides. A hidden contour can accidentally outline the back of a form through a nearer face plane. For every address in REQUIRED REVIEW, either redraw that mark in fixes or explicitly list the address in "intentional" when the visible overlap is part of your design. No other addresses in intentional. Omit intentional if none. You may also revise any other mark you choose. Consider separating a trace into shorter intervals and putting additional strokes in accents. No automatic removal or shortening will occur.
         Use local drawing coordinates only. Each mark is a single string beginning with six RGB hex digits and a space. M x y then L/Q/C and Z draws a closed silhouette. T x y width ... draws a pressure stroke through 2–12 triples with full widths. A tip may be zero, but not both tips if only two points. R index startPercent endPercent width0 widthMiddle width1 follows part of an earlier contour in the same array, useful for precise tapering. K x0 y0 ax ay bx by x1 y1 width0 widthMid width1 draws an exact cubic pressure stroke. Use the colour, pressure, direction and edge selection you judge appropriate.
         """
 
         func revising(_ original:DirectorDetail,room:Int) throws -> DirectorDetail {
-            let invalid=DirectionFailure("特写复核只允许按已有的地址更改最多 16 笔。accents 和 foreground 合计至多 \(room) 笔，使用局部坐标。")
-            let newInk=accents+(foreground ?? [])
-            let locked=Set(original.paths+original.foreground)
+            let invalid=DirectionFailure("特写复核只允许按已有的地址更改最多 16 笔。accents、foreground、eyeInk 合计至多 \(room) 笔，使用局部坐标。")
+            let extra=eyeInk ?? []
+            let ids=extra.map(\.index)
+            guard Set(ids).count==ids.count,ids.allSatisfy(original.eyes.indices.contains) else {
+                throw DirectionFailure("eyeInk 每只眼睛只能出现一次，index 对应 eyes 从 0 开始的原始序号。")
+            }
+            let newInk=accents+(foreground ?? [])+extra.flatMap(\.marks)
+            var locked=Set(original.paths+original.foreground)
+            for eye in original.eyes { locked.formUnion(eye.fixed+eye.iris+eye.brow) }
             guard fixes.count<=16,newInk.count<=room,
                   newInk.allSatisfy({ !$0.isEmpty && $0.utf8.count<=1200 && !locked.contains($0) }),
                   Set(newInk).count==newInk.count else { throw invalid }
@@ -2799,6 +2816,28 @@ extension DirectorDetail {
             if !fixes.isEmpty { next=try DirectorLineFault.applying(["fixes":fixes],faults,to:original) }
             next.paths+=accents
             next.foreground+=foreground ?? []
+            for layer in extra {
+                let i=layer.index,rim=layer.rim ?? [],mobile=layer.iris ?? []
+                var eye=next.eyes[i]
+                let last=eye.fixed.count-1
+                guard last>=0,!layer.marks.isEmpty,
+                      DirectorPart.EyeGroup.eyeCounts.contains(eye.fixed.count+eye.iris.count+layer.marks.count),
+                      DirectorPart.EyeGroup.movingCounts.contains(eye.iris.count+mobile.count) else {
+                    throw DirectionFailure("眼组 \(i) 请只添加实际笔画。fixed 与 iris 总计不超过 16 笔，其中 iris 不超过 9 笔。")
+                }
+                // Keep the aperture immediately before all moving paths.
+                // Fixes addressed the pre-insertion indices above. Transfer
+                // the wash on the original sclera to that same exact path.
+                if !rim.isEmpty {
+                    let prefix="eyes[\(i)].fixed#"
+                    if let paint=next.pigment?.removeValue(forKey:prefix+String(last)) {
+                        next.pigment?[prefix+String(last+rim.count)]=paint
+                    }
+                    eye.fixed.insert(contentsOf:rim,at:last)
+                }
+                eye.iris+=mobile
+                next.eyes[i]=eye
+            }
             return next
         }
     }
@@ -2835,7 +2874,7 @@ extension DirectorDetail.Window {
         let inspection=try DirectorScenery.faceReadback(art,addresses:labels,drawing:original,toLocal:toLocal)
         var text=brief+data+"\n"+inspection.text
         text+="\nREQUIRED REVIEW (fixes or intentional): "+(inspection.check.isEmpty ? "none" : inspection.check.joined(separator:", "))
-        text+="\nCoordinates x 0…960 and y \(upper)…960. At most \(accentRoom(subject)) new strokes shared between accents and foreground."
+        text+="\nCoordinates x 0…960 and y \(upper)…960. At most \(accentRoom(subject)) new strokes shared between accents, foreground and all eyeInk entries."
         return (text,inspection.check)
     }
 }
