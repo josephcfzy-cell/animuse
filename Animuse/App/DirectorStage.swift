@@ -144,6 +144,7 @@ enum DirectorStage {
         var embraceMarks:[Vec2] = []
         var inkYaw:Int? = nil
         var directInk=false
+        var issuedMotion=false
         var supportCentre:Vec2? = nil
         var inkFacing:Double? {
             guard let yaw=inkYaw,yaw != 0 else { return nil }
@@ -3989,7 +3990,7 @@ enum DirectorStage {
             let step = native ?? ProfileStep(distance:distance,progress:max(0,min(1,q)),alternateCadence:continuous?.alternateCadence ?? false)
             if let running {
                 let sign=direction*sx
-                for name in ["近臂","远臂"] {
+                for name in ["近臂","远臂"] where !rig.issuedMotion {
                     let arm=name=="近臂" ? running.nearArm : running.farArm
                     let angles=[sign*arm.shoulder,-sign*arm.elbow,sign*arm.elbow*0.16]
                     if let chain=rig.drawnLimbs[name] {
@@ -4005,12 +4006,12 @@ enum DirectorStage {
                         candidate.layers[layer].anim.rotation.setKey(time:time,value:angles[0],easing:.linear)
                     }
                 }
-                if let head=rig.joints["头"],candidate.layers.indices.contains(head) {
+                if !rig.issuedMotion,let head=rig.joints["头"],candidate.layers.indices.contains(head) {
                     candidate.layers[head].anim.rotation.setKey(time:time,value:sign*running.nod,easing:.linear)
                 }
                 candidate.layers[rig.shadow].anim.scaleX.setKey(time:time,value:1-running.shadowHeight/430,easing:.linear)
                 candidate.layers[rig.shadow].anim.opacity.setKey(time:time,value:1-running.shadowHeight/250,easing:.linear)
-            } else if freeWalk {
+            } else if freeWalk && !rig.issuedMotion {
                 for name in ["近臂","远臂"] {
                     guard let arm=rig.drawnLimbs[name],arm.count==3,arm.allSatisfy(candidate.bones.indices.contains) else { return .invalid }
                     let swing=step.swing(near:name=="近臂",facing:forward)
@@ -4021,7 +4022,7 @@ enum DirectorStage {
                         candidate.bones[slot].anim.rotation.setKey(time:time,value:swing[j],easing:.linear)
                     }
                 }
-            } else if native != nil || continuous != nil {
+            } else if !rig.issuedMotion && (native != nil || continuous != nil) {
                 // Swing opposite the advancing foot. Authored rotation tracks
                 // are applied after the solve and own their whole channel.
                 let swing = direction*sx*step.armSwing*min(1,distance/72)*16
@@ -5414,7 +5415,9 @@ enum DirectorStage {
 
     /// All four leg chains must pass their dense audit before solving the
     /// two arms against those actual root-height tracks. No partial writes.
-    static func lockDrawnCarry(_ rigs:[Rig],cut:Range<Int>,sharedProp:Int,in p:inout Project,seam:Int? = nil) throws -> Bool {
+    static func lockDrawnCarry(_ rigs:[Rig],cut:Range<Int>,sharedProp:Int,in p:inout Project,seam:Int? = nil,
+                               authoredGrips:[Vec2]?=nil,
+                                   support:DirectorPropDrawing.Support?=nil) throws -> Bool {
         guard rigs.count == 2,cut.count>=48,
               rigs.allSatisfy({ p.layers.indices.contains($0.base) }) else { return false }
         let first = p.frameClock.seconds(cut.lowerBound),last = p.frameClock.seconds(cut.upperBound-1)
@@ -5430,7 +5433,7 @@ enum DirectorStage {
         for rig in rigs {
             guard try lockDrawnWalk(rig,cut:cut,in:&candidate,shutter:true) else { return false }
         }
-        guard try lockDrawnHandshake(rigs,cut:cut,in:&candidate,sharedProp:sharedProp,moving:true,seam:seam) else { return false }
+        guard try lockDrawnHandshake(rigs,cut:cut,in:&candidate,sharedProp:sharedProp,moving:true,seam:seam,authoredGrips:authoredGrips,support:support) else { return false }
         if let seam {
             // Independent seam readback of both hands, all four feet and
             // the one rigid prop, including the gap before the new lens.
@@ -5473,8 +5476,11 @@ enum DirectorStage {
     static let anglePalmInstruction = "\nFor the prop grip, draw a separate 近臂. Draw the forearm and hand in a readable supporting pose for the action. The prop is drawn separately. Leave space for it. Set limb:[elbowX,elbowY,wristX,wristY,palmX,palmY] on the actual shoulder-to-hand chain. Give each segment at least 8 units. No segment may fold backwards past a right angle in the bind drawing. The contact point follows your palm. Match it in any other view."
 
     static func requireHandshakeArm(_ needed:Bool,in parts:[DirectorPart]) throws {
-        if needed && !parts.contains(where:{ $0.joint == "近臂" && $0.limb?.end != nil }) {
-            throw DirectionFailure("持物、递物、动态握手或弧线抛接需要独立近臂，limb 需填肘、腕、掌端共六个整数，落在实际原画内。从肩到掌每段至少 8 单位，相邻段不要反折超过直角。",redraw:.parts(["近臂"]))
+        if needed && !parts.contains(where:{ part in
+            guard part.joint=="近臂",let limb=part.limb,limb.end != nil else { return false }
+            return part.inkIndex==nil || limb.valid(from:part.pivot,in:part.art.bounds)
+        }) {
+            throw DirectionFailure("双人接触、持物或抛接需要独立近臂，limb 需填肘、腕、掌端共六个整数，落在实际原画内。从肩到掌每段至少 8 单位，相邻段不要反折超过直角。",redraw:.parts(["近臂"]))
         }
     }
 
@@ -5489,7 +5495,8 @@ enum DirectorStage {
 
     static func lockDrawnHandshake(_ rigs:[Rig],cut:Range<Int>,in p:inout Project,sharedProp:Int? = nil,moving:Bool = false,seam:Int? = nil,pushPull:Bool = false,handshakeBeat:Int? = nil,
                                    handoff:(giver:Int,mode:DirectorBoard.Handoff)? = nil,
-                                   settledFront:Bool = false) throws -> Bool {
+                                   settledFront:Bool = false,authoredGrips:[Vec2]?=nil,
+                                   support:DirectorPropDrawing.Support?=nil) throws -> Bool {
         if settledFront, handoff?.mode != .give { return false }
         if let handoff {
             guard (0...1).contains(handoff.giver),cut.count >= 48,handshakeBeat == nil,
@@ -5499,16 +5506,32 @@ enum DirectorStage {
             guard (1...2).contains(beat),cut.count >= (beat == 1 ? 48 : 72),
                   sharedProp == nil,!moving,!pushPull,seam == nil else { return false }
         }
+        func rejected(_ line:Int=#line) -> Bool {
+            #if ANIMUSE_FILM_HOST
+            if GLM54LiveTest.enabled,authoredGrips != nil {
+                print("Online contact constraint · DirectorStage.swift \(line)")
+            }
+            #endif
+            return false
+        }
         guard rigs.count == 2,cut.count>=12,!moving || (sharedProp != nil && cut.count>=48),
-              !pushPull || (sharedProp != nil && !moving && seam == nil && cut.count>=48) else { return false }
-        let times = try drawnWalkSampleTimes(cut,in:p,shutter:true)
+              !pushPull || (sharedProp != nil && !moving && seam == nil && cut.count>=48) else { return rejected() }
+        var times = try drawnWalkSampleTimes(cut,in:p,shutter:true)
         guard !times.isEmpty,times.count<=8640,
               p.bones.count+p.layers.count<=1_500_000/times.count,
-              let first = times.first,let last = times.last,last>first else { return false }
+              let first = times.first,let last = times.last,last>first else { return rejected() }
         if let seam {
-            guard moving,seam-cut.lowerBound>=48,cut.upperBound-seam>=48 else { return false }
+            guard moving,seam-cut.lowerBound>=48,cut.upperBound-seam>=48 else { return rejected() }
         }
         let seamTime = seam.map { p.frameClock.seconds($0) }
+        if let support {
+            guard authoredGrips != nil else { return rejected() }
+            // Preserve each submitted time, including fractional frames.
+            let samples=support.times(first:first,last:last,seam:seamTime)
+            for time in samples where !times.contains(where:{ abs($0-time)<1e-7 }) { times.append(time) }
+            times.sort()
+            guard times.count<=8640,p.bones.count+p.layers.count<=1_500_000/times.count else { return rejected() }
+        } else if authoredGrips != nil { return rejected() }
         let rest = Pose(project:p,time:first)
         struct Arm {
             let chain:[Int]
@@ -5525,22 +5548,22 @@ enum DirectorStage {
             let goalYaw:Double
             var palmVector:Vec2 { Vec2(cos(goalYaw),sin(goalYaw))*palm.length }
             var centre:Vec2 { placement.apply(shoulder+palmVector) }
-            var inner:Double { (abs(upper.length-lower.length)+1e-5)*placement.a }
-            var outer:Double { (upper.length+lower.length-1e-5)*placement.a }
+            var inner:Double { (abs(upper.length-lower.length)+1e-5)*abs(placement.a) }
+            var outer:Double { (upper.length+lower.length-1e-5)*abs(placement.a) }
         }
         var arms:[Arm] = []
         for (actor,rig) in rigs.enumerated() {
             guard let chain = rig.drawnLimbs["近臂"],chain.count == 3,Set(chain).count == 3,
                   chain.allSatisfy({ p.bones.indices.contains($0) }),
-                  let i = rig.joints["近臂"],p.layers.indices.contains(i) else { return false }
+                  let i = rig.joints["近臂"],p.layers.indices.contains(i) else { return rejected() }
             let a = p.bones[chain[0]],b = p.bones[chain[1]],d = p.bones[chain[2]],layer = p.layers[i]
             // Check each neutral joint separately to keep Swift's constraint solver bounded.
             for bone in [a,b,d] {
-                guard rest.boneRest[bone.id] != nil, rest.boneWorld[bone.id] != nil else { return false }
-                guard !bone.isIKTarget, bone.ikTargetID == nil else { return false }
+                guard rest.boneRest[bone.id] != nil, rest.boneWorld[bone.id] != nil else { return rejected() }
+                guard !bone.isIKTarget, bone.ikTargetID == nil else { return rejected() }
                 let initialRotation: Double = bone.anim.rotation.value(at:first)
                 let finalRotation: Double = bone.anim.rotation.value(at:last)
-                guard abs(initialRotation) < 1e-6, abs(finalRotation) < 1e-6 else { return false }
+                guard abs(initialRotation) < 1e-6, abs(finalRotation) < 1e-6 else { return rejected() }
             }
             guard b.parentID == a.id,d.parentID == b.id,
                   layer.boundBoneIDs == [a.id,b.id,d.id],
@@ -5548,52 +5571,65 @@ enum DirectorStage {
                   let m = rest.layerTransform[layer.id],
                   abs(m.b)<1e-7,abs(m.c)<1e-7,
                   settledFront ? ((0.5...2).contains(m.a) && abs(m.d-m.a)<1e-7) :
-                      (abs(m.a-1)<1e-7 && abs(m.d-1)<1e-7),
+                      (abs((rig.issuedMotion ? abs(m.a) : m.a)-1)<1e-7 && abs(m.d-1)<1e-7),
                   let yaw = rest.boneRest[d.id]?.rotation,
-                  let root = p.bone(a.parentID),root.tags.contains("director:drawn-root"),abs(root.restAngle)<1e-8 else { return false }
+                  let root = p.bone(a.parentID),root.tags.contains("director:drawn-root"),abs(root.restAngle)<1e-8 else { return rejected() }
             let shoulder = rest.restHead(a),wrist = rest.restHead(d),tip = rest.restTail(d)
             guard rest.restTail(a).distance(to:rest.restHead(b))<1e-7,
-                  rest.restTail(b).distance(to:wrist)<1e-7 else { return false }
+                  rest.restTail(b).distance(to:wrist)<1e-7 else { return rejected() }
             let bend = abs(b.restAngle)>1e-6 ? (b.restAngle>0 ? -1.0 : 1.0) : (actor == 0 ? 1.0 : -1.0)
             arms.append(.init(chain:chain,layer:layer,placement:m,upper:a,lower:b,palm:d,
                               shoulder:shoulder,wrist:wrist,tip:tip,restYaw:yaw,bend:bend,
-                              goalYaw:actor == 0 ? 0 : .pi))
+                              goalYaw:(actor==0) == (m.a>0) ? 0 : .pi))
         }
         let left = arms[0],right = arms[1]
         let prop:Layer?
         if let i = sharedProp {
-            guard p.layers.indices.contains(i) else { return false }
+            guard p.layers.indices.contains(i) else { return rejected() }
             let layer = p.layers[i]
             guard layer.parentID == nil,layer.kind == .vector,layer.boundBoneIDs.isEmpty,
                   layer.tags.contains("director:shared-lift"),!layer.bounds.isEmpty,
                   layer.bounds.width.isFinite,layer.bounds.height.isFinite,
-                  layer.bounds.width>=16,layer.bounds.width<=240 else { return false }
+                  layer.bounds.width>=16,layer.bounds.width<=240 else { return rejected() }
             prop = layer
         } else { prop = nil }
-        // Grip marks are the two side centres of one rigid crate. For a
-        // handshake both offsets are zero, preserving the old behaviour.
-        let localGrips = prop.map { layer in
-            [Vec2(layer.bounds.minX,layer.bounds.center.y),Vec2(layer.bounds.maxX,layer.bounds.center.y)]
-        } ?? [.zero,.zero]
+        let localGrips:[Vec2]
+        if let authoredGrips {
+            guard let prop,let art=prop.art,authoredGrips.count==2,
+                  authoredGrips[0].x<authoredGrips[1].x,
+                  authoredGrips.allSatisfy(DirectorDrawing.Retouch.paintCoverage(art,tolerance:0.01)) else { return rejected() }
+            localGrips=authoredGrips
+        } else if let layer=prop {
+            // Only pre-contact archives lack a drawn pair of handles.
+            guard !layer.tags.contains("director:ink-grips") else { return rejected() }
+            localGrips=[Vec2(layer.bounds.minX,layer.bounds.center.y),Vec2(layer.bounds.maxX,layer.bounds.center.y)]
+        } else { localGrips=[.zero,.zero] }
         let offsets = prop.map { layer in localGrips.map { $0-layer.pivot } } ?? [.zero,.zero]
         guard Set(left.chain+right.chain).count == 6,
-              left.placement.apply(left.shoulder).x<right.placement.apply(right.shoulder).x else { return false }
+              left.placement.apply(left.shoulder).x<right.placement.apply(right.shoulder).x else { return rejected() }
         let a = left.centre-offsets[0],b = right.centre-offsets[1]
         let contact:Vec2,stroke:Double
-        if pushPull || handshakeBeat != nil {
+        if let support {
+            guard let location=support.origin(a,b,innerA:left.inner,outerA:left.outer,
+                                              innerB:right.inner,outerB:right.outer) else {
+                throw DirectionFailure("提交的共同握点轨迹无法落入两人手臂的共同触达区。请核对站位、握点、物件长度及位移，不缩短原始轨迹。")
+            }
+            contact=location
+            stroke=0
+        } else if pushPull || handshakeBeat != nil {
             // The annulus reserve is independent of stroke direction.
             guard let target = sharedPushPullTarget(a,b,innerA:left.inner,outerA:left.outer,
-                                                        innerB:right.inner,outerB:right.outer) else { return false }
+                                                        innerB:right.inner,outerB:right.outer) else { return rejected() }
             contact = target.point; stroke = handshakeBeat == nil ? target.stroke : min(16,target.stroke)
         } else {
             guard let target = sharedHandPoint(a,b,innerA:left.inner,outerA:left.outer,
-                                                   innerB:right.inner,outerB:right.outer) else { return false }
+                                                   innerB:right.inner,outerB:right.outer) else { return rejected() }
             contact = target; stroke = 0
         }
         var candidate = p
         if let i = sharedProp {
-            // The crate is local to this shot, not a second ownership
-            // state in the single-holder / throw continuity engine.
+            // Shared objects have their own two-hand contact state, separate from
+            // the single-holder and throw continuity engine.
             if first>0 { candidate.layers[i].anim.opacity.setKey(time:0,value:0,easing:.segmentStep) }
             candidate.layers[i].anim.opacity.setKey(time:first,value:1,easing:.segmentStep)
             candidate.layers[i].anim.opacity.setKey(time:last,value:1,easing:.segmentStep)
@@ -5609,31 +5645,33 @@ enum DirectorStage {
             try Task.checkCancellation()
             let phase = sharedCarryPhase(time,first:first,last:last,seam:seamTime)
             let t = min(1,max(0,min(phase/0.35,(1-phase)/0.35)))
-            let amount = t*t*(3-2*t)
+            let amount = support?.amount(phase) ?? (t*t*(3-2*t))
             if amount==1 { holdCount += 1 }
             var transforms = arms.map(\.placement)
             var motion = Vec2.zero
             if moving {
                 // Sample the already verified walking candidate. Only
-                // translations may vary; a reflection or shear needs a
+                // translations may vary. A change of handedness or shear needs a
                 // different orientation solver and is rejected.
                 let pose = Pose(project:p,time:time)
                 for (i,arm) in arms.enumerated() {
                     guard let m = pose.layerTransform[arm.layer.id],
-                          abs(m.a-1)<1e-7,abs(m.d-1)<1e-7,abs(m.b)<1e-7,abs(m.c)<1e-7 else { return false }
+                          abs(m.a-arm.placement.a)<1e-7,abs(m.d-1)<1e-7,abs(m.b)<1e-7,abs(m.c)<1e-7 else { return rejected() }
                     transforms[i] = m
                 }
                 let a = transforms[0].translation-arms[0].placement.translation
                 let b = transforms[1].translation-arms[1].placement.translation
-                guard abs(a.x-b.x)<1e-6 else { return false }
+                guard abs(a.x-b.x)<1e-6 else { return rejected() }
                 let endX = p.layers[rigs[0].base].anim.x.value(at:last)-p.layers[rigs[0].base].anim.x.value(at:first)
                 // Do not slide the crate during the approach or release.
-                if phase<0.35 { guard abs(a.x)<1e-6 else { return false } }
-                if phase>0.65 { guard abs(a.x-endX)<1e-6 else { return false } }
+                if phase<0.35 { guard abs(a.x)<1e-6 else { return rejected() } }
+                if phase>0.65 { guard abs(a.x-endX)<1e-6 else { return rejected() } }
                 motion = Vec2((a.x+b.x)*0.5,(a.y+b.y)*0.5*amount)
             }
             let displacement:Vec2
-            if let beat = handshakeBeat {
+            if let support {
+                displacement=support.offset(phase)
+            } else if let beat = handshakeBeat {
                 displacement = Vec2(0,handshakeY(phase,beat:beat,stroke:stroke))
             } else {
                 displacement = pushPull ? sharedPushPullOffset(phase,stroke:stroke)
@@ -5653,7 +5691,7 @@ enum DirectorStage {
                 let reach = handoff.map { $0.mode.reach(phase,giving:i == $0.giver) } ?? amount
                 let wrist = arm.wrist.lerp(wristGoal,reach)
                 let yaw = arm.restYaw+Angle.difference(arm.goalYaw,arm.restYaw)*reach
-                let endpoint = time==first || time==last || reach == 0
+                let endpoint = (support==nil && (time==first || time==last)) || reach == 0
                 let angles:[Double]
                 if endpoint { angles = [0,0,0] }
                 else {
@@ -5661,7 +5699,7 @@ enum DirectorStage {
                     // At the approach/exit a straight authored limb can
                     // be exactly at outer reach, but never allow clamping.
                     guard distance.isFinite,distance>abs(arm.upper.length-arm.lower.length)+1e-6,
-                          distance<=arm.upper.length+arm.lower.length+1e-9 else { return false }
+                          distance<=arm.upper.length+arm.lower.length+1e-9 else { return rejected() }
                     let sol = IK.solve(root:arm.shoulder,l1:arm.upper.length,l2:arm.lower.length,target:wrist,bend:arm.bend)
                     angles = [sol.a*Angle.rad2deg-arm.upper.restAngle,
                               (sol.b-sol.a)*Angle.rad2deg-arm.lower.restAngle,
@@ -5671,7 +5709,7 @@ enum DirectorStage {
                     let prior = previous[i][j]
                     let v = prior+Angle.difference(angles[j]*Angle.deg2rad,prior*Angle.deg2rad)*Angle.rad2deg
                     guard v.isFinite,abs(v-prior)<180,
-                          abs((candidate.bones[index].constraints?.clamp(v) ?? v)-v)<1e-6 else { return false }
+                          abs((candidate.bones[index].constraints?.clamp(v) ?? v)-v)<1e-6 else { return rejected() }
                     previous[i][j] = v
                     candidate.bones[index].anim.rotation.setKey(time:time,value:v,easing:.linear)
                 }
@@ -5680,12 +5718,12 @@ enum DirectorStage {
             }
             targets.append(points);headings.append(yaws)
         }
-        guard holdCount>=2 else { return false }
-        if pushPull {
+        guard holdCount>=2 else { return rejected() }
+        if pushPull,support==nil {
             // Reject a degenerate sampled stroke rather than claiming an
             // interaction from a nearly static prop.
             guard centres.contains(where:{ $0.x-contact.x>=stroke*0.75 }),
-                  centres.contains(where:{ contact.x-$0.x>=stroke*0.75 }) else { return false }
+                  centres.contains(where:{ contact.x-$0.x>=stroke*0.75 }) else { return rejected() }
         }
         for (i,time) in times.enumerated() {
             try Task.checkCancellation()
@@ -5695,30 +5733,30 @@ enum DirectorStage {
                 guard pose.isVisible(arm.layer),let m = pose.layerTransform[arm.layer.id],
                       zip(m.array,placements[i][j].array).allSatisfy({ abs($0-$1)<1e-6 }),
                       let palm = pose.boneWorld[arm.palm.id],!pose.inactiveBoneIDs.contains(arm.palm.id),
-                      abs(Angle.difference(palm.rotation,headings[i][j]))<1e-6 else { return false }
+                      abs(Angle.difference(palm.rotation,headings[i][j]))<1e-6 else { return rejected() }
                 let point = m.apply(pose.boneTail(arm.palm))
-                guard point.distance(to:targets[i][j])<1e-5 else { return false }
+                guard point.distance(to:targets[i][j])<1e-5 else { return rejected() }
                 measured.append(point)
             }
             let phase = sharedCarryPhase(time,first:first,last:last,seam:seamTime)
-            if pushPull,let prop {
+            if pushPull || support != nil,let prop {
                 // Re-read the actual rigid prop on every sample, including
                 // approach and release. Its centre and size must not drift.
                 guard let current = candidate.layer(prop.id),pose.isVisible(current),
                       let m = pose.layerTransform[prop.id],
                       abs(m.a-1)<1e-7,abs(m.d-1)<1e-7,abs(m.b)<1e-7,abs(m.c)<1e-7,
-                      m.apply(prop.pivot).distance(to:centres[i])<1e-5 else { return false }
+                      m.apply(prop.pivot).distance(to:centres[i])<1e-5 else { return rejected() }
             }
             if let handoff {
                 let gap = measured[0].distance(to:measured[1])
                 if handoff.mode == .withdraw {
-                    guard gap > 16 else { return false }
+                    guard gap > 16 else { return rejected() }
                 } else if phase >= 0.45 && phase <= 0.58 {
-                    guard gap < 1e-5 else { return false }
+                    guard gap < 1e-5 else { return rejected() }
                 }
                 continue
             }
-            if phase>=0.35 && phase<=0.65 {
+            if phase >= (support?.start ?? 0.35) && phase <= (support?.stop ?? 0.65) {
                 let camera = pose.camera, centre = centres[i]
                 func inFrame(_ v:Vec2) -> Bool {
                     abs(v.x-camera.center.x)*camera.zoom<0.47*p.canvasWidth &&
@@ -5727,16 +5765,16 @@ enum DirectorStage {
                 guard camera.zoom.isFinite,camera.zoom>0,
                       measured[0].distance(to:centre+offsets[0])<1e-5,
                       measured[1].distance(to:centre+offsets[1])<1e-5,
-                      measured.allSatisfy(inFrame) else { return false }
+                      measured.allSatisfy(inFrame) else { return rejected() }
                 if let prop {
                     let current = candidate.layer(prop.id) ?? prop
                     guard pose.isVisible(current),let m = pose.layerTransform[prop.id],
                           m.apply(prop.pivot).distance(to:centre)<1e-5,
                           zip(localGrips,measured).allSatisfy({ m.apply($0).distance(to:$1)<1e-5 }),
                           [Vec2(prop.bounds.minX,prop.bounds.minY),Vec2(prop.bounds.maxX,prop.bounds.maxY)]
-                            .allSatisfy({ inFrame(m.apply($0)) }) else { return false }
+                            .allSatisfy({ inFrame(m.apply($0)) }) else { return rejected() }
                 } else {
-                    guard measured[0].distance(to:measured[1])<1e-5 else { return false }
+                    guard measured[0].distance(to:measured[1])<1e-5 else { return rejected() }
                 }
             }
         }
@@ -8343,7 +8381,10 @@ enum DirectorStage {
         // Face cues, authored curves and prop constraints run on top of
         // this layer. A hold must not move an unrelated arm or tilt the
         // head. In particular a one-arm curve controls only that chain.
-        let neutral=rig.directInk && (action=="静候" || action=="表情")
+        // The support solver may move the feet or lock a hand. It has
+        // no authority over an independent head, arm or costume channel.
+        let authoredUpper=rig.issuedMotion && (["前行","退场","握手","拥抱","共同搬运","共同抬举","共同推拉","奔跑","奔跑急停"].contains(action))
+        let neutral=authoredUpper || (rig.directInk && (action=="静候" || action=="表情"))
         let pulse = neutral ? 0 : sin(Double.pi*u)
         // Phase is derived from the eased distance travelled, not just wall
         // time. A short shuffle and a long crossing should not take two identical
@@ -8467,6 +8508,7 @@ enum DirectorStage {
             }
             let swingPose = (label=="近臂" || label=="远臂") ? jumpClock?.swing(jumpTime,near:label=="近臂") : nil
             if let swingPose { rotation = -side*swingPose.shoulder }
+            if authoredUpper && !leg { rotation=0 }
             if let trail = rig.drawnTrails[label] {
                 // Delay the parent's absolute swing along the strip. Store
                 // only relative deltas on descendants: summing the rotations
@@ -8517,7 +8559,7 @@ enum DirectorStage {
                     }
                     continue
                 }
-                if let restArms,chain.count==3,label=="近臂" || label=="远臂" {
+                if !rig.issuedMotion,let restArms,chain.count==3,label=="近臂" || label=="远臂" {
                     let angles=restArms.rotations(near:label=="近臂",phase:u,lookingBack:action=="回望")
                     for (bone,angle) in zip(chain,angles) {
                         p.bones[bone].anim.rotation.setKey(time:t,value:angle,easing:.linear)
@@ -8537,7 +8579,8 @@ enum DirectorStage {
                 // the existing action envelope, returning to neutral on holds.
                 let near = label == "近臂" || label == "近腿"
                 let flex:Double
-                if let sprintFoot,let sprintArm {
+                if authoredUpper && !leg { flex=0 }
+                else if let sprintFoot,let sprintArm {
                     if leg { flex=sprintSide*min(46,max(0,sprintFoot.lift-jump)*1.2) }
                     else { flex = -sprintSide*sprintArm.elbow }
                 } else if leg {
@@ -9960,13 +10003,18 @@ enum DirectorStage {
     /// animation tracks. The original stationary root and leg tracks remain
     /// untouched. Work on a copy and commit only after evaluated readback.
     static func applyOriginalPerformance(_ performance:DirectorBoard.OriginalPerformance,rig:Rig,
-                                         cut:Range<Int>,in p:inout Project,shot:Int? = nil) throws -> Int {
+                                         cut:Range<Int>,in p:inout Project,shot:Int? = nil,
+                                         preserveSupport:Bool=false) throws -> Int {
         let bad=DirectionFailure("原创表演的骨骼、关键帧或接地边界验证失败。")
         guard performance.valid,rig.scale==1,p.layers.indices.contains(rig.base),
               p.layers[rig.base].tags.contains("director:drawn-rig") else { throw bad }
         let first=p.frameClock.seconds(cut.lowerBound),last=p.frameClock.seconds(cut.upperBound-1)
         let root=p.layers[rig.base]
-        guard abs(root.anim.x.value(at:last)-root.anim.x.value(at:first)-performance.travelPixels)<1e-7 else { throw bad }
+        if preserveSupport {
+            guard rig.issuedMotion,performance.travel==nil,performance.body==nil,performance.steps==nil else { throw bad }
+        } else {
+            guard abs(root.anim.x.value(at:last)-root.anim.x.value(at:first)-performance.travelPixels)<1e-7 else { throw bad }
+        }
         var candidate=p
         var written=[(bone:Bool,index:Int,keys:[DirectorBoard.OriginalPerformance.MotionKey])]()
         var armLayers=Set<Int>()
@@ -10159,6 +10207,7 @@ enum DirectorStage {
             var rig=try install(sources[i],name:board.cast[i].name,index:i,original:original,into:&p)
             if case .drawing(let parts)=sources[i],parts.allSatisfy({ $0.portrait==nil }) {
                 rig.directInk=DirectorPartLayout.issuedOrder(parts) || board.originalLook != nil || board.inkYaw(i) != nil
+                rig.issuedMotion=board.novelLayout==true && DirectorPartLayout.issuedOrder(parts)
                 if rig.directInk {
                     p.layers[rig.base].tags.append("director:ink-actor")
                     rig.supportCentre=supportCentre(parts)
@@ -10743,21 +10792,34 @@ enum DirectorStage {
                 }) else {
                     throw DirectionFailure("镜 \(k+1) 共同抬举只支持两位原地站立、未携带其他道具的原创角色。")
                 }
-                let crate = PropFactory.makeLayer(name:sharedCarry ? "箱子 · 共同搬运" : sharedPushPull ? "箱子 · 共同推拉" : "箱子 · 共同抬举",art:try propArt("crate"),
-                    position:.zero,size:125,order:220+k,tags:["prop","director:shared-lift"])
+                guard let name=shot.prop,let drawing=originalProps?[name] else {
+                    throw DirectionFailure("镜 \(k+1) 缺少模型画出的双人物件。")
+                }
+                let art=try propArt(name)
+                let binding=board.requiresSharedGrips(name) || drawing.grips != nil ? try drawing.sharedBinding(art) : nil
+                let support=try binding.map { _ in try DirectorPropDrawing.Support(drawing.contact) }
+                let size=binding?.size ?? 125
+                // Exactly the source-to-local transform used by makeLayer.
+                let factor=size/max(art.bounds.width,art.bounds.height,1)
+                let grips=binding?.points.map { ($0-art.bounds.center)*factor }
+                let title=sharedCarry ? "共同搬运" : sharedPushPull ? "共同推拉" : "共同抬举"
+                var tags=["prop","director:shared-lift"]
+                if binding != nil { tags+=["director:ink-grips","director:shared-object:"+name] }
+                let item=PropFactory.makeLayer(name:name+" · "+title,art:art,position:.zero,
+                                               size:size,order:220+k,tags:tags)
                 let index = p.layers.count
-                p.layers.append(crate)
+                p.layers.append(item)
                 let success:Bool
                 if carryRunMember,let run = carryRun {
                     let span = cuts[run.lowerBound].lowerBound..<cut.upperBound
-                    success = try lockDrawnCarry(rigs,cut:span,sharedProp:index,in:&p,seam:cut.lowerBound)
+                    success = try lockDrawnCarry(rigs,cut:span,sharedProp:index,in:&p,seam:cut.lowerBound,authoredGrips:grips,support:support)
                 } else if sharedCarry {
-                    success = try lockDrawnCarry(rigs,cut:cut,sharedProp:index,in:&p)
+                    success = try lockDrawnCarry(rigs,cut:cut,sharedProp:index,in:&p,authoredGrips:grips,support:support)
                 } else {
-                    success = try lockDrawnHandshake(rigs,cut:cut,in:&p,sharedProp:index,pushPull:sharedPushPull)
+                    success = try lockDrawnHandshake(rigs,cut:cut,in:&p,sharedProp:index,pushPull:sharedPushPull,authoredGrips:grips,support:support)
                 }
                 guard success else {
-                    throw DirectionFailure("镜 \(k+1) 双人道具交互未通过手骨、箱子握点或行走脚点复检；请调整站位、骨链或机位。")
+                    throw DirectionFailure("镜 \(k+1) 双人道具交互未通过手骨、实际握点或行走脚点复检；请调整站位、骨链或机位。")
                 }
                 let proof = sharedCarry ? "director:shared-carry-proof:"
                     : sharedPushPull ? "director:shared-push-pull-proof:" : "director:shared-lift-proof:"
@@ -10767,6 +10829,21 @@ enum DirectorStage {
                     p.layers[index].tags.append(proof+"\(k+1):shutter")
                     contactProps[k] = p.layers[index].id
                 }
+            }
+            // Keep the blocking and all IK results. Only commissioned
+            // channels are writable, even when a free action spans a walk.
+            for performance in shot.freePerformance ?? [] {
+                let actor=performance.actor
+                let channels=shot.openJoints(actor,holding:possessions.values.contains(where:{ $0.owner==actor }) || shot.prop != nil)
+                guard rigs.indices.contains(actor),rigs[actor].issuedMotion,
+                      performance.curves.allSatisfy({ channels.contains($0.joint) }) else {
+                    throw DirectionFailure("镜 \(k+1) 空闲关节指令与持物或接触约束重叠。")
+                }
+                try performance.validateTiming(cut)
+                let samples=try applyOriginalPerformance(performance,rig:rigs[actor],cut:cut,in:&p,shot:k+1,preserveSupport:true)
+                let root=rigs[actor].base
+                p.layers[root].tags.append("director:original-performance:\(k+1):\(performance.curves.count):\(samples)")
+                p.layers[root].tags.append("director:independent-joints:\(k+1)")
             }
             for performance in performanceBoard.shots[k].originalPerformance ?? [] {
                 let gain=shotRepair?.gestures[k]?[performance.actor]

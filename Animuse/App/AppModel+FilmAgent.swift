@@ -2652,7 +2652,8 @@ extension AppModel {
                         } else {
                             let propArtRule = board.originalLook == nil ? "" : "\n" + DirectorPropDrawing.originalArtInstructions
                             let commission=board.caseAction(for:name) ? DirectorPropDrawing.lidInstructions :
-                                DirectorPropDrawing.instructions+propArtRule
+                                DirectorPropDrawing.instructions+propArtRule +
+                                    (board.requiresSharedGrips(name) ? DirectorPropDrawing.sharedInstructions : "")
                             drawing = try await client.ask(DirectorPropDrawing.self,system:commission,
                                 input:DirectorPropDrawing.input(name:name,brief:brief,board:board),
                                 finishInk:board.originalLook != nil && board.heldInsert==name) {
@@ -2777,7 +2778,7 @@ extension AppModel {
                                         let parts = try drawing.checked().parts
                                         quality=try board.inspectInk(i,parts:parts,pieces:drawing.pieces,tracking:tracking)
                                         if DirectorPartLayout.issuedOrder(parts),board.shots.contains(where:{
-                                            $0.originalPerformance?.contains(where:{ $0.actor==i })==true || $0.avoidActorOverlap==true
+                                            $0.stagedMotion.contains(where:{ $0.actor==i }) || $0.avoidActorOverlap==true
                                         }) {
                                             try board.requirePerformanceArt(i,parts:parts,trial:trial)
                                         }
@@ -2804,7 +2805,7 @@ extension AppModel {
                                         let parts = try drawing.parts()
                                         quality=try board.inspectInk(i,parts:parts,pieces:drawing.pieces,tracking:tracking)
                                         if DirectorPartLayout.issuedOrder(parts),board.shots.contains(where:{
-                                            $0.originalPerformance?.contains(where:{ $0.actor==i })==true || $0.avoidActorOverlap==true
+                                            $0.stagedMotion.contains(where:{ $0.actor==i }) || $0.avoidActorOverlap==true
                                         }) {
                                             try board.requirePerformanceArt(i,parts:parts,trial:trial)
                                         }
@@ -3408,27 +3409,27 @@ extension AppModel {
                     for tag in layer.tags where tag.hasPrefix(pushPrefix) {
                         let fields = tag.dropFirst(pushPrefix.count).split(separator:":")
                         if fields.count==2,let shot = Int(fields[0]),fields[1]=="shutter" {
-                            filmAgent.steps.append("镜 \(shot) · 共同推拉 · 双侧手掌、箱子刚性往复及默认快门采样复检通过（运动学）")
+                            filmAgent.steps.append("镜 \(shot) · 共同推拉 · 双侧手掌、物件刚性往复及默认快门采样复检通过（运动学）")
                         }
                     }
                     let cutPrefix = "director:shared-carry-cut-proof:"
                     for tag in layer.tags where tag.hasPrefix(cutPrefix) {
                         let fields = tag.dropFirst(cutPrefix.count).split(separator:":")
                         if fields.count==3,let a = Int(fields[0]),let b = Int(fields[1]),fields[2]=="shutter" {
-                            filmAgent.steps.append("镜 \(a)→\(b) · 搬运接切 · 同一箱子、双手及四腿接切复检通过（默认快门采样）")
+                            filmAgent.steps.append("镜 \(a)→\(b) · 搬运接切 · 同一物件、双手及四腿接切复检通过（默认快门采样）")
                         }
                     }
                     let carryPrefix = "director:shared-carry-proof:"
                     for tag in layer.tags where tag.hasPrefix(carryPrefix) {
                         let fields = tag.dropFirst(carryPrefix.count).split(separator:":")
                         if fields.count == 2,let shot = Int(fields[0]),fields[1] == "shutter" {
-                            filmAgent.steps.append("镜 \(shot) · 共同搬运 · 双人四腿脚点及双手箱子握点复检通过（默认快门采样）")
+                            filmAgent.steps.append("镜 \(shot) · 共同搬运 · 双人四腿脚点及双手物件握点复检通过（默认快门采样）")
                         }
                     }
                     for tag in layer.tags where tag.hasPrefix(prefix) {
                         let fields = tag.dropFirst(prefix.count).split(separator:":")
                         if fields.count == 2,let shot = Int(fields[0]),fields[1] == "shutter" {
-                            filmAgent.steps.append("镜 \(shot) · 共同抬举 · 双手与同一箱子握点复检通过（默认快门采样）")
+                            filmAgent.steps.append("镜 \(shot) · 共同抬举 · 双手与同一物件握点复检通过（默认快门采样）")
                         }
                     }
                 }

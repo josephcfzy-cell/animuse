@@ -589,7 +589,8 @@ struct DirectorSheet:View {
             var originalProps = [String:DirectorPropDrawing]()
             for name in Set(b.shots.compactMap(\.prop)).sorted() {
                 status = "绘制原创道具 · " + name
-                let rules=b.caseAction(for:name) ? DirectorPropDrawing.lidInstructions : DirectorPropDrawing.instructions
+                let rules=b.caseAction(for:name) ? DirectorPropDrawing.lidInstructions :
+                    DirectorPropDrawing.instructions+(b.requiresSharedGrips(name) ? DirectorPropDrawing.sharedInstructions : "")
                 let art = try await setClient.ask(DirectorPropDrawing.self,system:rules,
                     input:DirectorPropDrawing.input(name:name,brief:visualBrief,board:b),
                     finishInk:FilmAgentStory.isNovelEntry(clean) && b.heldInsert==name) {
