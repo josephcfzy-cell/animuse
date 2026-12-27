@@ -3015,6 +3015,20 @@ extension AppModel {
                             filmAgent.steps.append("模型按原画比例指定 \(name) 长边 \(g[2])，转动键 \(take.control.turns?.count ?? 0) 个")
                         }
                     }
+                    if staged.inkCamera==nil,
+                       let eyes=try DirectorEyePass.Sheet(staged,sources:sources,sets:originalSets,
+                                                         places:FilmAgentStory.locations(brief,board:staged),cuts:clock) {
+                        try check()
+                        update("按实测眼部原画编排视线与表情",0.372)
+                        let approved=staged.shots.reduce(0) { $0+($1.eyeTracks?.count ?? 0) }
+                        staged=try await client.directEyes(eyes,board:staged,brief:brief,cuts:clock)
+                        try check()
+                        let revised=staged.shots.reduce(0) { $0+($1.eyeTracks?.count ?? 0) }
+                        if revised>approved {
+                            try await checkpointDirection()
+                            filmAgent.steps.append("模型按原画编排眉眼 · \(revised-approved) 条新轨道")
+                        }
+                    }
                     for (i,source) in sources.enumerated() {
                         guard staged.inkActing?.contains(where:{ $0.actor==i }) != true,
                               case let .drawing(parts)=source,drawnMouths[i]==nil,

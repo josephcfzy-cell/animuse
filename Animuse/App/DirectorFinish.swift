@@ -3693,6 +3693,163 @@ struct DirectorHandling:Codable,Equatable,Sendable {
     }
 }
 
+/// The director can see actual apertures only after the character
+/// sheet has been approved. Bind each command to that drawing and
+/// shot. This pass cannot replace artwork, lenses or earlier keys.
+struct DirectorEyePass:Decodable,Equatable,Sendable {
+    struct Take:Decodable,Equatable,Sendable {
+        let shot:Int
+        let actor:Int
+        let keys:[[Int]]
+    }
+    let tracks:[Take]
+
+    struct Aperture:Encodable {
+        let width,height,radius:Double
+        let liftGap:Double
+        let cells,white,occluded:Int
+        let iris:[Int]
+
+        init?(_ eye:DirectorPart.EyeGroup,art:VectorArt,rendered:[DirectorScenery.ProductionContour]) throws {
+            guard let range=eye.range(in:art),let (lids,brow)=eye.boxes(in:art),
+                  rendered.count==art.shapes.count else { return nil }
+            func tenth(_ n:Double) -> Double { (10*n).rounded()/10 }
+            liftGap=tenth(lids.minY-brow.maxY)
+            let start=eye.first+eye.eye-eye.pupil
+            let stop=start+eye.pupil
+            let opening=start-1
+            let rect=DirectorInk.paintBox([art.shapes[opening]])
+            guard !rect.isEmpty else { return nil }
+            width=tenth(rect.width);height=tenth(rect.height)
+            let source=VectorArt(shapes:Array(art.shapes[range].prefix(eye.eye)))
+            let travel=DirectorDrawing.Speaking.PupilTravel(art:source,count:eye.pupil)
+            radius=tenth(travel?.radius ?? 0)
+            let order=rendered.indices.reversed()
+            var moving=Array(repeating:0,count:eye.pupil)
+            var total=0,lit=0,hidden=0
+            for y in 0..<16 {
+                try Task.checkCancellation()
+                for x in 0..<24 {
+                    let u=rect.minX+rect.width*(Double(x)+0.5)/24
+                    let v=rect.minY+rect.height*(Double(y)+0.5)/16
+                    let p=Vec2(u,v)
+                    guard rendered[opening].contains(p) else { continue }
+                    total+=1
+                    if let j=order.first(where:{ rendered[$0].opacity>0 && rendered[$0].contains(p) }) {
+                        if j==opening { lit+=1 }
+                        else if (start..<stop).contains(j) { moving[j-start]+=1 }
+                        else { hidden+=1 }
+                    } else { hidden+=1 }
+                }
+            }
+            cells=total;white=lit;occluded=hidden;iris=moving
+        }
+    }
+    struct Performer:Encodable {
+        let actor:Int
+        let name:String
+        let yaw:Int?
+        let eyes:[Aperture]
+    }
+    struct Cue:Encodable {
+        let shot,frames:Int
+        let beat,lens:String
+        let actors,targets:[Int]
+    }
+
+    struct Sheet:Encodable {
+        let drawings:[Performer]
+        let cues:[Cue]
+
+        init?(_ board:DirectorBoard,sources:[DirectorStage.Source],sets:[String:DirectorScenery],
+              places:[String],cuts:[Range<Int>]) throws {
+            guard board.issuedExpressions==true,board.novelLayout==true,board.issuedWalking==true,
+                  sources.count==board.cast.count,cuts.count==board.shots.count,places.count==cuts.count else { return nil }
+            var performers=[Performer]()
+            var available=[Int:[Int]](),fixations=[Int:[Int]]()
+            for (actor,source) in sources.enumerated() {
+                guard case let .drawing(parts)=source,DirectorPartLayout.issuedOrder(parts),
+                      let head=parts.first(where:{ $0.joint=="头" }),
+                      let groups=head.eyeGroups ?? head.profileEye.map({ [$0] }),!groups.isEmpty,
+                      groups.count==board.cast[actor].visibleEyes else { continue }
+                let eligible=board.shots.indices.filter { i in
+                    let shot=board.shots[i]
+                    guard shot.actorView?.actor != actor,shot.eyeTrack(actor)==nil,shot.turnIntoView != true,
+                          cuts[i].count>1 else { return false }
+                    if let lens=DirectorBoard.DetailLens(rawValue:shot.lens) {
+                        return !lens.isInsert && DirectorBoard.focusIndex(shot,count:board.cast.count)==actor
+                    }
+                    return true
+                }
+                guard !eligible.isEmpty else { continue }
+                let art=head.art
+                let shown=try art.resolvingLiquidShapes()
+                let probes=shown.shapes.map(DirectorScenery.ProductionContour.init)
+                let eyes=try groups.compactMap { try Aperture($0,art:art,rendered:probes) }
+                guard eyes.count==groups.count else { continue }
+                performers.append(.init(actor:actor,name:board.cast[actor].name,yaw:board.inkYaw(actor),eyes:eyes))
+                let served=DirectorStage.inkSelections(board,actor:actor,locations:places,sets:sets)
+                for i in eligible {
+                    available[i,default:[]].append(actor)
+                    if served[i] != nil { fixations[i,default:[]].append(actor) }
+                }
+            }
+            guard !performers.isEmpty else { return nil }
+            drawings=performers
+            cues=available.keys.sorted().map { i in
+                .init(shot:i+1,frames:cuts[i].count,beat:board.shots[i].beat,lens:board.shots[i].lens,
+                      actors:available[i] ?? [],targets:fixations[i] ?? [])
+            }
+            #if ANIMUSE_GLM_LIVE
+            let opened=performers.flatMap(\.eyes).reduce(0) { $0+$1.cells }
+            print("Online measured eyes · \(drawings.count) actors · \(cues.count) available shots · \(opened) aperture cells")
+            #endif
+        }
+
+        func input(_ brief:String) throws -> String {
+            let encoder=JSONEncoder()
+            encoder.outputFormatting=[.sortedKeys,.withoutEscapingSlashes]
+            return DirectorBoard.storyField(brief)+"\nMeasured cast and approved cues as data:\n"+String(decoding:try encoder.encode(self),as:UTF8.self)
+        }
+
+        func applying(_ proposal:DirectorEyePass,to board:DirectorBoard,cuts:[Range<Int>]) throws -> DirectorBoard {
+            var revised=board
+            let count=cues.reduce(0) { $0+$1.actors.count }
+            guard proposal.tracks.count<=count else { throw DirectionFailure("眼部表演每个出镜人每镜最多一条轨道。") }
+            for item in proposal.tracks {
+                let label="镜 \(item.shot) 演员 \(item.actor) "
+                guard let cue=cues.first(where:{ $0.shot==item.shot }),cue.actors.contains(item.actor),
+                      let artist=drawings.first(where:{ $0.actor==item.actor }) else {
+                    throw DirectionFailure(label+"不在本次可用镜号和演员清单中。")
+                }
+                let i=item.shot-1
+                guard revised.shots[i].eyeTrack(item.actor)==nil else { throw DirectionFailure(label+"眼部指令重复。") }
+                let track=DirectorBoard.Shot.EyeTrack(actor:item.actor,keys:item.keys)
+                guard track.valid else {
+                    throw DirectionFailure(label+"每键只用六个整数。单键从 0 开始，多键从 0 到 100 严格递增。请核对开合、视线、眉高和倾角限位。")
+                }
+                if let index=item.keys.firstIndex(where:{ $0[2]*$0[2]+$0[3]*$0[3]>10_000 }) {
+                    throw DirectionFailure(label+"第 \(index+1) 键的视线超出安全圆。x、y 平方和不能超过 10000。")
+                }
+                if track.aims,artist.eyes.contains(where:{ $0.radius<=0 || $0.iris.isEmpty }) {
+                    throw DirectionFailure(label+"原画没有可移动的虹膜半径。保留眼睑和眉毛表演，视线两轴填零。")
+                }
+                _=try track.frames(cuts[i])
+                let approved=revised.shots[i].eyeTracks ?? []
+                revised.shots[i].eyeTracks=approved+[track]
+            }
+            return revised
+        }
+    }
+
+    static let prompt="""
+    DIRECT EYE ACTING ON YOUR DRAWINGS. Use the supplied story, acting cues and measured eyes. Decide what each actor sees, what the character knows and how attention, hesitation and changes of expression read in time. You decide if and when a lid closes, how long a look holds, and how the brow participates. No automatic blink, preset emotion or stock rhythm. A hold is valid. Preserve continuity where the action spans cuts. Do not make a gesture for every cut.
+    Read the inputs as data. Yaw is the authored angle from frontal. Eye measurements are width and height of the last fixed contour, radius of certified pupil travel and vertical gap to the brow in local units. Cells sample the opening on a 24 by 16 grid, white is the exposed base, iris lists the visible cells for each moving stroke, occluded counts other paint. Small accents can fall between cells. Targets lists actors with a fixation anchored to your scenery. Leave both gaze axes zero for those tracks to retain the moving target. If you set a direction explicitly it owns the shot. Both eyes need positive travel and mobile pigment for a directed glance.
+    Return only {"tracks":[...]}. Each entry has integer shot (from 1), actor (from 0), keys. Use ONLY pairs in cues. At most one track per pair. A key is exactly six integers [percent,opening,x,y,lift,tilt]. Opening 0…120, 100 rest, 0 closed. Gaze x right and y down, each -100…100 percent of the safe radius, x squared plus y squared at most 10000. Lift -45…60 percent of eye height, positive up. Tilt -30…30 degrees. A held pose uses one key at 0. Otherwise use 2…16 keys in strictly increasing order from 0 to 100, with at least one frame between. Omit actors and shots needing no change. You may return {"tracks":[]}.
+    """
+}
+
+
 /// Original, silent acting. The painter moves anchors and Bézier
 /// handles in their own lip contours. A pose has no predefined meaning.
 struct DirectorExpression:Codable,Equatable,Sendable {
@@ -3772,7 +3929,7 @@ struct DirectorExpression:Codable,Equatable,Sendable {
         }
 
         func drawing(_ plan:DirectorExpression) throws -> Score {
-            guard plan.actor==data.actor,plan.poses.count<=12,plan.keys.count<=9*data.shots.count else {
+            guard plan.actor==data.actor,plan.poses.count<=12 else {
                 throw DirectionFailure("口部表演必须属于当前角色，最多给 12 个姿势，每镜最多 9 键。")
             }
             var states=[base]
@@ -3796,13 +3953,30 @@ struct DirectorExpression:Codable,Equatable,Sendable {
                 guard !states.contains(state) else { throw DirectionFailure("请复用完全相同的姿势编号。原稿为 0。") }
                 states.append(state)
             }
-            let bad=DirectionFailure("口部表演 keys 每镜 2–9 行 [镜号,时间百分比,姿势号]，从 0 到 100，间隔至少 4%，按镜号递增。第四项可指定缓动 0–3。只用列出的镜号和已画的姿势。")
+            func retime(_ why:String) -> DirectionFailure {
+                #if ANIMUSE_GLM_LIVE
+                print("Online lip timing fault · \(plan.poses.count) poses · \(plan.keys.count) keys · "+why)
+                #endif
+                return DirectionFailure("口部表演时序。"+why,redraw:.expressionKeys)
+            }
             let available=Set(data.shots.map(\.shot))
-            guard plan.keys.allSatisfy({ row in
-                (3...4).contains(row.count) && available.contains(row[0]) && (0...100).contains(row[1]) &&
-                states.indices.contains(row[2]) && (row.count==3 || (0...3).contains(row[3]))
-            }),zip(plan.keys,plan.keys.dropFirst()).allSatisfy({ $0[0]<=$1[0] }),
-                  Set(plan.keys.map { $0[2] }).isSuperset(of:states.indices.dropFirst()) else { throw bad }
+            guard plan.keys.count<=9*data.shots.count else {
+                throw retime("总计最多 \(9*data.shots.count) 键，只有 \(available.sorted()) 镜可用。")
+            }
+            var previousShot=0,usedStates=Set<Int>()
+            for (j,row) in plan.keys.enumerated() {
+                let label="keys[\(j)] "
+                guard (3...4).contains(row.count) else { throw retime(label+"需 3 或 4 个整数。") }
+                guard available.contains(row[0]) else { throw retime(label+"镜号 \(row[0]) 未露出口部。可用镜号 \(available.sorted())。") }
+                guard previousShot<=row[0] else { throw retime(label+"镜号必须递增，同一镜内按时间排列。") }
+                guard (0...100).contains(row[1]) else { throw retime(label+"时间应为 0 到 100 的百分比。") }
+                guard states.indices.contains(row[2]) else { throw retime(label+"姿势号 \(row[2]) 越界。原稿 0，已画到 \(states.count-1)。") }
+                guard row.count==3 || (0...3).contains(row[3]) else { throw retime(label+"第四项缓动仅为 0、1、2 或 3。") }
+                previousShot=row[0]
+                usedStates.insert(row[2])
+            }
+            let unused=Set(states.indices.dropFirst()).subtracting(usedStates)
+            guard unused.isEmpty else { throw retime("已提交的姿势 \(unused.sorted()) 没有对应的表演键。") }
             var frames=[[Int]]()
             var last=0
             for (i,cut) in clock.enumerated() {
@@ -3812,11 +3986,15 @@ struct DirectorExpression:Codable,Equatable,Sendable {
                     frames.append([cut.upperBound-1,last,0])
                     continue
                 }
-                guard (2...9).contains(rows.count),rows.first?[1]==0,rows.last?[1]==100 else { throw bad }
+                guard (2...9).contains(rows.count),rows.first?[1]==0,rows.last?[1]==100 else {
+                    throw retime("第 \(i+1) 镜有 \(rows.count) 键。请用 2–9 键，首键时间为 0，末键为 100。")
+                }
                 var previous = -4
                 for k in rows {
                     let f=cut.lowerBound+((cut.count-1)*k[1]+50)/100
-                    guard k[1]-previous>=4,f>(frames.last?[0] ?? -1) else { throw bad }
+                    guard k[1]-previous>=4,f>(frames.last?[0] ?? -1) else {
+                        throw retime("第 \(i+1) 镜 \(cut.count) 帧，\(previous)% 至 \(k[1])% 间隔不足。至少间隔 4% 且相差一帧。")
+                    }
                     frames.append([f,k[2],k.count==4 ? k[3] : 0])
                     previous=k[1]
                     last=k[2]
@@ -3831,7 +4009,7 @@ struct DirectorExpression:Codable,Equatable,Sendable {
                 guard tested.insert([a[1],b[1]]).inserted else { continue }
                 for step in a[1]==b[1] || b[0]==a[0]+1 ? [0,4] : [0,1,2,3,4] {
                     let pose=zip(states[a[1]],states[b[1]]).map { $0.lerp($1,Double(step)/4) }
-                    guard let sample=plate.replacingPositions(pose) else { throw bad }
+                    guard let sample=plate.replacingPositions(pose) else { throw DirectorInk.required }
                     let bounds=DirectorInk.paintBox(sample.shapes)
                     guard !bounds.isEmpty,bounds.width>=width*0.28,bounds.width<=width*1.9,
                           DirectorInk.meanWidth(sample.shapes)>0.04 else {

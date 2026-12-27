@@ -23,7 +23,7 @@ actor GLM54LiveTest {
         if prompt.hasPrefix("PERSPECTIVE PAINT.") || prompt.contains("FULL HUMAN FIGURE") {
             return "preset"
         }
-        if let artStage,["finish","gestures","detail","polish","insert","rehearsal","reach","balance","camera","handling","expression","gripInk","contactPass"].contains(artStage) || DirectorInk(rawValue:artStage) != nil { return artStage }
+        if let artStage,["finish","gestures","detail","polish","insert","rehearsal","reach","balance","camera","handling","expression","gripInk","contactPass","eyePass"].contains(artStage) || DirectorInk(rawValue:artStage) != nil { return artStage }
         if prompt.contains("Adapt these ordered events") { return "adaptation" }
         if prompt.contains("continuity editor") { return "review" }
         if prompt.hasPrefix("DIRECTOR FIELD REVISION.") { return "field-repair" }
@@ -182,11 +182,18 @@ actor GLM54LiveTest {
                 poseBytes=Data(text[a...b].utf8)
             }
         }
-        if stage=="expression" {
-            expressionBytes=nil
+        if stage=="eyePass" {
+            eyeBytes=nil
             if let text=try? CloudWire.extractText(provider:.anthropic,data:data),
                let a=text.firstIndex(of:"{"),let b=text.lastIndex(of:"}"),a<b {
-                expressionBytes=Data(text[a...b].utf8)
+                eyeBytes=Data(text[a...b].utf8)
+            }
+        }
+        if stage=="expression" {
+            if let text=try? CloudWire.extractText(provider:.anthropic,data:data),
+               let a=text.firstIndex(of:"{"),let b=text.lastIndex(of:"}"),a<b {
+                expressionBytes.append(Data(text[a...b].utf8))
+                if expressionBytes.count>3 { expressionBytes.removeFirst() }
             }
         }
         if stage=="gripInk" {
@@ -646,7 +653,8 @@ actor GLM54LiveTest {
         handlingBytes=nil
         signedHandling=[:]
         gripInkBytes=nil
-        expressionBytes=nil
+        expressionBytes=[]
+        eyeBytes=nil
         signedExpressions=[]
         balanceBytes=nil
         rehearsalSource=nil
@@ -702,6 +710,17 @@ actor GLM54LiveTest {
         var expected=original
         let keys:[String]
         switch unit {
+        case let .angles(indices):
+            guard Set(raw.keys)==["yaw"],let values=raw["yaw"] as? [Int],
+                  !indices.isEmpty,indices.count==values.count,Set(indices).count==indices.count else {
+                throw FilmRequestError.failed
+            }
+            for (i,value) in zip(indices,values) {
+                guard original.cast.indices.contains(i),(-90...90).contains(value),
+                      original.cast[i].yaw.map({ (-90...90).contains($0) }) != true else { throw FilmRequestError.failed }
+                expected.cast[i].yaw=value
+            }
+            keys=["yaw"]
         case .views:
             guard Set(raw.keys)==["visibleEyes"],let eyes=raw["visibleEyes"] as? [Int],
                   eyes.count==original.cast.count else { throw FilmRequestError.failed }
@@ -820,15 +839,53 @@ actor GLM54LiveTest {
         print("Online reach registered · \(grips[4]) px · \(contact.count) model keys · \(final.paths.count) paths unchanged")
     }
 
-    private var expressionBytes:Data?
+    private var eyeBytes:Data?
+    func confirmEyes(_ take:DirectorEyePass,before:DirectorBoard,after:DirectorBoard) throws {
+        guard let bytes=eyeBytes,let issuedBoard,
+              try JSONDecoder().decode(DirectorEyePass.self,from:bytes)==take else { throw FilmRequestError.failed }
+        if let previous=balanceTake { try Self.compareLayout(previous,before,additions:[]) }
+        else { try Self.compareLayout(issuedBoard,before,additions:approvedActions) }
+        var expected=before
+        for row in take.tracks {
+            guard row.shot>=1,row.shot<=before.shots.count,before.cast.indices.contains(row.actor),
+                  expected.shots[row.shot-1].eyeTrack(row.actor)==nil else { throw FilmRequestError.failed }
+            let prior=expected.shots[row.shot-1].eyeTracks ?? []
+            let channel=DirectorBoard.Shot.EyeTrack(actor:row.actor,keys:row.keys)
+            expected.shots[row.shot-1].eyeTracks=prior+[channel]
+        }
+        guard after==expected else { throw FilmRequestError.failed }
+        balanceTake=expected
+        eyeBytes=nil
+        let count=take.tracks.reduce(0) { $0+$1.keys.count }
+        print("Online eye direction · \(take.tracks.count) tracks · \(count) keys · earlier directions locked")
+    }
+
+    private var expressionBytes=[Data]()
     private var signedExpressions=[DirectorExpression]()
 
-    func confirmExpression(_ issue:DirectorExpression) throws {
-        guard let data=expressionBytes,
-              try JSONDecoder().decode(DirectorExpression.self,from:data)==issue,
-              !signedExpressions.contains(where:{ $0.actor==issue.actor }) else { throw FilmRequestError.failed }
+    func confirmExpression(_ issue:DirectorExpression,receipts:[Data]) throws {
+        guard let first=receipts.first,receipts.last==expressionBytes.last,
+              (1...3).contains(receipts.count),!signedExpressions.contains(where:{ $0.actor==issue.actor }) else {
+            throw FilmRequestError.failed
+        }
+        var cursor=0
+        for actual in expressionBytes where cursor<receipts.count {
+            if actual==receipts[cursor] { cursor+=1 }
+        }
+        guard cursor==receipts.count else { throw FilmRequestError.failed }
+        let original=try JSONDecoder().decode(DirectorExpression.self,from:first)
+        var keys=original.keys
+        for bytes in receipts.dropFirst() {
+            let raw=try JSONDecoder().decode([String:[[Int]]].self,from:bytes)
+            guard raw.count==1,let changed=raw["keys"],changed != keys else { throw FilmRequestError.failed }
+            keys=changed
+        }
+        guard issue.actor==original.actor,issue.poses==original.poses,issue.keys==keys else { throw FilmRequestError.failed }
+        if receipts.count>1 {
+            print("Online lip retiming · \(receipts.count-1) revisions · \(original.poses.count) original poses locked")
+        }
         signedExpressions.append(issue)
-        expressionBytes=nil
+        expressionBytes=[]
         print("Online expression receipt · actor \(issue.actor) · \(issue.poses.count) poses · \(issue.keys.count) keys")
     }
 
@@ -1218,6 +1275,10 @@ actor GLM54LiveTest {
             try Self.checkLids(layer,project:p,cuts:cuts)
         }
         for i in board.cast.indices {
+            if board.issuedViews==true,board.originalLook != nil,
+               board.shots.allSatisfy({ $0.actorView?.actor != i && !$0.forwardCatch }) {
+                guard let signed=board.cast[i].yaw,signed==board.inkYaw(i) else { throw FilmRequestError.failed }
+            }
             guard let yaw=board.inkYaw(i),board.originalLook != nil else { continue }
             guard let root=p.layers.first(where:{ $0.parentID==nil && $0.order==30+i*50 && $0.name==board.cast[i].name }),
                   root.tags.contains(DirectorStage.yawTag+String(yaw)),
@@ -2384,7 +2445,7 @@ actor GLM54LiveTest {
         }
         try board.inkCamera?.validate(board)
         if let expected=balanceTake ?? issuedBoard,expected.issuedFootwork==true {
-            guard board.issuedFootwork==true,board.issuedWalking==expected.issuedWalking,
+            guard board.issuedFootwork==true,board.issuedWalking==expected.issuedWalking,board.issuedViews==expected.issuedViews,
                   board.shots.map(\.inkStart)==expected.shots.map(\.inkStart),
                   board.shots.map(\.end)==expected.shots.map(\.end),
                   board.shots.map(\.floorInk)==expected.shots.map(\.floorInk),
