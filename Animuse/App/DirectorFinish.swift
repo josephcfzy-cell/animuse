@@ -4019,22 +4019,40 @@ struct DirectorHandling:Codable,Equatable,Sendable {
 
     func validateTurns(_ beats:[Window.Beat]) throws {
         guard let turns else { return }
-        let bad=DirectionFailure("turns 只给 canTurn 的镜头，每行 [镜号,时间百分比,相对角度]。每镜 2–9 键，0 至 100，相隔至少 4%。首镜从 0 度开始，后镜延续上一镜末角度。")
-        guard turns.count<=9*beats.count,turns.allSatisfy({ row in
-            row.count==3 && beats.contains { $0.shot==row[0] && $0.canTurn } &&
-            (0...100).contains(row[1]) && (-360...360).contains(row[2])
-        }),zip(turns,turns.dropFirst()).allSatisfy({ $0[0]<=$1[0] }) else { throw bad }
+        let schedule=beats.filter(\.canTurn).map { [$0.shot,$0.frames] }
+        let allowed=Set(schedule.map { $0[0] })
+        func repair(_ message:String) -> DirectionFailure {
+            #if ANIMUSE_FILM_HOST
+            if GLM54LiveTest.enabled { print("Online rotation feedback · "+message) }
+            #endif
+            return DirectionFailure(message+" 只重交 turns，不改变模型指定的尺寸、握点、遮挡和初始角。",redraw:.objectTurns(schedule))
+        }
+        guard turns.count<=9*beats.count else { throw repair("转动键过多，每个可转镜头至多 9 键。") }
+        for (i,row) in turns.enumerated() {
+            let at="turns 下标 \(i)"
+            guard row.count==3 else { throw repair(at+" 应为 [镜号,时间百分比,相对角度] 三个整数。") }
+            guard allowed.contains(row[0]) else {
+                throw repair(at+" 的第 \(row[0]) 镜不允许转动，可用镜号 \(allowed.sorted())。")
+            }
+            guard (0...100).contains(row[1]),(-360...360).contains(row[2]) else {
+                throw repair(at+" 时间 \(row[1]) 应为 0…100，相对角度 \(row[2]) 须在 −360…360。")
+            }
+            if i>0,turns[i-1][0]>row[0] { throw repair(at+" 镜号倒序。请按镜号、时间递增。") }
+        }
         var prior=0
         for cue in beats {
             let rows=turns.filter { $0[0]==cue.shot }
-            if rows.isEmpty { continue }
-            guard (2...9).contains(rows.count),let first=rows.first,let last=rows.last,
-                  first[1]==0,first[2]==prior,last[1]==100 else { throw bad }
+            guard let first=rows.first,let last=rows.last else { continue }
+            let tag="第 \(cue.shot) 镜"
+            guard (2...9).contains(rows.count) else { throw repair(tag+" 有 \(rows.count) 键，应为 2…9 键。") }
+            guard first[1]==0,first[2]==prior,last[1]==100 else {
+                throw repair(tag+" 要从 [\(cue.shot),0,\(prior)] 延续已给定的相对角，到本镜 100%。收到首键 \(first)，末键 \(last)。angle 是基础角度，turns 是累计偏移。")
+            }
             for (a,b) in zip(rows,rows.dropFirst()) {
                 let dt=b[1]-a[1]
-                guard dt>=4 else { throw bad }
+                guard dt>=4 else { throw repair(tag+" 从 \(a[1])% 到 \(b[1])% 的键间距至少要 4%。") }
                 guard abs(b[2]-a[2])*100<=12*dt*(cue.frames-1) else {
-                    throw DirectionFailure("第 \(cue.shot) 镜 \(a[1])% 至 \(b[1])% 物体转动超过每帧 12 度，请延长区间或减小转角。")
+                    throw repair(tag+" \(a[1])% 至 \(b[1])% 物体转动超过每帧 12 度，请延长区间或减小转角。")
                 }
             }
             prior=last[2]
@@ -4284,27 +4302,61 @@ struct DirectorExpression:Codable,Equatable,Sendable {
             guard plan.actor==data.actor,plan.poses.count<=12 else {
                 throw DirectionFailure("口部表演必须属于当前角色，最多给 12 个姿势，每镜最多 9 键。")
             }
-            var states=[base]
+            func revise(_ ids:[Int],_ reason:String) -> DirectionFailure {
+                let indices=Array(Set(ids.filter { $0>0 })).sorted()
+                guard !indices.isEmpty else { return DirectionFailure(reason) }
+                #if ANIMUSE_FILM_HOST
+                if GLM54LiveTest.enabled {
+                    print("Online mouth drawing feedback · \(indices) of \(plan.poses.count) · points 0…\(base.count-1)")
+                }
+                #endif
+                return DirectionFailure(reason,redraw:.expressionPoses(indices))
+            }
+            var states=[base],issues=[String](),redraw=[Int]()
             for (i,rows) in plan.poses.enumerated() {
-                guard (1...128).contains(rows.count) else { throw DirectorInk.required }
+                let label="姿势 \(i+1)"
+                guard (1...128).contains(rows.count) else {
+                    redraw.append(i+1)
+                    issues.append(label+" 请给 1…128 条控制点指令。")
+                    continue
+                }
                 var state=base,used=Set<Int>()
-                for cmd in rows {
+                var problems=[String]()
+                for (j,cmd) in rows.enumerated() {
                     guard cmd.count==3 || cmd.count==4 else {
-                        throw DirectionFailure("第 \(i+1) 个姿势用 [点号,dx,dy] 或 [首点号,尾点号,dx,dy]。")
+                        problems.append("第 \(j+1) 行需要 3 或 4 项。")
+                        continue
                     }
                     let a=cmd[0],b=cmd.count==4 ? cmd[1] : a
                     let dx=cmd[cmd.count-2],dy=cmd[cmd.count-1]
-                    guard a>=0,a<=b,b<base.count,(-600...600).contains(dx),(-600...600).contains(dy),
-                          used.isDisjoint(with:a...b) else {
-                        throw DirectionFailure("第 \(i+1) 个姿势的点号限定在 0…\(base.count-1)，不能重叠。每轴相对原画移动 -600…600。")
+                    guard a>=0,a<=b,b<base.count else {
+                        problems.append("第 \(j+1) 行点号 \(a)…\(b) 超出 0…\(base.count-1) 或倒序。")
+                        continue
+                    }
+                    guard (-600...600).contains(dx),(-600...600).contains(dy) else {
+                        problems.append("第 \(j+1) 行位移 \(dx),\(dy) 超出每轴 −600…600。")
+                        continue
+                    }
+                    let repeated=(a...b).filter { used.contains($0) }
+                    if !repeated.isEmpty {
+                        problems.append("第 \(j+1) 行重复指定点 \(repeated.prefix(12))。区间包含首尾，请合并重复指令。")
+                        continue
                     }
                     used.formUnion(a...b)
                     let offset=Vec2(Double(dx)*unit,Double(dy)*unit)
                     for k in a...b { state[k]+=offset }
                 }
-                guard !states.contains(state) else { throw DirectionFailure("请复用完全相同的姿势编号。原稿为 0。") }
-                states.append(state)
+                if !problems.isEmpty {
+                    redraw.append(i+1)
+                    issues.append(label+" "+problems.prefix(4).joined(separator:" "))
+                } else {
+                    guard !states.contains(state) else {
+                        throw DirectionFailure("姿势 \(i+1) 与前面的姿势完全相同。请复用已有编号，原稿为 0。")
+                    }
+                    states.append(state)
+                }
             }
+            if !issues.isEmpty { throw revise(redraw,issues.joined(separator:"\n")) }
             func retime(_ why:String) -> DirectionFailure {
                 #if ANIMUSE_GLM_LIVE
                 print("Online lip timing fault · \(plan.poses.count) poses · \(plan.keys.count) keys · "+why)
@@ -4363,12 +4415,13 @@ struct DirectorExpression:Codable,Equatable,Sendable {
                     let pose=zip(states[a[1]],states[b[1]]).map { $0.lerp($1,Double(step)/4) }
                     guard let sample=plate.replacingPositions(pose) else { throw DirectorInk.required }
                     let bounds=DirectorInk.paintBox(sample.shapes)
+                    let editable=step==0 ? [a[1]] : step==4 ? [b[1]] : [a[1],b[1]]
                     guard !bounds.isEmpty,bounds.width>=width*0.28,bounds.width<=width*1.9,
                           DirectorInk.meanWidth(sample.shapes)>0.04 else {
-                        throw DirectionFailure("姿势 \(a[1]) 至 \(b[1]) 的嘴部塌缩或过宽，请调整锚点和曲线控制柄。")
+                        throw revise(editable,"姿势 \(a[1]) 至 \(b[1]) 的嘴部塌缩或过宽，请调整锚点和曲线控制柄。")
                     }
                     if let report=seat.survey(sample.shapes,label:"acting",trace:false) {
-                        throw DirectionFailure("姿势 \(a[1]) 至 \(b[1]) 的嘴部离开了可见脸面。请减小偏移量。原画测量 "+report)
+                        throw revise(editable,"姿势 \(a[1]) 至 \(b[1]) 的嘴部离开了可见脸面。请减小偏移量。原画测量 "+report)
                     }
                 }
             }

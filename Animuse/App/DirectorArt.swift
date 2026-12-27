@@ -3539,8 +3539,7 @@ struct DirectorDrawing:Decodable {
             let guide="接缝没有连到躯干主体。以下为落地后舞台坐标。按原稿坐标在指定层续画连通底色，让关节在这些角度下仍有交叠。孤立色块不能承托关节。\n"
             // For a moving limb repair that limb in the original joint
             // frame. Under a rotating head the support belongs to the trunk.
-            // The full trunk can be reissued if all five ends need attention.
-            let repair:DirectorInk.Correction=targets.count<=4 ? .seams(targets) : .parts(["躯干"])
+            let repair:DirectorInk.Correction = .seams(targets)
             throw DirectionFailure(guide+seams.joined(separator:"\n"),redraw:repair)
         }
     }
@@ -3772,9 +3771,9 @@ struct DirectorDrawing:Decodable {
             }
             return false
         }
-        guard anchored(["头"],near:head.pivot,radius:12,also:"躯干") else {
-            throw DirectionFailure("原画精制 · 颈部在轴点附近没有与躯干相叠的连续原画。当前头轴点在 (\(Int(head.pivot.x)),\(Int(head.pivot.y)))，请在这一带让头层下缘和躯干层上缘有至少 12×10 的实际重叠。肩颈接缝不能靠饰品遮挡。",redraw:head.inkIndex==nil ? .parts(["躯干","头"]) : .seams(["躯干"]))
-        }
+        let neck=anchored(["头"],near:head.pivot,radius:12,also:"躯干")
+        let neckIssue="原画精制 · 颈部在轴点附近没有与躯干相叠的连续原画。当前头轴点在 (\(Int(head.pivot.x)),\(Int(head.pivot.y)))，请在这一带让头层下缘和躯干层上缘有至少 12×10 的实际重叠。肩颈接缝不能靠饰品遮挡。"
+        if !neck,head.inkIndex==nil { throw DirectionFailure(neckIssue,redraw:.parts(["躯干","头"])) }
         var sites=0
         // A single delivery may have a gap on more than one limb. Report
         // all of them in native stage space before asking for fresh ink.
@@ -3816,18 +3815,45 @@ struct DirectorDrawing:Decodable {
             }
             sites += art.count
         }
+        // A clean seam cannot compensate for a break inside the same
+        // limb. Conversely a disconnected shoulder should be reported
+        // even when a foot already failed. Both tests read the same ink.
+        var messages=[String](),targets=[String]()
+        func request(_ name:String) {
+            if !targets.contains(name) { targets.append(name) }
+        }
+        if !neck {
+            request("躯干")
+            messages.append(neckIssue)
+        }
         if !failures.isEmpty {
             #if ANIMUSE_FILM_HOST
             if GLM54LiveTest.enabled {
                 print("Online joint coverage · "+failures.map(\.name).joined(separator:" / "))
             }
             #endif
+            failures.forEach { request($0.name) }
             let gaps=failures.map { $0.name+"的"+$0.reason }.joined(separator:"。")
-            throw DirectionFailure("原画精制 · "+gaps+"。按落地后的坐标测量。核对每层的 x、y 和 limb。每一段连线必须落在该部件连续的底色内部，即使衣服会遮住它。单独的袖片或鞋子不计入本层。",
-                                   redraw:head.inkIndex==nil ? .parts(failures.map(\.name)) : .seams(failures.map(\.name)))
+            messages.append("原画精制 · "+gaps+"。按落地后的坐标测量。核对每层的 x、y 和 limb。每一段连线必须落在该部件连续的底色内部，即使衣服会遮住它。单独的袖片或鞋子不计入本层。")
         }
         if let turns,DirectorPartLayout.issuedOrder(parts) {
-            try verifyBodyContact(parts,painter:support,turns:turns)
+            do { try verifyBodyContact(parts,painter:support,turns:turns) }
+            catch let failure as DirectionFailure {
+                guard case let .seams(layers)?=failure.correction else { throw failure }
+                layers.forEach(request)
+                messages.append(failure.message)
+            }
+        }
+        if !messages.isEmpty {
+            let repair:DirectorInk.Correction
+            if head.inkIndex==nil { repair = .parts(targets) }
+            else { repair = .seams(targets) }
+            #if ANIMUSE_FILM_HOST
+            if GLM54LiveTest.enabled {
+                print("Online joint review · \(messages.count) findings · \(targets.count) layers")
+            }
+            #endif
+            throw DirectionFailure(messages.joined(separator:"\n"),redraw:repair)
         }
         return .init(headSamples:h,bodySamples:b,articulatedSites:sites)
     }

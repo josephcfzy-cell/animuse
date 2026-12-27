@@ -204,10 +204,11 @@ actor GLM54LiveTest {
             }
         }
         if stage=="handling" {
-            handlingBytes=nil
+            approvedHandling=nil
             if let text=try? CloudWire.extractText(provider:.anthropic,data:data),
                let a=text.firstIndex(of:"{"),let b=text.lastIndex(of:"}"),a<b {
-                handlingBytes=Data(text[a...b].utf8)
+                handlingBytes.append(Data(text[a...b].utf8))
+                if handlingBytes.count>3 { handlingBytes.removeFirst() }
             }
         }
         if stage=="camera" {
@@ -680,7 +681,8 @@ actor GLM54LiveTest {
         balanceChanges=[]
         cameraHistory=[]
         signedCamera=nil
-        handlingBytes=nil
+        handlingBytes=[]
+        approvedHandling=nil
         signedHandling=[:]
         gripInkBytes=nil
         expressionBytes=[]
@@ -912,15 +914,31 @@ actor GLM54LiveTest {
         }
         guard cursor==receipts.count else { throw FilmRequestError.failed }
         let original=try JSONDecoder().decode(DirectorExpression.self,from:first)
-        var keys=original.keys
+        var keys=original.keys,poses=original.poses
+        var timed=0,replaced=Set<Int>()
         for bytes in receipts.dropFirst() {
-            let raw=try JSONDecoder().decode([String:[[Int]]].self,from:bytes)
-            guard raw.count==1,let changed=raw["keys"],changed != keys else { throw FilmRequestError.failed }
-            keys=changed
+            if let patch=try? JSONDecoder().decode([String:[String:[[Int]]]].self,from:bytes),
+               patch.count==1,let changes=patch["poses"],!changes.isEmpty {
+                for (name,pose) in changes {
+                    guard let id=Int(name),name==String(id),id>0,id<=poses.count,pose != poses[id-1] else {
+                        throw FilmRequestError.failed
+                    }
+                    poses[id-1]=pose
+                    replaced.insert(id)
+                }
+            } else {
+                let raw=try JSONDecoder().decode([String:[[Int]]].self,from:bytes)
+                guard raw.count==1,let changed=raw["keys"],changed != keys else { throw FilmRequestError.failed }
+                keys=changed
+                timed+=1
+            }
         }
-        guard issue.actor==original.actor,issue.poses==original.poses,issue.keys==keys else { throw FilmRequestError.failed }
-        if receipts.count>1 {
-            print("Online lip retiming · \(receipts.count-1) revisions · \(original.poses.count) original poses locked")
+        guard issue.actor==original.actor,issue.poses==poses,issue.keys==keys else { throw FilmRequestError.failed }
+        if timed>0 {
+            print("Online lip retiming · \(timed) revisions · \(poses.count) poses unchanged by timing")
+        }
+        if !replaced.isEmpty {
+            print("Online lip redraw · \(replaced.sorted()) · \(poses.count-replaced.count) original poses locked")
         }
         signedExpressions.append(issue)
         expressionBytes=[]
@@ -937,13 +955,35 @@ actor GLM54LiveTest {
         print("Online hand ink · \(exposures) sampled exposures · \(issue.paths.count) paths · split \(issue.split) · exact response")
     }
 
-    private var handlingBytes:Data?
+    private var handlingBytes=[Data]()
+    private var approvedHandling:DirectorHandling?
+
+    func confirmTurns(_ issue:DirectorHandling,receipts:[Data]) throws {
+        guard let first=receipts.first,receipts.last==handlingBytes.last,
+              (1...3).contains(receipts.count),approvedHandling==nil else { throw FilmRequestError.failed }
+        var cursor=0
+        for data in handlingBytes where cursor<receipts.count && data==receipts[cursor] { cursor+=1 }
+        guard cursor==receipts.count else { throw FilmRequestError.failed }
+        var submitted=try JSONDecoder().decode(DirectorHandling.self,from:first)
+        for bytes in receipts.dropFirst() {
+            let raw=try JSONDecoder().decode([String:[[Int]]].self,from:bytes)
+            guard submitted.turns != nil,raw.count==1,let turns=raw["turns"],turns != submitted.turns else {
+                throw FilmRequestError.failed
+            }
+            submitted.turns=turns
+        }
+        guard submitted==issue else { throw FilmRequestError.failed }
+        approvedHandling=submitted
+        if receipts.count>1 {
+            print("Online rotation receipt · \(receipts.count-1) revisions · size, angle, occlusion and palm locked")
+        }
+    }
+
     private var signedHandling=[String:DirectorHandling]()
 
     func confirmHandling(_ issue:DirectorHandling,window:DirectorHandling.Window,
                          base:DirectorPropDrawing,final:DirectorPropDrawing) throws {
-        guard let data=handlingBytes,
-              try JSONDecoder().decode(DirectorHandling.self,from:data)==issue,
+        guard approvedHandling==issue,!handlingBytes.isEmpty,
               issue.sizes.count==2,issue.sizes[1]>0,issue.contact.count==2,
               let initial=base.grasp,initial==window.priorGrip,let output=final.grasp,
               base.paths==final.paths,base.washes==final.washes,
@@ -959,7 +999,8 @@ actor GLM54LiveTest {
         }
         signedHandling[window.object]=issue
         accepted[.prop,default:[]].append(try DirectorInk.prop.proof(final))
-        handlingBytes=nil
+        handlingBytes=[]
+        approvedHandling=nil
         print("Online relative size · \(issue.sizes) · figure \(height) · hand \(window.reference.wristToPalm) · \(initial[2]) to \(span) · \(issue.turns?.count ?? 0) turns · arm over \(issue.armOver) · ink locked")
     }
 
@@ -2384,7 +2425,7 @@ actor GLM54LiveTest {
                     continue
                 }
                 if let repairs=patch["seams"] as? [[String:Any]] {
-                    guard patch.count==1,(1...4).contains(repairs.count) else { throw FilmRequestError.failed }
+                    guard patch.count==1,(1...5).contains(repairs.count) else { throw FilmRequestError.failed }
                     for row in repairs {
                         guard Set(row.keys)==["on","paths"],let name=row["on"] as? String,
                               ["躯干","近臂","远臂","近腿","远腿"].contains(name),

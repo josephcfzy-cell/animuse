@@ -5170,7 +5170,7 @@ struct DirectorService {
                         throw DirectionFailure("请只返回当前演员 actor、poses 及 keys。")
                     }
                 }
-                if handling {
+                if handling,correction==nil {
                     guard document.count<=16_000,
                           let root=try JSONSerialization.jsonObject(with:document) as? [String:Any],
                           Set(root.keys).isSubset(of:names(DirectorHandling.CodingKeys.self).subtracting(["wrap"])) else {
@@ -5235,7 +5235,7 @@ struct DirectorService {
                 // Preserve the unannotated wire board for exact provenance.
                 let submittedBoard=value as? DirectorBoard
                 #endif
-                if drawing || scenery || finishing || localPoses || detail || novelLayout || acting || framing || expression { previous=value }
+                if drawing || scenery || finishing || localPoses || detail || novelLayout || acting || framing || expression || handling { previous=value }
                 decoded=true
                 // Keep the entire latest response for subsequent local
                 // feedback. The preceding transaction validates ownership
@@ -5449,6 +5449,9 @@ struct DirectorService {
                 if let proposal=value as? DirectorDetail {
                     try await GLM54LiveTest.shared.confirmDetail(receipts,detail:proposal)
                 }
+                if let hand=value as? DirectorHandling {
+                    try await GLM54LiveTest.shared.confirmTurns(hand,receipts:receipts)
+                }
                 if let plan=value as? DirectorCameraPlan {
                     try await GLM54LiveTest.shared.confirmCameras(plan,receipts:receipts)
                 }
@@ -5559,7 +5562,7 @@ struct DirectorService {
                         else { throw DirectionFailure(reason) }
                     }
                 }
-                if drawing || scenery || finishing || localPoses || detail || acting || framing || expression,let previous {
+                if drawing || scenery || finishing || localPoses || detail || acting || framing || expression || handling,let previous {
                     // A malformed patch doesn't consume its predecessor.
                     // A new, unrelated structural fault can still request a
                     // whole sheet within the original three-response limit.
@@ -5615,9 +5618,15 @@ struct DirectorService {
                     }
                     if polish || (detail && site?.localDrawing != true) { site=nil }
                     if acting,site?.actingOnly != true { site=nil }
-                    if expression {
-                        if case .expressionKeys?=site { /* a timing-only correction */ }
+                    if handling {
+                        if case .objectTurns?=site { /* fixed prop and grip */ }
                         else { site=nil }
+                    }
+                    if expression {
+                        switch site {
+                        case .expressionKeys?,.expressionPoses?: break
+                        default: site=nil
+                        }
                     }
                     if attempt>=paintLimit {
                         guard case .faceMap?=site else { throw DirectionFailure(reason) }
