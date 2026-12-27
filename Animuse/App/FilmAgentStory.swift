@@ -5084,8 +5084,8 @@ enum FilmEpisodeCastStore {
                 }
             }
             if let guide = actor.guide {
-                guard actor.mouths != nil,guide.validAccents,(1...5).contains(guide.eyes),(1...2).contains(guide.brows),
-                      (guide.pupilInk.map({ (1...3).contains($0) && $0<guide.eyes }) ?? true)
+                guard actor.mouths != nil,guide.validAccents,DirectorPart.EyeGroup.eyeCounts.contains(guide.eyes),(1...2).contains(guide.brows),
+                      (guide.pupilInk.map({ DirectorPart.EyeGroup.movingCounts.contains($0) && $0<guide.eyes }) ?? true)
                 else { throw DirectionFailure(mismatch) }
                 if let ids=guide.jawInk {
                     let baseCount=head.art.shapes.count-guide.eyes-guide.brows

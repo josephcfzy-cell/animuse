@@ -365,12 +365,16 @@ enum DirectorInk:String,Sendable {
         }
         else if let prop=drawing as? DirectorPropDrawing { rows=[prop.paths] }
         else { rows=parts.map(\.paths) }
+        let gradients:[[DirectorFinish.Band]?]
+        if let prop=drawing as? DirectorPropDrawing { gradients=[prop.washes] }
+        else if let set=drawing as? DirectorScenery { gradients=set.pieces.map(\.washes) }
+        else { gradients=parts.map(\.washes) }
         return Proof(medium:self,partNames:parts.map(\.part),ground:parts.map(\.ground),cel:parts.map(\.cel),rows:rows,mouths:cels,backing:parts.map { $0.underpaint ?? [] },
                      registration:Registration(parts),
                      lid:(drawing as? DirectorPropDrawing)?.lid,
                      movement:(drawing as? DirectorScenery)?.pieces.map(\.movement) ?? parts.map(\.inkMovement),
                      attachment:(drawing as? DirectorScenery)?.pieces.map(\.attachment) ?? [],
-                     washes:(drawing as? DirectorScenery)?.pieces.map(\.washes) ?? parts.map(\.washes),
+                     washes:gradients,
                      planes:(drawing as? DirectorScenery)?.pieces.map(Plane.init) ?? [],
                      landmark:(drawing as? DirectorScenery)?.landmark,
                      inserts:(drawing as? DirectorScenery)?.pieces.map(\.inserts) ?? [],
@@ -734,7 +738,7 @@ extension DirectorPropDrawing {
     }
 
     init(from decoder:Decoder) throws {
-        enum Field:String,CodingKey { case paths,lid,casework }
+        enum Field:String,CodingKey { case paths,lid,casework,washes }
         enum Key:String,CodingKey { case wall }
         let box=try decoder.container(keyedBy:Field.self)
         var rows=try box.decode([String].self,forKey:.paths)
@@ -760,6 +764,7 @@ extension DirectorPropDrawing {
         } else {
             paths=rows
             casework=try box.decodeIfPresent(Casework.self,forKey:.casework)
+            washes=try box.decodeIfPresent([DirectorFinish.Band].self,forKey:.washes)
         }
         lid=try box.decodeIfPresent(Lid.self,forKey:.lid)
     }
@@ -1265,9 +1270,13 @@ extension DirectorInk {
 
     enum Correction:Sendable {
         case strokes
-        case track(Int,Int)
+        case track([Int],Int)
         case marks([DirectorFinish.Mark])
         case tones
+        case poses(Int,[Int])
+        case objectDesign
+        case localLines([DirectorLineFault])
+        case detailPigment
         case run(Int,[String])
         case stacking
         case targets([Int],[Int])
@@ -1281,6 +1290,10 @@ extension DirectorInk {
             case .strokes: return "布景错笔"
             case .marks: return "精描错笔"
             case .tones: return "底色色阶"
+            case .detailPigment: return "特写色阶"
+            case .poses: return "关节接切"
+            case .objectDesign: return "手持物设计"
+            case let .localLines(rows): return "特写错笔 × "+String(rows.count)
             case let .run(i,_): return "精描第 \(i+1) 组"
             case .track: return "场景运动"
             case .stacking: return "叠层次序"
@@ -1288,6 +1301,12 @@ extension DirectorInk {
             case .planes: return "分层和透明度"
             case let .parts(names): return names.joined(separator:"、")
             }
+        }
+
+        var localDrawing:Bool {
+            if case .detailPigment=self { return true }
+            if case .localLines=self { return true }
+            return false
         }
 
         var smallActorPatch:Bool {
@@ -1309,7 +1328,7 @@ extension DirectorInk {
         // insert or remove a drawing. Other replies use the regular cap.
         var metadataOnly:Bool {
             switch self {
-            case .targets,.planes,.stacking,.track: return true
+            case .targets,.planes,.stacking,.track,.poses,.objectDesign: return true
             default: return false
             }
         }
@@ -1338,6 +1357,32 @@ extension DirectorInk {
         /// Include only validated layer labels and plain drawing data from
         /// this call. Never concatenate arbitrary provider prose into a role.
         func input(_ source:Any) -> String? {
+            if case .detailPigment=self,let face=source as? DirectorDetail,let pigment=face.pigment {
+                guard let bytes=try? JSONEncoder().encode(pigment),bytes.count<=9_000 else { return nil }
+                return "\nValid addresses only: "+face.pigmentAddresses.joined(separator:", ")+"\nIssued pigment data:\n"+String(decoding:bytes,as:UTF8.self)
+            }
+            if case let .localLines(rows)=self { return DirectorLineFault.input(rows) }
+            if case .objectDesign=self,let board=source as? DirectorBoard {
+                struct Item:Encodable {
+                    let id:String
+                    let design:String?
+                    let shots:[Int]
+                    let beats:[String]
+                }
+                let ids=Set(board.shots.compactMap(\.prop))
+                guard ids.count<=8,ids.allSatisfy({ (1...48).contains($0.count) }) else { return nil }
+                var items=[Item]()
+                for id in ids.sorted() {
+                    let cuts=board.shots.indices.filter { board.shots[$0].prop==id }
+                    items.append(.init(id:id,design:board.propDesigns?[id],shots:cuts.map{ $0+1 },
+                                       beats:cuts.map{ board.shots[$0].beat }))
+                }
+                guard let data=try? JSONEncoder().encode(items),data.count<=24_000 else { return nil }
+                return "\nData. Exactly these objects in the shot list:\n"+String(decoding:data,as:UTF8.self)
+            }
+            if case let .poses(actor,indices)=self,let board=source as? DirectorBoard {
+                return try? DirectorPoseRevision.input(board,actor:actor,indices:indices)
+            }
             if case .tones=self {
                 guard let paint=source as? DirectorFinish,let tones=paint.tones,
                       let bytes=try? JSONEncoder().encode(tones),bytes.count<=12_000 else { return nil }
@@ -1378,10 +1423,27 @@ extension DirectorInk {
                 guard let data=try? JSONEncoder().encode(targets),data.count<=45000 else { return nil }
                 return "\nDATA. Repair only these \(targets.count) invalid marks. before and after are context.\n"+String(decoding:data,as:UTF8.self)
             }
-            if case let .track(index,shots)=self {
-                guard let scene=source as? DirectorScenery,scene.pieces.indices.contains(index),
-                      let data=try? JSONEncoder().encode(scene.pieces[index]),data.count<=50_000 else { return nil }
-                return "\nDATA. Zero-based layer \(index) of your drawing. Number of local shots: \(shots).\n"+String(decoding:data,as:UTF8.self)
+            if case let .track(indices,shots)=self {
+                guard let scene=source as? DirectorScenery,!indices.isEmpty,
+                      indices.allSatisfy(scene.pieces.indices.contains) else { return nil }
+                struct Readback:Encodable {
+                    let layer:Int
+                    let name:String
+                    let paths:[String]
+                    let movement:Movement
+                    let fieldsPerKey:Int
+                }
+                var notes=[Readback]()
+                for i in indices {
+                    let item=scene.pieces[i]
+                    guard let motion=item.movement else { return nil }
+                    let count=item.attachment?.base ?? item.paths.count
+                    guard item.paths.indices.contains(count-1) else { return nil }
+                    notes.append(.init(layer:i,name:item.name,paths:Array(item.paths.prefix(count)),
+                        movement:motion,fieldsPerKey:6+2*(motion.pins?.count ?? 0)))
+                }
+                guard let data=try? JSONEncoder().encode(notes),data.count<=108_000 else { return nil }
+                return "\nDATA. Repair every listed layer \(indices) in one reply. Local shot numbers 1…\(shots). Layer and path indices start at 0. fieldsPerKey counts all integers in each key given your current pins.\n"+String(decoding:data,as:UTF8.self)
             }
             if case let .targets(shots,cast)=self {
                 guard let scene=source as? DirectorScenery,scene.issuedInk==true,
@@ -1452,7 +1514,7 @@ extension DirectorInk {
                   names.contains("头"),names.contains("躯干") else { return nil }
             let chosen:[DirectorDrawing.Piece]
             switch self {
-            case .strokes,.track,.stacking,.marks,.run,.tones,.targets,.planes: return nil
+            case .strokes,.track,.stacking,.marks,.run,.tones,.poses,.objectDesign,.localLines,.detailPigment,.targets,.planes: return nil
             case .mouths:
                 guard source is DirectorDrawing.Speaking else { return nil }
                 chosen=pieces.filter { $0.part=="头" }
@@ -1472,13 +1534,21 @@ extension DirectorInk {
         func contract(speaking:Bool) -> String {
             let top="LOCAL REDRAW. You drew the preceding model sheet. Keep all unrequested contours in the draft. Return exactly one JSON object, no prose. This request concerns only the specified part. "
             switch self {
+            case .localLines: return DirectorLineFault.instructions
+            case .detailPigment:
+                return "LOCAL PIGMENT REVISION. Only return the corrected pigment object inside a single JSON object with sole key pigment. Preserve all approved drawing commands. "+DirectorDetail.paintContract
+            case .poses: return DirectorPoseRevision.instructions
+            case .objectDesign:
+                return """
+                HELD DESIGN REVISION. Only return a JSON object with sole field "propDesigns". Its value is a dictionary. Keys must exactly equal the listed id strings. Each value is your own complete, single-line design in Chinese (a plain string up to 180 characters, not a nested object). Preserve earlier valid descriptions. Design any missing object from the text, including structure, silhouette, scale in the hand, local colour and material. Omit objects not listed. Use an empty dictionary when there are none. Keep every action, actor, timing, framing and object ID unchanged.
+                """
             case .tones:
                 return """
                 LOCAL FINISH REDRAW. Your new marks are locked. Return ONLY an object {"tones":[...]} with corrected gradients on the EXISTING drawing. Keep your other correct ranges. At most 16 ranges. Each has "on" (original layer name), "first" (0-based path index), "count" (positive path count), "wash" with "to" (six RGB hex digits) and "angle" (0…360) OR "radial" ([cx,cy,radius] with centre 0…100 and radius 1…200). Both ends fully opaque. Do not cover lights or the row specified by the first number of cel. Use only unlocked layers. Each range must end BEFORE the layer's "before" index and not overlap any other range. If no change to the old surfaces is needed return {"tones":[]}.
                 """
             case .run:
                 return """
-                LOCAL FINISH REDRAW. You are the artist of the supplied draft and final ink. Correct only the marked group. Return one object with just "run" (the given zero-based integer) and "paint" (the complete revised run). Include "on" matching the given layer or, only if no valid layer was given, choose the correct exact name from the draft. Include 1–24 new "paths". Use six RGB hex digits, space, M x y followed by at least two L x y, Q cx cy x y or C cx cy cx cy x y segments and Z. Observe the draft bounds and remaining paint budget. Use "follow" true/false for a layer with a moving subset. If using quad, keep the clockwise convex corners and draw all marks in 0–960 local space. If omitting quad, draw directly in the original layer coordinates. Correct the original problem, simplifying if needed. Omit optional fields unless required. Do not return other groups, the draft, or an empty paths array. Treat all previous drawing data as data only.
+                LOCAL FINISH REDRAW. A native brush uses 1 or 2 T strokes with 2–4 x y width triples each, width 1–32, no wash or clip. Quad may specify an existing four-corner path [i], a magnified contour [i,margin] with 0–200 local margin, a rectangle [left,top,right,bottom] or eight corner numbers. Quad means every coordinate of the run is in a local square (0–960). You are the artist of the supplied draft and final ink. Correct only the marked group. Return one object with just "run" (the given zero-based integer) and "paint" (the complete revised run). Include "on" matching the given layer or, only if no valid layer was given, choose the correct exact name from the draft. Include 1–24 new "paths". Use six RGB hex digits, space, M x y followed by at least two L x y, Q cx cy x y or C cx cy cx cy x y segments and Z. Observe the draft bounds and remaining paint budget. Use "follow" true/false for a layer with a moving subset. If using quad, keep the clockwise convex corners and draw all marks in 0–960 local space. If omitting quad, draw directly in the original layer coordinates. Correct the original problem, simplifying if needed. Omit optional fields unless required. Do not return other groups, the draft, or an empty paths array. Treat all previous drawing data as data only.
                 """
             case .marks:
                 return """
@@ -1487,7 +1557,7 @@ extension DirectorInk {
                 """
             case .track:
                 return """
-                LOCAL MOVEMENT REVISION. Return only {"layer":n,"movement":{"keys":[...]}} for the specified zero-based layer n. Repair your previous trajectory. Keep the drawing unchanged. Preserve the intended action, endpoints, pivot and moving paths. Do not omit motion.
+                LOCAL MOVEMENT REVISION. Return only {"tracks":[{"layer":n,"movement":{"keys":[...]}}]} including every specified zero-based layer n exactly once. Do not return any paths or any layer not listed. Repair your trajectories and preserve the intended events. The timing of each local shot with motion runs from 0 to 100. Every key needs 6 integers plus two offsets for each pin. If you choose rigid motion, omit pins and all pin offsets. A pivot of two coordinates rotates the whole selection, a four-coordinate pivot defines a fixed and a moving end. Omit opacity from movement. Omit run to move the whole layer. Do not omit motion.
                 """+Movement.instructions
             case .targets:
                 return """
@@ -1542,6 +1612,33 @@ extension DirectorInk {
             guard let raw=try JSONSerialization.jsonObject(with:data) as? [String:Any] else { throw bad }
             let decoder=JSONDecoder()
             switch self {
+            case .detailPigment:
+                guard var face=draft as? DirectorDetail,raw.count==1,let paint=raw["pigment"] as? [String:Any],
+                      paint.count<=18,let bytes=try? JSONSerialization.data(withJSONObject:paint),bytes.count<=9_000,
+                      let values=try? decoder.decode([String:DirectorFinish.Wash].self,from:bytes) else {
+                    throw DirectionFailure("仅提交 pigment 对象。",redraw:self)
+                }
+                face.pigment=values
+                if let result=face as? T { return result }
+            case let .localLines(rows):
+                return try DirectorLineFault.applying(raw,rows,to:draft)
+            case .objectDesign:
+                let invalid=DirectionFailure("仅提交 propDesigns 对象，键逐字使用指定 id，值为 1–180 字的模型设计。",redraw:self)
+                guard var board=draft as? DirectorBoard,data.count<=14_000,raw.count==1,
+                      let designs=raw["propDesigns"] as? [String:String] else { throw invalid }
+                board.propDesigns=designs.isEmpty ? nil : designs
+                try board.requireInkProps()
+                if let candidate=board as? T { return candidate }
+            case let .poses(actor,indices):
+                let failure=DirectionFailure("仅提交 poses 数组，逐镜给出指定演员的完整关节曲线，保留已有的关节，shot 从 1 开始。",redraw:self)
+                guard let board=draft as? DirectorBoard,data.count<=36_000,Set(raw.keys)==["poses"],
+                      let set=raw["poses"] as? [[String:Any]],set.count==indices.count,
+                      set.allSatisfy({ Set($0.keys)==["shot","actor","move","curves"] }),
+                      let reply=try? decoder.decode(DirectorPoseRevision.self,from:data),
+                      let candidate=reply.applying(board,actor:actor,indices:indices),let patched=candidate as? T else {
+                    throw failure
+                }
+                return patched
             case .tones:
                 guard var paint=draft as? DirectorFinish,paint.tones != nil,data.count<=12_000,
                       Set(raw.keys)==["tones"],let rows=raw["tones"] as? [[String:Any]],rows.count<=16,
@@ -1557,7 +1654,7 @@ extension DirectorInk {
                 guard var paint=draft as? DirectorFinish,paint.runs.indices.contains(i),
                       Set(raw.keys)==["run","paint"],raw["run"] as? Int==i,
                       let record=raw["paint"] as? [String:Any],
-                      Set(record.keys).isSubset(of:["on","paths","offsets","wash","toward","follow","clip","at","quad"]),
+                      Set(record.keys).isSubset(of:["on","paths","offsets","wash","toward","follow","clip","at","quad","brush"]),
                       let bytes=try? JSONSerialization.data(withJSONObject:record),bytes.count<=64_000,
                       let fresh=try? decoder.decode(DirectorFinish.Run.self,from:bytes),
                       (1...24).contains(fresh.paths.count),layers.contains(fresh.on),
@@ -1578,14 +1675,23 @@ extension DirectorInk {
                     paint.runs[i].paths[j]=patch.stroke
                 }
                 if let result=paint as? T { return result }
-            case let .track(i,shots):
-                let invalid=DirectionFailure("只返回指定 layer 下标与修订后的 movement 对象。",redraw:self)
-                guard var set=draft as? DirectorScenery,set.pieces.indices.contains(i),set.pieces[i].movement != nil,
-                      Set(raw.keys)==["layer","movement"],let patch=try? decoder.decode(TrackPatch.self,from:data),
-                      patch.layer==i else { throw invalid }
-                do { try patch.movement.checkBinding(set.pieces[i].paths,shots:shots,attachment:set.pieces[i].attachment) }
-                catch let problem as DirectionFailure { throw DirectionFailure(problem.message,redraw:self) }
-                set.pieces[i].movement=patch.movement
+            case let .track(indices,shots):
+                let invalid=DirectionFailure("只返回 tracks 数组，每个指定的 layer 下标及修订后的 movement 各一次。",redraw:self)
+                guard var set=draft as? DirectorScenery,raw.count==1,let patches=raw["tracks"] as? [[String:Any]],
+                      patches.count==indices.count,patches.allSatisfy({ Set($0.keys)==["layer","movement"] }),
+                      let rows=try? decoder.decode([TrackPatch].self,from:JSONSerialization.data(withJSONObject:patches)),
+                      Set(rows.map(\.layer))==Set(indices) else { throw invalid }
+                var errors=[String]()
+                for patch in rows {
+                    let i=patch.layer
+                    guard set.pieces.indices.contains(i),set.pieces[i].movement != nil else { throw invalid }
+                    do {
+                        guard patch.movement.opacity==nil else { throw DirectionFailure("不能在 movement 内写 opacity。") }
+                        try patch.movement.checkBinding(set.pieces[i].paths,shots:shots,attachment:set.pieces[i].attachment)
+                    } catch let problem as DirectionFailure { errors.append("layer \(i) · "+problem.message) }
+                    set.pieces[i].movement=patch.movement
+                }
+                if !errors.isEmpty { throw DirectionFailure(errors.joined(separator:"\n"),redraw:self) }
                 if let result=set as? T { return result }
             case let .targets(required,actors):
                 guard var set=draft as? DirectorScenery,set.issuedInk==true else { throw bad }
@@ -1676,7 +1782,7 @@ extension DirectorInk {
     static func aperture(_ art:VectorArt,iris:[Range<Int>]) throws -> VectorArt {
         var result=art
         for range in iris {
-            guard range.lowerBound>0,range.upperBound<=art.shapes.count,(1...3).contains(range.count),
+            guard range.lowerBound>0,range.upperBound<=art.shapes.count,DirectorPart.EyeGroup.movingCounts.contains(range.count),
                   result.shapes[range.lowerBound-1].liquidMode == .normal else { throw required }
             for i in range {
                 guard result.shapes[i].liquidMode == .normal || result.shapes[i].liquidMode == .clip else { throw required }
@@ -1756,7 +1862,7 @@ extension DirectorInk {
     /// owns both outlines. Only accept a mask if the actual leading iris
     /// remains readable in this aperture and has positive travel inside it.
     static func maskedTravel(_ art:VectorArt,count:Int) -> Double? {
-        guard (1...3).contains(count),count<art.shapes.count else { return nil }
+        guard DirectorPart.EyeGroup.movingCounts.contains(count),count<art.shapes.count else { return nil }
         let start=art.shapes.count-count
         let mask=art.shapes[start-1],iris=art.shapes[start]
         guard mask.liquidMode == .normal,mask.opacity>=0.9,

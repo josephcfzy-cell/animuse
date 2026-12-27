@@ -68,7 +68,10 @@ def build(compiler, arguments):
         # can exhaust the VPS even with just two compiler processes.
         # A single Swift frontend compiling the film agent can need over
         # 2 GiB. Limit both concurrent frontends and primaries per batch.
-        batch = "1" if int(jobs) == 1 else "2"
+        # Keep one primary per Linux frontend even on a host where
+        # two jobs fit. Increasing concurrency must not also double
+        # the number of large files retained by *each* frontend.
+        batch = "1" if int(jobs) == 1 or sys.platform.startswith("linux") else "2"
         command = [compiler, "-c", "-module-name", "FilmHost", "-incremental",
                    "-enable-batch-mode", "-driver-batch-size-limit", batch, "-j", jobs,
                    "-output-file-map", str(manifest), "-module-cache-path", str(cache / "modules"),

@@ -2410,7 +2410,7 @@ extension AppModel {
                         }
                         let candidate = try await client.reviewedBoard(system:instruction,
                             input:context + "\(seconds)秒 · " + DirectorBoard.storyField(brief),brief:brief,
-                            continuity:assets.episodeContext,cuts:clock) { board in
+                            continuity:assets.episodeContext,novelLayout:prose,cuts:clock) { board in
                                 if !players.isEmpty { try board.verifyCast(players) }
                                 try validate(board)
                                 try validateContinuity(board)
@@ -2654,7 +2654,8 @@ extension AppModel {
                             let commission=board.caseAction(for:name) ? DirectorPropDrawing.lidInstructions :
                                 DirectorPropDrawing.instructions+propArtRule
                             drawing = try await client.ask(DirectorPropDrawing.self,system:commission,
-                                input:DirectorPropDrawing.input(name:name,brief:brief,board:board)) {
+                                input:DirectorPropDrawing.input(name:name,brief:brief,board:board),
+                                finishInk:board.originalLook != nil && board.heldInsert==name) {
                                     try $0.checkMechanism(name:name,board:board,fresh:true)
                                     _ = try $0.checkedArt(requireVolume:board.originalLook != nil)
                                 }
@@ -2775,6 +2776,11 @@ extension AppModel {
                                     validate:{ drawing in
                                         let parts = try drawing.checked().parts
                                         quality=try board.inspectInk(i,parts:parts,pieces:drawing.pieces,tracking:tracking)
+                                        if DirectorPartLayout.issuedOrder(parts),board.shots.contains(where:{
+                                            $0.originalPerformance?.contains(where:{ $0.actor==i })==true || $0.avoidActorOverlap==true
+                                        }) {
+                                            try board.requirePerformanceArt(i,parts:parts,trial:trial)
+                                        }
                                         try board.requireDuelArt(parts)
                                         if trial.pairedWalk { try DirectorBoard.requirePairLegs(parts) }
                                         if board.needsContactPalm(i) { try DirectorStage.requireHandshakeArm(true,in:parts) }
@@ -2797,6 +2803,11 @@ extension AppModel {
                                     validate:{ drawing in
                                         let parts = try drawing.parts()
                                         quality=try board.inspectInk(i,parts:parts,pieces:drawing.pieces,tracking:tracking)
+                                        if DirectorPartLayout.issuedOrder(parts),board.shots.contains(where:{
+                                            $0.originalPerformance?.contains(where:{ $0.actor==i })==true || $0.avoidActorOverlap==true
+                                        }) {
+                                            try board.requirePerformanceArt(i,parts:parts,trial:trial)
+                                        }
                                         try board.requireDuelArt(parts)
                                         if trial.pairedWalk { try DirectorBoard.requirePairLegs(parts) }
                                         if board.needsContactPalm(i) { try DirectorStage.requireHandshakeArm(true,in:parts) }
@@ -2815,6 +2826,10 @@ extension AppModel {
                         if case .drawing(let parts) = sources[i] {
                             let settled = staged.omittingUnsupportedPerformances(actor: i, parts: parts, trial: trial)
                             try check()
+                            if DirectorPartLayout.issuedOrder(parts),
+                               let lost=(settled.curves+settled.separation).min() {
+                                throw DirectionFailure("第 \(lost) 镜的原画绑定无法执行已提交的动作或分离约束。请修正该角色的绑定并保留已定稿关键帧。")
+                            }
                             for number in settled.curves {
                                 let before=staged.shots[number-1].originalPerformance?.first(where:{ $0.actor==i })
                                 let after=settled.board.shots[number-1].originalPerformance?.first(where:{ $0.actor==i })
@@ -3822,7 +3837,7 @@ extension AppModel {
                     try await GLM54LiveTest.shared.checkStage(film,board:board,sources:script.sources,sets:script.originalSets ?? [:],
                                                               places:locations,cuts:proofCuts)
                     try GLM54LiveTest.inspectActing(film,board:board,cuts:proofCuts,places:locations,
-                                                    sets:script.originalSets,primary:actor)
+                                                    sets:script.originalSets,primary:actor,props:script.originalProps)
                 }
                 #endif
                 try await worker.prepare(film)

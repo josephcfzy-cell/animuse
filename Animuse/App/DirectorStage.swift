@@ -2473,7 +2473,7 @@ enum DirectorStage {
             let fitted=part.portrait?.lidCurve != nil
             var windows=[Opening]()
             for group in groups {
-                guard (1...3).contains(group.pupil),group.eye>group.pupil,let range=group.range(in:part.art) else { return nil }
+                guard DirectorPart.EyeGroup.movingCounts.contains(group.pupil),group.eye>group.pupil,let range=group.range(in:part.art) else { return nil }
                 let ink=VectorArt(shapes:Array(part.art.shapes[range].prefix(group.eye)))
                 guard let window=Opening(art:ink,count:group.pupil) else { return nil }
                 let size=Vec2(window.bounds.width,window.bounds.height)
@@ -10141,6 +10141,10 @@ enum DirectorStage {
                 throw DirectionFailure("原创道具未全部完成，已停止制作。")
             }
         }
+        let directedInk = !sources.isEmpty && sources.allSatisfy { source in
+            if case .drawing(let parts)=source { return DirectorPartLayout.issuedOrder(parts) }
+            return false
+        }
         func propArt(_ name:String) throws -> VectorArt {
             guard let drawing=originalProps?[name] else {
                 throw DirectionFailure("原创道具缺失，请重新绘制缺失的物件。")
@@ -10154,7 +10158,7 @@ enum DirectorStage {
             try Task.checkCancellation()
             var rig=try install(sources[i],name:board.cast[i].name,index:i,original:original,into:&p)
             if case .drawing(let parts)=sources[i],parts.allSatisfy({ $0.portrait==nil }) {
-                rig.directInk=board.originalLook != nil || board.inkYaw(i) != nil
+                rig.directInk=DirectorPartLayout.issuedOrder(parts) || board.originalLook != nil || board.inkYaw(i) != nil
                 if rig.directInk {
                     p.layers[rig.base].tags.append("director:ink-actor")
                     rig.supportCentre=supportCentre(parts)
@@ -10334,10 +10338,10 @@ enum DirectorStage {
                     }
                 } else if possessions[prop] == nil &&
                             !(includeScenery && originalSets?[locations[k]]?.showsLandmark(prop)==true) {
-                    // A prop already painted as this location's landmark
-                    // stays on the set instead of floating past the actor.
-                    // Decorative props keep the old fleeting reveal. An
-                    // existing physical prop never spawns a decorative duplicate.
+                    guard !directedInk,originalSets?[locations[k]]?.issuedInk != true else {
+                        throw DirectionFailure("第 \(k+1) 镜独立物件未绑定实际持有人，请交给场景画师在相应景层绘制。")
+                    }
+                    // Preserve legacy reveal timing only on older boards.
                     let art = try propArt(prop)
                     var layer = PropFactory.makeLayer(name:"\(k+1) · "+label,art:art,position:.zero,size:125,order:220+k)
                     let start = Double(cut.lowerBound)/24, stop = Double(cut.upperBound-1)/24
@@ -11097,10 +11101,6 @@ enum DirectorStage {
         }
         finishStageLap("eyes and acting")
         let lockedCamera = FilmSceneContinuity.cameraLocks(blocking)
-        let directedInk = !sources.isEmpty && sources.allSatisfy { source in
-            if case .drawing(let parts)=source { return DirectorPartLayout.issuedOrder(parts) }
-            return false
-        }
         var inserts=[Int:UUID]()
         var portraits=Set<Int>()
         let fixed=["固定","锁定","横移","定镜","静止机位","全身入镜","全程全景","不推近","俯拍","仰拍",

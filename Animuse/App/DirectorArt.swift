@@ -167,6 +167,10 @@ struct DirectorPart: Codable {
     /// Explicit eye / brow groups in paint order. Paired eyes stay on the
     /// head during speech. Speaking profiles use the faceInk suffix.
     struct EyeGroup:Codable,Equatable {
+        // Fixed eyelid ink and the white precede the mobile paint.
+        // The entire iris travels under one artist-drawn aperture.
+        static let eyeCounts=1...9
+        static let movingCounts=1...5
         let first:Int
         let eye:Int
         let brow:Int
@@ -176,7 +180,8 @@ struct DirectorPart: Codable {
         var inkBounds:Bool? = nil
 
         func range(in art:VectorArt) -> Range<Int>? {
-            guard (1...5).contains(eye),(1...2).contains(brow),(0...3).contains(pupil),
+            guard Self.eyeCounts.contains(eye),(1...2).contains(brow),
+                  pupil==0 || Self.movingCounts.contains(pupil),
                   pupil < eye,first >= 0,first <= art.shapes.count-eye-brow else { return nil }
             return first..<(first+eye+brow)
         }
@@ -227,7 +232,7 @@ struct DirectorPart: Codable {
         }
         for (i,group) in requested.enumerated() {
             guard let range=group.range(in:art) else {
-                return (nil,"第 \(i+1) 组眼眉索引越界。头层共 \(art.shapes.count) 笔，眼 1–5 笔、眉 1–2 笔、移动瞳孔 0–3 笔，眼部总笔数需大于瞳孔笔数。")
+                return (nil,"第 \(i+1) 组眼眉索引越界。头层共 \(art.shapes.count) 笔，眼 1–9 笔、眉 1–2 笔、移动瞳孔 0–5 笔，眼部总笔数需大于瞳孔笔数。")
             }
             guard occupied.isDisjoint(with:range) else {
                 return (nil,"第 \(i+1) 组眼眉与前一组或可动发束共用了笔迹。请把各自的路径和索引分开。")
@@ -1347,7 +1352,7 @@ struct DirectorDrawing:Decodable {
     var pieces:[Piece]
 
     static let eyeInstruction = """
-    For visible open eyes on a speaking OR silent actor, add "eyeGroups" on the 头 piece. One row per visible eye, one or two rows. Each row is [first,E,B,P]. Draw that complete eye in E consecutive paths (1–5), immediately followed by B brow paths (1–2) above it. first is the zero-based path index on 头. P counts the final 1–3 moving eye paths (iris first, then optional pupil and glint), or 0 with no movable pupil. The immediately preceding contour is their eye white. Keep the iris centre well inside the white. Lids may occlude an edge of the iris. Groups must be disjoint from hair and each other. Match eye height and placement across views. Omit for rear views or no exposed eyes. Two exposed eyes ALWAYS use two eyeGroups even when mouths are requested. A speaking profile with ONE eye can instead use faceInk.
+    For visible open eyes on a speaking OR silent actor, add "eyeGroups" on the 头 piece. One row per visible eye, one or two rows. Each row is [first,E,B,P]. Draw that complete eye in E consecutive paths (1–9), immediately followed by B brow paths (1–2) above it. first is the zero-based path index on 头. P counts the final 1–5 moving eye paths (iris first, then any internal colour planes, pupil or reflections you paint), or 0 with no movable pupil. The immediately preceding contour is their eye white. Keep the iris centre well inside the white. Lids may occlude an edge of the iris. Groups must be disjoint from hair and each other. Match eye height and placement across views. Omit for rear views or no exposed eyes. Two exposed eyes ALWAYS use two eyeGroups even when mouths are requested. A speaking profile with ONE eye can instead use faceInk.
     """
     static let fingerInstruction = """
     Decide the hand pose from the story. Draw the complete contours of fingers even when grouped in a simplified silhouette. Only add the optional fingers rig when all five digits move independently, are fully visible and can be indexed reliably. For a gripping, obscured or relaxed hand, omit fingers and articulate the wrist and palm via limb. For a fully open hand on 近臂 or 远臂 draw the palm separately from five tapered fingers, shorter opposing thumb and little finger, longest middle finger. On that arm include "fingers" with exactly five rows in thumb, index, middle, ring, little order. Each row is [first,count,baseX,baseY,tipX,tipY] using integers. first is the zero-based path index of one complete finger, count 1–3 includes only its adjacent nail or highlights. Use distinct knuckles inside the palm, tips inside their contours, length 5–55 units. Never include sleeve, palm or another finger. Use the same absolute stage coordinates as the saved arm. Omit if fingers cannot be separated or anatomy differs. The engine closes the hand during contact.
@@ -1384,7 +1389,7 @@ struct DirectorDrawing:Decodable {
         private var expressionInk:[String:String]?
         private var jawInk:[Int]?
         var eyeBoundary:Int? {
-            guard let faceInk,faceInk.count==2,(1...5).contains(faceInk[0]),(1...2).contains(faceInk[1]),
+            guard let faceInk,faceInk.count==2,DirectorPart.EyeGroup.eyeCounts.contains(faceInk[0]),(1...2).contains(faceInk[1]),
                   let n=pieces.first(where:{ $0.part=="头" })?.paths.count else { return nil }
             let first=n-faceInk[0]-faceInk[1]
             return first>0 ? first : nil
@@ -1455,10 +1460,10 @@ struct DirectorDrawing:Decodable {
         static let actingInstructions = """
         Speech is independent of eye count. Keep both eyes in 头.eyeGroups when both are visible.
         Only for a profile with ONE exposed eye you may use top-level "faceInk":[E,B] INSTEAD of eyeGroups.
-        The last E+B paths of 头 must then be ONE complete visible eye (E=1-5 contours,
+        The last E+B paths of 头 must then be ONE complete visible eye (E=1-9 contours,
         including pupil and glint), then its eyebrow (B=1-2). Place both entirely
         inside the face above all mouths. Omit faceInk for any other design.
-        With faceInk, optional top-level pupilInk counts the final 1-3 eye
+        With faceInk, optional top-level pupilInk counts the final 1-5 eye
         contours moving together. Paint the iris first in this group. Centre
         it well inside the preceding white. Omit pupilInk if unsure.
         """
@@ -1566,7 +1571,7 @@ struct DirectorDrawing:Decodable {
                 var fittedInset:Double { min(0.5,max(0.16,min(bounds.width,bounds.height)*0.035)) }
 
                 init?(art:VectorArt, count:Int) {
-                    guard (1...3).contains(count), count < art.shapes.count else { return nil }
+                    guard DirectorPart.EyeGroup.movingCounts.contains(count), count < art.shapes.count else { return nil }
                     let first = art.shapes.count-count
                     let moving = PointEditing.points(in:VectorArt(shapes:Array(art.shapes.suffix(count))))
                     guard !moving.isEmpty, !Rect.bounding(points:moving.map(\.position)).isEmpty else { return nil }
@@ -1645,7 +1650,7 @@ struct DirectorDrawing:Decodable {
                     self=exact
                     return
                 }
-                guard (1...3).contains(count),count<art.shapes.count,
+                guard DirectorPart.EyeGroup.movingCounts.contains(count),count<art.shapes.count,
                       allowClip || art.shapes.suffix(count).allSatisfy({ $0.liquidMode == .clip }),
                       let travel=DirectorInk.maskedTravel(art,count:count) else { return nil }
                 firstShape=art.shapes.count-count
@@ -1681,7 +1686,7 @@ struct DirectorDrawing:Decodable {
         /// Never guess anatomy from an artist's colours. Split only a
         /// declared contiguous tail, with all other painter order preserved.
         private func guide(_ shapes:[VectorShape], mouths:Rect, offset:Int) -> Guide? {
-            guard let counts = faceInk, counts.count == 2, (1...5).contains(counts[0]),
+            guard let counts = faceInk, counts.count == 2, DirectorPart.EyeGroup.eyeCounts.contains(counts[0]),
                   (1...2).contains(counts[1]), shapes.count > counts[0]+counts[1] else { return nil }
             guard let source = pieces.first(where: { $0.part == "头" }),
                   source.paths.count > counts[0]+counts[1],
@@ -1689,7 +1694,7 @@ struct DirectorDrawing:Decodable {
                       DirectorDrawing.usableContour(DirectorDrawing.moved(contourAsWritten($0), by: offset))
                   }) else { return nil }
             let drawn=Array(shapes.dropLast(counts[1]).suffix(counts[0]))
-            let moving=pupilInk.flatMap { (1...3).contains($0) && $0<counts[0] ? $0 : nil } ?? 0
+            let moving=pupilInk.flatMap { DirectorPart.EyeGroup.movingCounts.contains($0) && $0<counts[0] ? $0 : nil } ?? 0
             let eye=source.directPaths ? DirectorInk.paintBox(Array(drawn.dropLast(moving))) : VectorArt(shapes:drawn).bounds
             let marks=Array(shapes.suffix(counts[1]))
             let brow=source.directPaths ? DirectorInk.paintBox(marks) : VectorArt(shapes:marks).bounds
@@ -1701,7 +1706,7 @@ struct DirectorDrawing:Decodable {
                   brow.width <= head.width*0.55, brow.height <= head.height*0.22,
                   abs(brow.center.x-eye.center.x) <= max(eye.width,brow.width)*0.6,
                   brow.maxY <= eye.minY, eye.maxY < mouths.minY else { return nil }
-            let pupil = pupilInk.flatMap { (1...3).contains($0) && $0 < counts[0] ? $0 : nil }
+            let pupil = pupilInk.flatMap { DirectorPart.EyeGroup.movingCounts.contains($0) && $0 < counts[0] ? $0 : nil }
             var guide=Guide(eyes:counts[0],brows:counts[1],pupilInk:pupil)
             // A repaired or split contour can shift every subsequent
             // index. Drop this optional binding unless numbering survived.
@@ -1735,7 +1740,7 @@ struct DirectorDrawing:Decodable {
             guard let original else { return }
             let bad = DirectionFailure("返修需保留可编辑的眼眉及原有瞳孔视线，请核对 faceInk、pupilInk 和眼白留空。")
             guard let guide = replacement,let head = parts.first(where:{ $0.joint == "头" }),
-                  (1...5).contains(guide.eyes),(1...2).contains(guide.brows),
+                  DirectorPart.EyeGroup.eyeCounts.contains(guide.eyes),(1...2).contains(guide.brows),
                   head.art.shapes.count > guide.eyes+guide.brows else { throw bad }
             if original.pupilInk != nil {
                 let eye = VectorArt(shapes:Array(head.art.shapes.dropLast(guide.brows).suffix(guide.eyes)))
@@ -1862,7 +1867,7 @@ struct DirectorDrawing:Decodable {
             let mouthBounds = VectorArt(shapes:poses.flatMap { $0 }).bounds
             let face = guide(ink.shapes,mouths:mouthBounds,offset:offset)
             var protected = parts
-            if let counts = faceInk,counts.count == 2,(1...5).contains(counts[0]),(1...2).contains(counts[1]),
+            if let counts = faceInk,counts.count == 2,DirectorPart.EyeGroup.eyeCounts.contains(counts[0]),(1...2).contains(counts[1]),
                let i = parts.firstIndex(where:{ $0.joint == "头" }),let locks = parts[i].hair {
                 let limit = ink.shapes.count-counts[0]-counts[1]
                 protected[i] = parts[i].withHair(locks.filter { $0.first <= limit-$0.count })
@@ -5887,6 +5892,7 @@ extension DirectorScenery {
         guard pieces.filter({ $0.watch?.isEmpty == false }).count<=1 else {
             throw DirectionFailure("每个地点只在一件注视对象上写 paint.watch")
         }
+        var invalidTracks=[Int](),reasons=[String]()
         for (i,item) in pieces.enumerated() {
             if let attachment=item.attachment {
                 guard let track=item.movement else { throw DirectorInk.required }
@@ -5897,9 +5903,13 @@ extension DirectorScenery {
                       item.surface==nil,item.building==nil,item.cutouts?.isEmpty != false else {
                     throw DirectionFailure("运动色层请单独分层，不要把带镂空的遮片与运动路径混合。")
                 }
-                guard track.opacity==nil else { throw DirectionFailure("场景层的 opacity 填在图层本身。") }
-                do { try track.checkBinding(item.paths,shots:shots,attachment:item.attachment) }
-                catch let issue as DirectionFailure { throw DirectionFailure(issue.message,redraw:.track(i,shots)) }
+                do {
+                    guard track.opacity==nil else { throw DirectionFailure("场景层不能在 movement 内写 opacity。") }
+                    try track.checkBinding(item.paths,shots:shots,attachment:item.attachment)
+                } catch let issue as DirectionFailure {
+                    invalidTracks.append(i)
+                    reasons.append("layer \(i) · "+issue.message)
+                }
             }
             if let lane=item.transit {
                 guard item.depth == .mid,item.foreground != true,(item.opacity ?? 100)==100,
@@ -5931,6 +5941,9 @@ extension DirectorScenery {
                   watching.allSatisfy({ $0>=1 && $0<=shots }) else {
                 throw DirectionFailure("仅建筑窗户、主灯、主钟或远灯 beacon 可写 paint.watch，值为人物注视它的本场镜号数组，镜号从 1 开始且不能重复")
             }
+        }
+        if !invalidTracks.isEmpty {
+            throw DirectionFailure(reasons.joined(separator:"\n"),redraw:.track(invalidTracks,shots))
         }
         let rows=pieces.compactMap { $0.building?.ignite }
         guard rows.count<=1,rows.allSatisfy({ $0>=1 && $0<=shots }) else {
@@ -6869,9 +6882,12 @@ extension DirectorScenery.Piece {
 /// A separately commissioned prop, not a lookup into the stock art library.
 /// Closed contours remain native vector paths and use the existing contact solver.
 struct DirectorPropDrawing: Codable, Sendable {
-    let paths: [String]
+    var paths: [String]
     var casework:Casework? = nil
     var lid:Lid? = nil
+    // Archival product of a verified finish. Raw prop commands cannot
+    // supply this field, and it never implies a subject or a contour.
+    var washes:[DirectorFinish.Band]? = nil
 
     /// One piece of art for an object already in the actor's hand.
     /// Colour and construction belong to the prop. Motion belongs to
@@ -7122,16 +7138,17 @@ struct DirectorPropDrawing: Codable, Sendable {
         let drawing=try art()
         guard requireVolume else { return drawing }
         let box=drawing.bounds
-        // Preserve the native paint order. Flatten once per opaque shape,
-        // scan each row for nonzero winding, and overwrite covered cells.
+        // Preserve the native paint order. Read the model's actual
+        // graduated paint, including the stroke immediately below it.
         let grid=24
         var pixels=[Int](repeating:-1,count:grid*grid)
         for shape in drawing.shapes {
             try Task.checkCancellation()
-            guard let rgb=DirectorCelPaint.rgb(shape.fillHex),shape.opacity==1 else { continue }
+            guard let rgb=DirectorCelPaint.rgb(shape.fillHex),shape.opacity>0 else { continue }
             let ring=LiveCloth.polygon(shape)
             guard ring.count>=3,let last=ring.last else { continue }
             let tone=(2126*rgb[0]+7152*rgb[1]+722*rgb[2])/10_000
+            let wash=shape.gradient==nil ? nil : DirectorScenery.ProductionContour(shape)
             for y in 0..<grid {
                 let row=box.minY+(Double(y)+0.5)*box.height/Double(grid)
                 var prior=last
@@ -7148,7 +7165,17 @@ struct DirectorPropDrawing: Codable, Sendable {
                 for x in 0..<grid {
                     let column=box.minX+(Double(x)+0.5)*box.width/Double(grid)
                     while i<hits.count,hits[i].x<=column { winding+=hits[i].delta;i+=1 }
-                    if winding != 0 { pixels[y*grid+x]=tone }
+                    guard winding != 0 else { continue }
+                    let sample=wash?.color(Vec2(column,row))
+                    let light=sample.map { (0.2126*$0.r+0.7152*$0.g+0.0722*$0.b)*255 } ?? Double(tone)
+                    let a=(sample?.a ?? 1)*shape.opacity
+                    let priorTone=pixels[y*grid+x]
+                    // Translucent fragments outside the silhouette never
+                    // prove a solid plane against an unknown environment.
+                    if priorTone>=0 || a>=0.995 {
+                        let value=light*a+Double(max(0,priorTone))*(1-a)
+                        pixels[y*grid+x]=max(0,min(255,Int(value.rounded())))
+                    }
                 }
             }
         }
@@ -7191,7 +7218,17 @@ struct DirectorPropDrawing: Codable, Sendable {
             try Task.checkCancellation()
             guard DirectorInk.prop.coordinates(path) != nil else { throw bad }
         }
-        let art = DirectorPart("prop",0,0,contours.joined(separator:"\n")).art
+        var art = DirectorPart("prop",0,0,contours.joined(separator:"\n")).art
+        if let washes {
+            guard washes.count<=48,art.shapes.count==paths.count,casework==nil else { throw bad }
+            var covered=Set<Int>()
+            for band in washes {
+                for i in try band.indices(paths.count) {
+                    guard covered.insert(i).inserted else { throw bad }
+                    try band.wash.paint(&art.shapes[i])
+                }
+            }
+        }
         let b = art.bounds
         guard art.shapes.count == contours.count, !b.isEmpty, b.width >= 24, b.height >= 12,
               abs(b.center.x) <= 60, abs(b.center.y) <= 60 else { throw bad }
