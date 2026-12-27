@@ -23,7 +23,7 @@ actor GLM54LiveTest {
         if prompt.hasPrefix("PERSPECTIVE PAINT.") || prompt.contains("FULL HUMAN FIGURE") {
             return "preset"
         }
-        if let artStage,["finish","gestures","detail","polish","insert","rehearsal","reach","balance","camera","handling","expression"].contains(artStage) || DirectorInk(rawValue:artStage) != nil { return artStage }
+        if let artStage,["finish","gestures","detail","polish","insert","rehearsal","reach","balance","camera","handling","expression","gripInk"].contains(artStage) || DirectorInk(rawValue:artStage) != nil { return artStage }
         if prompt.contains("Adapt these ordered events") { return "adaptation" }
         if prompt.contains("continuity editor") { return "review" }
         if prompt.hasPrefix("DIRECTOR FIELD REVISION.") { return "field-repair" }
@@ -187,6 +187,13 @@ actor GLM54LiveTest {
             if let text=try? CloudWire.extractText(provider:.anthropic,data:data),
                let a=text.firstIndex(of:"{"),let b=text.lastIndex(of:"}"),a<b {
                 expressionBytes=Data(text[a...b].utf8)
+            }
+        }
+        if stage=="gripInk" {
+            gripInkBytes=nil
+            if let text=try? CloudWire.extractText(provider:.anthropic,data:data),
+               let a=text.firstIndex(of:"{"),let b=text.lastIndex(of:"}"),a<b {
+                gripInkBytes=Data(text[a...b].utf8)
             }
         }
         if stage=="handling" {
@@ -591,6 +598,7 @@ actor GLM54LiveTest {
         signedCamera=nil
         handlingBytes=nil
         signedHandling=[:]
+        gripInkBytes=nil
         expressionBytes=nil
         signedExpressions=[]
         balanceBytes=nil
@@ -774,6 +782,15 @@ actor GLM54LiveTest {
         signedExpressions.append(issue)
         expressionBytes=nil
         print("Online expression receipt · actor \(issue.actor) · \(issue.poses.count) poses · \(issue.keys.count) keys")
+    }
+
+    private var gripInkBytes:Data?
+    func confirmGripInk(_ issue:DirectorGripInk,object:String,exposures:Int) throws {
+        guard let raw=gripInkBytes,try JSONDecoder().decode(DirectorGripInk.self,from:raw)==issue,
+              exposures>0,let original=signedHandling[object],original.wrap==nil else { throw FilmRequestError.failed }
+        signedHandling[object]?.wrap=issue
+        gripInkBytes=nil
+        print("Online hand ink · \(exposures) sampled exposures · \(issue.paths.count) paths · split \(issue.split) · exact response")
     }
 
     private var handlingBytes:Data?
@@ -3461,6 +3478,40 @@ actor GLM54LiveTest {
         }
     }
 
+    private static func inspectHandInk(_ p:Project,_ issue:DirectorGripInk,_ front:Layer,
+                                       _ arm:Layer,_ cuts:[Range<Int>]) throws {
+        guard let boneID=arm.boundBoneIDs.last,let hand=p.bone(boneID),
+              hand.tags.contains("director:hand"),arm.parentID==front.parentID,
+              front.boundBoneIDs==[boneID],front.bindingMode == .rigid,
+              let art=front.art,art.shapes.count==issue.paths.count else { throw FilmRequestError.failed }
+        let rest=Pose(project:p,time:0)
+        let origin=rest.restHead(hand).lerp(rest.restTail(hand),0.65)
+        let factor=hand.length*3.2/960
+        let lines=try DirectorInk.character.layer(issue.paths,magnification:1/factor)
+        let enlarged=DirectorPart("",0,0,lines.joined(separator:"\n")).art
+        let points=PointEditing.points(in:enlarged).map { origin+($0.position-Vec2(480,480))*factor }
+        let actual=PointEditing.points(in:art).map(\.position)
+        guard !points.isEmpty,points.count==actual.count,
+              zip(points,actual).allSatisfy({ $0.distance(to:$1)<0.001 }),
+              enlarged.shapes.map(\.fillHex)==art.shapes.map(\.fillHex) else { throw FilmRequestError.failed }
+        var peak=0.0,samples=0
+        for cut in cuts {
+            for frame in [cut.lowerBound,cut.lowerBound+cut.count/2,cut.upperBound-1] {
+                let pose=Pose(project:p,time:p.frameClock.seconds(frame))
+                guard pose.isVisible(arm) else { continue }
+                guard pose.isVisible(front),let transform=pose.layerTransform[arm.id],
+                      let posed=VectorPointPose(layer:front,pose:pose)?.canvas else { throw FilmRequestError.failed }
+                let map=transform * pose.skinMatrix(forBone:boneID)
+                let rendered=PointEditing.points(in:posed)
+                guard rendered.count==actual.count else { throw FilmRequestError.failed }
+                for (a,b) in zip(actual,rendered) { peak=max(peak,map.apply(a).distance(to:b.position)) }
+                samples+=rendered.count
+            }
+        }
+        guard samples>0,peak<0.0001 else { throw FilmRequestError.failed }
+        print("Online wrist projection · \(samples) positions · max error \(peak) px")
+    }
+
     private static func inspectGrasp(_ p:Project,_ board:DirectorBoard,_ cuts:[Range<Int>],
                                      _ props:[String:DirectorPropDrawing]?) throws {
         let names=Set(board.shots.compactMap(\.prop)).filter(board.requiresGrasp)
@@ -3480,13 +3531,21 @@ actor GLM54LiveTest {
             if let plan=board.inkHandling?[name] {
                 guard object.tags.contains("director:measured-grasp"),Array(g.prefix(2))==plan.contact,
                       g[3]==plan.angle else { throw FilmRequestError.failed }
-                if plan.armOver {
+                let overlays=p.layers.filter { $0.tags.contains(DirectorGripInk.tag+name) }
+                let painted=plan.wrap?.paths.isEmpty==false
+                guard overlays.count==(painted ? 1 : 0) else { throw FilmRequestError.failed }
+                if plan.armOver || painted {
                     guard let k=board.shots.firstIndex(where:{ $0.prop==name && $0.carry != nil }),
                           let actor=board.shots[k].carry,
-                          let arm=p.layers.first(where:{ $0.name==board.cast[actor].name+" · 近臂" }),
-                          object.maskStencils==[MaskStencil(source:arm.id,inverted:true,excludeStrokes:true)] else {
+                          let arm=p.layers.first(where:{ $0.name==board.cast[actor].name+" · 近臂" }) else {
                         throw FilmRequestError.failed
                     }
+                    if let front=overlays.first,let issue=plan.wrap {
+                        try inspectHandInk(p,issue,front,arm,cuts)
+                    }
+                    let source=plan.wrap?.split==true ? overlays.first : (plan.armOver && plan.wrap?.objectOver != true ? arm : nil)
+                    let stack=source.map { [MaskStencil(source:$0.id,inverted:true,excludeStrokes:true)] } ?? []
+                    guard object.maskStencils==stack else { throw FilmRequestError.failed }
                 } else if !object.maskStencils.isEmpty { throw FilmRequestError.failed }
                 var spin=0,checked=0
                 for (i,cut) in cuts.enumerated() {
@@ -7885,6 +7944,7 @@ actor GLM54LiveTest {
         // The previous placement only visited single-actor projects.
         try inspectFlights(project,board,cuts)
         try inspectGrasp(project,board,cuts,props)
+        try DirectorGripInk.verifyDepth(in:project,board:board,cuts:cuts)
         try inspectPalmPath(project,board,cuts)
         try inspectShared(project,board,cuts,props)
         try inspectInkGaze(project,board:board,cuts:cuts,places:places,sets:sets)

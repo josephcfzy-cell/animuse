@@ -11439,7 +11439,7 @@ enum DirectorStage {
         try bakeProps(possessions.values.sorted(by:{ $0.layer < $1.layer }),cuts:cuts,rigs:rigs,handSeams:handSeams,into:&p)
         // The palm owns the trajectory. Local orientation and the
         // side of the overlap are additional, explicitly issued data.
-        for (name,issue) in board.inkHandling ?? [:] {
+        for (name,issue) in (board.inkHandling ?? [:]).sorted(by:{ $0.key<$1.key }) {
             guard board.requiresGrasp(name),let prop=possessions[name],
                   let model=originalProps?[name],let first=prop.moments.first,
                   let measurements=try DirectorHandling.Window(name:name,board:board,model:model,sources:sources,cuts:cuts),
@@ -11448,6 +11448,12 @@ enum DirectorStage {
             }
             let arm=rigs[first.holder].joints["近臂"].map { p.layers[$0] }
             try applyHandling(issue,layer:prop.layer,arm:arm,cuts:cuts,in:&p)
+            if let wrap=issue.wrap {
+                guard measurements.mayOverlap,measurements.reference.actor==first.holder,
+                      case let .drawing(parts)=sources[first.holder],let palm=DirectorGripInk.Socket(parts),
+                      let arm else { throw DirectorInk.required }
+                try addGripInk(wrap,object:name,arm:arm,palm:palm,in:&p)
+            }
         }
         if let name=board.heldInsert,board.caseAction(for:name) {
             guard let model=originalProps?[name],model.operates,let slot=possessions[name]?.layer else {
@@ -14099,6 +14105,45 @@ enum DirectorStage {
         lock(&p.camera.x,axis.x)
         lock(&p.camera.y,axis.y)
         lock(&p.camera.zoom,zoom)
+    }
+
+    /// Reuse the measured hand rig and the model's original depth order.
+    /// Stencil coverage comes from the new artist strokes, never a proxy.
+    static func addGripInk(_ wrap:DirectorGripInk,object:String,arm:Layer,
+                           palm:DirectorGripInk.Socket,in p:inout Project) throws {
+        let tag=DirectorGripInk.tag+object
+        let art=try palm.compile(wrap)
+        guard let parent=arm.parentID,let owner=p.layers.firstIndex(where:{ $0.id==parent }),
+              p.layers[owner].childIDs.contains(arm.id),arm.tags.contains("director:issued-layer"),
+              let hand=arm.boundBoneIDs.last,arm.boundBoneIDs.count==3,
+              let bone=p.bone(hand),bone.tags.contains("director:hand"),
+              !p.layers.contains(where:{ $0.tags.contains(tag) }),
+              let slot=p.layers.firstIndex(where:{ $0.tags.contains("film-prop:"+object) }),
+              p.layers[slot].tags.contains("director:measured-grasp"),
+              p.layers[slot].maskStencils.allSatisfy({ $0.source==arm.id && $0.inverted }) else {
+            throw DirectionFailure("手部前景需要同一角色的原画掌骨和道具。")
+        }
+        if wrap.objectOver==true { p.layers[slot].installMaskStack([]) }
+        if art.shapes.isEmpty { return }
+        let last=p.layers.lazy.filter { $0.parentID==parent }.map(\.order).max() ?? arm.order
+        guard last<p.layers[owner].order+49 else { throw DirectorInk.required }
+        // Keep the actor's own stacking order, including a hand that
+        // the artist put behind the head, a sleeve or the torso.
+        guard let position=p.layers[owner].childIDs.firstIndex(of:arm.id) else { throw DirectorInk.required }
+        for i in p.layers.indices where p.layers[i].parentID==parent && p.layers[i].order>arm.order {
+            p.layers[i].order+=1
+        }
+        var front=vector(p.layers[owner].name+" · 持握近景 "+object,art.shapes,arm.order+1)
+        front.parentID=parent
+        front.pivot=arm.pivot
+        front.anim=arm.anim
+        front.boundBoneIDs=[hand]
+        front.tags=[tag]
+        p.layers[owner].childIDs.insert(front.id,at:position+1)
+        if wrap.split {
+            p.layers[slot].installMaskStack([MaskStencil(source:front.id,inverted:true,excludeStrokes:true)])
+        }
+        p.layers.append(front)
     }
 
     private static func applyHandling(_ control:DirectorHandling,layer index:Int,arm:Layer?,

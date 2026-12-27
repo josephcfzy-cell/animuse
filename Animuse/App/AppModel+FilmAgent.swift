@@ -3331,6 +3331,43 @@ extension AppModel {
                     }
                 }
             }
+            // Let the original artist see palm and object separately in
+            // their *posed* registration. Never sample user assets, resumed
+            // drawings or a previous episode for this optional paint pass.
+            if !freshGrips.isEmpty,board.novelLayout==true,board.issuedBindings==true,
+               dubbing==nil,resume==nil,saved==nil,!assets.hasBackdrop,!isEpisode,!reusedAssembledArt,script.shotRepair==nil {
+                let manual=configured.trimmingCharacters(in:.whitespacesAndNewlines)
+                if let model=manual.isEmpty ? CloudWire.pickModel(detectedModels) : manual,!model.isEmpty {
+                    let artist=DirectorService(provider:provider,url:address,key:key,model:model,trace:trace,
+                                              generation:cloudGeneration(for:model),authorize:{ try check() },
+                                              protocolClass:protocolClass,activity:cloudActivity)
+                    for name in freshGrips.sorted() {
+                        try check()
+                        guard let prop=script.originalProps?[name],
+                              let window=try await worker.gripWindow(name,board:board,model:prop,
+                                        sources:script.sources,project:film,cuts:proofCuts) else { continue }
+                        update("按实际握点复核手部原画",0.395)
+                        guard let issue=try await artist.directGripInk(window,brief:brief) else { continue }
+                        try check()
+                        let next=try await worker.addGripInk(issue,window:window,in:film)
+                        try check()
+                        #if ANIMUSE_GLM_LIVE
+                        try await GLM54LiveTest.shared.confirmGripInk(issue,object:name,exposures:window.views.count)
+                        #endif
+                        board.inkHandling?[name]?.wrap=issue
+                        script.board.inkHandling?[name]?.wrap=issue
+                        voiceScript.board.inkHandling?[name]?.wrap=issue
+                        film=next
+                        restaged=true
+                        let count=issue.paths.count
+                        filmAgent.steps.append(count==0 ? "模型保留原持握画稿" : "模型按实测握点补画 \(count) 笔手部细节")
+                    }
+                }
+            }
+            if board.issuedBindings==true,board.inkHandling?.isEmpty==false {
+                try await worker.verifyDepth(in:film,board:board,cuts:proofCuts)
+                try check()
+            }
             // Keep the original unpaced shot durations. Promote only the
             // accepted joint curves, leaving failed rehearsals unreachable.
             if restaged,board.issuedBindings==true,var snapshot=progress,
@@ -3338,6 +3375,7 @@ extension AppModel {
                 for i in board.shots.indices {
                     snapshot.board.shots[i].originalPerformance=board.shots[i].originalPerformance
                 }
+                snapshot.board.inkHandling=board.inkHandling
                 progress=snapshot
                 try await persistDraft()
             }
@@ -5451,6 +5489,22 @@ private actor FilmAgentWorker {
                 reviewed[name]=next
             }
         }
+    }
+
+    func verifyDepth(in p:Project,board:DirectorBoard,cuts:[Range<Int>]) throws {
+        try DirectorGripInk.verifyDepth(in:p,board:board,cuts:cuts)
+    }
+
+    func gripWindow(_ name:String,board:DirectorBoard,model:DirectorPropDrawing,
+                    sources:[DirectorStage.Source],project:Project,cuts:[Range<Int>]) throws -> DirectorGripInk.Window? {
+        try DirectorGripInk.Window(name,board:board,model:model,sources:sources,project:project,cuts:cuts)
+    }
+
+    func addGripInk(_ issue:DirectorGripInk,window:DirectorGripInk.Window,in p:Project) throws -> Project {
+        guard let arm=p.layers.first(where:{ $0.id==window.armID }) else { throw DirectorInk.required }
+        var next=p
+        try DirectorStage.addGripInk(issue,object:window.name,arm:arm,palm:window.socket,in:&next)
+        return next
     }
 
     func rehearsal(_ board:DirectorBoard,in p:Project,cuts:[Range<Int>],locations:[String],

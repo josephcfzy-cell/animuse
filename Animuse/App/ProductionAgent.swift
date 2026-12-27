@@ -1680,6 +1680,9 @@ struct DirectorBoard: Codable, Equatable {
         }
 
         func openJoints(_ actor:Int,holding:Bool,authoredGrip:Bool) -> [OriginalPerformance.Joint] {
+            // The fixture pass removes all actor and prop exposures.
+            // Do not ask for acting that the shot cannot display.
+            if authoredGrip,lens==DetailLens.fixture.rawValue { return [] }
             guard moves.indices.contains(actor),actorView==nil,turnIntoView != true,
                   listenerReaction==nil,gestureTiming==nil,duel==nil,handBeat==nil,
                   faceBeat?.lowersHead != true,
@@ -4519,6 +4522,7 @@ struct DirectorService {
         let prop = type == DirectorPropDrawing.self
         let visual = type == DirectorVisualReview.self
         guard reviewPNGs.isEmpty || visual else { throw DirectionFailure("仅视觉审片允许发送生成帧。") }
+        let handInk=type == DirectorGripInk.self
         let expression=type == DirectorExpression.self
         let handling=type == DirectorHandling.self
         let framing=type == DirectorCameraPlan.self
@@ -4526,14 +4530,14 @@ struct DirectorService {
         let gripReview=type == DirectorGripRevision.self
         let rehearsal=type == DirectorRehearsal.self
         let acting=type == DirectorGestures.self
-        let gestures=acting || rehearsal || expression
+        let gestures=acting || rehearsal || expression || handInk
         let finishing=type == DirectorFinish.self
         let insert=type == DirectorInsertDrawing.self
         let polish=type == DirectorDetail.Polish.self
         let detail=type == DirectorDetail.self || insert || polish
-        let artwork = visual || detail || finishing || scenery || prop || type == DirectorDrawing.self || type == DirectorDrawing.Speaking.self
+        let artwork = visual || handInk || detail || finishing || scenery || prop || type == DirectorDrawing.self || type == DirectorDrawing.Speaking.self
         let budget:FilmCloudPlanner.Budget = artwork ? .artwork : .storyboard
-        let stage = expression ? "口部表演原画" : handling ? "实测持物比例与转角" : framing ? "原画构图与运镜" : balance ? "重心与脚步复核" : polish ? "原画特写复核" : gripReview ? "共同握点复核" : insert ? "布景特写精绘" : detail ? "特写精绘" : gestures ? (rehearsal ? "动作复核" : "动作原画") : finishing ? "原画精描" : visual ? "视觉审片" : type == DirectorStoryReview.self ? "剧情语义审查" : scenery ? "原创场景绘制" : prop ? "原创道具绘制" : artwork ? "角色绘制" : "分镜"
+        let stage = handInk ? "持物手部近景原画" : expression ? "口部表演原画" : handling ? "实测持物比例与转角" : framing ? "原画构图与运镜" : balance ? "重心与脚步复核" : polish ? "原画特写复核" : gripReview ? "共同握点复核" : insert ? "布景特写精绘" : detail ? "特写精绘" : gestures ? (rehearsal ? "动作复核" : "动作原画") : finishing ? "原画精描" : visual ? "视觉审片" : type == DirectorStoryReview.self ? "剧情语义审查" : scenery ? "原创场景绘制" : prop ? "原创道具绘制" : artwork ? "角色绘制" : "分镜"
         var hint = ""
         let drawing = type == DirectorDrawing.self || type == DirectorDrawing.Speaking.self
         let glm=CloudWire.GLM54Messages.matches(wire,url,model)
@@ -4651,7 +4655,7 @@ struct DirectorService {
             do {
                 raw = try await FilmCloudPlanner.text(request,budget:pondered ? .artwork : budget,
                                                       protocolClass:protocolClass,directorBoard:type == DirectorBoard.self,
-                                                      artStage:expression ? "expression" : handling ? "handling" : framing ? "camera" : balance ? "balance" : polish ? "polish" : gripReview ? "reach" : insert ? "insert" : detail ? "detail" : gestures ? (rehearsal ? "rehearsal" : "gestures") : finishing ? "finish" : ink?.rawValue)
+                                                      artStage:handInk ? "gripInk" : expression ? "expression" : handling ? "handling" : framing ? "camera" : balance ? "balance" : polish ? "polish" : gripReview ? "reach" : insert ? "insert" : detail ? "detail" : gestures ? (rehearsal ? "rehearsal" : "gestures") : finishing ? "finish" : ink?.rawValue)
                 await activity?(nil)
             }
             catch {
@@ -4750,6 +4754,14 @@ struct DirectorService {
                           Set(root.keys)==["grips","contact","exposure"],let exposure=root["exposure"] as? [String:Any],
                           Set(exposure.keys).isSubset(of:DirectorPropDrawing.Exposure.reviewFields) else {
                         throw DirectionFailure("复核只提交 grips、contact 和 exposure。exposure 内填写 depth、shots、center，可选 conceal。已确认的画稿请保持不变。")
+                    }
+                }
+                if handInk {
+                    guard document.count<=22_000,
+                          let root=try JSONSerialization.jsonObject(with:document) as? [String:Any],
+                          Set(root.keys).isSubset(of:["paths","split","objectOver"]),
+                          root["paths"] != nil,root["split"] != nil else {
+                        throw DirectionFailure("局部只接受 paths、split 和可选 objectOver。不能替换角色、道具和持物关系。")
                     }
                 }
                 if expression {
@@ -7211,6 +7223,24 @@ extension DirectorService {
 }
 
 extension DirectorService {
+    func directGripInk(_ window:DirectorGripInk.Window,brief:String) async throws -> DirectorGripInk? {
+        do {
+            let ink=try await ask(DirectorGripInk.self,system:DirectorGripInk.instructions,
+                                  input:window.input(brief)) { reply in
+                try window.validate(reply)
+            }
+            try Task.checkCancellation()
+            return ink
+        } catch let rejected as DirectorFinish.Rejected {
+            try Task.checkCancellation()
+            try await authorize?()
+            let note="手部局部没有通过握点和边缘复核，保留已签发的原画 · "+rejected.note
+            trace.step(note,failed:true)
+            await inkReport?(note)
+            return nil
+        }
+    }
+
     func directHandling(_ model:DirectorPropDrawing,window:DirectorHandling.Window,
                         brief:String,includePaths:Bool) async throws -> (art:DirectorPropDrawing,control:DirectorHandling) {
         let proposal=try await ask(DirectorHandling.self,system:DirectorHandling.instructions,
