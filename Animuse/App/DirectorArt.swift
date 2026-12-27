@@ -7460,6 +7460,21 @@ extension DirectorScenery {
         // have hidden part of it. Measure the original arc-length
         // parameter in the painter's local coordinates.
         let original=try DirectorInk.character.layer(drawing.paths,magnification:fit.scale)
+        var positions=[String]()
+        let selected=planes.filter(original.indices.contains).sorted { a,b in
+            let x=DirectorInk.paintBox([art.shapes[a]]),y=DirectorInk.paintBox([art.shapes[b]])
+            return x.width*x.height==y.width*y.height ? a<b : x.width*x.height>y.width*y.height
+        }
+        for i in selected.prefix(6) {
+            try Task.checkCancellation()
+            guard let source=DirectorPart("",0,0,original[i]).art.shapes.first else { continue }
+            let chart=DirectorInk.arcPositions(source,scale:1.5) { a,b in
+                let p=(a-Vec2(fit.dx,fit.dy))*(1/fit.scale)
+                let q=(b-Vec2(fit.dx,fit.dy))*(1/fit.scale)
+                return owner(p)==i || owner(q)==i
+            }
+            if let chart { positions.append(labels[i]+" "+chart) }
+        }
         for (slot,raw) in drawing.paths.enumerated() {
             try Task.checkCancellation()
             let text=raw.trimmingCharacters(in:.whitespacesAndNewlines)
@@ -7540,6 +7555,10 @@ extension DirectorScenery {
             print("Online contour probes · \(notes.count-transverse) covered source arcs · \(transverse) internal bands · \(check.count) addressed decisions")
         }
         #endif
+        if !positions.isEmpty {
+            notes.append("Local positions on your original face planes for F and R. After each address, x,y at 0,10,…,90 percent of the path length from M. * means the stroke was not visible on either side of this point in the composite. The coordinates are rounded. Choose any fractional percentages. If editing a source, its positions will change.")
+            notes+=positions
+        }
         return (notes,check)
     }
 

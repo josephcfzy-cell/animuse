@@ -614,6 +614,9 @@ actor GLM54LiveTest {
         }
         // Independently compare the unbound head and lip contours with
         // the raw provider paths through the recorded coordinate map.
+        for paths in [issue.paths,issue.foreground]+issue.mouths+issue.eyes.flatMap({ [$0.fixed,$0.iris,$0.brow] }) {
+            try Self.checkFills(paths,medium:.character,magnification:area.toLocal.scale)
+        }
         let head=try DirectorInk.character.layer(issue.paths,magnification:area.toLocal.scale).map(area.toStage.path)
         let lips=try issue.mouths.map { try DirectorInk.character.layer($0,magnification:area.toLocal.scale).map(area.toStage.path) }
         var expected=head
@@ -928,6 +931,7 @@ actor GLM54LiveTest {
     func confirmGripInk(_ issue:DirectorGripInk,object:String,exposures:Int) throws {
         guard let raw=gripInkBytes,try JSONDecoder().decode(DirectorGripInk.self,from:raw)==issue,
               exposures>0,let original=signedHandling[object],original.wrap==nil else { throw FilmRequestError.failed }
+        try Self.checkFills(issue.paths,medium:.character,magnification:8)
         signedHandling[object]?.wrap=issue
         gripInkBytes=nil
         print("Online hand ink · \(exposures) sampled exposures · \(issue.paths.count) paths · split \(issue.split) · exact response")
@@ -1055,7 +1059,7 @@ actor GLM54LiveTest {
         }
         if let floor=proposal.floorInk {
             guard proposal.actor==0,expected.shots[i].authoredSupport,proposal.footwork==nil,
-                  floor.hands?.count==2 else { throw FilmRequestError.failed }
+                  floor.forward==expected.shots[i].floorInk?.forward,floor.hands?.count==2 else { throw FilmRequestError.failed }
             expected.shots[i].floorInk=floor
         } else {
             guard let item=proposal.footwork,item.actor==proposal.actor else { throw FilmRequestError.failed }
@@ -1683,6 +1687,15 @@ actor GLM54LiveTest {
             let cut=cuts[i]
             func at(_ t:Int) -> Int { cut.lowerBound+((cut.count-1)*t+50)/100 }
             let dates=source.palms.map(at)
+            let sign=Double(source.forward ?? 1)
+            if board.issuedContacts==true {
+                guard source.forward != nil,abs(sign)==1,
+                      clock.contact==max(dates[0],dates[1]),clock.release==max(dates[2],dates[3]),
+                      clock.push==min(dates[2],dates[3]),
+                      cut.allSatisfy({ abs(root.anim.scaleX.value(at:p.frameClock.seconds($0))-1)<1e-7 }) else {
+                    throw FilmRequestError.failed
+                }
+            }
             guard clock.hold(near:false)==(dates[0]...dates[2]),clock.hold(near:true)==(dates[1]...dates[3]),
                   root.tags.contains(where:{ $0.hasPrefix("director:palm-plant:\(dates[1]):\(dates[3]):") }),
                   root.tags.contains(where:{ $0.hasPrefix("director:dual-plant:\(dates[0]):\(dates[2]):") }) else {
@@ -1690,8 +1703,8 @@ actor GLM54LiveTest {
             }
             for row in source.poses {
                 let t=p.frameClock.seconds(at(row[0]))
-                guard abs(head.anim.rotation.value(at:t)-Double(row[4]))<1e-5,
-                      abs(torso.anim.rotation.value(at:t)-Double(row[3]))<1e-5 else { throw FilmRequestError.failed }
+                guard abs(head.anim.rotation.value(at:t)-Double(row[4])*sign)<1e-5,
+                      abs(torso.anim.rotation.value(at:t)-Double(row[3])*sign)<1e-5 else { throw FilmRequestError.failed }
             }
             if let hands=source.hands {
                 guard hands.count==2 else { throw FilmRequestError.failed }
@@ -1704,14 +1717,16 @@ actor GLM54LiveTest {
                           let hand=p.bone(arm.boundBoneIDs[2]) else { throw FilmRequestError.failed }
                     let shoulder=map.apply(pose.boneHead(upper))
                     let wrist=map.apply(pose.boneHead(hand)),tip=map.apply(pose.boneTail(hand))
-                    let advance=(wrist.x-shoulder.x)*(map.a<0 ? -1.0 : 1.0)
+                    let direction=sign*(map.a<0 ? -1.0 : 1.0)
+                    guard (tip.x-wrist.x)*direction>0 else { throw FilmRequestError.failed }
+                    let advance=(wrist.x-shoulder.x)*direction
                     let angle=atan2(tip.y-wrist.y,abs(tip.x-wrist.x))*Angle.rad2deg
                     guard abs(advance/(upper.length+forearm.length)*100-Double(key[0]))<0.001,
                           abs(angle-Double(key[1]))<0.001 else { throw FilmRequestError.failed }
                 }
                 print("Online palm placement · 2 signed wrist coordinates and inclinations matched")
             }
-            print("Online floor support · \(source.poses.count) poses · \(dates) · ink and contact intervals matched")
+            print("Online floor support · axis \(sign) · \(source.poses.count) poses · \(dates) · ink and contact intervals matched")
         }
     }
 
@@ -1752,6 +1767,67 @@ actor GLM54LiveTest {
             }
         }
         if checks>0 { print("Online unbound holds · \(checks) joint frames · no extra rotation") }
+    }
+
+    /// Sample a second polygonal approximation at a finer tolerance.
+    /// This does not use the arc-to-parameter inversion or the splitting
+    /// routine of F. Also check the independent artist-drawn return edge.
+    private static func checkFills(_ commands:[String],medium:DirectorInk,plates:[String]?=nil,
+                                   magnification:Double=1) throws {
+        func fields(_ row:String) -> [Substring] {
+            row.split(whereSeparator:{ $0.isWhitespace || $0=="," })
+        }
+        let rows=commands.indices.filter { i in
+            let w=fields(commands[i])
+            return w.count>1 && w[1]=="F"
+        }
+        if rows.isEmpty { return }
+        let local=try plates ?? medium.layer(commands,magnification:magnification)
+        var peak=0.0
+        typealias Loop=(line:[Vec2],distance:[Double],length:Double)
+        func point(_ track:Loop,_ at:Double) -> Vec2 {
+            let p=min(track.length,max(0,at))
+            guard let n=track.distance.firstIndex(where:{ $0>=p }),n>0 else { return track.line[0] }
+            let start=track.distance[n-1]
+            return track.line[n-1].lerp(track.line[n],(p-start)/(track.distance[n]-start))
+        }
+        for i in rows {
+            let row=commands[i],w=fields(row)
+            guard w.count==7 || w.count==9,let slot=Int(w[2]),local.indices.contains(slot),plates != nil || slot<i,
+                  let a=Double(w[3]),let b=Double(w[4]),
+                  let source=DirectorPart("",0,0,local[slot]).art.shapes.first else { throw FilmRequestError.failed }
+            let result=try plates==nil ? local[i] : medium.resolve(row,over:local)
+            guard var fill=DirectorPart("",0,0,result).art.shapes.first,fill.commands.count>=4,
+                  case let .move(first)?=fill.commands.first,case .close?=fill.commands.last else {
+                throw FilmRequestError.failed
+            }
+            fill.commands.removeLast()
+            let expected=w.dropFirst(5).compactMap { Double($0) }
+            let handles:[Double],end:Vec2
+            switch fill.commands.removeLast() {
+            case let .quad(handle,q): handles=[handle.x,handle.y];end=q
+            case let .cubic(c,d,q): handles=[c.x,c.y,d.x,d.y];end=q
+            default: throw FilmRequestError.failed
+            }
+            guard first.distance(to:end)<0.002,handles.count==expected.count,
+                  zip(handles,expected).allSatisfy({ abs($0-$1)<0.002 }) else { throw FilmRequestError.failed }
+            fill.commands.append(.close)
+            let base=try DirectorInk.measuredLoop(source,tolerance:0.04)
+            let section=try DirectorInk.measuredLoop(fill,tolerance:0.04)
+            guard section.distance.count>=3,base.length>0 else { throw FilmRequestError.failed }
+            let arc=section.distance[section.distance.count-2]
+            let span=(b>a ? b-a : 100-a+b)*0.01*base.length
+            let tolerance=0.27+0.00035*base.length
+            guard abs(arc-span)<tolerance else { throw FilmRequestError.failed }
+            for sample in 0...16 {
+                let u=Double(sample)/16
+                let at=(a*0.01*base.length+span*u).truncatingRemainder(dividingBy:base.length)
+                let delta=point(base,at).distance(to:point(section,arc*u))
+                guard delta<=tolerance else { throw FilmRequestError.failed }
+                peak=max(peak,delta)
+            }
+        }
+        print("Online joined pigment · \(rows.count) contours · \(17*rows.count) independent probes · peak \(peak)")
     }
 
     private static func checkCubicInk(_ commands:[String],medium:DirectorInk) throws {
@@ -1904,6 +1980,10 @@ actor GLM54LiveTest {
         }
         let computed=try issued.compile(on:canvas)
         try Self.checkCubicInk(issued.runs.flatMap(\.paths),medium:canvas.ink)
+        for run in issued.runs {
+            guard let layer=computed.canvas.layers.first(where:{ $0.name==run.on }) else { throw FilmRequestError.failed }
+            try Self.checkFills(run.paths,medium:canvas.ink,plates:layer.paths)
+        }
         if canvas.ink == .prop {
             var flat=[DirectorFinish.Band](),before=0
             for i in finalRows.indices {
@@ -2410,6 +2490,7 @@ actor GLM54LiveTest {
             }
             var marks=try medium.layer(paths)
             try Self.checkCubicInk(paths,medium:medium)
+            try Self.checkFills(paths,medium:medium)
             if let revisions=facialInk[i] {
                 for (slot,line) in revisions {
                     guard marks.indices.contains(slot) else { throw FilmRequestError.failed }
@@ -2514,6 +2595,7 @@ actor GLM54LiveTest {
         try board.inkCamera?.validate(board)
         if let expected=balanceTake ?? issuedBoard,expected.issuedFootwork==true {
             guard board.issuedFootwork==true,board.issuedWalking==expected.issuedWalking,board.issuedViews==expected.issuedViews,
+                  board.issuedContacts==expected.issuedContacts,
                   board.shots.map(\.inkStart)==expected.shots.map(\.inkStart),
                   board.shots.map(\.end)==expected.shots.map(\.end),
                   board.shots.map(\.floorInk)==expected.shots.map(\.floorInk),

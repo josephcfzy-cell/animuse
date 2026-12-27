@@ -1993,7 +1993,7 @@ extension DirectorInk {
         case localLines([DirectorLineFault])
         case detailPigment
         case detailSection(DirectorDetail.Section)
-        case run(Int,[String])
+        case run(Int,[String],blocked:DirectorFinish.Obstruction?=nil)
         case stacking
         case targets([Int],[Int])
         case reveal(Int,Int,Int,Range<Int>,[Int],[Int])
@@ -2028,7 +2028,7 @@ extension DirectorInk {
             case .acting: return "补充动作"
             case .framing: return "镜头构图"
             case let .localLines(rows): return "特写错笔 × "+String(rows.count)
-            case let .run(i,_): return "精描第 \(i+1) 组"
+            case let .run(i,_,_): return "精描第 \(i+1) 组"
             case .track: return "场景运动"
             case .stacking: return "叠层次序"
             case .reveal: return "遮挡笔画和选区"
@@ -2243,7 +2243,7 @@ extension DirectorInk {
                       let bytes=try? JSONEncoder().encode(tones),bytes.count<=12_000 else { return nil }
                 return "\nPrevious tones only. Data:\n"+String(decoding:bytes,as:UTF8.self)
             }
-            if case let .run(i,layers)=self {
+            if case let .run(i,layers,blocked)=self {
                 guard let paint=source as? DirectorFinish,paint.runs.indices.contains(i) else { return nil }
                 let current=paint.runs[i]
                 struct PaintRequest:Encodable {
@@ -2256,7 +2256,12 @@ extension DirectorInk {
                 guard let data=try? encoder.encode(record),data.count<=64_000 else { return nil }
                 let locked=layers.contains(current.on) ? "Retain the exact on name." : "Correct the unknown on name."
                 let decision=paint.runs.count>1 ? " Alternatively withdraw only this run with {\"run\":\(i),\"omit\":true} if it harms your composition." : ""
-                return "\nRepair this run. "+locked+decision+" DATA in the exact submission format:\n"+String(decoding:data,as:UTF8.self)
+                var request="\nRepair this run. "+locked+decision+" DATA in the exact submission format:\n"+String(decoding:data,as:UTF8.self)
+                if let blocked {
+                    guard let info=try? encoder.encode(blocked),info.count<=32_000 else { return nil }
+                    request+="\nAdditional read-only evidence. A stroke in this run covered your chosen insert. Keep its subject visible. targetBox is [minX,minY,maxX,maxY] in canvas units. The first target contours and the covering contour are compiled, not commands to repeat. No other fields in your response.\n"+String(decoding:info,as:UTF8.self)
+                }
+                return request
             }
             if case let .marks(rows)=self {
                 guard let paint=source as? DirectorFinish else { return nil }
@@ -2831,7 +2836,7 @@ extension DirectorInk {
                 }
                 paint.tones=items
                 if let result=paint as? T { return result }
-            case let .run(i,layers):
+            case let .run(i,layers,_):
                 let invalid=DirectionFailure("请仅重画所列精描组。run 用原来的整数下标，paint 提供完整的 on、paths 和必要的运动绑定。",redraw:self)
                 guard var paint=draft as? DirectorFinish,paint.runs.indices.contains(i),
                       raw["run"] as? Int==i else { throw invalid }
@@ -2844,7 +2849,7 @@ extension DirectorInk {
                 }
                 guard Set(raw.keys)==["run","paint"],
                       let record=raw["paint"] as? [String:Any],
-                      Set(record.keys).isSubset(of:["on","paths","offsets","wash","toward","follow","clip","at","quad","brush"]),
+                      Set(record.keys).isSubset(of:DirectorFinish.Run.CodingKeys.allCases.map(\.stringValue)),
                       let bytes=try? JSONSerialization.data(withJSONObject:record),bytes.count<=64_000,
                       let fresh=try? decoder.decode(DirectorFinish.Run.self,from:bytes),
                       (1...24).contains(fresh.paths.count),layers.contains(fresh.on),fresh != paint.runs[i],
@@ -3416,6 +3421,28 @@ extension DirectorInk {
         }
         try append(first)
         return (line,distance,length)
+    }
+
+    // A measurement aid for F and R, in the same coordinate space
+    // and direction as the user's source line. Hidden points remain
+    // addressable. The artist still supplies the interval and controls.
+    static func arcPositions(_ shape:VectorShape,scale:Double=1,
+                             shown:((Vec2,Vec2)->Bool)?=nil) -> String? {
+        guard let loop=try? measuredLoop(shape),loop.length>0.01 else { return nil }
+        var index=1,values=[String]()
+        for j in 0..<10 {
+            let arc=loop.length*Double(j)/10
+            while index+1<loop.line.count,loop.distance[index]<arc { index+=1 }
+            let a=loop.line[index-1],b=loop.line[index]
+            let span=loop.distance[index]-loop.distance[index-1]
+            guard span>0 else { return nil }
+            let p=a.lerp(b,(arc-loop.distance[index-1])/span)
+            let delta=Vec2(a.y-b.y,b.x-a.x)*(scale/span)
+            guard p.x.isFinite,p.y.isFinite,abs(p.x)<100_000,abs(p.y)<100_000 else { return nil }
+            let marker=shown?(p-delta,p+delta)==false ? "*" : ""
+            values.append("\(Int(p.x.rounded())),\(Int(p.y.rounded()))"+marker)
+        }
+        return values.joined(separator:" ")
     }
 
     static func paintBottom(_ shapes:[VectorShape]) -> Double? {

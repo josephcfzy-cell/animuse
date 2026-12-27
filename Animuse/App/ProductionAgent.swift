@@ -277,7 +277,7 @@ struct DirectorBoard: Codable, Equatable {
     func singleDrawing(_ actor:Int) -> Bool {
         issuedViews==true && cast.indices.contains(actor) && !shots.isEmpty &&
         shots.allSatisfy { shot in
-            shot.actorView?.actor != actor && !shot.forwardCatch
+            shot.actorView?.actor != actor && (!shot.forwardCatch || (issuedContacts==true && shot.authoredSupport))
         }
     }
 
@@ -1129,6 +1129,7 @@ struct DirectorBoard: Codable, Equatable {
         /// Stage-independent pixel offsets relative to the initial pelvis.
         /// y grows down. Lean rotates the whole root, not an invented spine.
         struct BodyKey: Codable, Equatable {
+            enum CodingKeys:String,CodingKey,CaseIterable { case at,x,y,lean }
             let at:Int
             let x:Int
             let y:Int
@@ -1140,6 +1141,7 @@ struct DirectorBoard: Codable, Equatable {
         /// planted foot. During a swing the other foot stays fixed.
         enum Foot: String, Codable, Equatable { case near, far }
         struct Step: Codable, Equatable {
+            enum CodingKeys:String,CodingKey,CaseIterable { case foot,start,end,x,lift }
             let foot:Foot
             let start:Int
             let end:Int
@@ -1495,7 +1497,12 @@ struct DirectorBoard: Codable, Equatable {
             if shots.contains(where:{ $0.catchPerformance?.knees == true }) {
                 text += "\nFor a two-knee landing draw BOTH legs with matching thigh and shin lengths, hip and ankle levels and knee thickness. Each knee needs a filled rounded contour with actual vertices around the hinge, plus a distinct ankle and short foot. Leave the knees visible. Keep articulation clear in the lower-body design."
             }
-            text += "\nFor a forward stumble or dive and push back to standing register the support joints facing right in the contact solver’s coordinates. For leftward support the stage reflects the complete rig once. Keep the near shoulder slightly behind the far shoulder, both close to torso centre. Draw separate hanging arms with explicit elbow, wrist and filled palm ends. Wrists slightly below hip height. Both knees bend to the right and both soles and marked toes touch y=0."
+            if issuedContacts==true {
+                let directions=shots.compactMap { $0.floorInk?.forward }.map(String.init).joined(separator:", ")
+                text += "\nYou have specified these support axes in shot order [\(directions)] with -1 toward screen left and 1 toward screen right. Keep your chosen yaw, no artwork will be reflected. Set shoulder positions for the view you drew. Mark both arms independently from shoulder through elbow and wrist to a filled palm. Wrists reach hip level, ankle at least 40 units below hip, soles and marked toes touch y=0. The knee of a bent leg follows your drawn bend."
+            } else {
+                text += "\nFor a forward stumble or dive and push back to standing register the support joints facing right in the contact solver’s coordinates. For leftward support the stage reflects the complete rig once. Keep the near shoulder slightly behind the far shoulder, both close to torso centre. Draw separate hanging arms with explicit elbow, wrist and filled palm ends. Wrists slightly below hip height. Both knees bend to the right and both soles and marked toes touch y=0."
+            }
         }
         if shots.contains(where:{ $0.moves.indices.contains(actor) && $0.moves[actor]=="扑跃" }) {
             text += "\nFor a jumping biped, supply separate near and far legs with limb:[kneeX,kneeY,ankleX,ankleY,toeX,0]. Place both soles at y=0 with visible foot length, ankles above toes and knees slightly bent. Give both non-supporting arms explicit elbow, wrist and palm landmarks for the launch swing. Keep the drawing in neutral stance."
@@ -1684,7 +1691,7 @@ struct DirectorBoard: Codable, Equatable {
                         throw DirectionFailure("撑地需要独立的\(label)，肘、腕、掌端标记完整，手腕达到髋高，掌心有实际填色。",redraw:measuredActor ? .parts([label]) : nil)
                     }
                 }
-                if both,let near=parts.first(where:{ $0.joint=="近臂" }),let far=parts.first(where:{ $0.joint=="远臂" }),
+                if both,!(issuedContacts==true && forward),let near=parts.first(where:{ $0.joint=="近臂" }),let far=parts.first(where:{ $0.joint=="远臂" }),
                    (near.pivot.x-far.pivot.x)*(actor==0 ? 1.0 : -1.0)>=0 {
                     throw DirectionFailure("双手撑地需要错开肩部，近肩位于远肩后方。",redraw:measuredActor ? .parts(["近臂","远臂"]) : nil)
                 }
@@ -1711,7 +1718,11 @@ struct DirectorBoard: Codable, Equatable {
                     if seated || forward {
                         let upper=limb.hinge-leg.pivot,lower=limb.tip-limb.hinge
                         let bend=Angle.difference(lower.angle,upper.angle)
-                        guard limb.tip.y-leg.pivot.y>=40,(actor==0 ? bend : -bend) >= -1e-9 else {
+                        let ownBend=issuedContacts==true && forward
+                        if ownBend,limb.tip.y-leg.pivot.y<40 {
+                            throw DirectionFailure("支撑时髋部至少应高于踝部 40 单位。",redraw:.parts([name]))
+                        }
+                        guard ownBend || (limb.tip.y-leg.pivot.y>=40 && (actor==0 ? bend : -bend) >= -1e-9) else {
                             throw DirectionFailure("跌坐或前扑起身需要膝盖向前微屈，两侧髋部至少高于脚踝 40 像素。",redraw:measuredActor ? .parts([name]) : nil)
                         }
                     }
@@ -2457,6 +2468,7 @@ struct DirectorBoard: Codable, Equatable {
     // Legacy drawings may rely on a horizontal reflection. Only new
     // storyboards promise an explicit angle for each independent rig.
     var issuedViews:Bool? = nil
+    var issuedContacts:Bool? = nil
     // Persist the separate, signed-off shot list with the board. A board
     // read from an older project retains its own lens semantics.
     var inkCamera:DirectorCameraPlan? = nil
@@ -3829,6 +3841,9 @@ struct DirectorBoard: Codable, Equatable {
                 guard let marks=s.floorInk else {
                     throw DirectionFailure("\(shot) 请用 floorInk 指定双掌接触与全身姿势。",redraw:.fields(.floor(i)))
                 }
+                if issuedContacts==true,marks.forward==nil {
+                    throw DirectionFailure("\(shot) 双掌支撑请指定 floorInk.forward，左边 −1，右边 1。眼睛朝向与支撑方向各自决定。",redraw:.fields(.floor(i)))
+                }
                 do { try marks.validate() }
                 catch let problem as DirectionFailure {
                     throw DirectionFailure("\(shot) "+problem.message,redraw:.fields(.floor(i)))
@@ -4735,7 +4750,7 @@ extension DirectorBoard.OriginalPerformance {
 // missing art direction is refused by name; neither is a decoding failure whose
 // reason the model never gets to see.
 extension DirectorBoard {
-    private enum Keys: String, CodingKey { case title, setting, cast, shots, lockedShotFrames, propDesigns, artDirection, originalLook, plotThreads, novelLayout, issuedExpressions, issuedBindings, issuedFootwork, issuedWalking, issuedViews, inkCamera, inkHandling, inkActing }
+    private enum Keys: String, CodingKey { case title, setting, cast, shots, lockedShotFrames, propDesigns, artDirection, originalLook, plotThreads, novelLayout, issuedExpressions, issuedBindings, issuedFootwork, issuedWalking, issuedViews, issuedContacts, inkCamera, inkHandling, inkActing }
     init(from decoder: Decoder) throws {
         let box = try decoder.container(keyedBy: Keys.self)
         title = (try? box.decode(String.self, forKey: .title)) ?? ""
@@ -4750,6 +4765,7 @@ extension DirectorBoard {
         issuedFootwork=try box.decodeIfPresent(Bool.self,forKey:.issuedFootwork)
         issuedWalking=try box.decodeIfPresent(Bool.self,forKey:.issuedWalking)
         issuedViews=try box.decodeIfPresent(Bool.self,forKey:.issuedViews)
+        issuedContacts=try box.decodeIfPresent(Bool.self,forKey:.issuedContacts)
         // A missing key is an older board. Never silently convert a
         // damaged direction into a missing instruction on resume.
         inkCamera=try box.decodeIfPresent(DirectorCameraPlan.self,forKey:.inkCamera)
@@ -4852,6 +4868,11 @@ struct DirectorService {
         let prop = type == DirectorPropDrawing.self
         let visual = type == DirectorVisualReview.self
         guard reviewPNGs.isEmpty || visual else { throw DirectionFailure("仅视觉审片允许发送生成帧。") }
+        // Validate the same set of fields the decoder can consume.
+        // Restrictions on *when* a field may be supplied are separate.
+        func names<K:CodingKey & CaseIterable>(_ type:K.Type) -> Set<String> {
+            Set(K.allCases.map { $0.stringValue })
+        }
         let contactPass=type == DirectorContactPass.self
         let handInk=type == DirectorGripInk.self
         let expression=type == DirectorExpression.self
@@ -4874,7 +4895,7 @@ struct DirectorService {
         let drawing = type == DirectorDrawing.self || type == DirectorDrawing.Speaking.self
         let glm=CloudWire.GLM54Messages.matches(wire,url,model)
         let ink=DirectorInk.medium(for:type)
-        let standardAttempts = type == DirectorBoard.self || ink != nil || balance || framing || handling ? 3 : 2
+        let standardAttempts = type == DirectorBoard.self || ink != nil || balance || framing || handling || (glm && contactPass) ? 3 : 2
         // A successful movement repair can expose an independent framing
         // issue. Permit only short metadata corrections beyond the usual
         // three attempts. No additional full drawing can be requested.
@@ -4903,7 +4924,8 @@ struct DirectorService {
         // A malformed pose on a single curve should not spend the
         // remaining opportunity to repair reach at actual shot speed.
         var keyCredit:Int { keyRequests>0 ? 1 : 0 }
-        var paintLimit:Int { regularLimit+extra+submittedCuts.count+keyCredit }
+        var exposureCredit=0
+        var paintLimit:Int { regularLimit+extra+submittedCuts.count+keyCredit+exposureCredit }
         // Facial registration is checked against the final accepted head.
         // Reserve two narrowly scoped revisions even after a long sequence
         // of limb repairs. These cannot request another body or head.
@@ -4952,7 +4974,7 @@ struct DirectorService {
         #if ANIMUSE_GLM_LIVE
         var receipts=[Data]()
         #endif
-        for attempt in 1...(attempts+(layoutRepair ? 24 : (acting ? 1 : 0))) {
+        for attempt in 1...(attempts+(layoutRepair ? 24 : (acting || finishing ? 1 : 0))) {
             guard attempt<=attempts else { break }
             try Task.checkCancellation()
             let label=type==DirectorNovelAdaptation.self ? "改编小说" : stage
@@ -5085,21 +5107,21 @@ struct DirectorService {
                 if balance {
                     guard document.count<=12000,
                           let raw=try JSONSerialization.jsonObject(with:document) as? [String:Any],
-                          Set(raw.keys).isSubset(of:["shot","actor","body","steps"]),
+                          Set(raw.keys).isSubset(of:names(DirectorBalanceRevision.CodingKeys.self)),
                           let body=raw["body"] as? [[String:Any]],
-                          body.allSatisfy({ Set($0.keys)==["at","x","y","lean"] }) else {
+                          body.allSatisfy({ Set($0.keys)==names(DirectorBoard.OriginalPerformance.BodyKey.CodingKeys.self) }) else {
                         throw DirectionFailure("重心复核仅交 shot、actor、body 和原有的 steps。")
                     }
                     if raw["steps"] != nil {
                         guard let steps=raw["steps"] as? [[String:Any]],
-                              steps.allSatisfy({ Set($0.keys)==["foot","start","end","x","lift"] }) else {
+                              steps.allSatisfy({ Set($0.keys)==names(DirectorBoard.OriginalPerformance.Step.CodingKeys.self) }) else {
                             throw DirectionFailure("重心复核 steps 只需 foot、start、end、x、lift。")
                         }
                     }
                 }
                 if gripReview {
                     guard document.count<=8192,let root=try JSONSerialization.jsonObject(with:document) as? [String:Any],
-                          Set(root.keys)==["grips","contact","exposure"],let exposure=root["exposure"] as? [String:Any],
+                          Set(root.keys)==names(DirectorGripRevision.CodingKeys.self),let exposure=root["exposure"] as? [String:Any],
                           Set(exposure.keys).isSubset(of:DirectorPropDrawing.Exposure.reviewFields) else {
                         throw DirectionFailure("复核只提交 grips、contact 和 exposure。exposure 内填写 depth、shots、center，可选 conceal。已确认的画稿请保持不变。")
                     }
@@ -5108,14 +5130,21 @@ struct DirectorService {
                     guard document.count<=16_000,
                           let raw=try JSONSerialization.jsonObject(with:document) as? [String:Any],
                           raw.count==3,raw["shot"] != nil,raw["actor"] != nil else {
-                        throw DirectionFailure("只提交 shot、actor 与请求的局部控制。")
+                        #if ANIMUSE_FILM_HOST
+                        if GLM54LiveTest.enabled {
+                            let obj=(try? JSONSerialization.jsonObject(with:document)) as? [String:Any] ?? [:]
+                            let keys=["shot","actor","floorInk","footwork"].filter { obj[$0] != nil }
+                            print("Online contact envelope · fields \(keys) · \(obj.count-keys.count) others · \(document.count) bytes")
+                        }
+                        #endif
+                        throw DirectionFailure("只提交三个顶层字段 shot、actor 与本次请求的 floorInk 或 footwork 对象。不要回传姿势检测表、测量值、说明或其他字段。")
                     }
                     if let floor=raw["floorInk"] as? [String:Any] {
-                        guard Set(floor.keys).isSubset(of:["hands","poses","palms","air"]) else {
-                            throw DirectionFailure("floorInk 只接受 hands、poses、palms 与可选 air。")
+                        guard Set(floor.keys).isSubset(of:names(DirectorFloorInk.CodingKeys.self)) else {
+                            throw DirectionFailure("floorInk 只接受 forward、hands、poses、palms 与可选 air。")
                         }
                     } else if let feet=raw["footwork"] as? [String:Any] {
-                        guard Set(feet.keys).isSubset(of:["actor","steps","pace","loads","air","walk"]) else {
+                        guard Set(feet.keys).isSubset(of:names(DirectorFootwork.CodingKeys.self)) else {
                             throw DirectionFailure("footwork 只接受 actor、loads 以及本次要求的 walk、steps、pace 或 air。")
                         }
                     } else { throw DirectionFailure("请给出一个完整的 floorInk 或单个 footwork 对象。") }
@@ -5123,49 +5152,53 @@ struct DirectorService {
                 if handInk {
                     guard document.count<=22_000,
                           let root=try JSONSerialization.jsonObject(with:document) as? [String:Any],
-                          Set(root.keys).isSubset(of:["paths","split","objectOver"]),
+                          Set(root.keys).isSubset(of:names(DirectorGripInk.CodingKeys.self)),
                           root["paths"] != nil,root["split"] != nil else {
                         throw DirectionFailure("局部只接受 paths、split 和可选 objectOver。不能替换角色、道具和持物关系。")
                     }
                 }
                 if eyePass {
                     guard document.count<=52_000,let root=try JSONSerialization.jsonObject(with:document) as? [String:Any],
-                          Set(root.keys)==["tracks"],let rows=root["tracks"] as? [[String:Any]],
-                          rows.allSatisfy({ Set($0.keys)==["shot","actor","keys"] }) else {
+                          Set(root.keys)==names(DirectorEyePass.CodingKeys.self),let rows=root["tracks"] as? [[String:Any]],
+                          rows.allSatisfy({ Set($0.keys)==names(DirectorEyePass.Take.CodingKeys.self) }) else {
                         throw DirectionFailure("只交 tracks 数组。每条轨道只写 shot、actor 与 keys。")
                     }
                 }
                 if expression,correction==nil {
                     guard document.count<=40_000,let root=try JSONSerialization.jsonObject(with:document) as? [String:Any],
-                          Set(root.keys)==["actor","poses","keys"] else {
+                          Set(root.keys)==names(DirectorExpression.CodingKeys.self) else {
                         throw DirectionFailure("请只返回当前演员 actor、poses 及 keys。")
                     }
                 }
                 if handling {
                     guard document.count<=16_000,
                           let root=try JSONSerialization.jsonObject(with:document) as? [String:Any],
-                          Set(root.keys).isSubset(of:["sizes","contact","angle","armOver","turns"]) else {
+                          Set(root.keys).isSubset(of:names(DirectorHandling.CodingKeys.self).subtracting(["wrap"])) else {
                         throw DirectionFailure("只交 sizes、contact、angle、armOver 和可选 turns，不能替换已经签发的原画。")
                     }
                 }
                 if framing {
                     guard document.count<=28_000,
                           let root=try JSONSerialization.jsonObject(with:document) as? [String:Any],
-                          Set(root.keys)==["camera"],let rows=root["camera"] as? [[String:Any]],
-                          rows.allSatisfy({ Set($0.keys)==["shot","keys"] || Set($0.keys)==["shot","window"] })
+                          Set(root.keys)==names(DirectorCameraPlan.CodingKeys.self),let rows=root["camera"] as? [[String:Any]],
+                          rows.allSatisfy({ row in
+                              let fields=Set(row.keys)
+                              return fields.count==2 && fields.contains("shot") &&
+                                  fields.isSubset(of:names(DirectorCameraPlan.Take.CodingKeys.self))
+                          })
                     else { throw DirectionFailure("运镜只交 camera 数组，逐行填写 shot 及 keys 或 window。") }
                 }
                 var value:T
                 if polish {
                     guard document.count<=24_000,
                           let packet=try? JSONSerialization.jsonObject(with:document) as? [String:Any],
-                          Set(packet.keys).isSubset(of:DirectorDetail.Polish.CodingKeys.allCases.map(\.stringValue)),
+                          Set(packet.keys).isSubset(of:names(DirectorDetail.Polish.CodingKeys.self)),
                           packet["fixes"] != nil,packet["accents"] != nil else {
                         throw DirectionFailure("特写复核请交 fixes 字典和 accents 数组。可选 glaze 字典、flatten 数组、foreground、eyeInk、intentional 数组。刻意保留的复核笔号放入 intentional。")
                     }
                     if let list=packet["eyeInk"] {
                         guard let groups=list as? [[String:Any]],groups.count<=2,
-                              groups.allSatisfy({ Set($0.keys).isSubset(of:DirectorDetail.Polish.EyeInk.CodingKeys.allCases.map(\.stringValue)) }) else {
+                              groups.allSatisfy({ Set($0.keys).isSubset(of:names(DirectorDetail.Polish.EyeInk.CodingKeys.self)) }) else {
                             throw DirectionFailure("eyeInk 应为数组，每项用 index 指定眼组，用 rim 或 iris 提交附加笔画。")
                         }
                     }
@@ -5288,6 +5321,7 @@ struct DirectorService {
                     board.issuedFootwork=novelLayout ? true : nil
                     board.issuedWalking=novelLayout ? true : nil
                     board.issuedViews=novelLayout ? true : nil
+                    board.issuedContacts=novelLayout ? true : nil
                     if novelLayout,board.shots.contains(where:{ $0.footwork?.contains(where:{ $0.walk != nil })==true }) {
                         throw DirectionFailure("步行落点要等角色原画完成后按实际腿长提交，本轮请省略 walk。")
                     }
@@ -5480,6 +5514,12 @@ struct DirectorService {
                     continue
                 }
                 keyDraft=nil
+                // A newly measured occlusion can appear after the very
+                // last syntax repair. Reserve one bounded, local request.
+                if finishing,decoded,attempt==attempts,exposureCredit==0,
+                   case let .run(_,_,blocked)?=(error as? DirectionFailure)?.correction,blocked != nil {
+                    exposureCredit=1
+                }
                 if attempt == attempts {
                     if finishing || gestures || detail { throw DirectorFinish.Rejected(note:reason) }
                     throw DirectionFailure(reason)

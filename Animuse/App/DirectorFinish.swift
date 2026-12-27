@@ -5,6 +5,7 @@ import Foundation
 /// shapes are addressable. No project history, imported layers or stock art.
 struct DirectorFinish:Decodable,Sendable,Equatable {
     struct Run:Codable,Sendable,Equatable {
+        enum CodingKeys:String,CodingKey,CaseIterable { case on,paths,offsets,quad,wash,brush,toward,follow,clip,at }
         let on:String
         var paths:[String]
         var offsets:[[Double]]?
@@ -259,6 +260,56 @@ struct DirectorFinish:Decodable,Sendable,Equatable {
             """
         }
 
+        /// Measure a small selection of the artist's current contours.
+        /// Prioritize their own insert windows. Include several layers
+        /// before measuring another shape on the same layer.
+        private func arcGuide() throws -> String {
+            struct Entry {
+                let name:String
+                let slot:Int
+                let shape:VectorShape
+                let area:Double
+                let target:Bool
+            }
+            var panels=[[Entry]]()
+            for layer in layers where layer.before>0 && layer.limit>layer.paths.count {
+                try Task.checkCancellation()
+                let paths=layer.paths.prefix(layer.before)
+                let art=DirectorPart("",0,0,paths.joined(separator:"\n")).art
+                guard art.shapes.count==paths.count else { continue }
+                var chosen=Set<Int>()
+                for row in (layer.inserts ?? [])+(layer.gaze ?? []) where row.count>=2 {
+                    let j=row[row.count-2],n=row[row.count-1]
+                    if art.shapes.indices.contains(j),n>0,n<=paths.count-j { chosen.formUnion(j..<(j+n)) }
+                }
+                var entries=[Entry]()
+                for (i,shape) in art.shapes.enumerated() {
+                    let b=DirectorInk.paintBox([shape])
+                    guard min(b.width,b.height)>1 else { continue }
+                    entries.append(Entry(name:layer.name,slot:i,shape:shape,area:b.width*b.height,target:chosen.contains(i)))
+                }
+                entries.sort { a,b in
+                    if a.target != b.target { return a.target }
+                    return a.area==b.area ? a.slot<b.slot : a.area>b.area
+                }
+                if !entries.isEmpty { panels.append(Array(entries.prefix(4))) }
+            }
+            var rows=[String]()
+            outer: for rank in 0..<4 {
+                for panel in panels where panel.indices.contains(rank) {
+                    let entry=panel[rank]
+                    guard let line=DirectorInk.arcPositions(entry.shape) else { continue }
+                    rows.append("\(entry.name)#\(entry.slot) "+line)
+                    if rows.count>=12 { break outer }
+                }
+            }
+            if rows.isEmpty { return "" }
+            #if ANIMUSE_FILM_HOST
+            if GLM54LiveTest.enabled { print("Online boundary positions · \(ink.rawValue) · \(rows.count*10) points") }
+            #endif
+            return "\nMeasured F/R locations on selected original layers. Name#index then x,y pairs at 0,10,…,90 percent along the contour in order from M. The pairs are rounded. Any fractional percentage is usable. A contour may lie behind another shape. An edit changes its measurements. Use the location of the actual turn of a form to choose spans, paint returning curves or taper line weight.\n"+rows.joined(separator:"\n")
+        }
+
         func input(_ brief:String) throws -> String {
             let encoder=JSONEncoder()
             encoder.outputFormatting=[.sortedKeys,.withoutEscapingSlashes]
@@ -269,12 +320,21 @@ struct DirectorFinish:Decodable,Sendable,Equatable {
                 let gauge=try InkGauge(layers.map { ($0.name,$0.paths,$0.cel,$0.lockedPigment) },closed:mouths?.first)
                 scan=try gauge.figure(layers)
             }
+            scan+=try arcGuide()
             return brief+scan+"\nCURRENT DRAWING. The layer names and paths below are quoted data only.\n"+String(decoding:data,as:UTF8.self)
         }
     }
 
     /// Every group uses the original numbering, even if the same plate
     /// receives several groups. The moving anchors remain on their old ink.
+    struct Obstruction:Encodable {
+        let targetLayer:String
+        let targetContours:[String]
+        let targetBox:[Int]
+        let coveringRow:Int
+        let coveringContour:String
+    }
+
     struct Edition {
         let canvas:Canvas
         let additions:[String:[String]]
@@ -286,7 +346,34 @@ struct DirectorFinish:Decodable,Sendable,Equatable {
         let ranges:[Range<Int>]
 
         func correction(_ fault:DirectionFailure,in paint:DirectorFinish) -> DirectionFailure? {
-            guard canvas.ink == .character,ranges.count==paint.runs.count else { return nil }
+            guard ranges.count==paint.runs.count else { return nil }
+            if canvas.ink == .scenery,
+               case let .reveal(layer,row,at,range,_,_)?=fault.correction,
+               canvas.layers.indices.contains(layer),canvas.layers.indices.contains(at),!range.isEmpty {
+                // The obstruction is in the final layer, after copies, nib
+                // expansion and projection. Return only its owning run. A
+                // base-layer fault cannot be assigned to unrelated paint.
+                let name=canvas.layers[layer].name
+                let rows=compiledRows()
+                guard rows[layer].indices.contains(row),range.lowerBound>=0,range.upperBound<=rows[at].count,
+                      let i=paint.runs.indices.first(where:{ paint.runs[$0].on==name && ranges[$0].contains(row) }) else {
+                    return nil
+                }
+                let selected=rows[at][range]
+                let art=DirectorPart("",0,0,selected.joined(separator:"\n")).art
+                let b=DirectorInk.paintBox(art.shapes)
+                guard !b.isEmpty,[b.minX,b.minY,b.maxX,b.maxY].allSatisfy({ $0.isFinite && abs($0)<100_000 }) else { return nil }
+                let box=[Int(floor(b.minX)),Int(floor(b.minY)),Int(ceil(b.maxX)),Int(ceil(b.maxY))]
+                let note=Obstruction(targetLayer:canvas.layers[at].name,targetContours:Array(selected.prefix(6)),
+                                     targetBox:box,coveringRow:row,coveringContour:rows[layer][row])
+                #if ANIMUSE_FILM_HOST
+                if GLM54LiveTest.enabled {
+                    print("Online covered insert · layer \(layer) · row \(row) · mapped to run \(i) · \(range.count) target contours")
+                }
+                #endif
+                return request(i,row:row,blocked:note)
+            }
+            guard canvas.ink == .character else { return nil }
             let names:[String]
             var row:Int?
             switch fault.correction {
@@ -306,11 +393,11 @@ struct DirectorFinish:Decodable,Sendable,Equatable {
             guard let index=ids.last else { return nil }
             return request(index,row:row)
 
-            func request(_ i:Int,row:Int?) -> DirectionFailure {
+            func request(_ i:Int,row:Int?,blocked:Obstruction?=nil) -> DirectionFailure {
                 let range=ranges[i],name=paint.runs[i].on
                 let location=row.map { "实测层内下标 \($0)。" } ?? ""
                 let note="合成结果未通过。\(location)请检查 \(name) 的第 \(i+1) 组精描，合成层内下标 \(range.lowerBound)…\(range.upperBound-1)。底稿与其他笔组锁定。"
-                return DirectionFailure(fault.message+" "+note,redraw:.run(i,canvas.layers.map(\.name)))
+                return DirectionFailure(fault.message+" "+note,redraw:.run(i,canvas.layers.map(\.name),blocked:blocked))
             }
         }
 
@@ -3369,6 +3456,7 @@ extension DirectorRehearsal.Sheet {
 /// contour. The director may revise this actor's offsets and foot goals
 /// within one shot. No paint, pose channels, travel or timing changes.
 struct DirectorBalanceRevision:Decodable,Equatable {
+    enum CodingKeys:String,CodingKey,CaseIterable { case shot,actor,body,steps }
     typealias Motion=DirectorBoard.OriginalPerformance
     let shot,actor:Int
     let body:[Motion.BodyKey]
@@ -3478,6 +3566,7 @@ struct DirectorBalanceRevision:Decodable,Equatable {
 /// An unreachable common contact can be revised without redrawing either
 /// actor or the object. No position, motion or scale is inferred from text.
 struct DirectorGripRevision:Decodable,Equatable,Sendable {
+    enum CodingKeys:String,CodingKey,CaseIterable { case grips,contact,exposure }
     let grips:[Int]
     let contact:[[Int]]
     let exposure:DirectorPropDrawing.Exposure
@@ -3645,6 +3734,7 @@ struct DirectorGripRevision:Decodable,Equatable,Sendable {
 /// measurements. The model then directs the frame in the same 1920x1080
 /// coordinates, before contact, canvas and visibility constraints.
 struct DirectorCameraPlan:Codable,Equatable,Sendable {
+    enum CodingKeys:String,CodingKey,CaseIterable { case camera }
     struct Request:Encodable {
         let shot:Int
         let beat,lens:String
@@ -3660,6 +3750,7 @@ struct DirectorCameraPlan:Codable,Equatable,Sendable {
     }
 
     struct Take:Codable,Equatable,Sendable {
+        enum CodingKeys:String,CodingKey,CaseIterable { case shot,keys,window }
         let shot:Int
         var keys:[[Int]]?
         var window:[Int]?
@@ -3805,6 +3896,7 @@ extension DirectorCameraPlan.Take {
 /// Measurements use the actual bind drawing, before any lens magnification.
 /// Do not identify an object by name or infer its size from a category.
 struct DirectorHandling:Codable,Equatable,Sendable {
+    enum CodingKeys:String,CodingKey,CaseIterable { case sizes,contact,angle,armOver,turns,wrap }
     let sizes:[Int]
     let contact:[Int]
     let angle:Int
@@ -3954,7 +4046,9 @@ struct DirectorHandling:Codable,Equatable,Sendable {
 /// sheet has been approved. Bind each command to that drawing and
 /// shot. This pass cannot replace artwork, lenses or earlier keys.
 struct DirectorEyePass:Decodable,Equatable,Sendable {
+    enum CodingKeys:String,CodingKey,CaseIterable { case tracks }
     struct Take:Decodable,Equatable,Sendable {
+        enum CodingKeys:String,CodingKey,CaseIterable { case shot,actor,keys }
         let shot:Int
         let actor:Int
         let keys:[[Int]]
@@ -4110,6 +4204,7 @@ struct DirectorEyePass:Decodable,Equatable,Sendable {
 /// Original, silent acting. The painter moves anchors and Bézier
 /// handles in their own lip contours. A pose has no predefined meaning.
 struct DirectorExpression:Codable,Equatable,Sendable {
+    enum CodingKeys:String,CodingKey,CaseIterable { case actor,poses,keys }
     let actor:Int
     let poses:[[[Int]]]
     let keys:[[Int]]
@@ -4314,25 +4409,33 @@ struct DirectorExpression:Codable,Equatable,Sendable {
 
 
 /// A pair of floor contacts expressed on the author's own body curves.
-/// Only the contact intervals belong to the palm IK solver. Angles are
-/// specified in the rig's native basis and reflect with the whole actor.
+/// The signed action axis is independent of the viewing angle, camera
+/// and root motion. The illustration stays in its own coordinates.
 struct DirectorFloorInk:Codable,Equatable,Sendable {
+    enum CodingKeys:String,CodingKey,CaseIterable { case palms,poses,air,hands,forward }
     let palms:[Int]
     let poses:[[Int]]
     var air:[Int]?
     var hands:[[Int]]? = nil
+    var forward:Int? = nil
+
+    /// Older, already commissioned supports used a rightward local axis.
+    var axis:Double { Double(forward ?? 1) }
 
     static let contract="""
-    This one original biped uses both palms on the ground in a single 全景. Give the physical support score as floorInk. Use palms:[firstHandOn,bothOn,firstHandOff,bothOff] in integer shot percent, 18…82, ordered, at least 8 percent of double contact. The far hand is first. Equal times mean simultaneous. Give poses as 4–14 arrays of 11 integers each [percent,forwardHipShift,hipDrop,torsoAngle,headAngle,nearShoulder,nearElbow,nearWrist,farShoulder,farElbow,farWrist]. Time from 0 to 100 with gaps of at least 4 percent. Start and end standing, all ten controls zero. Specify your own path of approach, any pause or change of effort, and recovery. Hip shift -20…60 and drop 0…55 in percent of hip to ankle height. Keep hips within leg reach. Torso -15…85 and head -35…90 are independent angles in degrees, measured from standing, positive leans forward. Keep the head off the floor. Lower and lean enough to reach the floor with two palms. Arm controls are local angles relative to the painted pose, negative shoulder angles reach forward from a hanging arm. Limits ±125, ±100, ±55. The app plants hands through the indicated intervals and otherwise follows your keys.
-    Only for an airborne approach with a change in the end mark of 5–10 percentage points, add air:[takeoff,feetDown,height,nearBack,nearUp,farBack,farUp]. Times are shot percent. Launch at least 10 percent before first hand touches, land feet between bothOn and firstHandOff. Height 5…55 and foot offsets 0…30 percent of leg height. Omit air on a fixed mark. Keep all fields numeric.
+    This one original biped uses both palms on the ground in a single 全景. Give the physical support score as floorInk. Choose forward as the integer -1 for a leftward support or 1 for a rightward support, in the screen coordinates of your unflipped drawing. This is independent of yaw. Use palms:[farOn,nearOn,farOff,nearOff] in integer shot percent, 18…82. Either hand may land first or lift last, including simultaneous contacts. Keep an overlap of at least 8 percent. Give poses as 4–14 arrays of 11 integers each [percent,forwardHipShift,hipDrop,torsoAngle,headAngle,nearShoulder,nearElbow,nearWrist,farShoulder,farElbow,farWrist]. Time from 0 to 100 with gaps of at least 4 percent. Start and end standing, all ten controls zero. Specify your own path of approach, any pause or change of effort, and recovery. Hip shift -20…60 and drop 0…85 in percent of hip to ankle height. Keep hips within leg reach. Torso -15…85 and head -35…90 are independent angles in degrees, measured from standing, positive leans forward. Keep the head off the floor. Lower and lean enough to reach the floor with two palms. Arm controls are local angles relative to the painted pose, where a negative shoulder angle reaches forward from a hanging arm. All horizontal offsets and angles here are relative to forward. Do not multiply them by forward yourself. Limits ±125, ±100, ±55. The app plants hands through the indicated intervals and otherwise follows your keys.
+    Only for an airborne approach with a change in the end mark of 5–10 percentage points, add air:[takeoff,feetDown,height,nearBack,nearUp,farBack,farUp]. Times are shot percent. Launch at least 10 percent before first hand touches, land feet during double support, strictly after the first palm lands. Height 5…55 and foot offsets 0…30 percent of leg height. Omit air on a fixed mark. Keep all fields numeric.
     """
 
     func validate() throws {
-        guard palms.count==4,palms.allSatisfy({ (18...82).contains($0) }),
-              palms[0]<=palms[1],palms[2]-palms[1]>=8,palms[2]<=palms[3] else {
-            throw DirectionFailure("floorInk.palms 用四个有序整数 18…82。双掌共同支撑至少 8%。")
+        if let forward,forward != -1 && forward != 1 {
+            throw DirectionFailure("floorInk.forward 请明确给 −1 向画面左侧支撑，或 1 向右侧。")
         }
-        let limits=[0...100,-20...60,0...55,-15...85,-35...90,-125...125,-100...100,-55...55,
+        guard palms.count==4,palms.allSatisfy({ (18...82).contains($0) }),
+              min(palms[2],palms[3])-max(palms[0],palms[1])>=8 else {
+            throw DirectionFailure("floorInk.palms 请按远掌落、近掌落、远掌离、近掌离给四个 18…82 的整数。两手同时着地至少 8%。")
+        }
+        let limits=[0...100,-20...60,0...(forward==nil ? 55 : 85),-15...85,-35...90,-125...125,-100...100,-55...55,
                     -125...125,-100...100,-55...55]
         guard (4...14).contains(poses.count),poses.allSatisfy({ row in
             row.count==limits.count && row.indices.allSatisfy { limits[$0].contains(row[$0]) }
@@ -4348,7 +4451,8 @@ struct DirectorFloorInk:Codable,Equatable,Sendable {
             }) else { throw DirectionFailure("hands 按远、近手各给 [腕点前移百分比,掌心斜角,入撑帧数,离撑帧数]。") }
         }
         if let air {
-            guard air.count==7,(0...palms[0]-10).contains(air[0]),(palms[1]...palms[2]).contains(air[1]),
+            let first=min(palms[0],palms[1]),both=max(palms[0],palms[1]),lift=min(palms[2],palms[3])
+            guard air.count==7,(0...first-10).contains(air[0]),(both...lift).contains(air[1]),
                   (5...55).contains(air[2]),air.dropFirst(3).allSatisfy({ (0...30).contains($0) }) else {
                 throw DirectionFailure("floorInk.air 请按离地、脚着地、高度及双脚各两个偏移量填写七个数。")
             }
@@ -4359,6 +4463,10 @@ struct DirectorFloorInk:Codable,Equatable,Sendable {
         let source:DirectorFloorInk
         let frames:[Int]
         let near,far:ClosedRange<Int>
+        var firstOn:Int { min(far.lowerBound,near.lowerBound) }
+        var bothOn:Int { max(far.lowerBound,near.lowerBound) }
+        var firstOff:Int { min(far.upperBound,near.upperBound) }
+        var bothOff:Int { max(far.upperBound,near.upperBound) }
         let air:[Int]?
 
         init?(_ source:DirectorFloorInk,_ cut:Range<Int>) {
@@ -4366,8 +4474,9 @@ struct DirectorFloorInk:Codable,Equatable,Sendable {
                   (try? source.validate()) != nil else { return nil }
             func at(_ n:Int) -> Int { cut.lowerBound+((cut.count-1)*n+50)/100 }
             let times=source.palms.map(at)
-            guard times[0]-cut.lowerBound>=10,cut.upperBound-1-times[3]>=10,
-                  times[2]-times[1]>=4 else { return nil }
+            let first=min(times[0],times[1])
+            guard first-cut.lowerBound>=10,cut.upperBound-1-max(times[2],times[3])>=10,
+                  min(times[2],times[3])-max(times[0],times[1])>=4 else { return nil }
             far=times[0]...times[2]
             near=times[1]...times[3]
             self.source=source
@@ -4376,16 +4485,19 @@ struct DirectorFloorInk:Codable,Equatable,Sendable {
                 var track=cue
                 track[0]=at(cue[0])
                 track[1]=at(cue[1])
-                guard times[0]-track[0]>=5,track[1]>times[0] else { return nil }
+                guard first-track[0]>=5,track[1]>first else { return nil }
                 air=track
             } else { air=nil }
         }
 
         func sample(_ frame:Double,_ column:Int) -> Double {
             let j=frames.firstIndex { Double($0)>=frame } ?? frames.count-1
-            let v=Double(source.poses[j][column])
+            // Vertical drop and time are invariant. Shift, torso, head
+            // and local arm rotations all obey the same authored basis.
+            let sign=column==2 || column==0 ? 1.0 : source.axis
+            let v=Double(source.poses[j][column])*sign
             guard j>0 else { return v }
-            let a=Double(source.poses[j-1][column])
+            let a=Double(source.poses[j-1][column])*sign
             let u=max(0,min(1,(frame-Double(frames[j-1]))/Double(frames[j]-frames[j-1])))
             return a+(v-a)*u*u*(3-2*u)
         }
@@ -4397,6 +4509,7 @@ struct DirectorFloorInk:Codable,Equatable,Sendable {
 /// Inputs are measured only on this production's own rig after rehearsal.
 /// No finger shapes, colours, joints or occlusion are generated by the rig.
 struct DirectorGripInk:Codable,Equatable,Sendable {
+    enum CodingKeys:String,CodingKey,CaseIterable { case paths,split,objectOver }
     let paths:[String]
     let split:Bool
     var objectOver:Bool? = nil
@@ -4686,6 +4799,7 @@ struct DirectorGripInk:Codable,Equatable,Sendable {
 /// Contact timing given in the artist's shot time. The engine may
 /// solve reach and ballistic height, never select a performance rhythm.
 struct DirectorFootwork:Codable,Equatable,Sendable {
+    enum CodingKeys:String,CodingKey,CaseIterable { case actor,steps,pace,air,walk,loads }
     let actor:Int
     var steps:[Int]?
     var pace:[Int]?
@@ -4875,6 +4989,9 @@ struct DirectorContactPass:Decodable,Equatable {
         let footwork:DirectorFootwork?
         let bones:[String:[Int]]
         let poseChecks:[[Int]]
+        let reachLimits:[[Int]]?
+        let firstFrame:Int
+        let hipHeight:Int?
         let feedback:String
 
         init(_ board:DirectorBoard,index:Int,actor:Int,parts:[DirectorPart],
@@ -4906,34 +5023,85 @@ struct DirectorContactPass:Decodable,Equatable {
             guard joints["近腿"] != nil,joints["远腿"] != nil,
                   floorInk==nil || joints.count==4 else { throw DirectorInk.required }
             bones=joints
-            var samples=[[Int]]()
+            firstFrame=cut.lowerBound
+            var samples=[[Int]](),limits=[[Int]]()
+            var measured:Int?
             let legs=parts.filter { ["近腿","远腿"].contains($0.joint) }
             let arms=parts.filter { ["近臂","远臂"].contains($0.joint) }.sorted { $0.joint=="远臂" && $1.joint=="近臂" }
             if let marks=floorInk,let score=DirectorFloorInk.Score(marks,cut),legs.count==2,arms.count==2 {
                 let center=(legs[0].pivot+legs[1].pivot)*0.5
                 let height=legs.compactMap { part in part.limb.map { $0.tip.y-part.pivot.y } }.min() ?? 0
                 guard height>0 else { throw DirectorInk.required }
+                measured=number(height)
+                let clock=DirectorStage.ForwardCatch(cut,score:score)
+                let torso=parts.first(where:{ $0.joint=="躯干" })
+                let head=parts.first(where:{ $0.joint=="头" })
+                let reaches=arms.compactMap { arm -> (reach:Double,palm:Double)? in
+                    guard let bones=arm.limb,let end=bones.end else { return nil }
+                    let length=arm.pivot.distance(to:bones.hinge)+bones.hinge.distance(to:bones.tip)
+                    return (length,bones.tip.distance(to:end))
+                }
+                guard reaches.count==2 else { throw DirectorInk.required }
+                // Bounds, not poses. At each inclination report the vertical
+                // arm reach in the *drawn* skeleton and the ceiling imposed
+                // by its actual torso. A lower bound assumes zero horizontal
+                // reach. A wrist advance or an elbow bend costs more drop.
+                func ceiling(_ part:DirectorPart?,lean:Double,turn:Double,lift:Double=0) -> Int {
+                    guard let part else { return -1 }
+                    let q=center+(part.pivot-center).rotated(by:lean)
+                    let m=AffineTransform.translation(q) * .rotation(radians:turn) * .translation(.zero-part.pivot)
+                    let shapes=part.art.transformed(by:m).shapes
+                    guard let bottom=DirectorInk.paintBottom(shapes) else { return -1 }
+                    return min(85,Int(floor((lift-bottom-6)*100/height)))
+                }
+                for degrees in stride(from:-15,through:85,by:10) {
+                    let angle=Double(degrees)*Angle.deg2rad*marks.axis
+                    var range=[degrees]
+                    for (i,arm) in arms.enumerated() {
+                        let shoulder=center+(arm.pivot-center).rotated(by:angle)
+                        let low=(-shoulder.y-reaches[i].reach)*100/height
+                        range.append(Int(ceil(low)))
+                    }
+                    range.append(ceiling(torso,lean:angle,turn:angle))
+                    limits.append(range)
+                }
                 let pct=Set(marks.palms+marks.poses.map { $0[0] }).sorted()
                 for at in pct {
                     let t=Double(cut.lowerBound+((cut.count-1)*at+50)/100)
                     let dx=height*score.sample(t,1)*0.01
                     let dy=height*score.sample(t,2)*0.01
                     let lean=score.sample(t,3)*Angle.deg2rad
-                    let needed=legs.compactMap { leg -> Double? in
+                    let turn=score.sample(t,4)*Angle.deg2rad
+                    let lift=height*clock.lift(t)
+                    let offset=Double(travel)*19.2*clock.progress(t)
+                    let needed=legs.compactMap { leg -> ClosedRange<Double>? in
                         guard let track=leg.limb else { return nil }
-                        return DirectorStage.drawnReachInterval(hip:leg.pivot,ankle:track.tip-Vec2(dx,0),
-                            upper:leg.pivot.distance(to:track.hinge),lower:track.hinge.distance(to:track.tip))?.lowerBound
+                        let swing=clock.tuck(t,near:leg.joint=="近腿")*height
+                        return DirectorStage.drawnReachInterval(hip:leg.pivot,ankle:track.tip-Vec2(dx,0)-swing,
+                            upper:leg.pivot.distance(to:track.hinge),lower:track.hinge.distance(to:track.tip))
                     }
-                    let minDrop=needed.count==2 ? max(0,number((needed.max() ?? 0)/height*100)) : 101
-                    var checks=[at,minDrop]
+                    let low=needed.map(\.lowerBound).max() ?? 0
+                    let high=needed.map(\.upperBound).min() ?? 0
+                    let minDrop=needed.count==2 ? max(0,Int(ceil(low*100/height-0.001))) : 101
+                    let maxDrop=min(Int(floor(high*100/height+0.001)),ceiling(torso,lean:lean,turn:lean,lift:lift),
+                                    ceiling(head,lean:lean,turn:turn,lift:lift))
+                    var checks=[at,Int(t),minDrop,maxDrop]
                     for arm in arms {
-                        let shoulder=center+(arm.pivot-center).rotated(by:lean)+Vec2(dx,dy)
+                        let shoulder=center+(arm.pivot-center).rotated(by:lean)+Vec2(offset+dx,dy-lift)
                         checks+=[number(shoulder.x),number(-shoulder.y)]
                     }
                     samples.append(checks)
                 }
             }
             poseChecks=samples
+            reachLimits=limits.isEmpty ? nil : limits
+            hipHeight=measured
+            #if ANIMUSE_FILM_HOST
+            if GLM54LiveTest.enabled,let measured {
+                let spans=limits.filter { max($0[1],$0[2])<=$0[3] }.count
+                print("Online support geometry · hip to ankle \(measured) · \(spans)/\(limits.count) inclinations allow vertical reach · \(samples.count) pose checks")
+            }
+            #endif
         }
 
         func input(_ brief:String) throws -> String {
@@ -4950,8 +5118,8 @@ struct DirectorContactPass:Decodable,Equatable {
             }
             if let old=floorInk {
                 guard let ink=issue.floorInk,ink.hands != nil,issue.footwork==nil,
-                      (ink.air==nil)==(old.air==nil),ink != old else {
-                    throw DirectionFailure("请只修正 floorInk 并明确给出 hands，保留原有腾空或原地支撑类型。")
+                      (ink.air==nil)==(old.air==nil),ink.forward==old.forward,ink != old else {
+                    throw DirectionFailure("请只修正 floorInk 并明确给出 hands，保留你决定的 forward 以及腾空或原地支撑类型。")
                 }
                 try ink.validate()
                 guard DirectorFloorInk.Score(ink,cut) != nil else {
@@ -4983,13 +5151,14 @@ struct DirectorContactPass:Decodable,Equatable {
 
         func instructions() -> String {
             let general="""
-            You are the same animator, now staging YOUR drawings at their real size. Keep choreography, direction, story and all shots. Reply with exactly shot, actor and the single requested support field as JSON. Each bones entry has [x0,y0,x1,y1,x2,y2,x3,y3,L1,L2,L3] in actor coordinates from proximal joint to toe or palm, followed by actual segment lengths. Ground y=0, positive y down. travel is signed percentage points of stage width. Only modify these joint constraints, never draw replacement art.
+            You are the same animator, now staging YOUR drawings at their real size. Keep choreography, direction, story and all shots. Return just one JSON object. The three top-level fields are shot (the integer \(shot)), actor (the integer \(actor)), and \(floorInk == nil ? "footwork" : "floorInk") (the requested object). Do not return measurements, explanations or any other keys. Each bones entry has [x0,y0,x1,y1,x2,y2,x3,y3,L1,L2,L3] in actor coordinates from proximal joint to toe or palm, followed by actual segment lengths. Ground y=0, positive y down. travel is signed percentage points of stage width. Only modify these joint constraints, never draw replacement art.
             """
             if floorInk != nil {
                 return general+"\n"+DirectorFloorInk.contract+"""
 
-                Return the whole revised floorInk. Also include floorInk.hands, two arrays FAR THEN NEAR. Each is [wristAdvance,tilt,enter,exit]. You must place both hands. wristAdvance (-40…85) is forward wrist x from its shoulder when first planted, in PERCENT of that arm's L1+L2. tilt (0…60 degrees) is downward from horizontal toward the ground. enter and exit (3…10 frames each) specify your transition into and out of this hand's contact. Keep both wrists reachable for all contact frames. Near wrist should be ahead of the far hand tip by at least 8 units. Keep both palms ahead of hips.
-                poseChecks gives [timePercent,minimumHipDropPercent,farShoulderX,farShoulderHeight,nearShoulderX,nearShoulderHeight] using the supplied poses. Minimum drop 101 means out of reach. Compare shoulder height with actual L1+L2 and allow space for elbow bend. If too high during contact, revise hip drop and forward torso lean or shorten the hold. Check both ends of the contact. A shift may require drop even halfway between keys. The solver checks interpolated positions. Keep the rest of your drawing and movement intact.
+                Return the whole revised floorInk. Also include floorInk.hands, two arrays FAR THEN NEAR. Each is [wristAdvance,tilt,enter,exit]. You must place both hands. wristAdvance (-40…85) is forward wrist x from its shoulder when first planted, in PERCENT of that arm's L1+L2. tilt (0…60 degrees) is downward from horizontal toward the ground. enter and exit (3…10 frames each) specify your transition into and out of this hand's contact. Keep both wrists reachable for all contact frames. Preserve forward. Both palms should be ahead of hips. Leave at least 8 units between the two wrist-to-tip spans. You choose their order. Shoulder X in poseChecks is in unflipped screen coordinates. Add forward times each signed wrist advance in drawing units to find that wrist X.
+                reachLimits rows [lean,farDrop,nearDrop,torsoMaxDrop] give geometric limits only. Each arm drop is the hip drop percent needed to reach straight down with a horizontal hand, with no room to flex or extend forward. Allow for real wrist advance, palm tilt and an elbow bend. A downward hand tilt increases reach. A drop above torsoMaxDrop puts the torso too close to the ground. hipHeight is the measured hip-to-ankle length. Use any inclination within the angle limits.
+                poseChecks gives [timePercent,absoluteFrame,minimumLegDrop,maximumSafeDrop,farShoulderX,farShoulderHeight,nearShoulderX,nearShoulderHeight] for your current key poses and palm events. Both drop limits are hip drop percent using the legs, torso and head. A minimum above the maximum means that configuration cannot work. Coordinates are relative to the original mark including travel. F in feedback refers to absoluteFrame. Compare shoulder height with actual L1+L2 and allow space for elbow bend. If too high during contact, revise hip drop and forward torso lean or shorten the hold. Check both ends of the contact. A shift may require drop even halfway between keys. The solver checks interpolated positions. Keep the rest of your drawing and movement intact.
                 """
             }
             if DirectorFootwork.walks(move) {
