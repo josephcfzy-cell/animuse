@@ -743,7 +743,8 @@ enum DirectorStage {
         return result
     }
 
-    static func detailNotes(_ parts:[DirectorPart],root:Layer,in p:Project) throws -> [String] {
+    static func detailNotes(_ parts:[DirectorPart],root:Layer,in p:Project,
+                            performedCuts:[Range<Int>]?=nil) throws -> [String] {
         let details = parts.filter { DirectorPartLayout.owners[$0.joint] != nil }
         guard !details.isEmpty else { return [] }
         let children = root.childIDs.compactMap { p.layer($0) }.filter { $0.parentID == root.id }
@@ -751,6 +752,7 @@ enum DirectorStage {
             let matches = children.filter { $0.name == root.name+" · "+label }
             return matches.count == 1 ? matches.first : nil
         }
+        var inkBudget=160_000
         for detail in details {
             let bad = DirectionFailure("\(root.name)的\(detail.joint)未通过分层绑定或动作复检。")
             guard root.tags.contains("director:drawn-rig"),let owner = DirectorPartLayout.owners[detail.joint],
@@ -770,7 +772,33 @@ enum DirectorStage {
                       return bone.tags.contains(owner == "躯干" ? "director:drawn-root" : "director:part:"+owner)
                   })
             else { throw bad }
-            let motion = face?.anim ?? source.anim
+            var motion = face?.anim ?? source.anim
+            if let performedCuts,let issued=detail.inkMovement {
+                // The final pass occurs after the actor's independent
+                // artwork has been animated. Check it against its own
+                // commands AND the inherited transform. A free opacity
+                // track must not be compared to the owner's blank track.
+                guard detail.inkIndex != nil,DirectorPartLayout.freeOwner(detail.joint)==owner,
+                      layer.tags.contains("director:issued-layer"),layer.tags.contains("director:ink-movement"),
+                      let actual=layer.pointAnimation else { throw bad }
+                var expected=layer
+                expected.pointAnimation=nil
+                expected.anim=detailMotion(motion)
+                try issued.bake(&expected,shots:performedCuts,clock:p.frameClock,budget:&inkBudget,attachment:nil)
+                guard let points=expected.pointAnimation,points.topology==actual.topology,
+                      points.keys.count==actual.keys.count else { throw bad }
+                for (key,recorded) in zip(points.keys,actual.keys) {
+                    let verified=VectorPointKey(id:recorded.id,time:key.time,positions:key.positions,
+                                               easing:key.easing,hold:key.hold)
+                    guard verified==recorded else {
+                        throw DirectionFailure("\(root.name)的\(detail.joint)动态笔画偏离模型签发的原始轨迹。")
+                    }
+                }
+                motion=expected.anim
+                #if ANIMUSE_GLM_LIVE
+                print("Online performed ink · \(actual.keys.count) sampled poses · \(issued.opacity?.count ?? 0) issued opacity keys")
+                #endif
+            }
             for channel in detailChannels {
                 let expected = motion[keyPath:channel]
                 var actual = layer.anim[keyPath:channel]
@@ -3267,6 +3295,65 @@ enum DirectorStage {
                      repair:repair,matches:matches,walks:walks,release:release,glances:glances,bows:bows)
     }
 
+    /// Merge actual vector point keys. Keep every existing sample of
+    /// the painted lids/hair intact, including held cut boundaries.
+    private static func applyExpression(_ plan:DirectorExpression.Score,actor:Int,cuts:[Range<Int>],
+                                        clock:FrameClock,to head:inout Layer) throws {
+        let fault=DirectionFailure("口部表演要求稳定的点序、原有图层和不冲突的眼眉、头发关键帧。")
+        guard let art=head.art,head.smartShapes==nil,clock.rate>0,
+              let base=plan.states.first,base.count==plan.slots.count else { throw fault }
+        let rest=PointEditing.points(in:art).map(\.position)
+        guard !rest.isEmpty,zip(plan.slots,base).allSatisfy({ k,q in rest.indices.contains(k) && rest[k]==q }) else {
+            throw fault
+        }
+        let prior=head.pointAnimation
+        if let prior {
+            try prior.validate(for:art)
+            guard prior.keys.allSatisfy({ key in
+                key.easing == .linear && plan.slots.allSatisfy { key.positions[$0]==rest[$0] }
+            }) else { throw fault }
+        }
+        // Use full-rate sampling only for changing segments. Add exact
+        // authored boundaries as well as any non-integral previous times.
+        var stamps=Set(prior?.keys.map(\.time) ?? [])
+        for row in plan.frames { stamps.insert(clock.seconds(row[0])) }
+        for (a,b) in zip(plan.frames,plan.frames.dropFirst()) where a[1] != b[1] {
+            for frame in a[0]...b[0] { stamps.insert(clock.seconds(frame)) }
+        }
+        guard stamps.count<=1_000_000/rest.count else {
+            throw DirectionFailure("口部、眼眉和发束合并后的点动画超过原画节点预算。请减少重复笔画或无效的中间姿势。")
+        }
+        let ends=Set(cuts.map { $0.upperBound-1 })
+        var track=VectorPointAnimation(art:art)
+        let times=stamps.sorted()
+        var cursor=0
+        let old=prior?.keys ?? []
+        for (i,t) in times.enumerated() {
+            try Task.checkCancellation()
+            if i>0,t-times[i-1]<=1e-7 { throw fault }
+            while cursor+1<old.count,old[cursor+1].time<=t+1e-9 { cursor+=1 }
+            let held = !old.isEmpty && old[cursor].time<=t && old[cursor].hold && cursor+1<old.count
+            var points=prior?.positions(at:t) ?? rest
+            let lip=plan.points(at:t*clock.rate)
+            for (k,v) in zip(plan.slots,lip) { points[k]=v }
+            let f=Int((t*clock.rate).rounded())
+            let cutEnd=ends.contains(f) && abs(t*clock.rate-Double(f))<0.00001
+            if held,!cutEnd,i+1<times.count,old[cursor+1].time<=times[i+1]+1e-9,
+               lip != plan.points(at:times[i+1]*clock.rate) {
+                // A held inherited channel cannot turn into a tween.
+                // End the hold at this time only for the new mouth points.
+                guard old[cursor].positions==old[cursor+1].positions else { throw fault }
+            }
+            let freeze=held && i+1<times.count && old[cursor+1].time<=times[i+1]+1e-9 &&
+                old[cursor].positions != old[cursor+1].positions
+            track.keys.append(.init(time:t,positions:points,easing:.linear,hold:cutEnd || freeze))
+            head.bounds=head.bounds.union(Rect.bounding(points:lip))
+        }
+        try track.validate(for:art)
+        head.pointAnimation=track
+        head.tags.append("director:authored-lips:\(actor)")
+    }
+
     /// The original drawing's face overlays can share its exact head bind.
     /// Do not infer bindings for stock or imported rigs.
     static func inheritDrawnHeadBinding(_ head:Layer,into overlay:inout Layer,in p:Project) {
@@ -4446,10 +4533,11 @@ enum DirectorStage {
     /// follow the final 24 fps cut. A longer take holds the low pose.
     struct ForwardCatch {
         let cut:Range<Int>
+        let score:DirectorFloorInk.Score?
         let start:Int
         let push:Int
-        var contact:Int { start+17 }
-        var absorbed:Int { start+21 }
+        var contact:Int { score?.near.lowerBound ?? (start+17) }
+        var absorbed:Int { score.map { ($0.near.lowerBound+$0.far.upperBound)/2 } ?? (start+21) }
         let release:Int
         let stand:Int
         let performance:DirectorBoard.CatchPerformance?
@@ -4469,9 +4557,20 @@ enum DirectorStage {
             return ease(absorbed,hold.lowerBound)-ease(push,push+4)
         }
         let dive:Bool
-        var takeoff:Int { start+4 }
-        var apex:Int { takeoff+5 }
-        var feetDown:Int { contact+3 }
+        var takeoff:Int { score?.air?[0] ?? (start+4) }
+        var apex:Int { score.map { (takeoff+$0.far.lowerBound)/2 } ?? (takeoff+5) }
+        var feetDown:Int { score?.air?[1] ?? (contact+3) }
+
+        init(_ cut:Range<Int>,score:DirectorFloorInk.Score) {
+            self.cut=cut
+            self.score=score
+            performance=nil
+            dive=score.air != nil
+            start=cut.lowerBound
+            push=score.far.upperBound
+            release=score.near.upperBound
+            stand=cut.upperBound-1
+        }
 
         private static func spans(_ performance:DirectorBoard.CatchPerformance?)
             -> (pause:Int,attempt:Int,press:Int,rise:Int) {
@@ -4494,6 +4593,7 @@ enum DirectorStage {
             self.cut=cut
             self.dive=dive
             self.performance=performance
+            self.score=nil
             let extra=(cut.count-minimum)/3
             let span=Self.spans(performance)
             // Never stretch an explicit pause or an immediate recovery to
@@ -4521,6 +4621,7 @@ enum DirectorStage {
         }
 
         func headTurn(_ frame:Double,lean:Double) -> Double {
+            if let score { return score.sample(frame,4) }
             guard performance != nil else { return 0.62*lean }
             func ease(_ a:Int,_ b:Int) -> Double {
                 let u=max(0,min(1,(frame-Double(a))/Double(b-a)))
@@ -4539,6 +4640,10 @@ enum DirectorStage {
         // horizontal approach ends as the second palm takes the load.
         func progress(_ frame:Double) -> Double {
             guard dive else { return 0 }
+            if let score {
+                let t=max(0,min(1,(frame-Double(takeoff))/Double(score.far.lowerBound-takeoff)))
+                return t*t*(3-2*t)
+            }
             let t=max(0,min(13,frame-Double(takeoff)))
             if t<2 { return t*t/44 }
             if t<=11 { return (t-1)/11 }
@@ -4549,6 +4654,10 @@ enum DirectorStage {
         /// the ballistic descent into the grounded forearm compression.
         func lift(_ frame:Double) -> Double {
             let t=frame-Double(takeoff)
+            if let score,let cue=score.air {
+                let u=max(0,min(1,t/Double(score.far.lowerBound-takeoff)))
+                return Double(cue[2])*0.04*u*(1-u)
+            }
             guard dive,t>0,t<12 else { return 0 }
             if t<=10 {
                 let u=t/12
@@ -4567,10 +4676,16 @@ enum DirectorStage {
                 let u=max(0,min(1,(frame-Double(a))/Double(b-a)))
                 return u*u*(3-2*u)
             }
+            if let score,let cue=score.air {
+                let scale=ease(takeoff,apex)*(1-ease(score.far.lowerBound,feetDown))
+                let x=near ? cue[3] : cue[5],y=near ? cue[4] : cue[6]
+                return Vec2(Double(x),Double(y))*(0.01*scale)
+            }
             let amount=ease(takeoff,takeoff+8)*(1-ease(contact-1,land))
             return Vec2(near ? 0.12 : 0.17,near ? 0.17 : 0.21)*amount
         }
         func hold(near:Bool) -> ClosedRange<Int> {
+            if let score { return near ? score.near : score.far }
             let lag=near ? 0 : 1
             return (contact-lag)...(release-lag)
         }
@@ -4578,6 +4693,9 @@ enum DirectorStage {
             func ease(_ a:Int,_ b:Int,at value:Double? = nil) -> Double {
                 let u=max(0,min(1,((value ?? frame)-Double(a))/Double(b-a)))
                 return u*u*(3-2*u)
+            }
+            if let score {
+                return (score.sample(frame,3),score.sample(frame,2)*0.01,score.sample(frame,1)*0.01,0)
             }
             let recovery=ease(release,stand)
             let falling=ease(start+2,start+18)-recovery
@@ -4634,8 +4752,11 @@ enum DirectorStage {
                 anim.y.setKey(time:time,value:shift.y,easing:.linear)
                 if part.hasSuffix("臂"),let chain=rig.drawnLimbs[part] {
                     anim.rotation.setKey(time:time,value:0,easing:.linear)
-                    for (j,amount) in [-38.0,-20,-8].enumerated() {
-                        draft.bones[chain[j]].anim.rotation.setKey(time:time,value:amount*phase.reach,easing:.linear)
+                    guard chain.count==3 else { return nil }
+                    for j in 0..<3 {
+                        let column=part=="近臂" ? j+5 : j+8
+                        let angle=clock.score?.sample(Double(frame),column) ?? ([-38.0,-20,-8][j]*phase.reach)
+                        draft.bones[chain[j]].anim.rotation.setKey(time:time,value:angle,easing:.linear)
                     }
                 } else if rig.drawnTrails[part]==nil {
                     let turn=part=="头" ? clock.headTurn(Double(frame),lean:phase.lean) : phase.lean
@@ -4645,6 +4766,9 @@ enum DirectorStage {
             }
         }
         guard let n=try lockDrawnCrouch(rig,cut:clock.cut,in:&draft,travel:travel,forward:clock) else { return nil }
+        // Double support can also be a hold. The palm solver has checked
+        // both contacts. Only the archived impact action mandates a rebound.
+        if clock.score != nil { p=draft;return n }
         // The forearms must actually fold on impact and open on push-off.
         for name in ["近臂","远臂"] {
             guard let chain=rig.drawnLimbs[name] else { return nil }
@@ -5109,7 +5233,7 @@ enum DirectorStage {
             else { return nil }
             // Never move the pelvis unexpectedly in the air to hide
             // a binding that cannot reach the authored foot targets.
-            if diving || kneeHold != nil,abs(drop-desired)>0.01 { return nil }
+            if diving || kneeHold != nil || forward?.score != nil,abs(drop-desired)>0.01 { return nil }
             peak=max(peak,drop); apex=max(apex,height)
             candidate.layers[rig.base].anim.x.setKey(time:t,value:x+offset+shift*mirror,easing:.linear)
             if recovery != nil || forward != nil {
@@ -5149,7 +5273,7 @@ enum DirectorStage {
             try Task.checkCancellation()
             let height=airborneHeight(t)
             let offset=displacement(t)
-            if let forward,diving || kneeHold != nil {
+            if let forward,diving || kneeHold != nil || forward.score != nil {
                 let phase=forward.sample(t*24,kneeDrop:kneeDrop)
                 let root=candidate.layers[rig.base].anim
                 let shadow=candidate.layers[rig.shadow].anim
@@ -11313,6 +11437,18 @@ enum DirectorStage {
             for shot in walk.shots.dropLast() { handSeams[cuts[shot].upperBound-1,default:[]].insert(walk.actor) }
         }
         try bakeProps(possessions.values.sorted(by:{ $0.layer < $1.layer }),cuts:cuts,rigs:rigs,handSeams:handSeams,into:&p)
+        // The palm owns the trajectory. Local orientation and the
+        // side of the overlap are additional, explicitly issued data.
+        for (name,issue) in board.inkHandling ?? [:] {
+            guard board.requiresGrasp(name),let prop=possessions[name],
+                  let model=originalProps?[name],let first=prop.moments.first,
+                  let measurements=try DirectorHandling.Window(name:name,board:board,model:model,sources:sources,cuts:cuts),
+                  try issue.revised(model,window:measurements).grasp==model.grasp else {
+                throw DirectionFailure("持物尺寸、握点或角色绑定已与模型的定稿比例不符。")
+            }
+            let arm=rigs[first.holder].joints["近臂"].map { p.layers[$0] }
+            try applyHandling(issue,layer:prop.layer,arm:arm,cuts:cuts,in:&p)
+        }
         if let name=board.heldInsert,board.caseAction(for:name) {
             guard let model=originalProps?[name],model.operates,let slot=possessions[name]?.layer else {
                 throw DirectionFailure("开合道具缺少可动盖面或持有者。")
@@ -11470,6 +11606,20 @@ enum DirectorStage {
             try applyEyes(parts,rig:rig,actor:actor,board:board,cuts:visible,repair:shotRepair,
                           matches:matched,walks:walks,release:release,fixtures:fixtures,
                           tracking:tracking,bows:bowCels[actor] ?? [],in:&p)
+        }
+        if let plans=board.inkActing {
+            guard plans.count<=rigs.count,Set(plans.map(\.actor)).count==plans.count else { throw DirectorInk.required }
+            for plan in plans where !plan.poses.isEmpty {
+                let i=plan.actor
+                guard sources.indices.contains(i),case .drawing(let parts)=sources[i],
+                      let head=parts.first(where:{ $0.joint=="头" }),let slot=rigs[i].joints["头"],
+                      let area=DirectorExpression.Window(board,actor:i,head:head,cuts:cuts) else {
+                    throw DirectionFailure("已登记的表演口线在当前角色画稿中找不到。")
+                }
+                let score=try area.drawing(plan)
+                let clock=p.frameClock
+                try applyExpression(score,actor:i,cuts:cuts,clock:clock,to:&p.layers[slot])
+            }
         }
         var inkBudget=160_000
         let motionClock=p.frameClock
@@ -13951,6 +14101,54 @@ enum DirectorStage {
         lock(&p.camera.zoom,zoom)
     }
 
+    private static func applyHandling(_ control:DirectorHandling,layer index:Int,arm:Layer?,
+                                      cuts:[Range<Int>],in p:inout Project) throws {
+        var layer=p.layers[index]
+        guard layer.tags.contains("director:ink-grasp"),layer.pivot == .zero else { throw DirectorInk.required }
+        if control.armOver {
+            guard let arm,arm.kind == .vector,arm.art?.isEmpty==false,
+                  arm.tags.contains("director:issued-layer"),arm.boundBoneIDs.count==3,
+                  arm.maskStencils.isEmpty,layer.maskStencils.isEmpty else {
+                throw DirectionFailure("持握遮挡需要独立的已绑定手臂色层。")
+            }
+            // An inverted animated silhouette leaves the original hand
+            // visible. Never draw or paste a second hand over the prop.
+            layer.installMaskStack([MaskStencil(source:arm.id,inverted:true,excludeStrokes:true)])
+        }
+        if let keys=control.turns,!keys.isEmpty {
+            let flight=layer.anim.rotation
+            var combined=Track(defaultValue:Double(control.angle))
+            var previous=0.0
+            for (i,cut) in cuts.enumerated() {
+                try Task.checkCancellation()
+                let rows=keys.filter { $0[0]==i+1 }
+                let end=cut.upperBound-1
+                // Adjacent shots can hold the same turn. Preserve flight
+                // keys between them. A key at a fractional frame remains
+                // at the exact time issued, including shutter samples.
+                if rows.isEmpty {
+                    for key in flight.keys {
+                        let position=key.time*p.frameClock.rate
+                        if position>=Double(cut.lowerBound)-0.0001 && position<=Double(end)+0.0001 {
+                            combined.setKey(time:key.time,value:key.value+previous,easing:key.easing)
+                        }
+                    }
+                } else {
+                    for row in rows {
+                        let frame=Double(cut.lowerBound)+Double(cut.count-1)*Double(row[1])/100
+                        let time=frame/p.frameClock.rate
+                        previous=Double(row[2])
+                        combined.setKey(time:time,value:flight.value(at:time)+previous,
+                                        easing:row[1]==100 ? .segmentStep : .linear)
+                    }
+                }
+            }
+            layer.anim.rotation=combined
+        }
+        layer.tags.append("director:measured-grasp")
+        p.layers[index]=layer
+    }
+
     private static func bakeProps(_ props:[PropContinuity],cuts:[Range<Int>],rigs:[Rig],handSeams:[Int:Set<Int>],into p:inout Project) throws {
         guard let first = props.compactMap({ $0.moments.first?.shot }).min(),
               let end = cuts.last?.upperBound else { return }
@@ -15038,13 +15236,15 @@ enum DirectorStage {
                 head.tags.contains("director:detail:\(i+1):"+DirectorBoard.DetailLens.face.rawValue)
             if measured { portraits[i]=head.id }
         }
-        try validateShotPresence(cuts:cuts,members:members,required:required,project:p,portraits:portraits)
+        let projected:Set<Int> = board.issuedBindings==true ? Set(inserts.keys) : []
+        try validateShotPresence(cuts:cuts,members:members,required:required,project:p,
+                                 portraits:portraits,projectedInserts:projected)
     }
 
     /// Scan every existing picture frame, not only the first/middle/last.
     /// This is an evaluated drawable presence check, not a pixel/silhouette audit.
     static func validateShotPresence(cuts:[Range<Int>],members:[[Layer]],required:[[Int]],project p:Project,
-                                     portraits:[Int:UUID] = [:]) throws {
+                                     portraits:[Int:UUID] = [:],projectedInserts:Set<Int> = []) throws {
         let clock = p.frameClock
         guard let total = clock.count(seconds:p.duration), total > 0, total <= 1440,
               !cuts.isEmpty, cuts.count == required.count, cuts.first?.lowerBound == 0,
@@ -15088,7 +15288,10 @@ enum DirectorStage {
                         }
                         let dx = min(c.x+w,box.maxX)-max(c.x-w,box.minX)
                         let dy = min(c.y+h,box.maxY)-max(c.y-h,box.minY)
-                        return dx > 8 && dy > 8
+                        // An insert can be physically smaller than eight stage
+                        // units and still occupy hundreds of output pixels.
+                        let scale=projectedInserts.contains(k) ? z : 1
+                        return dx*scale > 8 && dy*scale > 8
                     }
                     guard visible else {
                         if unavailable {

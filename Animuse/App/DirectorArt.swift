@@ -47,6 +47,7 @@ struct DirectorPart: Codable {
     var inkIndex:Int? = nil
     var floorInk:VectorArt? = nil
     var inkMovement:DirectorInk.Movement? = nil
+    var inkFace:DirectorDrawing.FaceMap? = nil
     var portrait:DirectorPortrait? = nil
     // Optional clean plate from the same drawing request. Never insert it
     // into the indexed contours used by fingers, eyes or a paired turn.
@@ -453,6 +454,7 @@ struct DirectorPart: Codable {
         var copy = Self(joint:joint,pivot:pivot,art:replacement,limb:limb,trail:trail,embrace:embrace)
         copy.inkIndex = inkIndex
         copy.floorInk = floorInk
+        copy.inkFace = inkFace
         copy.inkMovement = inkMovement
         copy.hiddenInk = hiddenInk
         if joint == "头",art.shapes.map(\.commands) == replacement.shapes.map(\.commands) {
@@ -484,6 +486,7 @@ struct DirectorPart: Codable {
         var part = Self(joint:joint,pivot:pivot,art:art,limb:limb,trail:trail,embrace:embrace).withFingers(fingers)
         part.inkIndex = inkIndex
         part.floorInk = floorInk
+        part.inkFace = inkFace
         part.inkMovement = inkMovement
         part.hiddenInk = hiddenInk
         return part
@@ -492,6 +495,7 @@ struct DirectorPart: Codable {
         var copy = Self(joint:joint,pivot:pivot,art:art,limb:limb,trail:trail,embrace:embrace)
         copy.inkIndex = inkIndex
         copy.floorInk = floorInk
+        copy.inkFace = inkFace
         copy.inkMovement = inkMovement
         copy.hiddenInk = hiddenInk
         return copy
@@ -500,6 +504,7 @@ struct DirectorPart: Codable {
         var part = Self(joint:joint,pivot:pivot,art:art,limb:limb,trail:trail,embrace:points)
         part.inkIndex = inkIndex
         part.floorInk = floorInk
+        part.inkFace = inkFace
         part.inkMovement = inkMovement
         part.hiddenInk = hiddenInk
         return part
@@ -525,6 +530,7 @@ struct DirectorPart: Codable {
             .withFingers(fingers?.map { $0.mirrored })
         copy.inkIndex = inkIndex
         copy.floorInk = floorInk?.transformed(by:.scale(-1,1))
+        copy.inkFace = inkFace
         copy.inkMovement = inkMovement?.reflected()
         copy.hiddenInk = hiddenInk?.transformed(by:.scale(-1,1))
         copy.portrait = portrait
@@ -1312,6 +1318,7 @@ struct DirectorDrawing:Decodable {
         var hair:[[Int]]? = nil
         var fingers:[[Int]]? = nil
         var eyeGroups:[[Int]]? = nil
+        var faceMap:DirectorDrawing.FaceMap?
         private(set) var declaresFingers = false
         private(set) var declaresEyeGroups = false
         // This flag is derived from the request channel, never from JSON.
@@ -1322,7 +1329,7 @@ struct DirectorDrawing:Decodable {
         var underpaint:[String]? = nil
         var ground:DirectorInk.Ground? = nil
         var portrait:DirectorPortrait? = nil
-        private enum CodingKeys:String, CodingKey { case part, x, y, paths, limb, embrace, trail, cel, hair, fingers, eyeGroups, underpaint, ground, portrait }
+        private enum CodingKeys:String, CodingKey { case part, x, y, paths, limb, embrace, trail, cel, hair, fingers, eyeGroups, underpaint, ground, portrait, faceSurface, lips }
         init(part:String, x:Int, y:Int, paths:[String], limb:[Int]? = nil, embrace:[Int]? = nil, trail:Trail? = nil, cel:[Int]? = nil, hair:[[Int]]? = nil, fingers:[[Int]]? = nil, eyeGroups:[[Int]]? = nil) {
             self.part = part; self.x = x; self.y = y; self.paths = paths
             self.limb = limb; self.embrace = embrace; self.trail = trail; self.cel = cel; self.hair = hair; self.fingers = fingers; self.eyeGroups = eyeGroups
@@ -1409,6 +1416,10 @@ struct DirectorDrawing:Decodable {
             hair = try? box.decode([[Int]].self,forKey:.hair)
             declaresEyeGroups = box.contains(.eyeGroups)
             eyeGroups = try? box.decode([[Int]].self,forKey:.eyeGroups)
+            if directPaths,part=="头",let planes=try? box.decode([Int].self,forKey:.faceSurface),
+               let marks=try? box.decode([Int].self,forKey:.lips) {
+                faceMap = .init(faceSurface:planes,lips:marks)
+            }
             declaresFingers = box.contains(.fingers) && (try? box.decodeNil(forKey:.fingers)) == false
             fingers = try? box.decode([[Int]].self,forKey:.fingers)
             if let trail = try? box.decode(Trail.self, forKey: .trail) { self.trail = trail }
@@ -1423,6 +1434,20 @@ struct DirectorDrawing:Decodable {
                 if let first=group.first { limit=min(limit,first) }
             }
             return limit
+        }
+
+        // A child follows its owner and cannot own a second skeleton.
+        // Removing an inapplicable hint must preserve movement, pigment,
+        // underpaint and all valid issued controls on this *same* layer.
+        mutating func removeIndependentSkeleton() {
+            limb=nil
+            trail=nil
+            embrace=nil
+            hair=nil
+            eyeGroups=nil
+            fingers=nil
+            declaresEyeGroups=false
+            declaresFingers=false
         }
 
         // Insert behind the current paint, so a bridge between local
@@ -2976,7 +3001,7 @@ struct DirectorDrawing:Decodable {
     // Distinct contiguous areas on a single, fully opaque graded path.
     // A gradual change has no abrupt 13-unit step at the boundary.
     // Use visible, composited samples only, even for the same layer.
-    private struct RampEvidence {
+    fileprivate struct RampEvidence {
         var path = -1
         var area=0
         var difference=0
@@ -2984,8 +3009,9 @@ struct DirectorDrawing:Decodable {
         var accepted=false
     }
 
-    private static func rampEvidence(_ grid:[Pigment?],surface:[Int],side:Int,minimum:Int,
-                                     visible:Int,scale:Int) -> RampEvidence {
+    fileprivate static func rampEvidence<Ink>(_ grid:[Ink?],surface:[Int],side:Int,minimum:Int,
+                                     visible:Int,scale:Int,separation:Int,lightness:(Ink)->Int,
+                                              distinct:(Ink,Ink)->Bool) -> RampEvidence {
         guard grid.count==side*side,surface.count==grid.count else { return RampEvidence() }
         func neighbours(_ i:Int) -> [Int] {
             var out=[Int]()
@@ -2995,7 +3021,7 @@ struct DirectorDrawing:Decodable {
             if i%side != side-1 { out.append(i+1) }
             return out
         }
-        let luma=grid.map { $0?.lightness ?? -1 }
+        let luma=grid.map { $0.map(lightness) ?? -1 }
         // Flood the darkest (or lightest) pixels in order. The first
         // connected set of sufficient size yields a conservative bound
         // for the entire patch, irrespective of an isolated highlight.
@@ -3042,11 +3068,11 @@ struct DirectorDrawing:Decodable {
             let difference=luma[b]-luma[a],middle=(luma[b]+luma[a])/2
             var edges=0
             for i in cells where luma[i]<middle {
-                for j in neighbours(i) where surface[j]==path && luma[j]>=middle && luma[j]-luma[i]<1300 {
+                for j in neighbours(i) where surface[j]==path && luma[j]>=middle && luma[j]-luma[i]<separation {
                     edges+=1
                 }
             }
-            let valid=difference>=1300 && dark.distinguishesPlane(light) && edges>=4*scale
+            let valid=difference>=separation && distinct(dark,light) && edges>=4*scale
             let found=RampEvidence(path:path,area:cells.count,difference:max(0,difference),crossings:edges,accepted:valid)
             if valid { return found }
             if found.area>best.area { best=found }
@@ -3141,7 +3167,8 @@ struct DirectorDrawing:Decodable {
         guard proof.edges>=4*scale else {
             var grading=""
             if part.inkIndex != nil,glazed>0 {
-                let ramp=rampEvidence(grid,surface:surface,side:side,minimum:minimum,visible:seen,scale:scale)
+                let ramp=rampEvidence(grid,surface:surface,side:side,minimum:minimum,visible:seen,scale:scale,
+                                          separation:1300,lightness:{ $0.lightness },distinct:{ $0.distinguishesPlane($1) })
                 if painter.indices.contains(ramp.path) {
                     let source=painter[ramp.path]
                     #if ANIMUSE_FILM_HOST
@@ -4807,19 +4834,36 @@ struct DirectorDrawing:Decodable {
     /// Read actual ink through vertical slices. Even a subpixel curved
     /// stroke can cross the cheek silhouette without its box leaving the
     /// head. Sample each occupied span on the painted planes below it.
-    static func checkLipSurface(_ head:VectorArt,strokes:[[String]],issue:DirectorDetail,
-                                fit:DirectorInk.Registration,silent:Bool) throws {
-        guard !strokes.isEmpty,let ids=issue.faceSurface else { return }
-        let planes=Set(ids)
-        let layers=head.shapes.enumerated().map { index,shape -> ArtProbe in
-            let ring=LiveCloth.polygon(shape)
-            return .init(slot:index,layer:"头",owner:"头",ring:ring,bounds:Rect.bounding(points:ring),field:nil)
-        }.reversed()
-        let correction:DirectorDetail.Section=silent ? .restMouth : .mouths
-        for (i,cel) in strokes.enumerated() {
-            try Task.checkCancellation()
-            let lines=DirectorPart("",0,0,cel.joined(separator:"\n")).art.shapes
-            guard lines.count==cel.count,!lines.isEmpty else { throw DirectorInk.required }
+    // The original long-shot drawing must stand on its own. The
+    // optional close-up need not be accepted or even commissioned.
+    struct FaceMap:Codable,Equatable,Sendable {
+        let faceSurface,lips:[Int]
+
+        func inserting(_ count:Int,at first:Int) -> Self {
+            func shifted(_ i:Int)->Int { i>=first ? i+count : i }
+            return .init(faceSurface:faceSurface.map(shifted),lips:lips.map(shifted))
+        }
+    }
+
+    struct LipSeat {
+        private let layers:[ArtProbe]
+        let planes:Set<Int>
+        let fit:DirectorInk.Registration
+
+        init(_ head:VectorArt,planes:[Int],excluding:Set<Int>,fit:DirectorInk.Registration) {
+            self.planes=Set(planes)
+            self.fit=fit
+            layers=head.shapes.indices.reversed().compactMap { index in
+                guard !excluding.contains(index) else { return nil }
+                let ring=LiveCloth.polygon(head.shapes[index])
+                return ArtProbe(slot:index,layer:"头",owner:"头",ring:ring,bounds:Rect.bounding(points:ring),field:nil)
+            }
+        }
+
+        // A mouth may sit to either side and at any height. Report
+        // intervals of visible paint, never a suggested mouth position.
+        func survey(_ lines:[VectorShape],label:String,trace:Bool=true) -> String? {
+            var missed=0,other=[Int:Int]()
             var misses=[Vec2](),points=0
             for shape in lines {
                 let ring=LiveCloth.polygon(shape)
@@ -4840,25 +4884,100 @@ struct DirectorDrawing:Decodable {
                         for weight in [0.15,0.5,0.85] {
                             let p=Vec2(x,ys[t-1]+(ys[t]-ys[t-1])*weight)
                             points+=1
-                            if let top=layers.first(where:{ $0.contains(p) }),planes.contains(top.slot) { continue }
-                            misses.append(p)
+                            if let top=layers.first(where:{ $0.contains(p) }) {
+                                if planes.contains(top.slot) { continue }
+                                other[top.slot,default:0]+=1
+                            }
+                            if misses.count<3 { misses.append(p) }
+                            missed+=1
                         }
                     }
                 }
             }
-            let width=DirectorInk.meanWidth(lines)*fit.scale
             #if ANIMUSE_FILM_HOST
-            if GLM54LiveTest.enabled {
-                print("Online lip support · \(silent ? "rest" : "switch") \(i) · \(points-misses.count)/\(points) · local width \(width)")
+            if trace,GLM54LiveTest.enabled {
+                print("Online lip support · \(label) · \(points-missed)/\(points) · local width \(DirectorInk.meanWidth(lines)*fit.scale)")
             }
             #endif
-            guard points>=12,misses.count*5<=points else {
-                let outside=misses.prefix(2).map { p in
-                    let x=Int((p.x*fit.scale+fit.dx).rounded()),y=Int((p.y*fit.scale+fit.dy).rounded())
-                    return "[\(x),\(y)]"
-                }.joined(separator:",")
-                throw DirectionFailure("第 \(i+1) 组唇部有 \(misses.count)/\(points) 个着色采样点未落在露出的 faceSurface 上，问题靠近 \(outside)。请把嘴角和轮廓放回实际脸面，至少 80% 采样需在面内，保留原表情与角度。",close:correction)
+            if points>=12,missed*5<=points { return nil }
+            func x(_ v:Double)->Int { Int((v*fit.scale+fit.dx).rounded()) }
+            func y(_ v:Double)->Int { Int((v*fit.scale+fit.dy).rounded()) }
+            let box=DirectorInk.paintBox(lines)
+            let outside=misses.map { "[\(x($0.x)),\(y($0.y))]" }.joined(separator:",")
+            var report="口线 \(missed)/\(points) 个着色点未落在露出的 faceSurface 上，问题靠近 \(outside)。"
+            if !other.isEmpty {
+                let ids=other.keys.sorted { (other[$0] ?? 0)>(other[$1] ?? 0) }.prefix(5)
+                report+="被这些笔画承托或遮住（编号/点数）"+ids.map { "\($0)/\(other[$0] ?? 0)" }.joined(separator:"、")+"。"
             }
+            let span=Rect.bounding(points:layers.filter { planes.contains($0.slot) }.flatMap(\.ring))
+            guard !box.isEmpty,!span.isEmpty else { return report }
+            var heights=[box.minY,box.center.y,box.maxY]
+            let dy=max(box.height,span.height/14)
+            for scale in [-2.0,-1,1,2] { heights.append(box.center.y+scale*dy) }
+            var seen=Set<Int>()
+            for sy in heights.sorted() where seen.insert(y(sy)).inserted {
+                var start:Int?,runs=[String]()
+                for j in 0...112 {
+                    let px=span.minX+span.width*Double(j)/112
+                    let on=j<112 && planes.contains(layers.first(where:{ $0.contains(Vec2(px,sy)) })?.slot ?? -1)
+                    if on,start==nil { start=x(px) }
+                    if !on,let left=start {
+                        if x(px)>left { runs.append("\(left)…\(x(px))") }
+                        start=nil
+                    }
+                }
+                report+=" y=\(y(sy)) 处脸面 x "+(runs.isEmpty ? "空" : runs.prefix(5).joined(separator:"、"))+"。"
+            }
+            return report
+        }
+    }
+
+    static func checkBaseFace(_ parts:[Piece],bank:[[String]]?) throws {
+        guard let head=parts.first(where:{ $0.part=="头" }),head.directPaths,head.inkFailure==nil else { return }
+        let failure=DirectionFailure("请核对头层 faceSurface 和 lips，分别列出实际脸面和静态嘴部的从零起笔号，不含眼组、活动发束。四组独立口型或嘴部完全遮挡时 lips 用空数组。",redraw:.faceMap)
+        guard let map=head.faceMap,Set(map.faceSurface).count==map.faceSurface.count,
+              Set(map.lips).count==map.lips.count,map.lips.count<=6,
+              (map.faceSurface+map.lips).allSatisfy(head.paths.indices.contains),
+              Set(map.faceSurface).isDisjoint(with:map.lips),bank==nil || map.lips.isEmpty else { throw failure }
+        if map.lips.isEmpty,bank==nil { return }
+        guard !map.faceSurface.isEmpty else { throw failure }
+        let ids=Set(map.faceSurface+map.lips)
+        for row in (head.eyeGroups ?? [])+(head.hair ?? []) where row.count>=2 {
+            let first=row[0],count=row[1]
+            guard head.paths.indices.contains(first),count>0,count<=head.paths.count-first else { continue }
+            if !ids.isDisjoint(with:first..<(first+count)) { throw failure }
+        }
+        let art=DirectorPart("",0,0,head.paths.joined(separator:"\n")).art
+        guard art.shapes.count==head.paths.count else { throw DirectorInk.required }
+        let seat=LipSeat(art,planes:map.faceSurface,excluding:Set(map.lips),fit:.init(scale:1,dx:0,dy:0))
+        if let bank {
+            for (i,paths) in bank.enumerated() {
+                let marks=DirectorPart("",0,0,paths.joined(separator:"\n")).art.shapes
+                if let report=seat.survey(marks,label:"base switch \(i)") {
+                    throw DirectionFailure("第 \(i+1) 组"+report+"请在实际可见脸面内重画口型。",redraw:.mouths)
+                }
+            }
+        } else {
+            let marks=map.lips.map { art.shapes[$0] }
+            if let report=seat.survey(marks,label:"base rest") {
+                throw DirectionFailure(report+"请核实脸面编号，按脸部透视重画原嘴部，保留原表情。",redraw:.faceMap)
+            }
+        }
+    }
+
+    static func checkLipSurface(_ head:VectorArt,strokes:[[String]],issue:DirectorDetail,
+                                fit:DirectorInk.Registration,silent:Bool) throws {
+        guard !strokes.isEmpty,let ids=issue.faceSurface else { return }
+        let seat=LipSeat(head,planes:ids,excluding:[],fit:fit)
+        let correction:DirectorDetail.Section=silent ? .restMouth : .mouths
+        for (i,cel) in strokes.enumerated() {
+            try Task.checkCancellation()
+            let lines=DirectorPart("",0,0,cel.joined(separator:"\n")).art.shapes
+            guard lines.count==cel.count,!lines.isEmpty else { throw DirectorInk.required }
+            if let report=seat.survey(lines,label:(silent ? "rest " : "switch ")+String(i)) {
+                throw DirectionFailure("第 \(i+1) 组"+report+"请把嘴角和整个口形留在可见脸面。",close:correction)
+            }
+            let width=DirectorInk.meanWidth(lines)*fit.scale
             if silent && width<1.4 {
                 let actual=String(format:"%.2f",width)
                 throw DirectionFailure("闭口在局部画板上的有效线宽仅 \(actual)。请按实际面积加厚到平均至少 1.4 个局部单位，保留嘴角和表情。",close:correction)
@@ -5486,10 +5605,7 @@ struct DirectorDrawing:Decodable {
             guard piece.limb != nil || piece.trail != nil || piece.embrace != nil ||
                   piece.hair != nil || piece.declaresEyeGroups || piece.eyeGroups != nil ||
                   piece.fingers != nil || piece.declaresFingers else { continue }
-            var clean=Piece(part:piece.part,x:piece.x,y:piece.y,paths:piece.paths,cel:piece.cel)
-            clean.underpaint=piece.underpaint
-            clean.directPaths=piece.directPaths
-            pieces[i]=clean
+            pieces[i].removeIndependentSkeleton()
             changed.insert(i)
         }
         let torso=pieces.first(where:{ $0.part=="躯干" }).flatMap(paint)
@@ -5715,6 +5831,7 @@ struct DirectorDrawing:Decodable {
                     result[i]=result[i].withArt(art)
                 }
                 result[i].inkIndex=i
+                if pieces[i].part=="头" { result[i].inkFace=pieces[i].faceMap }
                 if let track=pieces[i].inkMovement {
                     guard DirectorPartLayout.freeOwner(result[i].joint) != nil else { throw DirectorInk.required }
                     result[i].inkMovement=try track.onActor(result[i].art,dy:offset)
@@ -6546,7 +6663,7 @@ extension DirectorScenery {
             let slots=local.indices.filter { local[$0].lens==DirectorBoard.DetailLens.fixture.rawValue }.map { $0+1 }
             throw DirectionFailure(issue.message,redraw:.targets(slots,local.map { $0.moves.count }))
         }
-        if issuedInk==true { try checkPaintedFocus(shots:local.count) }
+        if issuedInk==true { try checkPaintedFocus(local) }
         let sites=pieces.compactMap(\.surface)
         guard sites.count<=1 else { throw DirectionFailure("每个场地最多一处 paint.mark 细节。") }
         for i in places.indices where places[i]==location && board.shots.indices.contains(i) {
@@ -6646,7 +6763,9 @@ extension DirectorScenery {
         return try measureProduction(native,marks:marks)
     }
 
-    fileprivate struct ProductionContour {
+    // Character readback and scenery visibility must grade the same
+    // signed gradient, including intermediate stops and transparency.
+    struct ProductionContour {
         let bounds:Rect
         let lines:[[Vec2]]
         let opacity:Double
@@ -6827,7 +6946,10 @@ extension DirectorScenery {
     /// fixation. A valid index and an in-bounds rectangle do not mean that
     /// the plate is visible through the layers over it. Pose moving paths
     /// on the same shot-relative timeline used by the editor.
-    private func checkPaintedFocus(shots:Int) throws {
+    private func checkPaintedFocus(_ local:[DirectorBoard.Shot]) throws {
+        let shots=local.count
+        let slots=local.indices.filter { local[$0].lens==DirectorBoard.DetailLens.fixture.rawValue }.map { $0+1 }
+        let actors=local.map { $0.moves.count }
         var selected=[Int:[Detail]]()
         for piece in pieces {
             for row in (piece.inserts ?? [])+(piece.gaze ?? []) {
@@ -6877,8 +6999,17 @@ extension DirectorScenery {
                     if let j=read.obstruction,let above=pieces.firstIndex(where:{ $0.name==plates[j].name }) {
                         let adjust=j>i && pieces[original].depth==pieces[above].depth &&
                             (pieces[original].foreground==true)==(pieces[above].foreground==true)
-                        report=DirectionFailure(message+" 遮挡来自图层 \(above)。请保持构图与主体，调整遮挡关系。",redraw:adjust ? .stacking : nil)
-                    } else { report=DirectionFailure(message+" 请检查遮片、透明度和运动位置。") }
+                        if let row=read.stroke,pieces[above].paths.indices.contains(row) {
+                            let note="在 \(moment)% 仅露出 \(read.exposed)/\(read.samples) 个样本。遮挡来自图层 \(above) 第 \(row) 笔。下标均从零起算。"
+                            report=DirectionFailure(message+note,
+                                redraw:.reveal(above,row,original,detail.paths,slots,actors))
+                        } else {
+                            report=DirectionFailure(message+" 遮挡来自图层 \(above)。请保持构图与主体，调整遮挡关系。",
+                                                    redraw:adjust ? .stacking : .targets(slots,actors))
+                        }
+                    } else {
+                        report=DirectionFailure(message+" 请检查遮片、透明度和运动位置。",redraw:.targets(slots,actors))
+                    }
                 }
                 pending=unseen
             }
@@ -8342,9 +8473,10 @@ struct DirectorPropDrawing: Codable, Sendable {
         let box=drawing.bounds
         // Preserve the native paint order. Read the model's actual
         // graduated paint, including the stroke immediately below it.
-        let grid=24
+        let grid=washes==nil ? 24 : 48
         var pixels=[Int](repeating:-1,count:grid*grid)
-        for shape in drawing.shapes {
+        var surface=pixels
+        for (slot,shape) in drawing.shapes.enumerated() {
             try Task.checkCancellation()
             guard let rgb=DirectorCelPaint.rgb(shape.fillHex),shape.opacity>0 else { continue }
             let ring=LiveCloth.polygon(shape)
@@ -8377,6 +8509,7 @@ struct DirectorPropDrawing: Codable, Sendable {
                     if priorTone>=0 || a>=0.995 {
                         let value=light*a+Double(max(0,priorTone))*(1-a)
                         pixels[y*grid+x]=max(0,min(255,Int(value.rounded())))
+                        surface[y*grid+x]=a>=0.995 && wash != nil ? slot : -1
                     }
                 }
             }
@@ -8395,15 +8528,28 @@ struct DirectorPropDrawing: Codable, Sendable {
             n+=frequencies[tone]
             if n>=minimum { high=tone;break }
         }
+        let report="亮度范围 \(low)…\(high)，相差 \(high-low)，目标为至少 38。以物体可见区 \(total) 格计，每端至少 \(minimum) 格。"
         guard high-low>=38 else {
-            throw DirectionFailure("道具的亮面和暗面未在最终画稿中清楚露出；请把两块真实色面画在同一物体上，不要靠极小装饰或被盖住的色块。")
+            throw DirectionFailure(report+"请给道具主体画两块可见的相接明暗面，单体物件也可在大面积的原笔上用 shading。保留原有造型和握点。")
         }
         let gridInk:[Int?]=pixels.map { $0<0 ? nil : $0 }
         let proof=DirectorDrawing.planeEvidence(gridInk,side:grid,minimum:max(8,(total*8+99)/100)) {
             abs($0-$1)>=38
         }
-        guard proof.largest*100>=total*72,proof.adjoining else {
-            throw DirectionFailure("道具主体需要连贯轮廓和沿同一条边相接的大块亮暗面。请把高光和阴影画在主体上，去掉孤立色片和碎点。")
+        var adjacent=proof.adjoining
+        if !adjacent,surface.contains(where:{ $0>=0 }) {
+            let ramp=DirectorDrawing.rampEvidence(gridInk,surface:surface,side:grid,minimum:minimum,
+                                                    visible:total,scale:grid/24,separation:38,
+                                                    lightness:{ $0 },distinct:{ abs($0-$1)>=38 })
+            adjacent=ramp.accepted
+            #if ANIMUSE_FILM_HOST
+            if GLM54LiveTest.enabled {
+                print("Online object ramp · slot \(ramp.path) · \(ramp.area)/\(total) · contrast \(ramp.difference) · \(ramp.crossings) cross sections · accepted \(ramp.accepted)")
+            }
+            #endif
+        }
+        guard proof.largest*100>=total*72,adjacent else {
+            throw DirectionFailure(report+"道具主体需要连贯轮廓和沿同一条边相接的大块亮暗面。请把高光和阴影画在主体上，去掉孤立色片和碎点。")
         }
         return drawing
     }

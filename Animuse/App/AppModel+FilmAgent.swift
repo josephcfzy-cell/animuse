@@ -417,7 +417,7 @@ private struct FilmDrawingHold {
     let basketID: UUID?
     let localActors: Int
     let hasBackdrop: Bool
-    let board: DirectorBoard
+    var board: DirectorBoard
     let adjusted: Int
     var planNotes: FilmPlanNotes? = nil
     var adaptation: DirectorNovelAdaptation.Result? = nil
@@ -795,7 +795,7 @@ private struct FilmSavedComposition: Codable {
     let document: String
     let brief: String
     let seconds: Int
-    let board: DirectorBoard
+    var board: DirectorBoard
     var actors: [Int:Actor]
     var sets: [String:DirectorScenery]
     var props: [String:DirectorPropDrawing]
@@ -1024,6 +1024,7 @@ extension AppModel {
               saved.document==filmProductionDocumentID,!filmAgent.saveWarning,
               saved.board.shots.count==filmAgent.reel?.shots,!saved.sets.isEmpty,!saved.actors.isEmpty
         else { throw FilmRequestError.failed }
+        try await GLM54LiveTest.shared.checkDraftDirection(saved.board,props:saved.props)
         try await GLM54LiveTest.shared.checkArchive(scenery:Array(saved.sets.values),props:Array(saved.props.values),
                                                      actors:saved.actors.values.map { $0.parts })
         if let prop=saved.board.heldInsert,saved.board.caseAction(for:prop) {
@@ -2128,6 +2129,7 @@ extension AppModel {
             var script: FilmAgentStory.Script
             var freshCommonObjects=Set<String>()
             var freshPerformance=false
+            var freshGrips=Set<String>()
             let origin: String
             var drawnMouths: [Int:[[VectorShape]]] = [:]
             var lockedSets:[String:DirectorScenery] = [:]
@@ -2664,6 +2666,7 @@ extension AppModel {
                                     _ = try $0.checkedArt(requireVolume:board.originalLook != nil)
                                 }
                             if board.requiresSharedGrips(name) { freshCommonObjects.insert(name) }
+                            if board.requiresGrasp(name),drawing.lid==nil,drawing.casework==nil { freshGrips.insert(name) }
                             filmAgent.steps.append("原创道具 · " + name)
                         }
                         try check()
@@ -2948,12 +2951,65 @@ extension AppModel {
                     }
                 }
                 try await assembleCast()
-                if staged.issuedBindings==true,staged.inkCamera==nil,!assets.hasBackdrop,
-                   assets.actorIDs.isEmpty,!reuseCast,saved==nil,resume==nil {
+                if staged.issuedBindings==true,staged.novelLayout==true,!assets.hasBackdrop,
+                   assets.actorIDs.isEmpty,!reuseCast,!isEpisode {
+                    // The draft is one snapshot. Never restore a new pivot against
+                    // an old grasp, or a signed expression against different ink.
+                    func checkpointDirection() async throws {
+                        hold?.board=staged
+                        hold?.props=originalProps
+                        progress?.board=staged
+                        progress?.props=originalProps
+                        try await persistDraft()
+                    }
                     freshPerformance=staged.shots.contains { shot in
                         (shot.originalPerformance ?? []).contains { $0.body != nil && $0.travel==nil }
                     }
-                    let sheet=try DirectorCameraPlan.requests(staged,brief:brief,cuts:voicePlan.paced(staged).cuts(seconds),sources:sources)
+                    let clock=voicePlan.paced(staged).cuts(seconds)
+                    for name in originalProps.keys.sorted() where staged.requiresGrasp(name) {
+                        guard let prop=originalProps[name],prop.lid==nil,prop.casework==nil else { continue }
+                        guard let measurements=try DirectorHandling.Window(name:name,board:staged,model:prop,
+                                                                           sources:sources,cuts:clock) else {
+                            throw DirectionFailure("没有取得模型所画持物角色的近臂和头部尺寸，无法复核比例。")
+                        }
+                        if let signed=staged.inkHandling?[name] {
+                            let checked=try signed.revised(prop,window:measurements)
+                            guard checked.grasp==prop.grasp else {
+                                throw DirectionFailure("草稿的持物比例与该角色原画不一致。")
+                            }
+                            continue
+                        }
+                        try check()
+                        update("按画稿比例核对持物",0.371)
+                        let take=try await client.directHandling(prop,window:measurements,brief:brief,
+                                                                 includePaths:freshGrips.contains(name))
+                        try check()
+                        if staged.inkHandling==nil { staged.inkHandling=[:] }
+                        staged.inkHandling?[name]=take.control
+                        originalProps[name]=take.art
+                        try await checkpointDirection()
+                        if let g=take.art.grasp {
+                            filmAgent.steps.append("模型按原画比例指定 \(name) 长边 \(g[2])，转动键 \(take.control.turns?.count ?? 0) 个")
+                        }
+                    }
+                    for (i,source) in sources.enumerated() {
+                        guard staged.inkActing?.contains(where:{ $0.actor==i }) != true,
+                              case let .drawing(parts)=source,drawnMouths[i]==nil,
+                              let head=parts.first(where:{ $0.joint=="头" }),
+                              let sheet=DirectorExpression.Window(staged,actor:i,head:head,cuts:clock) else { continue }
+                        try check()
+                        update("按已画口线编排无声表演",0.372)
+                        if let performance=try await client.directExpression(sheet,brief:brief) {
+                            try check()
+                            if staged.inkActing==nil { staged.inkActing=[] }
+                            staged.inkActing?.append(performance)
+                            try await checkpointDirection()
+                            let note=performance.poses.isEmpty ? "沿用已画口线" :
+                                "口部表演 \(performance.poses.count) 张姿势，\(performance.keys.count) 个关键帧"
+                            filmAgent.steps.append(staged.cast[i].name+" · "+note)
+                        }
+                    }
+                    let sheet=try DirectorCameraPlan.requests(staged,brief:brief,cuts:clock,sources:sources)
                     if !sheet.isEmpty {
                         update("按原画构图和运镜",0.373)
                         let plan=try await client.directCamera(staged,requests:sheet,brief:brief)
@@ -2961,6 +3017,8 @@ extension AppModel {
                         staged.inkCamera=plan
                         filmAgent.steps.append("模型按原画范围编排 \(plan.camera.count) 镜构图与运镜")
                     }
+                    try staged.inkCamera?.validate(staged)
+                    try await checkpointDirection()
                 }
                 hold = nil
                 if controls.turnaround {
@@ -3273,6 +3331,16 @@ extension AppModel {
                     }
                 }
             }
+            // Keep the original unpaced shot durations. Promote only the
+            // accepted joint curves, leaving failed rehearsals unreachable.
+            if restaged,board.issuedBindings==true,var snapshot=progress,
+               snapshot.board.shots.count==board.shots.count {
+                for i in board.shots.indices {
+                    snapshot.board.shots[i].originalPerformance=board.shots[i].originalPerformance
+                }
+                progress=snapshot
+                try await persistDraft()
+            }
             trace.step("动作编排完成 · 进入面部与镜头检查")
             // Use one face pass for the review copy, repair copy and delivery.
             // A silent listener's closed switch never enters the voice schedule.
@@ -3549,7 +3617,7 @@ extension AppModel {
                         }
                         continue
                     }
-                    filmAgent.steps.append(contentsOf:try DirectorStage.detailNotes(parts,root:root,in:film))
+                    filmAgent.steps.append(contentsOf:try DirectorStage.detailNotes(parts,root:root,in:film,performedCuts:proofCuts))
                     let detailNotes = DirectorDrawing.detailNotes(parts,style:board.sharedArtDirection+" "+role.design,
                                                                   closeUp:board.needsPortraitDetail(i))
                     for note in detailNotes { filmAgent.steps.append(role.name+" · 原画待核对 · "+note) }

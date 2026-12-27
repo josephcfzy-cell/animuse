@@ -23,7 +23,7 @@ actor GLM54LiveTest {
         if prompt.hasPrefix("PERSPECTIVE PAINT.") || prompt.contains("FULL HUMAN FIGURE") {
             return "preset"
         }
-        if let artStage,["finish","gestures","detail","polish","insert","rehearsal","reach","balance","camera"].contains(artStage) || DirectorInk(rawValue:artStage) != nil { return artStage }
+        if let artStage,["finish","gestures","detail","polish","insert","rehearsal","reach","balance","camera","handling","expression"].contains(artStage) || DirectorInk(rawValue:artStage) != nil { return artStage }
         if prompt.contains("Adapt these ordered events") { return "adaptation" }
         if prompt.contains("continuity editor") { return "review" }
         if prompt.hasPrefix("DIRECTOR FIELD REVISION.") { return "field-repair" }
@@ -182,11 +182,25 @@ actor GLM54LiveTest {
                 poseBytes=Data(text[a...b].utf8)
             }
         }
-        if stage=="camera" {
-            cameraBytes=nil
+        if stage=="expression" {
+            expressionBytes=nil
             if let text=try? CloudWire.extractText(provider:.anthropic,data:data),
                let a=text.firstIndex(of:"{"),let b=text.lastIndex(of:"}"),a<b {
-                cameraBytes=Data(text[a...b].utf8)
+                expressionBytes=Data(text[a...b].utf8)
+            }
+        }
+        if stage=="handling" {
+            handlingBytes=nil
+            if let text=try? CloudWire.extractText(provider:.anthropic,data:data),
+               let a=text.firstIndex(of:"{"),let b=text.lastIndex(of:"}"),a<b {
+                handlingBytes=Data(text[a...b].utf8)
+            }
+        }
+        if stage=="camera" {
+            if let text=try? CloudWire.extractText(provider:.anthropic,data:data),
+               let a=text.firstIndex(of:"{"),let b=text.lastIndex(of:"}"),a<b {
+                cameraHistory.append(Data(text[a...b].utf8))
+                if cameraHistory.count>6 { cameraHistory.removeFirst() }
             }
         }
         if stage=="balance" {
@@ -224,7 +238,7 @@ actor GLM54LiveTest {
                 let response=Data(text[a...b].utf8)
                 passBytes=response
                 passHistory.append(response)
-                if passHistory.count>4 { passHistory.removeFirst() }
+                if passHistory.count>5 { passHistory.removeFirst() }
             }
         }
         if let medium=DirectorInk(rawValue:stage) {
@@ -573,8 +587,12 @@ actor GLM54LiveTest {
         approvedActions=[]
         balanceTake=nil
         balanceChanges=[]
-        cameraBytes=nil
+        cameraHistory=[]
         signedCamera=nil
+        handlingBytes=nil
+        signedHandling=[:]
+        expressionBytes=nil
+        signedExpressions=[]
         balanceBytes=nil
         rehearsalSource=nil
         rehearsalTake=nil
@@ -610,6 +628,7 @@ actor GLM54LiveTest {
                   shot.prop==check.prop,shot.carry==check.carry,shot.handoff==check.handoff,
                   shot.palmPath==check.palmPath,shot.handshakeBeat==check.handshakeBeat,
                   shot.flight==check.flight,shot.throwArc==check.throwArc,
+                  shot.floorInk==check.floorInk,shot.catchPerformance==check.catchPerformance,
                   shot.propAction==check.propAction,shot.actorView==check.actorView else {
                 print("Online layout mismatch · shot \(i+1) · motion \(moves==check.moves && actions==(check.originalPerformance ?? [])) · marks \(shot.end==check.end) · lens \(shot.lens==check.lens)")
                 throw FilmRequestError.failed
@@ -745,21 +764,77 @@ actor GLM54LiveTest {
         print("Online reach registered · \(grips[4]) px · \(contact.count) model keys · \(final.paths.count) paths unchanged")
     }
 
-    private var cameraBytes:Data?
+    private var expressionBytes:Data?
+    private var signedExpressions=[DirectorExpression]()
+
+    func confirmExpression(_ issue:DirectorExpression) throws {
+        guard let data=expressionBytes,
+              try JSONDecoder().decode(DirectorExpression.self,from:data)==issue,
+              !signedExpressions.contains(where:{ $0.actor==issue.actor }) else { throw FilmRequestError.failed }
+        signedExpressions.append(issue)
+        expressionBytes=nil
+        print("Online expression receipt · actor \(issue.actor) · \(issue.poses.count) poses · \(issue.keys.count) keys")
+    }
+
+    private var handlingBytes:Data?
+    private var signedHandling=[String:DirectorHandling]()
+
+    func confirmHandling(_ issue:DirectorHandling,window:DirectorHandling.Window,
+                         base:DirectorPropDrawing,final:DirectorPropDrawing) throws {
+        guard let data=handlingBytes,
+              try JSONDecoder().decode(DirectorHandling.self,from:data)==issue,
+              issue.sizes.count==2,issue.sizes[1]>0,issue.contact.count==2,
+              let initial=base.grasp,initial==window.priorGrip,let output=final.grasp,
+              base.paths==final.paths,base.washes==final.washes,
+              base.grips==nil,final.grips==nil,base.lid==nil,final.lid==nil,
+              base.casework==nil,final.casework==nil,
+              accepted[.prop]?.contains(where:{
+                  $0.rows==[base.paths] && $0.grasp==initial && $0.washes==[base.washes]
+              })==true else { throw FilmRequestError.failed }
+        let height=window.reference.height
+        let span=Int((Double(height*issue.sizes[0])/Double(issue.sizes[1])).rounded())
+        guard output==issue.contact+[span,issue.angle],signedHandling[window.object]==nil else {
+            throw FilmRequestError.failed
+        }
+        signedHandling[window.object]=issue
+        accepted[.prop,default:[]].append(try DirectorInk.prop.proof(final))
+        handlingBytes=nil
+        print("Online relative size · \(issue.sizes) · figure \(height) · hand \(window.reference.wristToPalm) · \(initial[2]) to \(span) · \(issue.turns?.count ?? 0) turns · arm over \(issue.armOver) · ink locked")
+    }
+
+    private var cameraHistory=[Data]()
     private var signedCamera:DirectorCameraPlan?
 
-    func confirmCameras(_ plan:DirectorCameraPlan) throws {
-        guard let bytes=cameraBytes,
-              try JSONDecoder().decode(DirectorCameraPlan.self,from:bytes)==plan else { throw FilmRequestError.failed }
+    func confirmCameras(_ plan:DirectorCameraPlan,receipts:[Data]) throws {
+        guard receipts.last==cameraHistory.last,let first=receipts.first else { throw FilmRequestError.failed }
+        var seen=cameraHistory[...]
+        var assembled=try JSONDecoder().decode(DirectorCameraPlan.self,from:first).camera
+        for (n,reply) in receipts.enumerated() {
+            guard let i=seen.firstIndex(of:reply) else { throw FilmRequestError.failed }
+            seen=seen.suffix(from:i+1)
+            if n==0 { continue }
+            let patches=try JSONDecoder().decode(DirectorCameraPlan.self,from:reply).camera
+            var changed=Set<Int>()
+            for row in patches {
+                guard changed.insert(row.shot).inserted,
+                      let slot=assembled.firstIndex(where:{ $0.shot==row.shot }) else { throw FilmRequestError.failed }
+                assembled[slot]=row
+            }
+            print("Online camera correction · \(changed.count) submitted · \(assembled.count-changed.count) shots unchanged")
+        }
+        guard assembled==plan.camera else { throw FilmRequestError.failed }
         signedCamera=plan
-        cameraBytes=nil
+        cameraHistory=[]
         let count=plan.camera.reduce(0) { $0+($1.keys?.count ?? 0) }
         let windows=plan.camera.filter { $0.window != nil }.count
         print("Online camera receipt · \(count) keys · \(windows) measured detail windows · exact response")
     }
 
     private func checkFrames(_ p:Project,_ board:DirectorBoard,_ cuts:[Range<Int>]) throws {
-        guard signedCamera==board.inkCamera else { throw FilmRequestError.failed }
+        guard signedCamera==board.inkCamera,signedHandling==(board.inkHandling ?? [:]),
+              signedExpressions==(board.inkActing ?? []) else {
+            throw FilmRequestError.failed
+        }
         guard let plan=signedCamera else { return }
         try plan.validate(board)
         var samples=0,protected=0
@@ -1114,7 +1189,10 @@ actor GLM54LiveTest {
         }
         print("Online joint keys · stage · "+Self.jointSummary(board)+" · additional retained \(passed) omitted \(missing)")
         guard missing==0 else { throw FilmRequestError.failed }
-        if board.novelLayout==true { try Self.checkUnboundJoints(board,project:p,cuts:cuts) }
+        if board.novelLayout==true {
+            try Self.checkUnboundJoints(board,project:p,cuts:cuts)
+            try Self.checkFloorKeys(board,project:p,cuts:cuts)
+        }
         for (n,shot) in board.shots.enumerated() {
             for move in shot.stagedMotion where !move.curves.isEmpty {
                 let prefix="director:original-performance:\(n+1):\(move.curves.count):"
@@ -1256,6 +1334,31 @@ actor GLM54LiveTest {
 
     /// Look for *unrequested* rotations too. A matching instructed elbow
     /// must not mask an old walk solver swaying a different shoulder.
+    private static func checkFloorKeys(_ board:DirectorBoard,project p:Project,cuts:[Range<Int>]) throws {
+        for (i,shot) in board.shots.enumerated() where shot.authoredSupport {
+            guard let source=shot.floorInk,shot.catchPerformance==nil,let clock=shot.catchClock(cuts[i]),
+                  let root=p.layers.first(where:{ $0.parentID==nil && $0.order==30 }),
+                  let head=p.layers.first(where:{ $0.parentID==root.id && $0.tags.contains("director:body:头") }),
+                  let torso=p.layers.first(where:{ $0.parentID==root.id && $0.tags.contains("director:body:躯干") }) else {
+                throw FilmRequestError.failed
+            }
+            let cut=cuts[i]
+            func at(_ t:Int) -> Int { cut.lowerBound+((cut.count-1)*t+50)/100 }
+            let dates=source.palms.map(at)
+            guard clock.hold(near:false)==(dates[0]...dates[2]),clock.hold(near:true)==(dates[1]...dates[3]),
+                  root.tags.contains(where:{ $0.hasPrefix("director:palm-plant:\(dates[1]):\(dates[3]):") }),
+                  root.tags.contains(where:{ $0.hasPrefix("director:dual-plant:\(dates[0]):\(dates[2]):") }) else {
+                throw FilmRequestError.failed
+            }
+            for row in source.poses {
+                let t=p.frameClock.seconds(at(row[0]))
+                guard abs(head.anim.rotation.value(at:t)-Double(row[4]))<1e-5,
+                      abs(torso.anim.rotation.value(at:t)-Double(row[3]))<1e-5 else { throw FilmRequestError.failed }
+            }
+            print("Online floor support · \(source.poses.count) poses · \(dates) · ink and contact intervals matched")
+        }
+    }
+
     private static func checkUnboundJoints(_ board:DirectorBoard,project p:Project,cuts:[Range<Int>]) throws {
         let hands=try board.propHolders()
         var checks=0
@@ -1295,8 +1398,43 @@ actor GLM54LiveTest {
         if checks>0 { print("Online unbound holds · \(checks) joint frames · no extra rotation") }
     }
 
+    private static func checkCubicInk(_ commands:[String],medium:DirectorInk) throws {
+        var count=0,peak=0.0
+        for raw in commands {
+            let words=raw.split(whereSeparator:{ $0.isWhitespace || $0=="," })
+            guard words.count==13,words[1]=="K" else { continue }
+            let v=words.dropFirst(2).compactMap { Double($0) }
+            guard v.count==11 else { throw FilmRequestError.failed }
+            let tokens=try medium.resolve(raw,over:[],magnification:8).split(separator:" ")
+            guard tokens.count>6,tokens[1]=="M",tokens.last=="Z" else { throw FilmRequestError.failed }
+            let knots=[Vec2(v[0],v[1]),Vec2(v[2],v[3]),Vec2(v[4],v[5]),Vec2(v[6],v[7])]
+            let centres=[knots[0],(knots[0]+knots[1]*3+knots[2]*3+knots[3])/8,knots[3]]
+            let tangent=[knots[1]-knots[0],knots[1]-knots[0]+(knots[2]-knots[1])*2+(knots[3]-knots[2]),knots[3]-knots[2]]
+            var nodes=[Vec2](),j=1
+            while j<tokens.count-1 {
+                let n=tokens[j]=="C" ? 6 : 2
+                guard j+n<tokens.count,let x=Double(tokens[j+n-1]),let y=Double(tokens[j+n]) else {
+                    throw FilmRequestError.failed
+                }
+                nodes.append(Vec2(x,y))
+                j+=n+1
+            }
+            for i in 0..<3 {
+                for sign in [-0.5,0.5] {
+                    let edge=centres[i]+tangent[i].normalized.perpendicular*(v[8+i]*sign)
+                    guard let deviation=nodes.map({ $0.distance(to:edge) }).min(),deviation<0.001 else {
+                        throw FilmRequestError.failed
+                    }
+                    peak=max(peak,deviation)
+                }
+            }
+            count+=1
+        }
+        if count>0 { print("Online cubic ink · \(count) strokes · \(count*6) pressure endpoints · max error \(peak)") }
+    }
+
     func confirmPass(_ doc:Data,extra:DirectorFinish,receipts:[Data]) throws {
-        guard doc==passBytes,receipts.last==doc,(1...4).contains(receipts.count),let source=receipts.first else {
+        guard doc==passBytes,receipts.last==doc,(1...5).contains(receipts.count),let source=receipts.first else {
             throw FilmRequestError.failed
         }
         var cursor=0
@@ -1330,6 +1468,12 @@ actor GLM54LiveTest {
                 guard let old=recorded.tones,old != ranges,ranges.count<=16 else { throw FilmRequestError.failed }
                 recorded.tones=ranges
                 print("Online gradient revision · \(old.count) to \(ranges.count) · \(recorded.runs.count) groups retained")
+                continue
+            }
+            if Set(object.keys)==["run","omit"],let i=object["run"] as? Int,
+               recorded.runs.count>1,recorded.runs.indices.contains(i),object["omit"] as? Bool==true {
+                recorded.runs.remove(at:i)
+                print("Online finish withdrawal · artist removed run \(i) · \(recorded.runs.count) groups retained")
                 continue
             }
             if Set(object.keys)==["run","paint"],let i=object["run"] as? Int,recorded.runs.indices.contains(i),
@@ -1385,6 +1529,12 @@ actor GLM54LiveTest {
         var finalRows=final.rows
         if canvas.ink == .prop {
             let names=canvas.layers.map(\.name)
+            if let colors=base.washes.first ?? nil {
+                guard base.lid==nil,names.count==1,canvas.layers[0].lockedPigment==colors,
+                      let painted=final.washes.first ?? nil,painted.starts(with:colors) else {
+                    throw FilmRequestError.failed
+                }
+            }
             rows=try objectRows(base,names:names)
             finalRows=try objectRows(final,names:names)
             guard base.contact==final.contact,base.grasp==final.grasp,base.exposure==final.exposure,base.grips==final.grips,base.lid?.axis==final.lid?.axis,base.lid?.thickness==final.lid?.thickness,
@@ -1398,6 +1548,7 @@ actor GLM54LiveTest {
             throw FilmRequestError.failed
         }
         let computed=try issued.compile(on:canvas)
+        try Self.checkCubicInk(issued.runs.flatMap(\.paths),medium:canvas.ink)
         if canvas.ink == .prop {
             var flat=[DirectorFinish.Band](),before=0
             for i in finalRows.indices {
@@ -1580,6 +1731,7 @@ actor GLM54LiveTest {
               raw["layout"]==nil,raw["figure"]==nil,raw["casework"]==nil else { throw FilmRequestError.failed }
         var groups=medium == .prop ? [raw] : raw["pieces"] as? [[String:Any]] ?? []
         var jointInk=[Int:[String]]()
+        var facialInk=[Int:[Int:String]]()
         if medium == .prop {
             if let display=raw["exposure"] as? [String:Any] {
                 guard let verified=proof.exposure,display["depth"] as? String==verified.depth,
@@ -1638,6 +1790,20 @@ actor GLM54LiveTest {
             // are not inputs to this independent reconstruction.
             for data in receipts.dropFirst() {
                 guard let change=try JSONSerialization.jsonObject(with:data) as? [String:Any] else { throw FilmRequestError.failed }
+                if Set(change.keys)==["layer","row","stroke"] {
+                    guard let layer=change["layer"] as? Int,groups.indices.contains(layer),
+                          let paths=groups[layer]["paths"] as? [String],let row=change["row"] as? Int,
+                          paths.indices.contains(row),let line=change["stroke"] as? String else { throw FilmRequestError.failed }
+                    // References to earlier paths have already been issued.
+                    // Freeze them before changing the one signed row.
+                    var before=try medium.layer(paths)
+                    let ink=try medium.compile(line)
+                    guard before[row] != ink else { throw FilmRequestError.failed }
+                    before[row]=ink
+                    groups[layer]["paths"]=before
+                    print("Online occlusion revision · layer \(layer) · row \(row) · other contours retained")
+                    continue
+                }
                 if Set(change.keys)==["targets"] {
                     guard let slots=change["targets"] as? [String:[Int]] else { throw FilmRequestError.failed }
                     for i in groups.indices {
@@ -1744,6 +1910,44 @@ actor GLM54LiveTest {
             for data in receipts.dropFirst() {
                 guard let patch=try JSONSerialization.jsonObject(with:data) as? [String:Any],
                       patch["figure"]==nil,patch["layout"]==nil else { throw FilmRequestError.failed }
+                if let indices=patch["insert"] as? [Int] {
+                    guard Set(patch.keys)==["insert","pieces"],let additions=patch["pieces"] as? [[String:Any]],
+                          indices.count==additions.count,(1...4).contains(indices.count),
+                          zip(indices,indices.dropFirst()).allSatisfy({ $0<$1 }) else { throw FilmRequestError.failed }
+                    let retained=groups.count
+                    for (slot,layer) in zip(indices,additions) {
+                        guard let name=layer["part"] as? String,["近臂","远臂","近腿","远腿"].contains(name),
+                              groups.allSatisfy({ $0["part"] as? String != name }),
+                              (0...groups.count).contains(slot) else { throw FilmRequestError.failed }
+                        // Previous seam and lip receipts still address the
+                        // same original layer after the insertion.
+                        for j in (slot..<groups.count).reversed() {
+                            jointInk[j+1]=jointInk.removeValue(forKey:j)
+                            facialInk[j+1]=facialInk.removeValue(forKey:j)
+                        }
+                        groups.insert(layer,at:slot)
+                    }
+                    print("Online articulated layers · \(indices) new · \(retained) unchanged")
+                    continue
+                }
+                if let address=patch["features"] as? [String:Any] {
+                    guard patch.count==1,Set(address.keys).isSubset(of:["faceSurface","lips","redraw"]),
+                          let head=groups.firstIndex(where:{ $0["part"] as? String=="头" }),
+                          let original=groups[head]["paths"] as? [String],
+                          let ids=address["lips"] as? [Int],let planes=address["faceSurface"] as? [Int],
+                          (ids+planes).allSatisfy(original.indices.contains),
+                          Set(ids+planes).count==ids.count+planes.count else { throw FilmRequestError.failed }
+                    var count=0
+                    if let rows=address["redraw"] as? [String] {
+                        guard rows.count==ids.count,(1...6).contains(rows.count) else { throw FilmRequestError.failed }
+                        for (slot,line) in zip(ids,rows) { facialInk[head,default:[:]][slot]=try medium.compile(line) }
+                        count=rows.count
+                    }
+                    groups[head]["faceSurface"]=planes
+                    groups[head]["lips"]=ids
+                    print("Online base face receipt · \(planes.count) planes · \(ids.count) lip marks · \(count) redrawn")
+                    continue
+                }
                 if let repairs=patch["seams"] as? [[String:Any]] {
                     guard patch.count==1,(1...4).contains(repairs.count) else { throw FilmRequestError.failed }
                     for row in repairs {
@@ -1801,6 +2005,7 @@ actor GLM54LiveTest {
                     }
                     groups[slot]=layer
                     jointInk[slot]=nil
+                    facialInk[slot]=nil
                 }
                 let bank=patch["mouths"] != nil
                 if bank { mouthSource=patch }
@@ -1812,7 +2017,7 @@ actor GLM54LiveTest {
         }
         for i in groups.indices {
             if let raw=groups[i]["shading"],!(raw is NSNull) {
-                guard medium == .character,let list=raw as? [[String:Any]],list.count<=8 else { throw FilmRequestError.failed }
+                guard medium == .character || (medium == .prop && proof.lid==nil),let list=raw as? [[String:Any]],list.count<=8 else { throw FilmRequestError.failed }
                 let issued=try JSONDecoder().decode([DirectorFinish.Band].self,from:JSONSerialization.data(withJSONObject:list))
                 guard (proof.washes[i] ?? [])==issued else { throw FilmRequestError.failed }
                 var samples=Set<Int>()
@@ -1845,8 +2050,24 @@ actor GLM54LiveTest {
             }
         }
         for (i,g) in groups.enumerated() {
-            guard g["paint"]==nil,g["portrait"]==nil,let paths=g["paths"] as? [String],!paths.isEmpty,
-                  (jointInk[i] ?? [])+(try medium.layer(paths))==proof.rows[i] else { throw FilmRequestError.failed }
+            guard g["paint"]==nil,g["portrait"]==nil,let paths=g["paths"] as? [String],!paths.isEmpty else {
+                throw FilmRequestError.failed
+            }
+            var marks=try medium.layer(paths)
+            try Self.checkCubicInk(paths,medium:medium)
+            if let revisions=facialInk[i] {
+                for (slot,line) in revisions {
+                    guard marks.indices.contains(slot) else { throw FilmRequestError.failed }
+                    marks[slot]=line
+                }
+            }
+            if medium == .character,g["part"] as? String=="头",let chart=proof.faceMap {
+                guard chart.faceSurface==g["faceSurface"] as? [Int],chart.lips==g["lips"] as? [Int] else {
+                    throw FilmRequestError.failed
+                }
+                print("Online base face · \(chart.faceSurface.count) planes · \(chart.lips.count) lip marks · exact indices")
+            }
+            guard (jointInk[i] ?? [])+marks==proof.rows[i] else { throw FilmRequestError.failed }
             let traced=paths.filter { $0.contains(" R ") }.count
             if traced>0 { print("Online authored edge accents · layer \(i+1) · \(traced) registered strokes") }
             let used=paths.filter { $0.contains(" D ") }.count
@@ -1919,6 +2140,21 @@ actor GLM54LiveTest {
         }
     }
 
+    func checkDraftDirection(_ board:DirectorBoard,props:[String:DirectorPropDrawing]) throws {
+        guard board.issuedBindings==true else { return }
+        guard signedCamera==board.inkCamera,signedHandling==(board.inkHandling ?? [:]),
+              signedExpressions==(board.inkActing ?? []) else {
+            print("Online draft mismatch · camera \(signedCamera==board.inkCamera) · handling \(signedHandling==(board.inkHandling ?? [:])) · acting \(signedExpressions==(board.inkActing ?? []))")
+            throw FilmRequestError.failed
+        }
+        try board.inkCamera?.validate(board)
+        for (name,take) in signedHandling {
+            guard let grasp=props[name]?.grasp,grasp.count==4,
+                  take.contact==Array(grasp.prefix(2)),take.angle==grasp.last else { throw FilmRequestError.failed }
+        }
+        print("Online saved direction · \(signedCamera?.camera.count ?? 0) camera takes · \(signedHandling.count) prop controls · \(signedExpressions.count) expressions")
+    }
+
     func checkArchive(scenery:[DirectorScenery],props:[DirectorPropDrawing],actors:[[DirectorPart]]) throws {
         for set in scenery {
             guard set.issuedInk==true,accepted[.scenery]?.contains(where:{ $0.rows==set.pieces.map(\.paths) &&
@@ -1968,6 +2204,8 @@ actor GLM54LiveTest {
                         let paths=group.map { DirectorDrawing.moved($0,by:y) }.joined(separator:"\n")
                         let base=DirectorPart(actor[i].joint,0,0,paths)
                         var expected=DirectorCelPaint.apply(proof.cel[i],to:base).art.shapes
+                        discrepancy="face registration"
+                        if actor[i].joint=="头",proof.faceMap != actor[i].inkFace { return false }
                         discrepancy="layer \(i) movement"
                         let motion=proof.movement[i].map { proof.registration?.actorTrack($0) ?? $0 }
                         guard try motion?.onActor(actor[i].art,dy:y)==actor[i].inkMovement else { return false }
@@ -2207,6 +2445,36 @@ actor GLM54LiveTest {
                 throw FilmRequestError.failed
             }
             for (part,layer) in zip(actor,drawn) {
+                if part.joint=="头",let plan=signedExpressions.first(where:{ $0.actor==index }),!plan.poses.isEmpty {
+                    guard layer.tags.contains("director:authored-lips:\(index)"),let motion=layer.pointAnimation,
+                          let map=part.inkFace,!map.lips.isEmpty else { throw FilmRequestError.failed }
+                    let points=PointEditing.points(in:part.art)
+                    let addresses=points.indices.filter { map.lips.contains(points[$0].ref.shape) }
+                    let width=DirectorInk.paintBox(map.lips.map { part.art.shapes[$0] }).width
+                    let base=addresses.map { points[$0].position }
+                    var drawings=[base]
+                    for pose in plan.poses {
+                        var shape=base
+                        for row in pose {
+                            let end=row.count==4 ? row[1] : row[0]
+                            let offset=Vec2(Double(row[row.count-2]),Double(row[row.count-1]))*(width/1000)
+                            for k in row[0]...end { shape[k]+=offset }
+                        }
+                        drawings.append(shape)
+                    }
+                    var peak=0.0,checked=0
+                    for key in plan.keys {
+                        let cut=cuts[key[0]-1]
+                        let f=cut.lowerBound+Int((Double(cut.count-1)*Double(key[1])/100).rounded())
+                        guard let actual=motion.positions(at:p.frameClock.seconds(f)) else { throw FilmRequestError.failed }
+                        for (index,slot) in addresses.enumerated() {
+                            peak=max(peak,actual[slot].distance(to:drawings[key[2]][index]))
+                            checked+=1
+                        }
+                    }
+                    guard checked>0,peak<0.0001 else { throw FilmRequestError.failed }
+                    print("Online expression projection · \(checked) points · peak error \(peak)")
+                }
                 if let local=part.inkMovement {
                     guard let owner=DirectorPartLayout.freeOwner(part.joint),layer.tags.contains("director:detail-of:"+owner) else {
                         throw FilmRequestError.failed
@@ -3209,6 +3477,31 @@ actor GLM54LiveTest {
             let expected=original.transformed(by:map)
             guard map.apply(point).length<0.001,
                   expected.shapes.map(\.commands)==presented.shapes.map(\.commands) else { throw FilmRequestError.failed }
+            if let plan=board.inkHandling?[name] {
+                guard object.tags.contains("director:measured-grasp"),Array(g.prefix(2))==plan.contact,
+                      g[3]==plan.angle else { throw FilmRequestError.failed }
+                if plan.armOver {
+                    guard let k=board.shots.firstIndex(where:{ $0.prop==name && $0.carry != nil }),
+                          let actor=board.shots[k].carry,
+                          let arm=p.layers.first(where:{ $0.name==board.cast[actor].name+" · 近臂" }),
+                          object.maskStencils==[MaskStencil(source:arm.id,inverted:true,excludeStrokes:true)] else {
+                        throw FilmRequestError.failed
+                    }
+                } else if !object.maskStencils.isEmpty { throw FilmRequestError.failed }
+                var spin=0,checked=0
+                for (i,cut) in cuts.enumerated() {
+                    let action=board.shots[i]
+                    for key in plan.turns ?? [] where key[0]==i+1 {
+                        let t=(Double(cut.lowerBound)+Double(cut.count-1)*Double(key[1])/100)/p.frameClock.rate
+                        let theta=object.anim.rotation.value(at:t)
+                        guard abs(theta-Double(g[3]+spin+key[2]))<0.0001 else { throw FilmRequestError.failed }
+                        checked+=1
+                    }
+                    if action.prop==name,let airborne=action.flight { spin+=airborne.spin }
+                }
+                guard checked==(plan.turns?.count ?? 0) else { throw FilmRequestError.failed }
+                print("Online measured prop · \(checked) exact rotations · \(object.maskStencils.count) arm stencils")
+            }
             var count=0,worst=0.0
             var owner:Int?
             for (i,cut) in cuts.enumerated() {
@@ -7371,12 +7664,14 @@ actor GLM54LiveTest {
             let shot=board.shots[i],cut=cuts[i]
             guard !cut.isEmpty else { throw FilmRequestError.failed }
             let expression=shot.faceBeat
+            let direct=board.issuedExpressions==true
+            let subjectActor=direct ? shot.inkFocus : expression?.actor
             let response=expression.flatMap { DirectorBoard.Shot.FaceBeat.landmarks(cut,peak:$0.peak) }
             let f=response?.peak ?? (cut.lowerBound+cut.upperBound)/2
             let frames=Set([cut.lowerBound,f,(cut.lowerBound+cut.upperBound)/2,cut.upperBound-1])
             let lens=DirectorBoard.DetailLens(rawValue:shot.lens)
             if lens == .face || lens == .eyes {
-                guard let actor=expression?.actor,actors.indices.contains(actor),
+                guard let actor=subjectActor,actors.indices.contains(actor),
                       DirectorBoard.focusIndex(shot,count:2)==actor else { throw FilmRequestError.failed }
                 let tag="director:detail:\(i+1):"+shot.lens
                 guard !actors[1-actor].contains(where:{ $0.tags.contains(tag) }) else { throw FilmRequestError.failed }
@@ -7403,7 +7698,7 @@ actor GLM54LiveTest {
                     func screen(_ p:Vec2) -> Vec2 {
                         half+(matrix.apply(p)-pose.camera.center)*pose.camera.zoom
                     }
-                    let sockets=source.shapes.indices.filter {
+                    let sockets=direct ? [] : source.shapes.indices.filter {
                         source.shapes[$0].gradient?.stops?.map(\.offset)==DirectorPortrait.archedLid
                     }
                     var eyes=[Vec2](),offsets=[Double]()
@@ -7419,7 +7714,17 @@ actor GLM54LiveTest {
                         let projected=screen(now.center+Vec2(dx,0))-screen(now.center)
                         offsets.append(projected.x)
                     }
-                    if let nose=art.shapes.indices.first(where:{ j in
+                    if direct {
+                        for tag in head.tags where tag.hasPrefix("director:ink-eye:") {
+                            let pair=tag.split(separator:":").suffix(2).compactMap { Int($0) }
+                            guard pair.count==2,pair[0]>=0,DirectorPart.EyeGroup.eyeCounts.contains(pair[1]),
+                                  pair[0]<=art.shapes.count-pair[1] else { throw FilmRequestError.failed }
+                            let aperture=LiveCloth.polygon(art.shapes[pair[0]])
+                            guard !aperture.isEmpty else { throw FilmRequestError.failed }
+                            eyes.append(screen(Rect.bounding(points:aperture).center))
+                        }
+                        if lens == .eyes,subjectActor==index,eyes.isEmpty { throw FilmRequestError.failed }
+                    } else if let nose=art.shapes.indices.first(where:{ j in
                         j>=2 && j+3<art.shapes.count && art.shapes[j].gradient?.stops?.map(\.offset)==[0,0.40,0.92,1] &&
                         art.shapes[j+1].gradient?.stops?.map(\.offset)==[0,0.52,0.83,1]
                     }) {
@@ -7445,7 +7750,7 @@ actor GLM54LiveTest {
                         print("Online single · \(i+1) · actor \(actor) · F\(frame) · head \(Int(subject.width)) px · nose room \(Int(lead)) px")
                     }
                 }
-                if lens == .face || lens == .eyes,let actor=expression?.actor,
+                if lens == .face || lens == .eyes,let actor=subjectActor,
                    actors[actor].contains(where:{ $0.tags.contains("director:detail:\(i+1):"+shot.lens) }) {
                     guard let subject=pair[actor],subject.onScreen,subject.width>300,
                           pair[1-actor]?.onScreen != true else { throw FilmRequestError.failed }
