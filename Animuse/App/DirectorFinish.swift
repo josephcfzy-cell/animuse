@@ -2546,6 +2546,7 @@ extension DirectorRehearsal.Sheet {
 struct DirectorGripRevision:Decodable,Equatable,Sendable {
     let grips:[Int]
     let contact:[[Int]]
+    let exposure:DirectorPropDrawing.Exposure
 
     struct Arm:Encodable,Sendable {
         let x,y,inner,outer:Double
@@ -2561,8 +2562,10 @@ struct DirectorGripRevision:Decodable,Equatable,Sendable {
     struct Reach:LocalizedError,Encodable,Sendable {
         let name:String
         let left,right:Arm
+        var coverage:[[Int]]=[]
         var errorDescription:String? {
-            "提交的共同握点轨迹无法落入两人手臂的共同触达区。请按实测臂长和站位核对握点、尺寸及运动幅度。"
+            if !coverage.isEmpty { return "前景物件遮住角色头部。请复核道具所在层次、握点和动作。只在剧情有意遮挡时确认遮挡。" }
+            return "提交的共同握点轨迹无法落入两人手臂的共同触达区。请按实测臂长和站位核对握点、尺寸及运动幅度。"
         }
 
         // Reuse the same continuous segment test used by the actual
@@ -2586,6 +2589,7 @@ struct DirectorGripRevision:Decodable,Equatable,Sendable {
                 let grips:[Int]
                 let contact:[[Int]]
                 let validSizeSamples:[[Int]]
+                let exposure:DirectorPropDrawing.Exposure?
                 let paths:[String]
             }
             let art=try drawing.art(),box=art.bounds
@@ -2601,7 +2605,7 @@ struct DirectorGripRevision:Decodable,Equatable,Sendable {
                 else { bands.append([span,span]) }
             }
             let sheet=Sheet(reach:self,bounds:[box.minX,box.minY,box.maxX,box.maxY],grips:grips,
-                            contact:contact,validSizeSamples:bands,paths:drawing.paths)
+                            contact:contact,validSizeSamples:bands,exposure:drawing.exposure,paths:drawing.paths)
             let encoder=JSONEncoder()
             encoder.outputFormatting=[.sortedKeys,.withoutEscapingSlashes]
             let data=try encoder.encode(sheet)
@@ -2621,6 +2625,14 @@ struct DirectorGripRevision:Decodable,Equatable,Sendable {
         var proposal=drawing
         proposal.grips=grips
         proposal.contact=contact
+        guard exposure.shots==drawing.exposure?.shots else {
+            throw DirectionFailure("复核时请保留原稿 exposure.shots 指定的可见镜头。")
+        }
+        if !reach.coverage.isEmpty,exposure.depth=="front",exposure.conceal != true,
+           drawing.grips==grips,drawing.contact==contact {
+            throw DirectionFailure("原稿物件在前景挡住了人物，需要改变层次、握持位置或运动轨迹。确需遮挡才明确给出 conceal 为 true。")
+        }
+        proposal.exposure=exposure
         try proposal.checkMechanism(name:reach.name,board:board,fresh:true)
         let art=try proposal.art(),binding=try proposal.sharedBinding(art)
         let track=try DirectorPropDrawing.Support(contact)
@@ -2631,8 +2643,8 @@ struct DirectorGripRevision:Decodable,Equatable,Sendable {
     }
 
     static let prompt="""
-    SHARED REACH REVIEW. You drew one object and both actors. The two palm targets cannot be reached together as issued. Return one JSON object with exactly grips and contact. All painted paths and previously approved staging remain fixed. Correct only what is needed to realize the same physical action. Keep key timing and offsets unchanged whenever possible.
-    Each arm reports the actual centre (x,y) and its inner and outer reach radii, after accounting for the palm. These and the contact offsets use stage pixels. Bounds and both local grips use your original object coordinates. validSizeSamples lists measured inclusive [min,max] bands in increments of four pixels for the existing grip positions and movement. If there is a suitable size, choose it yourself inside a band, taking the visual scale and framing into account. Preserve the submitted grip coordinates and movement in that case. If no band works, choose two other real points on the existing paint or revise the motion from the story. Never invent another person, draw a new prop, move a foot mark or replace a contour.
+    SHARED REACH REVIEW. You drew one object and both actors. Return one JSON object with exactly grips, contact and exposure. Read reach.coverage. If empty, solve a reach problem. Otherwise the actual front object blocks substantial head paint. Rows are [actor,shotPercent,percentOfHeadCovered,headCenterX,headCenterY]. Decide how to show the participants and their action. If their faces and hands should be seen in front of the object, put it behind them without changing its geometry or movement. Otherwise adjust size, grip placement or contact offsets to keep it clear. Only retain deliberate foreground concealment when called for by the story, with exposure.conceal true. Preserve the exact original exposure.shots. Use exposure.depth "front" or "behind". All painted paths and previously approved staging remain fixed. Correct only what is needed to realize the same physical action. Keep key timing and offsets unchanged whenever possible.
+    Each arm reports the actual centre (x,y) and its inner and outer reach radii, after accounting for the palm. These and the contact offsets use stage pixels. Bounds and both local grips use your original object coordinates. validSizeSamples lists measured inclusive [min,max] bands in increments of four pixels for the existing grip positions and movement. If there is a suitable size, choose it yourself inside a band, taking the visual scale and framing into account. Preserve the submitted grip coordinates and movement in that case if they also keep the action visible. If no band works, choose two other real points on the existing paint or revise the motion from the story. Never invent another person, draw a new prop, move a foot mark or replace a contour.
     Return grips=[x0,y0,x1,y1,size] with local points inside opaque object paint, left then right, x separation at least 30 percent of local width, size the stage longest dimension 36…1440. contact must be 2–9 integer [percent,dx,dy] keys, 15…35 first, 65…85 or 100 last, separated by at least 4, dx and dy within ±120. X right, Y down. Keep the actual effort, direction and release of the planned action.
     """
 }

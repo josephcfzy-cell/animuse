@@ -5496,6 +5496,79 @@ enum DirectorStage {
         return -stroke * wave * wave * wave
     }
 
+    /// A stationary hold outside the action uses the exact first or
+    /// last registered position of the same layer. Never stamp a second
+    /// drawing into the scenery. Do not infer a duration from the prose.
+    private static func showShared(_ layer:inout Layer,span:ClosedRange<Int>,action:ClosedRange<Int>,
+                                   cuts:[Range<Int>],places:[String],clock:FrameClock) throws {
+        guard cuts.count==places.count,cuts.indices.contains(span.lowerBound),cuts.indices.contains(span.upperBound),
+              span.contains(action.lowerBound),span.contains(action.upperBound),
+              Set(span.map { places[$0] }).count==1,span.allSatisfy({ !cuts[$0].isEmpty }) else {
+            throw DirectionFailure("共同物件的曝光范围与装配后的镜头、地点不对应。")
+        }
+        let a=clock.seconds(cuts[span.lowerBound].lowerBound)
+        let b=clock.seconds(cuts[span.upperBound].upperBound-1)
+        let first=clock.seconds(cuts[action.lowerBound].lowerBound)
+        let last=clock.seconds(cuts[action.upperBound].upperBound-1)
+        var opacity=Track(defaultValue:0)
+        if a>0 { opacity.setKey(time:0,value:0,easing:.segmentStep) }
+        opacity.setKey(time:a,value:1,easing:.segmentStep)
+        if span.upperBound+1<cuts.count {
+            opacity.setKey(time:clock.seconds(cuts[span.upperBound+1].lowerBound),value:0,easing:.segmentStep)
+        }
+        layer.anim.opacity=opacity
+        if a<first {
+            let x=layer.anim.x.value(at:first),y=layer.anim.y.value(at:first)
+            layer.anim.x.setKey(time:a,value:x,easing:.segmentStep)
+            layer.anim.y.setKey(time:a,value:y,easing:.segmentStep)
+        }
+        if b>last {
+            let x=layer.anim.x.value(at:last),y=layer.anim.y.value(at:last)
+            layer.anim.x.setKey(time:b,value:x,easing:.segmentStep)
+            layer.anim.y.setKey(time:b,value:y,easing:.segmentStep)
+        }
+    }
+
+    /// Sample actual head paint through each rig transform. Return
+    /// numerical coverage only, never a photograph or actor geometry.
+    private struct ReadableHead {
+        let actor:Int,layer:UUID,bone:UUID,bind:AffineTransform
+        let probes:[Vec2]
+        init?(_ actor:Int,_ rig:Rig,_ project:Project) {
+            guard rig.directInk,let i=rig.joints["头"],project.layers.indices.contains(i) else { return nil }
+            let head=project.layers[i]
+            guard let art=head.art,head.bindingMode == .rigid,let bone=head.boundBoneIDs.first,
+                  !art.bounds.isEmpty else { return nil }
+            let box=art.bounds
+            let covers=DirectorDrawing.Retouch.paintCoverage(art,tolerance:0)
+            var points=[Vec2]()
+            for y in 0..<11 {
+                for x in 0..<9 {
+                    let site=Vec2(box.minX+(Double(x)+0.5)*box.width/9,box.minY+(Double(y)+0.5)*box.height/11)
+                    if covers(site) { points.append(site) }
+                }
+            }
+            guard !points.isEmpty else { return nil }
+            self.actor=actor
+            layer=head.id
+            self.bone=bone
+            bind=head.rigidBindOffset ?? .identity
+            probes=points
+        }
+
+        func read(_ phase:Double,pose:Pose,under item:AffineTransform,hit:(Vec2)->Bool) -> [Int]? {
+            guard let placement=pose.layerTransform[layer],!pose.inactiveBoneIDs.contains(bone) else { return nil }
+            let world=placement * pose.skinMatrix(forBone:bone) * bind
+            let inverse=item.inverted
+            let points=probes.map(world.apply)
+            let count=points.reduce(0) { $0+(hit(inverse.apply($1)) ? 1 : 0) }
+            let percent=count*100/points.count
+            let center=Rect.bounding(points:points).center
+            guard center.x.isFinite,center.y.isFinite,abs(center.x)<1_000_000,abs(center.y)<1_000_000 else { return nil }
+            return [actor,Int((phase*100).rounded()),percent,Int(center.x.rounded()),Int(center.y.rounded())]
+        }
+    }
+
     static func lockDrawnHandshake(_ rigs:[Rig],cut:Range<Int>,in p:inout Project,sharedProp:Int? = nil,moving:Bool = false,seam:Int? = nil,pushPull:Bool = false,handshakeBeat:Int? = nil,
                                    handoff:(giver:Int,mode:DirectorBoard.Handoff)? = nil,
                                    settledFront:Bool = false,authoredGrips:[Vec2]?=nil,
@@ -5748,6 +5821,10 @@ enum DirectorStage {
             guard centres.contains(where:{ $0.x-contact.x>=stroke*0.75 }),
                   centres.contains(where:{ contact.x-$0.x>=stroke*0.75 }) else { return rejected() }
         }
+        let front=prop?.tags.contains("director:shared-front")==true
+        let heads=front ? rigs.enumerated().compactMap { ReadableHead($0.offset,$0.element,p) } : []
+        let test=front ? prop?.art.map { DirectorDrawing.Retouch.paintCoverage($0,tolerance:0) } : nil
+        var worst=[Int:[Int]]()
         for (i,time) in times.enumerated() {
             try Task.checkCancellation()
             let pose = Pose(project:candidate,time:time)
@@ -5769,6 +5846,12 @@ enum DirectorStage {
                       let m = pose.layerTransform[prop.id],
                       abs(m.a-1)<1e-7,abs(m.d-1)<1e-7,abs(m.b)<1e-7,abs(m.c)<1e-7,
                       m.apply(prop.pivot).distance(to:centres[i])<1e-5 else { return rejected() }
+                if let test,i % max(1,times.count/20)==0 || i==times.count-1 {
+                    for head in heads {
+                        if let reading=head.read(phase,pose:pose,under:m,hit:test),
+                           reading[2]>(worst[head.actor]?[2] ?? -1) { worst[head.actor]=reading }
+                    }
+                }
             }
             if let handoff {
                 let gap = measured[0].distance(to:measured[1])
@@ -5799,6 +5882,20 @@ enum DirectorStage {
                 } else {
                     guard measured[0].distance(to:measured[1])<1e-5 else { return rejected() }
                 }
+            }
+        }
+        if front,let prop {
+            let samples=worst.keys.sorted().compactMap { worst[$0] }
+            #if ANIMUSE_FILM_HOST
+            if GLM54LiveTest.enabled {
+                print("Online foreground coverage · \(samples.map { $0[2] }) percent · \(heads.count) sampled heads")
+            }
+            #endif
+            if samples.contains(where:{ $0[2]>=40 }),!prop.tags.contains("director:intentional-cover"),
+               let tag=prop.tags.first(where:{ $0.hasPrefix("director:shared-object:") }) {
+                throw DirectorGripRevision.Reach(name:String(tag.dropFirst("director:shared-object:".count)),
+                    left:.init(left.centre,inner:left.inner,outer:left.outer),
+                    right:.init(right.centre,inner:right.inner,outer:right.outer),coverage:samples)
             }
         }
         p = candidate
@@ -10829,8 +10926,14 @@ enum DirectorStage {
                 let title=sharedCarry ? "共同搬运" : sharedPushPull ? "共同推拉" : "共同抬举"
                 var tags=["prop","director:shared-lift"]
                 if binding != nil { tags+=["director:ink-grips","director:shared-object:"+name] }
+                let display=drawing.exposure
+                if let display {
+                    tags.append(display.depth=="front" ? "director:shared-front" : "director:shared-behind")
+                    if display.conceal==true { tags.append("director:intentional-cover") }
+                }
+                let order=display?.depth=="behind" ? -60+k : 220+k
                 let item=PropFactory.makeLayer(name:name+" · "+title,art:art,position:.zero,
-                                               size:size,order:220+k,tags:tags)
+                                               size:size,order:order,tags:tags)
                 let index = p.layers.count
                 p.layers.append(item)
                 let success:Bool
@@ -10844,6 +10947,11 @@ enum DirectorStage {
                 }
                 guard success else {
                     throw DirectionFailure("镜 \(k+1) 双人道具交互未通过手骨、实际握点或行走脚点复检；请调整站位、骨链或机位。")
+                }
+                if let display {
+                    let span=try display.interval(name,board),stageClock=p.frameClock
+                    let first=carryRunMember ? (carryRun?.lowerBound ?? k) : k
+                    try showShared(&p.layers[index],span:span,action:first...k,cuts:cuts,places:locations,clock:stageClock)
                 }
                 let proof = sharedCarry ? "director:shared-carry-proof:"
                     : sharedPushPull ? "director:shared-push-pull-proof:" : "director:shared-lift-proof:"

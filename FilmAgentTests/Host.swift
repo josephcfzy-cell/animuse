@@ -598,13 +598,16 @@ actor GLM54LiveTest {
 
     func confirmGrip(_ controls:DirectorGripRevision,base:DirectorPropDrawing,final:DirectorPropDrawing) throws {
         guard let data=reachBytes,
-              let object=try JSONSerialization.jsonObject(with:data) as? [String:Any],Set(object.keys)==["grips","contact"],
+              let object=try JSONSerialization.jsonObject(with:data) as? [String:Any],Set(object.keys)==["grips","contact","exposure"],
+              let display=object["exposure"] as? [String:Any],let exposure=final.exposure,
+              display["depth"] as? String==exposure.depth,display["shots"] as? [Int]==exposure.shots,
+              display["conceal"] as? Bool==exposure.conceal,controls.exposure==exposure,base.exposure?.shots==exposure.shots,
               let grips=object["grips"] as? [Int],let contact=object["contact"] as? [[Int]],
               controls.grips==grips,controls.contact==contact,final.grips==grips,final.contact==contact,
               base.paths==final.paths,base.washes==final.washes,base.casework==nil,final.casework==nil,
               base.lid==nil,final.lid==nil,
               accepted[.prop]?.contains(where:{ $0.rows==[base.paths] && $0.lid==nil && $0.grips==base.grips &&
-                  $0.contact==base.contact && $0.washes==[base.washes] })==true else { throw FilmRequestError.failed }
+                  $0.contact==base.contact && $0.exposure==base.exposure && $0.washes==[base.washes] })==true else { throw FilmRequestError.failed }
         let proof=try DirectorInk.prop.proof(final)
         accepted[.prop,default:[]].append(proof)
         reachBytes=nil
@@ -1223,6 +1226,12 @@ actor GLM54LiveTest {
               raw["layout"]==nil,raw["figure"]==nil,raw["casework"]==nil else { throw FilmRequestError.failed }
         var groups=medium == .prop ? [raw] : raw["pieces"] as? [[String:Any]] ?? []
         if medium == .prop {
+            if let display=raw["exposure"] as? [String:Any] {
+                guard let verified=proof.exposure,display["depth"] as? String==verified.depth,
+                      display["shots"] as? [Int]==verified.shots,display["conceal"] as? Bool==verified.conceal else {
+                    throw FilmRequestError.failed
+                }
+            } else if proof.exposure != nil { throw FilmRequestError.failed }
             guard (raw["grips"] as? [Int])==proof.grips,(raw["contact"] as? [[Int]])==proof.contact else { throw FilmRequestError.failed }
         }
         if medium == .prop,let binding=raw["lid"] as? [String:Any] {
@@ -1506,7 +1515,7 @@ actor GLM54LiveTest {
             }
         }
         for drawing in props {
-            let issued=accepted[.prop]?.contains(where:{ $0.rows==[drawing.paths] && $0.lid==drawing.lid &&  $0.grips==drawing.grips && $0.contact==drawing.contact && $0.washes==[drawing.washes] })==true
+            let issued=accepted[.prop]?.contains(where:{ $0.rows==[drawing.paths] && $0.lid==drawing.lid &&  $0.grips==drawing.grips && $0.contact==drawing.contact && $0.exposure==drawing.exposure && $0.washes==[drawing.washes] })==true
             let samePlate = !issued && drawing.lid==nil && drawing.washes==nil && scenery.contains { set in
                 guard let plate=set.pieces.first(where:{ $0.name==set.landmark }),
                       let prop=try? DirectorPropDrawing.archivedProp(from:plate) else { return false }
@@ -2789,7 +2798,34 @@ actor GLM54LiveTest {
             guard presented.shapes.map(\.commands)==source.transformed(by:map).shapes.map(\.commands) else {
                 throw FilmRequestError.failed
             }
+            guard let exposure=drawing.exposure,exposure.shots.count==2,
+                  exposure.shots[0]>=1,exposure.shots[0]<=first+1,
+                  exposure.shots[1]>last,exposure.shots[1]<=cuts.count else { throw FilmRequestError.failed }
+            let visibleShots=exposure.shots[0]...exposure.shots[1]
+            let ahead=exposure.depth=="front"
+            guard ahead || exposure.depth=="behind",ahead ? object.order>80 : object.order<30,
+                  object.tags.contains(ahead ? "director:shared-front" : "director:shared-behind"),
+                  object.tags.contains("director:intentional-cover")==((exposure.conceal ?? false)) else {
+                throw FilmRequestError.failed
+            }
             let start=cuts[first].lowerBound,end=cuts[last].upperBound-1
+            var holds=0
+            func centre(_ time:Double) -> Vec2 { Vec2(object.anim.x.value(at:time),object.anim.y.value(at:time)) }
+            for (index,segment) in cuts.enumerated() {
+                for frame in segment {
+                    let t=p.frameClock.seconds(frame)
+                    let present=visibleShots.contains(index+1)
+                    guard abs(object.anim.opacity.value(at:t)-(present ? 1 : 0))<1e-6 else {
+                        throw FilmRequestError.failed
+                    }
+                    if present,frame<start || frame>end {
+                        let reference=centre(p.frameClock.seconds(frame<start ? start : end))
+                        guard centre(t).distance(to:reference)<0.0001 else { throw FilmRequestError.failed }
+                        holds+=1
+                    }
+                }
+            }
+            print("Online shared exposure · \(exposure.depth) · shots \(visibleShots) · \(holds) exact held frames")
             let visible=DirectorDrawing.Retouch.paintCoverage(presented,tolerance:0.01)
             guard let keys=drawing.contact,let firstKey=keys.first,let lastKey=keys.last else { throw FilmRequestError.failed }
             let lo=Double(firstKey[0])/100,hi=Double(lastKey[0])/100

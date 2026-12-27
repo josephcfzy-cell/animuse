@@ -4340,8 +4340,9 @@ struct DirectorService {
                 submitted=document
                 if gripReview {
                     guard document.count<=8192,let root=try JSONSerialization.jsonObject(with:document) as? [String:Any],
-                          Set(root.keys)==["grips","contact"] else {
-                        throw DirectionFailure("复核只提交 grips 和 contact 两组数字。已确认的画稿请保持不变。")
+                          Set(root.keys)==["grips","contact","exposure"],let exposure=root["exposure"] as? [String:Any],
+                          Set(exposure.keys).isSubset(of:["depth","shots","conceal"]) else {
+                        throw DirectionFailure("复核只提交 grips、contact 和 exposure。已确认的画稿请保持不变。")
                     }
                 }
                 var value:T

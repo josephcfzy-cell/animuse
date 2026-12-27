@@ -348,6 +348,7 @@ enum DirectorInk:String,Sendable {
         let lid:DirectorPropDrawing.Lid?
         let grips:[Int]?
         let contact:[[Int]]?
+        let exposure:DirectorPropDrawing.Exposure?
         let movement:[Movement?]
         let attachment:[Attachment?]
         let washes:[[DirectorFinish.Band]?]
@@ -396,6 +397,7 @@ enum DirectorInk:String,Sendable {
                      registration:Registration(parts),
                      lid:(drawing as? DirectorPropDrawing)?.lid,grips:(drawing as? DirectorPropDrawing)?.grips,
                      contact:(drawing as? DirectorPropDrawing)?.contact,
+                     exposure:(drawing as? DirectorPropDrawing)?.exposure,
                      movement:(drawing as? DirectorScenery)?.pieces.map(\.movement) ?? parts.map(\.inkMovement),
                      attachment:(drawing as? DirectorScenery)?.pieces.map(\.attachment) ?? [],
                      washes:gradients,
@@ -765,11 +767,12 @@ extension DirectorPropDrawing {
     }
 
     init(from decoder:Decoder) throws {
-        enum Field:String,CodingKey { case paths,lid,casework,washes,grips,contact }
+        enum Field:String,CodingKey { case paths,lid,casework,washes,grips,contact,exposure }
         enum Key:String,CodingKey { case wall }
         let box=try decoder.container(keyedBy:Field.self)
         grips=try box.decodeIfPresent([Int].self,forKey:.grips)
         contact=try box.decodeIfPresent([[Int]].self,forKey:.contact)
+        exposure=try box.decodeIfPresent(Exposure.self,forKey:.exposure)
         var rows=try box.decode([String].self,forKey:.paths)
         if let ink=decoder.userInfo[DirectorInk.key] as? DirectorInk {
             guard !box.contains(.casework) else { throw DirectorInk.required }

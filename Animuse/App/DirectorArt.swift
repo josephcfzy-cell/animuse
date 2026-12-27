@@ -7366,6 +7366,31 @@ struct DirectorPropDrawing: Codable, Sendable {
     // The contacts are in the same drawing coordinates as the paths.
     var grips:[Int]? = nil
     var contact:[[Int]]? = nil
+    struct Exposure:Codable,Sendable,Equatable {
+        let depth:String
+        let shots:[Int]
+        var conceal:Bool? = nil
+
+        func interval(_ name:String,_ board:DirectorBoard) throws -> ClosedRange<Int> {
+            let holds=board.shots.indices.filter { board.shots[$0].prop==name }
+            guard ["front","behind"].contains(depth),shots.count==2,
+                  let a=holds.first,let b=holds.last,
+                  shots[0]>=1,shots[0]<=a+1,shots[1]>=b+1,shots[1]<=board.shots.count,
+                  depth=="front" || conceal != true else {
+                throw DirectionFailure("exposure.depth 用 front 或 behind。shots 是从 1 开始、包括全部共同接触镜头的首尾镜号。仅刻意前景遮脸可写 conceal 为 true。")
+            }
+            let span=(shots[0]-1)...(shots[1]-1)
+            var place=board.setting
+            var locations=Set<String>()
+            for i in board.shots.indices {
+                if let next=board.shots[i].location { place=next }
+                if span.contains(i) { locations.insert(place) }
+            }
+            guard locations.count==1 else { throw DirectionFailure("同一道具的连续曝光不能跨场。请缩小 exposure.shots。") }
+            return span
+        }
+    }
+    var exposure:Exposure? = nil
     // Archival product of a verified finish. Raw prop commands cannot
     // supply this field, and it never implies a subject or a contour.
     var washes:[DirectorFinish.Band]? = nil
@@ -7684,6 +7709,7 @@ struct DirectorPropDrawing: Codable, Sendable {
     static let sharedInstructions="""
 
     Two actors physically support this single rigid object. Draw its shape and both actual contact surfaces yourself. Keep the construction true to the story. Include a top-level "grips":[x0,y0,x1,y1,size] of five integers. The first four are actual coordinates in the object's own paths, each in -240…240. Specify a point just INSIDE each visible painted support, left actor's palm first, right actor's palm second. x1 minus x0 must span at least 30 percent of the painted width. You may offset the heights independently. Choose size, the object's longest dimension on the 1920-wide stage, in 36…1440 pixels, with scaled width at least 16. Size the actual object to the chosen stage marks and the story. Account for each actor's arms and the separation of the two grasp points AFTER uniform scaling. Keep both ends in the shot. Do not draw the actors.
+    Direct the painter order and lifetime of the object with top-level "exposure":{"depth":"front" or "behind","shots":[first,last]}. Required. Choose whether it is in front of BOTH people or behind BOTH, according to the actual staging and which surfaces are meant to be seen. Read the adjacent beats. Use inclusive one-based film shot numbers covering all shared contacts in the same place. Include earlier and later shots whenever the object is already present or remains present. Before contact its initial position holds, afterwards the last position holds. Do not extend across locations. The size and vertical path must allow the action and faces to read. Only for intentional foreground concealment called for by the story, add "conceal":true within exposure.
     Also direct their joint action with top-level "contact", 2–9 increasing rows [percent,dx,dy], all integers. Each row is a pose of this object while the two hands are locked. Time is a percentage of the whole operation. Choose first contact in 15…35 and the last hold in 65…85 (release after it) or 100 (hold through the cut). Leave at least 4 percent between keys. Specify dx,dy in actual stage pixels, right and down positive, within ±120 of the shared reach centre. Make each change achievable by the actors. A lift needs an upward change, a push/pull a horizontal change. Actor walking translation is already carried by the rig. Decide the path, its weight, pauses and whether the final pose is held from the story. Only your keys move the object within their hands.
     """
 
@@ -7707,6 +7733,10 @@ struct DirectorPropDrawing: Codable, Sendable {
     func checkMechanism(name:String,board:DirectorBoard,fresh:Bool=false) throws {
         if board.requiresSharedGrips(name) {
             _=try sharedBinding(art())
+            if let exposure { _=try exposure.interval(name,board) }
+            else if fresh,board.novelLayout==true {
+                throw DirectionFailure("请自行决定共同道具在人物前方或后方、出现和离开的镜号，提交 exposure.depth 和 exposure.shots。")
+            }
             let track=try Support(contact)
             let moves=board.shots.filter { $0.prop==name }.flatMap(\.moves)
             if moves.contains("共同抬举"),!track.rises {
@@ -7715,8 +7745,8 @@ struct DirectorPropDrawing: Codable, Sendable {
             if moves.contains("共同推拉"),!track.slides {
                 throw DirectionFailure("共同推拉的 contact 需要有可见的水平位移。")
             }
-        } else if grips != nil || contact != nil {
-            throw DirectionFailure("仅双人共同操作的同一刚性物件需要 grips。")
+        } else if grips != nil || contact != nil || exposure != nil {
+            throw DirectionFailure("仅双人共同操作的同一刚性物件需要 grips、contact 与 exposure。")
         }
         if board.caseAction(for:name) {
             guard operates,!fresh || lid != nil else {
@@ -7736,7 +7766,11 @@ struct DirectorPropDrawing: Codable, Sendable {
         let beats = board.shots.filter { $0.prop == name }.map(\.beat).joined(separator:" / ")
         var shared=""
         if board.requiresSharedGrips(name) {
-            for s in board.shots where s.prop==name && s.end.count==2 {
+            var place=board.setting
+            for (i,s) in board.shots.enumerated() {
+                if let change=s.location { place=change }
+                shared+="\nFilm shot \(i+1), \(place), \(s.lens), direct contact \(s.prop==name). \(s.beat)"
+                guard s.prop==name,s.end.count==2 else { continue }
                 let gap=19.2*(Double(s.end[1])-Double(s.end[0]))
                 let positions=s.end.map { Int((19.2*Double($0)).rounded()) }
                 shared+="\nActors' marks on the 1920-wide stage \(positions) px. Gap \(Int(gap.rounded())) px. Actions \(s.moves)."

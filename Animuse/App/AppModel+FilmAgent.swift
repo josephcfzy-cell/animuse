@@ -5291,6 +5291,9 @@ private actor FilmAgentWorker {
                              artist:DirectorService?) async throws -> (film:Project,reviewed:[String:DirectorPropDrawing]) {
         var proposed=script
         var reviewed=[String:DirectorPropDrawing]()
+        // A reach repair can expose a previously unmeasurable occlusion.
+        // Review each kind of failure only once on this draft.
+        var reachChecked=Set<String>(),visibilityChecked=Set<String>()
         while true {
             try Task.checkCancellation()
             do {
@@ -5299,9 +5302,10 @@ private actor FilmAgentWorker {
                 return (film,reviewed)
             } catch let reach as DirectorGripRevision.Reach {
                 let name=reach.name,board=script.board
-                guard let artist,eligible.contains(name),reviewed[name]==nil,
+                let newIssue=reach.coverage.isEmpty ? reachChecked.insert(name).inserted : visibilityChecked.insert(name).inserted
+                guard let artist,eligible.contains(name),newIssue,
                       board.novelLayout==true,board.requiresSharedGrips(name),
-                      let base=script.originalProps?[name],base.casework==nil,base.lid==nil,
+                      let base=proposed.originalProps?[name],base.casework==nil,base.lid==nil,base.exposure != nil,
                       script.sources.allSatisfy({ source in
                           if case let .drawing(parts)=source { return DirectorPartLayout.issuedOrder(parts) }
                           return false
