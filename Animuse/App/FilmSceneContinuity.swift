@@ -31,7 +31,7 @@ enum FilmSceneContinuity {
               first.end.count==board.cast.count,first.moves.count==board.cast.count else { return standard }
         let lines=FilmAgentStory.storyBody(brief).map(FilmAgentStory.storyBeats) ?? []
         if let marks=FilmWalkMatch.openingMarks(lines,cast:board.cast) { return marks }
-        guard board.originalLook?.style != nil,allowed(first.end),recalledShots(brief).isEmpty,
+        guard board.originalLook?.name != nil,allowed(first.end),recalledShots(brief).isEmpty,
               first.actorView==nil,first.duel==nil,first.handoff==nil,first.carry==nil,first.prop==nil,
               first.moves.allSatisfy({ ["静候","表情","点头","摇头","挥手","鞠躬","回望"].contains($0) }),
               first.originalPerformance?.contains(where:{ $0.travel != nil }) != true else { return standard }
@@ -159,7 +159,7 @@ enum FilmSceneContinuity {
         }
         // An explicit return owns its saved positions, including the
         // approach to the shot that established them.
-        guard board.originalLook?.style != nil,!changed else { return staged }
+        guard board.originalLook?.name != nil,!changed else { return staged }
         return planted(staged,board:board,places:places)
     }
 

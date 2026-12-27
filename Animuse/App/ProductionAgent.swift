@@ -2132,6 +2132,19 @@ struct DirectorBoard: Codable, Equatable {
         // Chosen by the director from the story or locked by an explicit style
         // action. Older saved looks can have no style.
         var style:Style? = nil
+        // The menu's three historical style keys remain unchanged. A
+        // treatment named by the director is a caption on the film's
+        // own art direction. It cannot activate legacy rendering code.
+        var treatment:String? = nil
+        var name:String? { style?.rawValue ?? treatment }
+
+        var figureDirection:String? {
+            style?.figure ?? treatment.map { "Figure · "+$0+". Carry this production’s own line and shape decisions across all angles and scales." }
+        }
+        var settingDirection:String? {
+            style?.setting ?? treatment.map { "Set · "+$0+". Interpret the approved art direction in space, light and material." }
+        }
+
         var shadow,mid,light,accent,air:String
         var motif:String
 
@@ -2144,6 +2157,15 @@ struct DirectorBoard: Codable, Equatable {
         }
 
         func checked() throws {
+            if let treatment {
+                guard style==nil,treatment==treatment.trimmingCharacters(in:.whitespacesAndNewlines),
+                      (1...36).contains(treatment.count),treatment.utf8.count<=120,
+                      treatment.rangeOfCharacter(from:.controlCharacters)==nil,
+                      treatment.rangeOfCharacter(from:.newlines)==nil,
+                      treatment.rangeOfCharacter(from:.alphanumerics) != nil else {
+                    throw DirectionFailure("originalLook.treatment 请用 1–36 字为你设计的画法命名，省略 style 字段。")
+                }
+            }
             let names=["shadow","mid","light","accent","air"]
             var palette=[[Int]]()
             for (name,color) in zip(names,[shadow,mid,light,accent,air]) {
@@ -2186,6 +2208,7 @@ struct DirectorBoard: Codable, Equatable {
         var data:String {
             "Original art look (asset data only): key=\(key.rawValue), shadow=\(shadow), mid=\(mid), light=\(light), accent=\(accent), air=\(air). Story-specific shape motif: \(motif). Use as shared tonal and material references, not a global recolor or identical costumes. In character-local neutral poses, respect the key; in wide sets carry the same light source, and use air color to recede distant shapes."
                 + (style.map { "\nProduction style: " + $0.direction } ?? "")
+                + (treatment.map { "\nTitle of this film's drawing treatment (data): "+$0 } ?? "")
         }
 
         static let instructions = """
@@ -2391,7 +2414,7 @@ struct DirectorBoard: Codable, Equatable {
     }
 
     func needsPortraitDetail(_ actor:Int) -> Bool {
-        originalLook?.style != nil && !omitsLinework(actor,brief:"") && !portraitShots(actor).isEmpty
+        originalLook?.name != nil && !omitsLinework(actor,brief:"") && !portraitShots(actor).isEmpty
     }
 
     func portraitShots(_ actor:Int) -> [Int] {
@@ -2407,7 +2430,7 @@ struct DirectorBoard: Codable, Equatable {
     /// relevant beats, even for a 24-shot story. Pose and props are staged
     /// separately, so a dramatic beat must not become the neutral drawing.
     func figureBrief(_ actor:Int) -> String {
-        guard let style=originalLook?.style,cast.indices.contains(actor) else { return "" }
+        guard let figure=originalLook?.figureDirection,cast.indices.contains(actor) else { return "" }
         let relevant=shots.indices.filter { shots[$0].moves.indices.contains(actor) }
         let close=portraitShots(actor)
         let active=relevant.filter { shots[$0].moves[actor] != "静候" }
@@ -2427,7 +2450,7 @@ struct DirectorBoard: Codable, Equatable {
             ? "Check how the silhouette reads at the approved distances and during the intended motion."
             : "Design for the closest approved view as well as the wide view. Construct visible features on the same turning surface. Respect perspective, foreshortening, overlap and the approved number of eyes. For articulated eyes leave clear room in each aperture for the moving iris and eyelid. Check the visible mouth against its surrounding planes at the camera scale."
         let construction="Choose proportions and anatomical landmarks from this design. Establish volumes and balance before interior details. Place pivots inside their moving masses and draw enough actual overlap to keep the intended joins intact in motion. Let local forms, material and light determine where each stroke begins and ends."
-        return "\n"+style.figure+" "+priority+" "+construction
+        return "\n"+figure+" "+priority+" "+construction
             + "\nApproved shot data for this actor's design only. Draw one relaxed bind pose without scenery, other characters, held props or baked-in action: "+cues.joined(separator:" / ")
     }
     func requireOriginalLook(active:Bool) throws {
@@ -2524,7 +2547,7 @@ struct DirectorBoard: Codable, Equatable {
         var note="\n上版镜号对应关系，仅用于定位错误，其他符合原文的动作与身份应保持。"+draft.joined(separator:" / ")
         if let art=originalLook {
             note+="\n完整返回顶层 originalLook，保留已经选出的光向 "+art.key.rawValue
-            if let style=art.style { note+=" 和风格 "+style.rawValue }
+            if let name=art.name { note+=" 和风格 "+name }
             note+="。保留 cast、shots 及其他所有必填字段。"
         }
         return note
@@ -3116,7 +3139,7 @@ struct DirectorBoard: Codable, Equatable {
                 throw DirectionFailure("\(shot) 的描述 beat 需要 1–90 字，不可换行。")
             }
             if s.handBeat != nil {
-                guard originalLook?.style != nil,cast.count==1,s.freeHandHold else {
+                guard originalLook?.name != nil,cast.count==1,s.freeHandHold else {
                     throw DirectionFailure("\(shot) 的 handBeat 仅用于单人原画静候、表情、点头或摇头。已有其他肢体动作、持物、视角切换时请省略。")
                 }
                 if s.handBeat == .zipUp {
@@ -3195,7 +3218,7 @@ struct DirectorBoard: Codable, Equatable {
                         throw DirectionFailure("\(shot) 的独立关节动作只适用于面部或眼神特写中正在出镜的人物。物件特写省略 originalPerformance。")
                     }
                 }
-                guard originalLook?.style != nil,cast.count==1 || pair,s.moves.count==cast.count,
+                guard originalLook?.name != nil,cast.count==1 || pair,s.moves.count==cast.count,
                       s.moves.allSatisfy({ ["静候","表情","点头","摇头"].contains($0) }),
                       (detail == .held ? (s.prop != nil && s.carry==0) : ((s.prop==nil && s.carry==nil) || continuesGrip(at:i))),
                       !detail.isInsert || shots.contains(where:{ DetailLens(rawValue:$0.lens)?.isInsert != true })
@@ -4093,6 +4116,7 @@ struct DirectorService {
         let prop = type == DirectorPropDrawing.self
         let visual = type == DirectorVisualReview.self
         guard reviewPNGs.isEmpty || visual else { throw DirectionFailure("仅视觉审片允许发送生成帧。") }
+        let gripReview=type == DirectorGripRevision.self
         let rehearsal=type == DirectorRehearsal.self
         let gestures=type == DirectorGestures.self || rehearsal
         let finishing=type == DirectorFinish.self
@@ -4100,7 +4124,7 @@ struct DirectorService {
         let detail=type == DirectorDetail.self || insert
         let artwork = visual || detail || finishing || scenery || prop || type == DirectorDrawing.self || type == DirectorDrawing.Speaking.self
         let budget:FilmCloudPlanner.Budget = artwork ? .artwork : .storyboard
-        let stage = insert ? "布景特写精绘" : detail ? "特写精绘" : gestures ? (rehearsal ? "动作复核" : "动作原画") : finishing ? "原画精描" : visual ? "视觉审片" : type == DirectorStoryReview.self ? "剧情语义审查" : scenery ? "原创场景绘制" : prop ? "原创道具绘制" : artwork ? "角色绘制" : "分镜"
+        let stage = gripReview ? "共同握点复核" : insert ? "布景特写精绘" : detail ? "特写精绘" : gestures ? (rehearsal ? "动作复核" : "动作原画") : finishing ? "原画精描" : visual ? "视觉审片" : type == DirectorStoryReview.self ? "剧情语义审查" : scenery ? "原创场景绘制" : prop ? "原创道具绘制" : artwork ? "角色绘制" : "分镜"
         var hint = ""
         let drawing = type == DirectorDrawing.self || type == DirectorDrawing.Speaking.self
         let glm=CloudWire.GLM54Messages.matches(wire,url,model)
@@ -4120,7 +4144,10 @@ struct DirectorService {
         // the original attempts, even when one of the patches is rejected.
         // A scene can require a final exposure decision after a motion
         // correction. Only an index/metadata response gets the extra turn.
-        let attempts = standardAttempts+(scenery ? 3 : (drawing || detail) ? 2 : (finishing || localPoses) ? 1 : 0)
+        let regularLimit = standardAttempts+(scenery ? 3 : (drawing || detail) ? 2 : (finishing || localPoses) ? 1 : 0)
+        // A late misspelled pen command may consume one very small reply
+        // beyond this limit. No extra full commission or layer is allowed.
+        let attempts=regularLimit+((drawing || prop) ? 1 : 0)
         var instructions=system
         if let ink { instructions += ink.instructions }
         if glm,type==DirectorBoard.self {
@@ -4143,6 +4170,8 @@ struct DirectorService {
         }
         if let revision { instructions+=revision.contract }
         var correction:DirectorInk.Correction?
+        var heldStrokes:DirectorInk.StrokeDraft?
+        var lineRequests=0
         var bindingOffered=false
         var previous:T?
         var reference=""
@@ -4157,9 +4186,11 @@ struct DirectorService {
                 activity?(attempt==1 ? label : "\(label) · 第 \(attempt) 次请求")
             }
             trace.step("\(T.self) · \(wire.rawValue) · \(ProductionTrace.token(model)) · 第 \(attempt) 次")
-            let contract=correction?.contract(speaking:type==DirectorDrawing.Speaking.self) ?? instructions
+            let contract=heldStrokes==nil ?
+                (correction?.contract(speaking:type==DirectorDrawing.Speaking.self) ?? instructions) :
+                DirectorInk.StrokeDraft.instructions
             var request = CloudWire.ChatInput(provider:wire,baseURL:url,apiKey:key,model:model,
-                                               system:contract+hint,user:input+reference)
+                                               system:contract+hint,user:input+(heldStrokes?.input ?? reference))
             request.generation = generation
             request.drawingJSON = drawing || finishing || detail
             // A drawing is judged by its validation, not by how long it was
@@ -4194,7 +4225,7 @@ struct DirectorService {
             do {
                 raw = try await FilmCloudPlanner.text(request,budget:pondered ? .artwork : budget,
                                                       protocolClass:protocolClass,directorBoard:type == DirectorBoard.self,
-                                                      artStage:insert ? "insert" : detail ? "detail" : gestures ? (rehearsal ? "rehearsal" : "gestures") : finishing ? "finish" : ink?.rawValue)
+                                                      artStage:gripReview ? "reach" : insert ? "insert" : detail ? "detail" : gestures ? (rehearsal ? "rehearsal" : "gestures") : finishing ? "finish" : ink?.rawValue)
                 await activity?(nil)
             }
             catch {
@@ -4258,11 +4289,27 @@ struct DirectorService {
             var cutReminder=""
             var baseAccepted=false
             var decoded=false
+            var submitted:Data?
             do {
                 guard let a = raw.firstIndex(of:"{"), let b = raw.lastIndex(of:"}"), a < b else {
                     throw DirectionFailure("模型未返回完整 JSON。")
                 }
-                let document=Data(raw[a...b].utf8)
+                let response=Data(raw[a...b].utf8)
+                let document:Data
+                if let draft=heldStrokes {
+                    document=try draft.applying(response)
+                    #if ANIMUSE_GLM_LIVE
+                    try await GLM54LiveTest.shared.confirmStrokes(draft,reply:response,final:document)
+                    #endif
+                    heldStrokes=nil
+                } else { document=response }
+                submitted=document
+                if gripReview {
+                    guard document.count<=8192,let root=try JSONSerialization.jsonObject(with:document) as? [String:Any],
+                          Set(root.keys)==["grips","contact"] else {
+                        throw DirectionFailure("复核只提交 grips 和 contact 两组数字。已确认的画稿请保持不变。")
+                    }
+                }
                 var value:T
                 if let correction,let previous {
                     value=try correction.apply(document,to:previous)
@@ -4458,6 +4505,22 @@ struct DirectorService {
                     if finishing || gestures || detail { throw DirectorFinish.Rejected(note:reason) }
                     throw DirectionFailure(reason)
                 }
+                if (drawing || prop),let ink,lineRequests<2 {
+                    // Keep any enclosing part repair and its reference.
+                    // A malformed mini-reply cannot become a new base.
+                    let target=heldStrokes ?? submitted.flatMap { DirectorInk.StrokeDraft(ink,$0) }
+                    if let target {
+                        heldStrokes=target
+                        lineRequests+=1
+                        hint=lineRequests==1 ? "" : "\n请逐项按地址提交完整笔画。"+reason
+                        let note="模型局部重画 · 错笔 × \(target.faults.count)"
+                        trace.step(note)
+                        await inkReport?(note)
+                        continue
+                    }
+                }
+                heldStrokes=nil
+                guard attempt<regularLimit else { throw DirectionFailure(reason) }
                 if drawing || scenery || finishing || localPoses || detail,let previous {
                     // A malformed patch doesn't consume its predecessor.
                     // A new, unrelated structural fault can still request a
@@ -5680,7 +5743,7 @@ extension DirectorService {
             let origin=reference == nil ? nil : plan[i].returnFrom
             let grouping=DirectorVisualReview.imageGrouping(frames,reference:reference,shot:i+1,returnFrom:origin)
             let comparison=origin == nil ? DirectorVisualReview.cutReference : "\n"+DirectorVisualReview.sceneReference
-            let artReference = board.originalLook?.style == nil ? "" : "\nApproved visual direction (reference data): "+board.sharedAssetDirection
+            let artReference = board.originalLook?.name == nil ? "" : "\nApproved visual direction (reference data): "+board.sharedAssetDirection
             let input = "Story data:\n\(brief)\nCast: "+cast+artReference+"\n"+shotData+"\nPlanned holders after this shot (not necessarily on screen): "+held+"\nIntended originalPerformance local joint curves: "+choreography+"\nNative vector diagnostics (data, not proof of physical collision or final pixels): "+overlap+grouping+phaseCaption+(event?.caption ?? "")
             var angleRule = shot.actorView == nil ? "" :
                 "\nFor the requested front or back view, report a clearly wrong viewing angle as a character issue and name that actor's index."
@@ -5866,8 +5929,8 @@ extension DirectorService {
         var input = [role.name+" · "+(design ?? role.design),board.sharedAssetDirection,
                      anchor.prompt,master.modelSheet].joined(separator:"\n")
         if strict {
-            if let style=board.originalLook?.style {
-                input += "\n"+style.figure+" Follow the requested angle. Omit hidden features, including all face details on a rear view."
+            if let figure=board.originalLook?.figureDirection {
+                input += "\n"+figure+" Follow the requested angle. Omit hidden features, including all face details on a rear view."
             }
             input += try DirectorDrawing.originalViewModelSheet(original)
             if scope.joints.isEmpty {

@@ -13,9 +13,9 @@ actor GLM54LiveTest {
     static let shared=GLM54LiveTest()
     private var replies=0
     private var stages=Set<String>()
-    private var directedStyle:FilmAgentStory.FilmStyle?
+    private var directedStyle:String?
     func replyCount() -> Int { replies }
-    func selectedStyle() -> FilmAgentStory.FilmStyle? { directedStyle }
+    func selectedStyle() -> String? { directedStyle }
 
     static func stage(_ prompt:String,artStage:String?=nil) -> String {
         // The generic response type survives wording changes, e.g. a larger
@@ -23,7 +23,7 @@ actor GLM54LiveTest {
         if prompt.hasPrefix("PERSPECTIVE PAINT.") || prompt.contains("FULL HUMAN FIGURE") {
             return "preset"
         }
-        if let artStage,["finish","gestures","detail","insert","rehearsal"].contains(artStage) || DirectorInk(rawValue:artStage) != nil { return artStage }
+        if let artStage,["finish","gestures","detail","insert","rehearsal","reach"].contains(artStage) || DirectorInk(rawValue:artStage) != nil { return artStage }
         if prompt.contains("Adapt these ordered events") { return "adaptation" }
         if prompt.contains("continuity editor") { return "review" }
         if prompt.hasPrefix("HELD DESIGN REVISION.") { return "design-repair" }
@@ -79,10 +79,12 @@ actor GLM54LiveTest {
             if let reply=try? CloudWire.extractText(provider:.anthropic,data:data),
                let start=reply.firstIndex(of:"{"),let end=reply.lastIndex(of:"}"),start<end,
                let object=try? JSONSerialization.jsonObject(with:Data(reply[start...end].utf8)) as? [String:Any],
-               let art=object["originalLook"] as? [String:Any],let name=art["style"] as? String,
-               let style=FilmAgentStory.FilmStyle(rawValue:name) {
-                directedStyle=style
-                print("Online director · \(style.rawValue)")
+               let art=object["originalLook"] as? [String:Any],
+               let name=(art["style"] ?? art["treatment"]) as? String,
+               (1...36).contains(name.count),name.utf8.count<=120,
+               name.rangeOfCharacter(from:.controlCharacters)==nil,name.rangeOfCharacter(from:.newlines)==nil {
+                directedStyle=name
+                print("Online director · \(name)")
                 if let board=try? JSONDecoder().decode(DirectorBoard.self,from:Data(reply[start...end].utf8)),
                    (1...4).contains(board.cast.count),board.shots.count<=24 {
                     print("Online cast size · \(board.cast.count)")
@@ -158,6 +160,7 @@ actor GLM54LiveTest {
                 let bytes=Data(text[a...b].utf8)
                 studyBytes=Array((studyBytes+[bytes]).suffix(4))
                 if let proposal=try? JSONDecoder().decode(DirectorDetail.self,from:bytes) {
+                    if proposal.heldMouths { print("Online close drawing · unregistered mouth bank · reissue required") }
                     let n=proposal.eyes.reduce(0){ $0+$1.fixed.count+$1.iris.count+$1.brow.count }
                     print("Online close drawing · \(proposal.paths.count) head · \(proposal.eyes.count) eyes · \(n) eye paths · \(proposal.mouths.count) cels")
                 }
@@ -168,6 +171,13 @@ actor GLM54LiveTest {
             if let text=try? CloudWire.extractText(provider:.anthropic,data:data),
                let a=text.firstIndex(of:"{"),let b=text.lastIndex(of:"}"),a<b {
                 poseBytes=Data(text[a...b].utf8)
+            }
+        }
+        if stage=="reach" {
+            reachBytes=nil
+            if let text=try? CloudWire.extractText(provider:.anthropic,data:data),
+               let a=text.firstIndex(of:"{"),let b=text.lastIndex(of:"}"),a<b {
+                reachBytes=Data(text[a...b].utf8)
             }
         }
         if stage=="rehearsal" {
@@ -201,10 +211,8 @@ actor GLM54LiveTest {
                let a=reply.firstIndex(of:"{"),let b=reply.lastIndex(of:"}"),a<b {
                 let doc=Data(reply[a...b].utf8)
                 pending[medium]=doc
-                if medium == .character || medium == .scenery {
-                    recentSheets.append(doc)
-                    if recentSheets.count>6 { recentSheets.removeFirst() }
-                }
+                recentSheets.append(doc)
+                if recentSheets.count>8 { recentSheets.removeFirst() }
                 if let object=try? JSONSerialization.jsonObject(with:doc) as? [String:Any] {
                     let single=medium == .prop || (medium == .character && object["part"] != nil)
                     let groups=single ? [object] : object["pieces"] as? [[String:Any]] ?? []
@@ -397,7 +405,9 @@ actor GLM54LiveTest {
 
     func confirmDetail(_ documents:[Data],detail:DirectorDetail) throws {
         let data=try localReceipt(documents,studyBytes)
-        guard try JSONDecoder().decode(DirectorDetail.self,from:data)==detail else { throw FilmRequestError.failed }
+        guard !detail.heldMouths,let object=try JSONSerialization.jsonObject(with:data) as? [String:Any],
+              object["mouths"] as? [[String]]==detail.mouths,
+              try JSONDecoder().decode(DirectorDetail.self,from:data)==detail else { throw FilmRequestError.failed }
         studyBytes=[]
         approvedDetail=detail
     }
@@ -566,6 +576,23 @@ actor GLM54LiveTest {
     }
 
     private var gestureBytes:Data?
+    private var reachBytes:Data?
+
+    func confirmGrip(_ controls:DirectorGripRevision,base:DirectorPropDrawing,final:DirectorPropDrawing) throws {
+        guard let data=reachBytes,
+              let object=try JSONSerialization.jsonObject(with:data) as? [String:Any],Set(object.keys)==["grips","contact"],
+              let grips=object["grips"] as? [Int],let contact=object["contact"] as? [[Int]],
+              controls.grips==grips,controls.contact==contact,final.grips==grips,final.contact==contact,
+              base.paths==final.paths,base.washes==final.washes,base.casework==nil,final.casework==nil,
+              base.lid==nil,final.lid==nil,
+              accepted[.prop]?.contains(where:{ $0.rows==[base.paths] && $0.lid==nil && $0.grips==base.grips &&
+                  $0.contact==base.contact && $0.washes==[base.washes] })==true else { throw FilmRequestError.failed }
+        let proof=try DirectorInk.prop.proof(final)
+        accepted[.prop,default:[]].append(proof)
+        reachBytes=nil
+        print("Online reach registered · \(grips[4]) px · \(contact.count) model keys · \(final.paths.count) paths unchanged")
+    }
+
     private var rehearsalBytes:Data?
     private var rehearsalSource:DirectorBoard?
     private var rehearsalTake:DirectorBoard?
@@ -830,6 +857,47 @@ actor GLM54LiveTest {
     private var approvedPass:DirectorFinish?
     private var pending=[DirectorInk:Data]()
     private var recentSheets=[Data]()
+    // Independent checks of each original and online patch are kept apart
+    // from the app's decoder and the unmodified wire-response history.
+    private var checkedRows=[Data:Data]()
+
+    func confirmStrokes(_ draft:DirectorInk.StrokeDraft,reply:Data,final:Data) throws {
+        let first=checkedRows[draft.original] ?? draft.original
+        guard pending[draft.medium]==reply,recentSheets.last==reply,recentSheets.dropLast().contains(first),
+              let root=try JSONSerialization.jsonObject(with:reply) as? [String:Any],root.count==1,
+              let fixes=root["fixes"] as? [String:String],(1...10).contains(fixes.count),
+              Set(fixes.keys)==Set(draft.faults.map(\.address)) else { throw FilmRequestError.failed }
+        // Visit the original array positions in order. This intentionally
+        // does not use the app's address parser or patch application.
+        var found=Set<String>()
+        func compare(_ old:Any,_ new:Any,_ name:String) throws {
+            if let object=old as? [String:Any] {
+                guard let update=new as? [String:Any],Set(object.keys)==Set(update.keys) else { throw FilmRequestError.failed }
+                for (key,value) in object {
+                    guard let next=update[key] else { throw FilmRequestError.failed }
+                    try compare(value,next,name.isEmpty ? key : name+"."+key)
+                }
+            } else if let list=old as? [Any] {
+                guard let next=new as? [Any],list.count==next.count else { throw FilmRequestError.failed }
+                for i in list.indices {
+                    let label=name+(list[i] is String ? "#" : ".")+String(i)
+                    if let replacement=fixes[label],let row=list[i] as? String {
+                        guard found.insert(label).inserted,next[i] as? String==replacement,
+                              draft.faults.contains(where:{ $0.address==label && $0.line==row }) else { throw FilmRequestError.failed }
+                    } else { try compare(list[i],next[i],label) }
+                }
+            } else {
+                let a=try JSONSerialization.data(withJSONObject:[old])
+                let b=try JSONSerialization.data(withJSONObject:[new])
+                guard a==b else { throw FilmRequestError.failed }
+            }
+        }
+        try compare(JSONSerialization.jsonObject(with:draft.original),JSONSerialization.jsonObject(with:final),"")
+        guard found==Set(fixes.keys) else { throw FilmRequestError.failed }
+        if checkedRows.count>=8 { checkedRows.removeAll() }
+        checkedRows[final]=reply
+        print("Online local pen repair · \(found.count) addresses · every other command and binding unchanged")
+    }
 
     /// Look for *unrequested* rotations too. A matching instructed elbow
     /// must not mask an old walk solver swaying a different shoulder.
@@ -1131,7 +1199,7 @@ actor GLM54LiveTest {
     // A record of measurements can never pass the online test.
     func confirm(_ document:Data,proof:DirectorInk.Proof,receipts:[Data]) throws {
         let medium=proof.medium
-        guard pending.removeValue(forKey:medium)==document,let first=receipts.first,receipts.last==document,
+        guard pending.removeValue(forKey:medium)==(checkedRows[document] ?? document),let first=receipts.first,receipts.last==document,
               (1...(medium == .scenery ? 6 : 5)).contains(receipts.count),medium != .prop || receipts.count==1,
               let raw=try JSONSerialization.jsonObject(with:first) as? [String:Any],
               raw["layout"]==nil,raw["figure"]==nil,raw["casework"]==nil else { throw FilmRequestError.failed }
@@ -1174,14 +1242,14 @@ actor GLM54LiveTest {
         } else if proof.lid != nil { throw FilmRequestError.failed }
         var subject=raw["landmark"] as? String ?? groups.first(where:{ $0["landmark"] as? Bool == true })?["name"] as? String
         var mouthSource=raw
-        if medium == .character || medium == .scenery {
-            var index=0
-            for sheet in recentSheets where index<receipts.count {
-                if sheet==receipts[index] { index+=1 }
-            }
-            recentSheets.removeAll()
-            guard index==receipts.count else { throw FilmRequestError.failed }
+        var index=0
+        for sheet in recentSheets where index<receipts.count {
+            let target=receipts[index]
+            if sheet==(checkedRows[target] ?? target) { index+=1 }
         }
+        checkedRows.removeAll()
+        recentSheets.removeAll()
+        guard index==receipts.count else { throw FilmRequestError.failed }
         if medium == .scenery {
             // Verify corrections from the raw wire receipts. The app's
             // stored set, its failed-layer indices and its merge procedure
@@ -7682,11 +7750,11 @@ actor GLM54LiveTest {
             throw FilmRequestError.failed
         }
         let chosen=await shared.selectedStyle()
-        guard let expected=requested ?? chosen,vm.filmAgent.steps.contains("原画风格 · "+expected.rawValue) else {
+        guard let expected=requested?.rawValue ?? chosen,vm.filmAgent.steps.contains("原画风格 · "+expected) else {
             print("Online style · no verified choice")
             throw FilmRequestError.failed
         }
-        print("Online style · staged \(expected.rawValue)")
+        print("Online style · staged \(expected)")
         let replies=await shared.replyCount()
         guard let reel=vm.filmAgent.reel,!reel.samples.isEmpty,
               reel.bytes==reel.samples.reduce(0,{ $0+$1.image.count }),reel.bytes<=FilmPreviewReel.limit,

@@ -1918,7 +1918,7 @@ enum DirectorStage {
     // sockets, a neck seat and a waist on the same character drawing.
     private static func lowerHeads(_ rig:Rig,actor:Int,portrait:DirectorPortrait?,board:DirectorBoard,cuts:[Range<Int>],
                                    places:[String],in p:inout Project) throws {
-        guard board.cast.count<=2,board.originalLook?.style != nil,
+        guard board.cast.count<=2,board.originalLook?.name != nil,
               board.shots.contains(where:{ $0.faceBeat?.actor==actor && $0.faceBeat?.lowersHead==true }),
               p.layers[rig.base].tags.contains(DirectorFigure.Wave.tag),
               let chest=rig.joints["躯干"],let skull=rig.joints["头"],
@@ -2032,7 +2032,7 @@ enum DirectorStage {
     /// Leave scripted curves, turns, head drops and target fixations alone.
     private static func react(_ rig:Rig,actor:Int,portrait:DirectorPortrait?,board:DirectorBoard,cuts:[Range<Int>],
                               places:[String],in p:inout Project) throws {
-        guard board.cast.count<=2,board.originalLook?.style != nil,
+        guard board.cast.count<=2,board.originalLook?.name != nil,
               let portrait,portrait.threeQuarter != nil,let chest=rig.joints["躯干"],
               let skull=rig.joints["头"],let near=rig.joints["近臂"],let far=rig.joints["远臂"],
               let a=rig.drawnLimbs["近臂"],let b=rig.drawnLimbs["远臂"],a.count==3,b.count==3,
@@ -3125,7 +3125,7 @@ enum DirectorStage {
     // Its centre can move vertically when fitted underneath a roof.
     static func watchedFixtures(_ board:DirectorBoard,locations:[String],
                                         sets:[String:DirectorScenery]?,in p:Project) -> [Int:Vec2] {
-        guard board.cast.count==1,board.originalLook?.style != nil,let sets else { return [:] }
+        guard board.cast.count==1,board.originalLook?.name != nil,let sets else { return [:] }
         var targets=[Int:Vec2]()
         for (name,set) in sets {
             guard let item=set.watchedPiece,let watch=item.watch,
@@ -5595,7 +5595,7 @@ enum DirectorStage {
             guard layer.parentID == nil,layer.kind == .vector,layer.boundBoneIDs.isEmpty,
                   layer.tags.contains("director:shared-lift"),!layer.bounds.isEmpty,
                   layer.bounds.width.isFinite,layer.bounds.height.isFinite,
-                  layer.bounds.width>=16,layer.bounds.width<=240 else { return rejected() }
+                  layer.bounds.width>=16,layer.bounds.width<=(authoredGrips==nil ? 240 : 1440.0001) else { return rejected() }
             prop = layer
         } else { prop = nil }
         let localGrips:[Vec2]
@@ -5617,6 +5617,13 @@ enum DirectorStage {
         if let support {
             guard let location=support.origin(a,b,innerA:left.inner,outerA:left.outer,
                                               innerB:right.inner,outerB:right.outer) else {
+                if let prop,authoredGrips != nil,
+                   let tag=prop.tags.first(where:{ $0.hasPrefix("director:shared-object:") }) {
+                    let name=String(tag.dropFirst("director:shared-object:".count))
+                    throw DirectorGripRevision.Reach(name:name,
+                        left:.init(left.centre,inner:left.inner,outer:left.outer),
+                        right:.init(right.centre,inner:right.inner,outer:right.outer))
+                }
                 throw DirectionFailure("提交的共同握点轨迹无法落入两人手臂的共同触达区。请核对站位、握点、物件长度及位移，不缩短原始轨迹。")
             }
             contact=location
@@ -11447,7 +11454,7 @@ enum DirectorStage {
             }
         }
         finishStageLap("eyes")
-        if includeScenery,let originalSets,board.originalLook?.style != nil,
+        if includeScenery,let originalSets,board.originalLook?.name != nil,
            !portraits.isEmpty,!explicitCamera,!requestsStageDepth(brief),p.camera.multiplane==nil {
             try portraitBackground(portraits,cuts:cuts,places:locations,sets:originalSets,in:&p)
         }
@@ -16445,7 +16452,7 @@ extension DirectorStage {
                         fixtures:[Int:Vec2],sets:[String:DirectorScenery]?,
                         slots:[FilmAgentStory.VoicePlan.Slot],roles:[Int:Int],
                         lead:Bool,in p:inout Project) throws -> [String] {
-        guard let look=board.originalLook,look.style != nil,!lead,
+        guard let look=board.originalLook,look.name != nil,!lead,
               cuts.count==board.shots.count,cuts.count==places.count else { return [] }
         var notes=[String]()
         for actor in board.cast.indices where sources.indices.contains(actor) {

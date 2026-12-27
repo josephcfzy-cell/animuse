@@ -348,7 +348,7 @@ struct DirectorSheet:View {
             ForEach(b.shots.indices,id:\.self) { i in
                 DirectorShotEditor(number:i+1,shot:binding.shots[i],cast:b.cast,frames:b.cuts(seconds)[i],locked:b.lockedShotFrames != nil,
                                    musicEnabled:music,lightEnabled:DirectorBoard.lightRequested(clean),
-                                   originalArtwork:b.originalLook?.style != nil,
+                                   originalArtwork:b.originalLook?.name != nil,
                                    exchange:exchanges.first(where:{ $0.incoming == i }),
                                    beat:guarded(binding.shots[i].beat))
             }

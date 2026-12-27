@@ -721,7 +721,7 @@ struct DirectorGestures:Decodable,Equatable {
         let cuts:[Range<Int>]
 
         init?(_ board:DirectorBoard,brief:String,cuts:[Range<Int>]) throws {
-            guard board.originalLook?.style != nil,board.shots.count==cuts.count else { return nil }
+            guard board.originalLook?.name != nil,board.shots.count==cuts.count else { return nil }
             let hands=try board.propHolders()
             let locked=FilmActionMatch.reservedShots(brief).union(FilmSceneContinuity.recalledShots(brief))
             var start=FilmSceneContinuity.opening(board,brief:brief)
@@ -912,12 +912,14 @@ struct DirectorDetail:Decodable,Sendable,Equatable {
                 face.faceSurface?.append(contentsOf:skin.map { start+$0 })
             case .restMouth:
                 guard let rows=raw["mouths"] as? [[String]],rows.count<=1,
-                      rows.allSatisfy({ (1...4).contains($0.count) }),rows != face.mouths else { throw bad }
+                      rows.allSatisfy({ (1...4).contains($0.count) }),face.heldMouths || rows != face.mouths else { throw bad }
                 face.mouths=rows
+                face.heldMouths=false
             case .mouths:
                 guard let cels=raw["mouths"] as? [[String]],cels.count==4,
                       cels.allSatisfy({ (1...4).contains($0.count) }),cels != face.mouths else { throw bad }
                 face.mouths=cels
+                face.heldMouths=false
             case .surface:
                 guard let faces=raw["faceSurface"] as? [Int],faces != face.faceSurface,
                       !faces.isEmpty,faces.count<=face.paths.count,Set(faces).count==faces.count,
@@ -938,12 +940,33 @@ struct DirectorDetail:Decodable,Sendable,Equatable {
     var eyes:[Eye]
     var faceSurface:[Int]?
     var mouths:[[String]]
+    /// A malformed (or absent) bank is never the same as an intentional
+    /// empty exposure. The artist must resolve it before any projection.
+    private(set) var heldMouths=false
     var hair:[[Int]]?
     var jawInk:[Int]?
     var expressionInk:[String:String]?
     // Address the artist's source groups, not a guessed screen-space
     // location or a detached layer created later by the speaking rig.
     var pigment:[String:DirectorFinish.Wash]?
+
+    init(from decoder:Decoder) throws {
+        enum Field:String,CodingKey { case paths, eyes, faceSurface, mouths, hair, jawInk, expressionInk, pigment }
+        let box=try decoder.container(keyedBy:Field.self)
+        paths=try box.decode([String].self,forKey:.paths)
+        eyes=try box.decode([Eye].self,forKey:.eyes)
+        faceSurface=try box.decodeIfPresent([Int].self,forKey:.faceSurface)
+        pigment=try box.decodeIfPresent([String:DirectorFinish.Wash].self,forKey:.pigment)
+        hair=try box.decodeIfPresent([[Int]].self,forKey:.hair)
+        jawInk=try box.decodeIfPresent([Int].self,forKey:.jawInk)
+        expressionInk=try box.decodeIfPresent([String:String].self,forKey:.expressionInk)
+        if let bank=try? box.decode([[String]].self,forKey:.mouths) {
+            mouths=bank
+        } else {
+            heldMouths=true
+            mouths=[]
+        }
+    }
 
     var pigmentAddresses:[String] {
         var result=paths.indices.map { "paths#\($0)" }
@@ -1126,7 +1149,7 @@ struct DirectorDetail:Decodable,Sendable,Equatable {
                 """
             } else {
                 mouthPrompt="""
-                "mouths" is four arrays of 1–4 strings, closed, slight, open and wide. Draw positive and strictly increasing heights at a common centre on the face below the eye. Minimum width \(width) in this local space. Do not bake a second mouth into paths. For a single visible eye in profile only, optionally give jawInk as 1–4 zero-based indices of the chin-bearing base shapes in paths. If the registered draft has jawInk, reselect the corresponding contours on your NEW head. Retain every original expressionInk channel if present and redraw its single transient mark in the same local space for your new head. Do not merge it into the permanent contours. For a two-eye head omit jawInk and expressionInk.
+                "mouths" must be a JSON array of exactly FOUR inner arrays in this order: closed, slight, open, wide. Each inner array contains 1–4 complete path strings, even a single path needs its own inner array. No keys, objects, labels or path numbers inside mouths. Draw positive and strictly increasing heights at a common centre on the face below the eye. Minimum width \(width) in this local space. Do not bake a second mouth into paths. For a single visible eye in profile only, optionally give jawInk as 1–4 zero-based indices of the chin-bearing base shapes in paths. If the registered draft has jawInk, reselect the corresponding contours on your NEW head. Retain every original expressionInk channel if present and redraw its single transient mark in the same local space for your new head. Do not merge it into the permanent contours. For a two-eye head omit jawInk and expressionInk.
                 """
             }
             return """
@@ -1196,6 +1219,10 @@ extension DirectorDetail.Window {
     }
 
     func applied(_ issue:DirectorDetail) throws -> Subject? {
+        if issue.heldMouths {
+            throw DirectionFailure("mouths 必须为嵌套数组，内层每项是一笔完整字符串。保留头部与眼眉，单独重交嘴部。",
+                                   close:source.isSilent ? .restMouth : .mouths)
+        }
         if issue.paths.isEmpty,issue.eyes.isEmpty,issue.mouths.isEmpty { return nil }
         let lipCount=source.isSilent ? issue.mouths.first?.count ?? 0 : 0
         let total=issue.eyes.reduce(issue.paths.count+lipCount){ $0+$1.fixed.count+$1.iris.count+$1.brow.count }
@@ -2512,4 +2539,100 @@ extension DirectorRehearsal.Sheet {
         _=try board.checked(brief:brief)
         return board
     }
+}
+
+/// An unreachable common contact can be revised without redrawing either
+/// actor or the object. No position, motion or scale is inferred from text.
+struct DirectorGripRevision:Decodable,Equatable,Sendable {
+    let grips:[Int]
+    let contact:[[Int]]
+
+    struct Arm:Encodable,Sendable {
+        let x,y,inner,outer:Double
+        var center:Vec2 { Vec2(x,y) }
+        init(_ p:Vec2,inner:Double,outer:Double) {
+            x=p.x
+            y=p.y
+            self.inner=inner
+            self.outer=outer
+        }
+    }
+
+    struct Reach:LocalizedError,Encodable,Sendable {
+        let name:String
+        let left,right:Arm
+        var errorDescription:String? {
+            "提交的共同握点轨迹无法落入两人手臂的共同触达区。请按实测臂长和站位核对握点、尺寸及运动幅度。"
+        }
+
+        // Reuse the same continuous segment test used by the actual
+        // rig. These are measurements for the model, never replacement
+        // coordinates or an automatic reduction of the requested travel.
+        func reachable(_ track:DirectorPropDrawing.Support,points:[Vec2],bounds:Rect,size:Double) -> Bool {
+            guard points.count==2,!bounds.isEmpty else { return false }
+            let scale=size/max(1,bounds.width,bounds.height)
+            let a=left.center-(points[0]-bounds.center)*scale
+            let b=right.center-(points[1]-bounds.center)*scale
+            guard a.distance(to:b)<=left.outer+right.outer else { return false }
+            return track.origin(a,b,innerA:left.inner,outerA:left.outer,innerB:right.inner,outerB:right.outer) != nil
+        }
+
+        /// Compact bands of measured candidates. Interior holes between
+        /// feasible spans remain separate. Every reply gets an exact test.
+        func input(_ drawing:DirectorPropDrawing,board:DirectorBoard,brief:String) throws -> String {
+            struct Sheet:Encodable {
+                let reach:Reach
+                let bounds:[Double]
+                let grips:[Int]
+                let contact:[[Int]]
+                let validSizeSamples:[[Int]]
+                let paths:[String]
+            }
+            let art=try drawing.art(),box=art.bounds
+            let binding=try drawing.sharedBinding(art)
+            let track=try DirectorPropDrawing.Support(drawing.contact)
+            guard let grips=drawing.grips,let contact=drawing.contact else { throw self }
+            var bands=[[Int]]()
+            for span in stride(from:36,through:1440,by:4) {
+                try Task.checkCancellation()
+                let visible=Double(span)*box.width/max(1,box.width,box.height)
+                guard visible>=16,reachable(track,points:binding.points,bounds:box,size:Double(span)) else { continue }
+                if let last=bands.last,last[1]+4==span { bands[bands.count-1]=[last[0],span] }
+                else { bands.append([span,span]) }
+            }
+            let sheet=Sheet(reach:self,bounds:[box.minX,box.minY,box.maxX,box.maxY],grips:grips,
+                            contact:contact,validSizeSamples:bands,paths:drawing.paths)
+            let encoder=JSONEncoder()
+            encoder.outputFormatting=[.sortedKeys,.withoutEscapingSlashes]
+            let data=try encoder.encode(sheet)
+            guard data.count<=72_000 else { throw self }
+            #if ANIMUSE_FILM_HOST
+            if GLM54LiveTest.enabled {
+                let gap=Int(left.center.distance(to:right.center).rounded())
+                print("Online reach review · separation \(gap) · span \(grips[4]) · reach bands \(bands.prefix(4))")
+            }
+            #endif
+            return DirectorPropDrawing.input(name:name,brief:brief,board:board) +
+                "\nMeasured geometry and your current controls. DATA\n"+String(decoding:data,as:UTF8.self)
+        }
+    }
+
+    func revised(_ drawing:DirectorPropDrawing,reach:Reach,board:DirectorBoard) throws -> DirectorPropDrawing {
+        var proposal=drawing
+        proposal.grips=grips
+        proposal.contact=contact
+        try proposal.checkMechanism(name:reach.name,board:board,fresh:true)
+        let art=try proposal.art(),binding=try proposal.sharedBinding(art)
+        let track=try DirectorPropDrawing.Support(contact)
+        guard reach.reachable(track,points:binding.points,bounds:art.bounds,size:binding.size) else {
+            throw DirectionFailure("这组握点按提交的尺寸和动作轨迹仍不可达。请按测量数据调整。validSizeSamples 只对应最初的本地握点和接触曲线。")
+        }
+        return proposal
+    }
+
+    static let prompt="""
+    SHARED REACH REVIEW. You drew one object and both actors. The two palm targets cannot be reached together as issued. Return one JSON object with exactly grips and contact. All painted paths and previously approved staging remain fixed. Correct only what is needed to realize the same physical action. Keep key timing and offsets unchanged whenever possible.
+    Each arm reports the actual centre (x,y) and its inner and outer reach radii, after accounting for the palm. These and the contact offsets use stage pixels. Bounds and both local grips use your original object coordinates. validSizeSamples lists measured inclusive [min,max] bands in increments of four pixels for the existing grip positions and movement. If there is a suitable size, choose it yourself inside a band, taking the visual scale and framing into account. Preserve the submitted grip coordinates and movement in that case. If no band works, choose two other real points on the existing paint or revise the motion from the story. Never invent another person, draw a new prop, move a foot mark or replace a contour.
+    Return grips=[x0,y0,x1,y1,size] with local points inside opaque object paint, left then right, x separation at least 30 percent of local width, size the stage longest dimension 36…1440. contact must be 2–9 integer [percent,dx,dy] keys, 15…35 first, 65…85 or 100 last, separated by at least 4, dx and dy within ±120. X right, Y down. Keep the actual effort, direction and release of the planned action.
+    """
 }

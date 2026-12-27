@@ -5644,7 +5644,7 @@ struct DirectorScenery: Codable, Sendable {
             lighting=shot.lightCue ?? previous
             if local.contains(i) {
                 let light=previous == lighting ? lighting.rawValue : previous.rawValue+" → "+lighting.rawValue
-                let framing=board.originalLook?.style == nil ? "" : " · \(shot.lens) · 本场第\(beats.count+1)镜"
+                let framing=board.originalLook?.name == nil ? "" : " · \(shot.lens) · 本场第\(beats.count+1)镜"
                 let release=shot.faceBeat?.lowersGaze==true ? " · 视线下移" : ""
                 let staging=setMarks(board,shot)
                 beats.append("镜 \(i+1): \(shot.beat)\(framing)\(release) · light \(light)\(staging)")
@@ -5657,19 +5657,22 @@ struct DirectorScenery: Codable, Sendable {
         // A cut to an eye may still belong to the previous fixation.
         // Do not compress away an unassigned establishing or exit shot.
         let context:String
-        if board.originalLook?.style != nil,!aligned.isEmpty {
+        if board.originalLook?.name != nil,!aligned.isEmpty {
             context=local.enumerated().compactMap { n,i in
                 original[i].map { "本场第\(n+1)镜原文「\($0)」" }
             }.joined(separator:" / ")
         } else { context=board.originalLook != nil && !aligned.isEmpty ? aligned.joined(separator:" / ") : brief }
-        let layout=board.originalLook?.style.map {
-            "\n"+$0.setting+" Decide what lies at each depth from the shot and action. A looked-at subject can be distant. If the story requires touching the set, align the relevant surface with the actor's reach at the intended moment. Keep the key silhouette and its action readable."
+        let layout=board.originalLook?.settingDirection.map {
+            "\n"+$0+" Decide what lies at each depth from the shot and action. A looked-at subject can be distant. If the story requires touching the set, align the relevant surface with the actor's reach at the intended moment. Keep the key silhouette and its action readable."
         } ?? ""
+        let separate=Set(local.compactMap { board.shots[$0].prop }).sorted()
+        let separateKey=board.novelLayout==true && !separate.isEmpty ?
+            "\nSeparately drawn moving objects in this location, identified by the director. Omit these from every fixed layer, including any resting copy. Draw their supporting surfaces and visible surroundings only. Object IDs (data): "+separate.joined(separator:", ") : ""
         let actorKey = board.novelLayout==true ? """
 
         Actor data in each shot gives index, name, final stage x in pixels, optional facing yaw (0 front, negative left, positive right), move and any authored local arm rotations as signed degrees@shotPercent. For an unmirrored downward bind, positive shoulder angles turn the arm to screen left and negative to screen right. Each child rotation adds to its parent. The angles describe the planned performance. Use them to compose this location. Do not paint the actors into the set.
         """ : ""
-        return "Location: \(name)\nShared art direction: \(board.sharedAssetDirection)\(layout)\(actorKey)\nStory data: \(context)\nShots staging here: " +
+        return "Location: \(name)\nShared art direction: \(board.sharedAssetDirection)\(layout)\(actorKey)\(separateKey)\nStory data: \(context)\nShots staging here: " +
             beats.joined(separator:" / ")+floor+focus.directions+insertDirections(local.map { board.shots[$0] }) +
             gazeBrief(board)
     }
@@ -7663,16 +7666,16 @@ struct DirectorPropDrawing: Codable, Sendable {
 
     static let sharedInstructions="""
 
-    Two actors physically support this single rigid object. Draw its shape and both actual contact surfaces yourself. Keep the construction true to the story. Include a top-level "grips":[x0,y0,x1,y1,size] of five integers. The first four are actual coordinates in the object's own paths, each in -240…240. Specify a point just INSIDE each visible painted support, left actor's palm first, right actor's palm second. x1 minus x0 must span at least 30 percent of the painted width. You may offset the heights independently. Choose size, the object's longest dimension on the 1920-wide stage, in 36…220 pixels, with scaled width at least 16. Consider the gap between the two actors and the reach of their arms. Do not draw the actors.
+    Two actors physically support this single rigid object. Draw its shape and both actual contact surfaces yourself. Keep the construction true to the story. Include a top-level "grips":[x0,y0,x1,y1,size] of five integers. The first four are actual coordinates in the object's own paths, each in -240…240. Specify a point just INSIDE each visible painted support, left actor's palm first, right actor's palm second. x1 minus x0 must span at least 30 percent of the painted width. You may offset the heights independently. Choose size, the object's longest dimension on the 1920-wide stage, in 36…1440 pixels, with scaled width at least 16. Size the actual object to the chosen stage marks and the story. Account for each actor's arms and the separation of the two grasp points AFTER uniform scaling. Keep both ends in the shot. Do not draw the actors.
     Also direct their joint action with top-level "contact", 2–9 increasing rows [percent,dx,dy], all integers. Each row is a pose of this object while the two hands are locked. Time is a percentage of the whole operation. Choose first contact in 15…35 and the last hold in 65…85 (release after it) or 100 (hold through the cut). Leave at least 4 percent between keys. Specify dx,dy in actual stage pixels, right and down positive, within ±120 of the shared reach centre. Make each change achievable by the actors. A lift needs an upward change, a push/pull a horizontal change. Actor walking translation is already carried by the rig. Decide the path, its weight, pauses and whether the final pose is held from the story. Only your keys move the object within their hands.
     """
 
     func sharedBinding(_ drawing:VectorArt) throws -> (points:[Vec2],size:Double) {
         let bounds=drawing.bounds,extent=max(bounds.width,bounds.height)
         guard !operates,!bounds.isEmpty,let g=grips,g.count==5,
-              g.prefix(4).allSatisfy({ (-240...240).contains($0) }),(36...220).contains(g[4]),
+              g.prefix(4).allSatisfy({ (-240...240).contains($0) }),(36...1440).contains(g[4]),
               Double(g[2]-g[0])>=bounds.width*0.30,extent>0,Double(g[4])*bounds.width/extent>=16 else {
-            throw DirectionFailure("双人道具请给出 grips=[左握点x,y,右握点x,y,画面长边]，左、右两点至少横跨物件宽度的 30%，长边为 36–220 的整数，画面宽度至少 16。")
+            throw DirectionFailure("双人道具请给出 grips=[左握点x,y,右握点x,y,画面长边]，左、右两点至少横跨物件宽度的 30%，长边为 36–1440 的整数，画面宽度至少 16。")
         }
         let points=[Vec2(Double(g[0]),Double(g[1])),Vec2(Double(g[2]),Double(g[3]))]
         let inside=DirectorDrawing.Retouch.paintCoverage(drawing,tolerance:0)
@@ -7714,8 +7717,14 @@ struct DirectorPropDrawing: Codable, Sendable {
     """
     static func input(name:String,brief:String,board:DirectorBoard) -> String {
         let beats = board.shots.filter { $0.prop == name }.map(\.beat).joined(separator:" / ")
-        let shared=board.requiresSharedGrips(name) ?
-            "\nCast x positions in percentages, in order of operation: "+String(describing:board.shots.filter { $0.prop==name }.map(\.end))+"\nActions: "+board.shots.filter { $0.prop==name }.compactMap { $0.moves.first }.joined(separator:" / ") : ""
+        var shared=""
+        if board.requiresSharedGrips(name) {
+            for s in board.shots where s.prop==name && s.end.count==2 {
+                let gap=19.2*(Double(s.end[1])-Double(s.end[0]))
+                let positions=s.end.map { Int((19.2*Double($0)).rounded()) }
+                shared+="\nActors' marks on the 1920-wide stage \(positions) px. Gap \(Int(gap.rounded())) px. Actions \(s.moves)."
+            }
+        }
         return "Object: \(name)\(shared)\nDesign: \(board.propDesigns?[name] ?? name)\nShared art direction: \(board.sharedAssetDirection)\nStory data: \(brief)\nRelevant shots: \(beats)"
     }
     static let originalArtInstructions = """

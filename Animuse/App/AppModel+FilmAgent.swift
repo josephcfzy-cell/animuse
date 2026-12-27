@@ -1782,7 +1782,7 @@ extension AppModel {
         let inheritedBoard=saved?.board ?? resume?.board ?? dubbing?.script.board
         let automaticLook = !controls.originalArt && !reuseCast && !isEpisode &&
             !lockAdaptation && assets.canSaveProgress && FilmAgentStory.isNovelEntry(originalBrief) &&
-            (inheritedBoard == nil || inheritedBoard?.originalLook?.style != nil)
+            (inheritedBoard == nil || inheritedBoard?.originalLook?.name != nil)
         let refinedArt=controls.originalArt || automaticLook
         var adaptation = saved?.adaptation ?? resume?.adaptation
         var raw = adaptation?.text ?? originalBrief
@@ -2124,6 +2124,7 @@ extension AppModel {
             paused = true
             let source = assets.source ?? original
             var script: FilmAgentStory.Script
+            var freshCommonObjects=Set<String>()
             let origin: String
             var drawnMouths: [Int:[[VectorShape]]] = [:]
             var lockedSets:[String:DirectorScenery] = [:]
@@ -2181,7 +2182,7 @@ extension AppModel {
                     if automaticLook {
                         instruction += """
 
-                        Direct the visual treatment yourself from the emotional rhythm, point of view, events and any explicit aesthetic preference in this particular novel. The language of the input does not determine the style. In originalLook include required "style" selecting one family, 日漫赛璐璐, 美漫重墨 or 国漫水墨. In artDirection give the artists specific, repeatable decisions for this film about line character, value grouping, shapes, material and edge treatment. Preserve the decisions across assets and cuts. Derive lighting, time, space and composition from the narrative and keep them consistent in the shot beats. Do not insert content to match a style label.
+                        Direct the visual treatment yourself from the emotional rhythm, point of view, events and any explicit aesthetic preference in this particular novel. There is no preset list. Neither language nor location determines how to draw the story. Design the visual language of these events in artDirection. Give the artists specific, repeatable decisions for this film about line weight, shape rhythm, light and dark masses, materials and where to sharpen or lose an edge. Include originalLook.treatment as your own short descriptive name for this treatment (1–36 characters on one line). Omit style. Honor any explicit aesthetic preference. The name never selects artwork or a filter. Preserve the decisions across assets and cuts. Derive lighting, time, space and composition from the narrative and keep them consistent in the shot beats. Do not insert content to match a style label.
                         """
                     } else if let style = controls.style {
                         instruction += "\n" + style.direction + " Express this in artDirection, shape design and the palette while preserving the story's era, setting and specified colors. Do not add style fields."
@@ -2260,8 +2261,8 @@ extension AppModel {
                             }
                         }
                         try board.requireOriginalLook(active:refinedArt)
-                        if automaticLook,board.originalLook?.style==nil {
-                            throw DirectionFailure("请根据小说在 originalLook.style 填一项画风，取值为日漫赛璐璐、美漫重墨或国漫水墨。")
+                        if automaticLook,board.originalLook?.name==nil {
+                            throw DirectionFailure("请根据小说自行决定美术处理，在 artDirection 中说明画法，并在 originalLook.treatment 中给它一个简短名称。")
                         }
                         _ = try board.checked(brief:brief)
                         if isEpisode {
@@ -2431,7 +2432,10 @@ extension AppModel {
                             }
                         }
                         var reviewed = try shotTiming?.apply(acted) ?? acted
-                        if !automaticLook { reviewed.originalLook?.style = controls.style }
+                        if !automaticLook {
+                            reviewed.originalLook?.style = controls.style
+                            reviewed.originalLook?.treatment=nil
+                        }
                         board = reviewed
                     }
                     guard automaticLook || board.originalLook?.style == controls.style else {
@@ -2448,7 +2452,7 @@ extension AppModel {
                     _ = try FilmAgentStory.plateAssignments(brief,locations:places,count:assets.backdropCount)
                 }
                 if let look = board.originalLook {
-                    if let style = look.style { filmAgent.steps.append("原画风格 · " + style.rawValue) }
+                    if let name=look.name { filmAgent.steps.append("原画风格 · " + name) }
                     filmAgent.steps.append("原画美术设定已锁定 · 主光 " + look.key.label + " · " + [look.shadow,look.mid,look.light].joined(separator:" → "))
                 }
                 let frozenVoiceBoard = voicePlan.paced(board)
@@ -2660,6 +2664,7 @@ extension AppModel {
                                     try $0.checkMechanism(name:name,board:board,fresh:true)
                                     _ = try $0.checkedArt(requireVolume:board.originalLook != nil)
                                 }
+                            if board.requiresSharedGrips(name) { freshCommonObjects.insert(name) }
                             filmAgent.steps.append("原创道具 · " + name)
                         }
                         try check()
@@ -3166,9 +3171,32 @@ extension AppModel {
             }
             let count = board.shots.count
             update("编排动作与镜头",0.38)
-            var film = try await worker.compile(actingScript(),brief:brief,seconds:seconds,source:source,
-                                                hasBackdrop:assets.hasBackdrop,trace:trace)
+            var contactArtist:DirectorService?
+            if !freshCommonObjects.isEmpty,board.novelLayout==true,!isEpisode,dubbing==nil,
+               !assets.hasBackdrop,!reusedAssembledArt,script.shotRepair==nil {
+                let manual=configured.trimmingCharacters(in:.whitespacesAndNewlines)
+                if let model=manual.isEmpty ? CloudWire.pickModel(detectedModels) : manual,!model.isEmpty {
+                    contactArtist=DirectorService(provider:provider,url:address,key:key,model:model,trace:trace,
+                        generation:cloudGeneration(for:model),authorize:{ try check() },protocolClass:protocolClass,activity:cloudActivity)
+                }
+            }
+            let staging=try await worker.compileWithContacts(actingScript(),brief:brief,seconds:seconds,source:source,
+                hasBackdrop:assets.hasBackdrop,trace:trace,eligible:freshCommonObjects,artist:contactArtist)
             try check()
+            var film=staging.film
+            let reviewed=staging.reviewed
+            // Only publish a revision once the whole shot, including both
+            // wrists and the camera, compiles with the model's new controls.
+            if !reviewed.isEmpty {
+                for (name,next) in reviewed {
+                    script.originalProps?[name]=next
+                    voiceScript.originalProps?[name]=next
+                    hold?.props[name]=next
+                    progress?.props[name]=next
+                }
+                try await persistDraft()
+                filmAgent.steps.append("模型已按双臂实测范围复核共同握点")
+            }
             // Only measure a fresh direct drawing. Never submit imported art,
             // a user's project, audio, images or a recovered dubbing take.
             var restaged=false
@@ -5255,6 +5283,44 @@ actor FilmStageCompiler {
 
 private actor FilmAgentWorker {
     private let stageCompiler=FilmStageCompiler()
+
+    // Only this run's model-produced common contacts are eligible.
+    // No library assets, resume material or edits leave the device.
+    func compileWithContacts(_ script:FilmAgentStory.Script,brief:String,seconds:Int,source:Project,
+                             hasBackdrop:Bool,trace:ProductionTrace,eligible:Set<String>,
+                             artist:DirectorService?) async throws -> (film:Project,reviewed:[String:DirectorPropDrawing]) {
+        var proposed=script
+        var reviewed=[String:DirectorPropDrawing]()
+        while true {
+            try Task.checkCancellation()
+            do {
+                let film=try await compile(proposed,brief:brief,seconds:seconds,source:source,
+                                           hasBackdrop:hasBackdrop,trace:trace)
+                return (film,reviewed)
+            } catch let reach as DirectorGripRevision.Reach {
+                let name=reach.name,board=script.board
+                guard let artist,eligible.contains(name),reviewed[name]==nil,
+                      board.novelLayout==true,board.requiresSharedGrips(name),
+                      let base=script.originalProps?[name],base.casework==nil,base.lid==nil,
+                      script.sources.allSatisfy({ source in
+                          if case let .drawing(parts)=source { return DirectorPartLayout.issuedOrder(parts) }
+                          return false
+                      }) else { throw reach }
+                try await artist.authorize?()
+                let request=try reach.input(base,board:board,brief:brief)
+                let controls=try await artist.ask(DirectorGripRevision.self,system:DirectorGripRevision.prompt,input:request) {
+                    _=try $0.revised(base,reach:reach,board:board)
+                }
+                try Task.checkCancellation()
+                let next=try controls.revised(base,reach:reach,board:board)
+                #if ANIMUSE_GLM_LIVE
+                try await GLM54LiveTest.shared.confirmGrip(controls,base:base,final:next)
+                #endif
+                proposed.originalProps?[name]=next
+                reviewed[name]=next
+            }
+        }
+    }
 
     func rehearsal(_ board:DirectorBoard,in p:Project,cuts:[Range<Int>],locations:[String],
                    sets:[String:DirectorScenery]) throws -> DirectorRehearsal.Sheet? {

@@ -1272,6 +1272,113 @@ extension DirectorStage {
 extension DirectorInk {
     /// The rejection site names the editable unit. Corrections never infer
     /// the subject from the story, error message, or a list of keywords.
+    /// A provider document stays untrusted until it passes the ordinary
+    /// decoder and all geometry checks. For a syntax error in one contour
+    /// we can re-commission that contour without losing the other strokes.
+    /// These drafts exist only for this request and cannot be rendered.
+    struct StrokeDraft:Sendable {
+        let medium:DirectorInk
+        let original:Data
+        let faults:[DirectorLineFault]
+        let input:String
+
+        static let instructions="""
+        LOCAL INK REVISION. 修复你刚提交的绘画指令中列出的错笔。仅返回 {"fixes":{"地址":"修正后的完整绘画指令"}}。逐字复制每一个 address，只改该位置的一笔。不要返回其他字段、整层、简写、差分或 KEEP。相邻笔画和旧指令只作资料。
+        保留你的造型、笔势、线宽和原来坐标。每笔以 6 位十六进制颜色开头。可改用 M 起笔、L/Q/C 和 Z 闭合的完整轮廓。T 的每个采样点均写 x y 宽度，共 2–12 组。B 后面恰好写 7 个数，起点 x y、控制点 x y、终点 x y、中间宽度。每笔至多 1200 字节。不要引用未见的路径。
+        """
+
+        init?(_ medium:DirectorInk,_ document:Data) {
+            guard medium != .scenery,document.count<=256_000,
+                  let root=try? JSONSerialization.jsonObject(with:document) as? [String:Any] else { return nil }
+            let single=medium == .character && root["part"] != nil && root["pieces"]==nil
+            let celsOnly=medium == .character && Set(root.keys)==["mouths"]
+            guard celsOnly || (try? medium.prepare(JSONDecoder(),document:document,singlePart:single)) != nil else { return nil }
+            var issues=[DirectorLineFault]()
+            func scan(_ data:Any?,_ location:String,_ space:String,_ copy:Bool,_ prior:[String]=[]) -> [String] {
+                guard let rows=data as? [String],rows.count<=144 else { return prior }
+                var checked=prior
+                for (i,row) in rows.enumerated() {
+                    guard issues.count<=10 else { break }
+                    do {
+                        let path=try copy ? medium.resolve(row,over:checked) : medium.compile(row)
+                        checked.append(path)
+                    } catch {
+                        // A dependent copy may already be valid when its
+                        // original is repaired. Keep its actual command.
+                        let tokens=row.split(whereSeparator:{ $0.isWhitespace || $0=="," })
+                        let pending=copy && tokens.count>=3 && tokens[1]=="D" &&
+                            Int(tokens[2]).map { checked.indices.contains($0) && checked[$0].isEmpty }==true
+                        if !pending {
+                            let reason=(error as? DirectionFailure)?.message ?? "指令格式无效"
+                            issues.append(.init(location,rows,i,String(reason.prefix(234)),space))
+                        }
+                        checked.append("")
+                    }
+                }
+                return checked
+            }
+            if medium == .prop {
+                let space="道具局部坐标，两个轴均为 -240…240"
+                var prior=scan(root["paths"],"paths",space,true)
+                if let lid=root["lid"] as? [String:Any] {
+                    for name in ["wall","inside","cover","fixed"] {
+                        prior=scan(lid[name],"lid."+name,space,true,prior)
+                    }
+                }
+            } else {
+                let pieces=single ? [root] : root["pieces"] as? [[String:Any]] ?? []
+                for (index,piece) in pieces.enumerated() {
+                    let prefix=single ? "" : "pieces.\(index)."
+                    let name=piece["part"] as? String ?? ""
+                    let area=DirectorPartLayout.valid(name) ? "角色原稿 "+name : "角色原稿"
+                    _=scan(piece["paths"],prefix+"paths",area,true)
+                    _=scan(piece["underpaint"],prefix+"underpaint",area,false)
+                }
+                if let cels=root["mouths"] as? [[String]],cels.count==4,
+                   cels.allSatisfy({ (1...4).contains($0.count) }) {
+                    for i in cels.indices { _=scan(cels[i],"mouths.\(i)","角色原稿，口型帧 \(i+1)",false) }
+                }
+            }
+            guard let sheet=DirectorLineFault.input(issues) else { return nil }
+            self.medium=medium
+            self.original=document
+            self.faults=issues
+            self.input=sheet
+        }
+
+        /// Traverse only the addresses collected above. Neither keys nor
+        /// indices are interpreted as instructions from the model.
+        func applying(_ reply:Data) throws -> Data {
+            let invalid=DirectionFailure("fixes 必须逐个对应退回的错笔地址，仅提供完整单笔指令。")
+            guard reply.count<=24_000,let raw=try JSONSerialization.jsonObject(with:reply) as? [String:Any],
+                  raw.count==1,let fixes=raw["fixes"] as? [String:String],
+                  Set(fixes.keys)==Set(faults.map(\.address)),
+                  fixes.values.allSatisfy({ !$0.isEmpty && $0.utf8.count<=1200 && $0 != "KEEP" }) else { throw invalid }
+            var revised=try JSONSerialization.jsonObject(with:original)
+            func update(_ node:Any,_ path:ArraySlice<Substring>,_ old:String,_ new:String) throws -> Any {
+                guard let key=path.first else {
+                    guard node as? String==old else { throw invalid }
+                    return new
+                }
+                if let i=Int(key),var array=node as? [Any],array.indices.contains(i) {
+                    array[i]=try update(array[i],path.dropFirst(),old,new)
+                    return array
+                }
+                if var object=node as? [String:Any],let child=object[String(key)] {
+                    object[String(key)]=try update(child,path.dropFirst(),old,new)
+                    return object
+                }
+                throw invalid
+            }
+            for row in faults {
+                guard let replacement=fixes[row.address] else { throw invalid }
+                let path=row.address.split(whereSeparator:{ $0=="." || $0=="#" })
+                revised=try update(revised,path[...],row.line,replacement)
+            }
+            return try JSONSerialization.data(withJSONObject:revised,options:[.sortedKeys,.withoutEscapingSlashes])
+        }
+    }
+
     /// An invalid layer is held out of the stage. Retain the original
     /// commands only during this request, so a redraw can replace complete
     /// strokes without changing painter order or any binding indices.
