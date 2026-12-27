@@ -2246,7 +2246,7 @@ actor GLM54LiveTest {
                             continue
                         }
                         let v=row.split(whereSeparator:{ $0.isWhitespace || $0=="," })
-                        let deferred=v.count>=3 && (v[1]=="D" || v[1]=="R") && Int(v[2]).map { prior.indices.contains($0) && prior[$0].isEmpty }==true
+                        let deferred=v.count>=3 && (v[1]=="D" || v[1]=="R" || v[1]=="F") && Int(v[2]).map { prior.indices.contains($0) && prior[$0].isEmpty }==true
                         prior.append("")
                         if deferred { continue }
                         guard cursor<fresh.count else { throw FilmRequestError.failed }

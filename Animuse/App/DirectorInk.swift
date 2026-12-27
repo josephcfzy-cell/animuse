@@ -22,6 +22,7 @@ enum DirectorInk:String,Sendable {
         DRAW THE ART YOURSELF. Paint every visible form, internal edge and ornament with your own paths. The renderer has no subjects to select. Give each paths array at least one painted contour. One row per contour, one colour per row. For M use at least two segments before Z. No asset IDs, measurement records, layout, paint, portrait or casework. Angles, coordinates, widths, rhythm, palette and composition are yours. Follow only the supplied story and approved shot data.
         To reuse a shape YOU ALREADY DREW in this same paths array, issue "RRGGBB D index" (zero-based earlier path number only). Optionally append dx dy to translate in pixels, or dx dy scalePercent degrees pivotX pivotY to scale and rotate around that point before translating. Never use D for a first stroke or outside the current layer.
         For a line that must follow a contour you already drew in the SAME paths array, you may use "RRGGBB R index startPercent endPercent startWidth middleWidth endWidth". Index is zero-based. The brush follows that earlier boundary in drawing order from M, along the requested part of its arc length. 0≤start<end≤100. Widths 0.1…32, either or both tips may be zero. Omit middleWidth for simple interpolation with at least one nonzero end. Use this only when the precise edge is important to the drawing.
+        \(Self.joinedFillContract)
         For a flowing ink stroke with a precise cubic centre, give "RRGGBB K x0 y0 ax ay bx by x1 y1 startWidth middleWidth endWidth" without Z. Use all eleven numbers. The two handles set the tangents. Full widths are 0.1–32. First or last width can be 0 for a tapered tip. Keep the centre smooth and the brush narrower than the bend. Let the contour, its turning points and your light source determine the line weight.
         Prefer closed M L Q C contours for filled shapes. Inside such paths, standard SVG H/V axes, S/T smooth continuations and lowercase relative segments are also valid. Always close a contour with Z. A paths row may also be a pressure line "RRGGBB T x y w x y w x y w ..." without Z. Supply 2–12 ordered knots, each with position and FULL width 0.1–32, optionally 0 for a sharp first or last tip. Space the knots apart and avoid reversals. The pen smooths both edges through them. Use to vary thick and thin in one stroke. All line edges must stay inside the canvas. You can use up to three decimal places in paths for delicate strokes. Keep all anchors, bindings, indices and animation keys integral.
         """
@@ -162,7 +163,7 @@ enum DirectorInk:String,Sendable {
                 } else { ok=false }
                 guard !ok,issues.count<8 else { continue }
                 let words=path.split(whereSeparator:{ $0.isWhitespace || $0=="," })
-                let code=words.count>1 && ["M","B","P","S","T","A","E","D","R","K"].contains(words[1]) ? String(words[1]) : "?"
+                let code=words.count>1 && ["M","B","P","S","T","A","E","D","R","K","F"].contains(words[1]) ? String(words[1]) : "?"
                 var message="layer \(index+1), paths[\(i)] \(code)"
                 let args=words.dropFirst(2).compactMap { Double($0) }.filter { (-9999.0...9999.0).contains($0) }
                 if code != "M" { message+=" \(args.count) numbers \(Array(args.prefix(32)))" }
@@ -669,11 +670,110 @@ enum DirectorInk:String,Sendable {
         return output
     }
 
+    static let joinedFillContract="""
+    To lay a colour plane against an existing contour, use "RRGGBB F index fromPercent toPercent ax ay bx by" without Z. The paint follows the exact boundary of your earlier path in this same array from one percentage of perimeter to another, starting at M in drawing order. Two absolute control points then curve BACK from the end to the start. Supply just ax ay for a quadratic return. A smaller toPercent wraps past the closure. Decide the shape, extent, side and colour yourself. Avoid unintended crossings. Use on a portion of a contour, never a complete loop.
+    """
+
+    /// Subdivide the artist's actual line, quadratic or cubic. Arc length
+    /// locates the two cuts. Only those cut parameters are approximated.
+    /// All intervening control points stay on their source curve. The
+    /// other edge is an explicit Bézier issued by the same artist.
+    func joinedFill(_ words:[Substring],over paths:[String]) throws -> String {
+        let bad=DirectionFailure("F 需要同数组中已有路径编号、两端周长百分比和返回曲线的一或两个控制点。只指定部分轮廓，不能覆盖整圈。")
+        guard words.count==7 || words.count==9,words[1]=="F",
+              words[0].utf8.count==6,words[0].allSatisfy({ $0.isASCII && $0.isHexDigit }),
+              let index=Int(words[2]),paths.indices.contains(index),!paths[index].isEmpty,
+              let a=Self.brushNumber(words[3]),let b=Self.brushNumber(words[4]),
+              (0...100).contains(a),(0...100).contains(b),a != b,abs(a-b)<100,
+              let shape=DirectorPart("",0,0,paths[index]).art.shapes.first,
+              case let .move(start)?=shape.commands.first,case .close?=shape.commands.last else { throw bad }
+        let close=words.dropFirst(5).compactMap(Self.brushNumber)
+        guard close.count+5==words.count,close.allSatisfy({ abs($0)<=3000 }) else { throw bad }
+        struct Knot { let t,d:Double }
+        var curve=Array(repeating:[Knot](),count:shape.commands.count)
+        let outline=try Self.measuredLoop(shape) { i,t,d in
+            curve[i].append(.init(t:t,d:d))
+        }
+        let length=outline.length
+        let from=length*a/100,to=length*b/100
+        let span=to>from ? to-from : length-from+to
+        guard span>=0.25,length-span>=0.25 else { throw bad }
+        func pair(_ p:Vec2) -> String { " "+Self.coordinate(p.x)+" "+Self.coordinate(p.y) }
+        var first:Vec2?,last:Vec2?,row=String(words[0])
+        func emit(_ lo:Double,_ hi:Double) throws {
+            var base=0.0
+            let list=shape.commands
+            for j in list.indices.dropFirst() {
+                let evidence=curve[j]
+                guard let boundary=evidence.last else { continue }
+                let end=boundary.d
+                defer { base=end }
+                guard end>lo,base<hi,let origin=list[j-1].endPoint else { continue }
+                func locate(_ position:Double) -> Double {
+                    if position<=base { return 0 }
+                    if position>=end { return 1 }
+                    var previous=Knot(t:0,d:base)
+                    for next in evidence {
+                        if next.d>=position {
+                            let u=(position-previous.d)/(next.d-previous.d)
+                            return previous.t+(next.t-previous.t)*u
+                        }
+                        previous=next
+                    }
+                    return 1
+                }
+                let t0=locate(lo),t1=locate(hi)
+                guard t1>t0 else { continue }
+                let p,q:Vec2,verb:String
+                switch list[j] {
+                case .move: throw bad
+                case .line,.close:
+                    let target=list[j].endPoint ?? start
+                    p=origin.lerp(target,t0)
+                    q=origin.lerp(target,t1)
+                    verb=" L"+pair(q)
+                case let .quad(handle,target):
+                    let part=PointEditing.splitQuad(origin,handle,target,t1).0
+                    let split=PointEditing.splitQuad(origin,part.0,part.1,t0/t1)
+                    p=split.0.1
+                    q=split.1.1
+                    verb=" Q"+pair(split.1.0)+pair(q)
+                case let .cubic(c,d,target):
+                    let part=PointEditing.splitCubic(origin,c,d,target,t1).0
+                    let split=PointEditing.splitCubic(origin,part.0,part.1,part.2,t0/t1)
+                    p=split.0.2
+                    q=split.1.2
+                    verb=" C"+pair(split.1.0)+pair(split.1.1)+pair(q)
+                }
+                if let earlier=last {
+                    guard p.distance(to:earlier)<0.0011 else { throw bad }
+                } else { first=p;row+=" M"+pair(p) }
+                row+=verb
+                last=q
+            }
+        }
+        if from<to { try emit(from,to) }
+        else {
+            if from<length { try emit(from,length) }
+            if to>0 { try emit(0,to) }
+        }
+        guard let first,let last,first.distance(to:last)>0.01 else { throw bad }
+        row+=close.count==2 ? " Q" : " C"
+        for value in close { row+=" "+Self.coordinate(value) }
+        row+=pair(first)+" Z"
+        guard row.utf8.count<=1200 else { throw bad }
+        return try compile(row)
+    }
+
     func resolve(_ row:String,over previous:[String],magnification:Double=1) throws -> String {
         guard row.utf8.count<=1200 else { throw Self.required }
         let raw=row.trimmingCharacters(in:.whitespacesAndNewlines)
         let text=raw.first=="#" ? raw.dropFirst() : raw[...]
         let body=text.dropFirst(6).drop(while:{ $0.isWhitespace })
+        if body.first=="F" {
+            let words=text.split(whereSeparator:{ $0.isWhitespace || $0=="," })
+            return try joinedFill(words,over:previous)
+        }
         if body.first=="R" {
             let words=text.split(whereSeparator:{ $0.isWhitespace || $0=="," })
             return try DirectorFinish.trace(words,paths:previous,pen:self)
@@ -1531,7 +1631,7 @@ extension DirectorInk {
                         // A dependent copy may already be valid when its
                         // original is repaired. Keep its actual command.
                         let tokens=row.split(whereSeparator:{ $0.isWhitespace || $0=="," })
-                        let pending=copy && tokens.count>=3 && (tokens[1]=="D" || tokens[1]=="R") &&
+                        let pending=copy && tokens.count>=3 && (tokens[1]=="D" || tokens[1]=="R" || tokens[1]=="F") &&
                             Int(tokens[2]).map { checked.indices.contains($0) && checked[$0].isEmpty }==true
                         if !pending {
                             let reason=(error as? DirectionFailure)?.message ?? "指令格式无效"
@@ -1631,7 +1731,7 @@ extension DirectorInk {
             if words.count>=2 {
                 switch words[1] {
                 case "E": return "ellipse needs centre and two positive radii, cx±rx within -300…2220, cy±ry within -300…1380"
-                case "D","R": return "unusable reference or transformed stroke, supply its contour directly"
+                case "D","R","F": return "unusable reference or transformed stroke, supply its contour directly"
                 case "T","P","B": return "invalid width, duplicate point or fold, supply the filled silhouette"
                 default: break
                 }
@@ -1649,7 +1749,7 @@ extension DirectorInk {
                     let tokens=command.split(whereSeparator:{ $0.isWhitespace || $0=="," })
                     // Preserve an explicit downstream copy. It will be
                     // rechecked against the replacement before acceptance.
-                    let pending=tokens.count>=3 && (tokens[1]=="D" || tokens[1]=="R") &&
+                    let pending=tokens.count>=3 && (tokens[1]=="D" || tokens[1]=="R" || tokens[1]=="F") &&
                         Int(tokens[2]).map { checked.indices.contains($0) && checked[$0].isEmpty }==true
                     if !pending {
                         needed.append(i)
@@ -3276,12 +3376,14 @@ extension DirectorInk {
 
     /// Shared contour subdivision for artist-specified edge pens and
     /// geometric clearance. A second move cannot join two independent fills.
-    static func measuredLoop(_ source:VectorShape,tolerance:Double=0.08) throws -> (line:[Vec2],distance:[Double],length:Double) {
+    static func measuredLoop(_ source:VectorShape,tolerance:Double=0.08,
+                             record:((Int,Double,Double)->Void)?=nil) throws -> (line:[Vec2],distance:[Double],length:Double) {
         let bad=DirectionFailure("该闭合曲线未能形成可测的单一轮廓。")
         guard let command=source.commands.first,case let .move(first)=command else { throw bad }
         var line=[first],distance=[0.0]
         var length=0.0
-        func append(_ p:Vec2) throws {
+        var slot=0
+        func append(_ p:Vec2,_ t:Double=1) throws {
             guard line.count<4096 else { throw bad }
             let d=p.distance(to:line[line.count-1])
             guard d.isFinite else { throw bad }
@@ -3289,17 +3391,20 @@ extension DirectorInk {
             line.append(p)
             length+=d
             distance.append(length)
+            record?(slot,t,length)
         }
-        func curve(_ p:Vec2,_ u:Vec2,_ v:Vec2,_ q:Vec2,_ depth:Int) throws {
+        func curve(_ p:Vec2,_ u:Vec2,_ v:Vec2,_ q:Vec2,_ depth:Int,_ lo:Double=0,_ hi:Double=1) throws {
             let flat=max(p.lerp(q,1.0/3).distance(to:u),p.lerp(q,2.0/3).distance(to:v))
-            if flat<=tolerance { try append(q);return }
+            if flat<=tolerance { try append(q,hi);return }
             guard depth<12 else { throw bad }
             let e=p.lerp(u,0.5),f=u.lerp(v,0.5),g=v.lerp(q,0.5)
             let h=e.lerp(f,0.5),k=f.lerp(g,0.5),mid=h.lerp(k,0.5)
-            try curve(p,e,h,mid,depth+1)
-            try curve(mid,k,g,q,depth+1)
+            let middle=(lo+hi)*0.5
+            try curve(p,e,h,mid,depth+1,lo,middle)
+            try curve(mid,k,g,q,depth+1,middle,hi)
         }
         for command in source.commands.dropFirst() {
+            slot+=1
             let anchor=line[line.count-1]
             switch command {
             case .move: throw bad

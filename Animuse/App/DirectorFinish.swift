@@ -246,6 +246,7 @@ struct DirectorFinish:Decodable,Sendable,Equatable {
             • K x0 y0 ax ay bx by x1 y1 w0 wm w1 for an exact cubic ink stroke with two control points. Issue 11 numbers. The final three are full widths at the start, midpoint and end (0.1–32, either tip can taper to 0). Do not put K inside brush.
             • T x y w x y w ... for 2–12 ordered points of a pressure stroke, full width 0.1–32 per knot. EXACTLY one width after every x y. Give 6 numbers for two points or 9 for three. Only an endpoint may have zero width. A line tapered at both ends needs an interior knot with a positive width. Avoid reversals.
             • E cx cy rx ry for an ellipse with positive radii at least 0.25.
+            • F pathIndex fromPercent toPercent ax ay bx by uses the exact boundary of an ORIGINAL contour in the same layer. As for R, measure percentages from M in drawing order. Return from its end to the start using the two absolute cubic control points (or just one pair for a quadratic). Choose this to join colour planes directly on an edge you already drew. Do not use in quad or brush.
             • R pathIndex startPercent endPercent startWidth endWidth to trace only a chosen edge of an ORIGINAL contour on this layer. Path index starts at zero. Follow its drawing order, measure by arc length from M, 0 ≤ start < end ≤ 100. Widths 0.1–32 or zero at one end. You may instead give three widths (start, middle, end) to vary pressure and taper both ends. Trace only the sections where the material and light call for it. No Z with T, E or R.
             \(glazing)
             \(pigment)
@@ -552,6 +553,7 @@ struct DirectorFinish:Decodable,Sendable,Equatable {
     private static func draw(_ raw:String,on plate:LayerInfo,pen:DirectorInk) throws -> String {
         guard raw.utf8.count<=1200 else { throw DirectorInk.required }
         let words=raw.split(whereSeparator:{ $0.isWhitespace || $0=="," })
+        if words.count>1,words[1]=="F" { return try pen.resolve(raw,over:plate.paths) }
         if words.count>1,words[1]=="R" { return try trace(words,paths:plate.paths,pen:pen) }
         return try pen.compile(raw)
     }
@@ -577,7 +579,7 @@ struct DirectorFinish:Decodable,Sendable,Equatable {
                 do {
                     if let window {
                         let command=raw.split(whereSeparator:{ $0.isWhitespace || $0=="," })
-                        guard command.count>1,command[1] != "R" else {
+                        guard command.count>1,command[1] != "R",command[1] != "F" else {
                             throw DirectionFailure("局部画板用 0–960 的独立坐标绘制。不能引用画板外的边缘。")
                         }
                         local.append(try canvas.ink.resolve(raw,over:local,magnification:window.zoom))
@@ -776,15 +778,15 @@ struct DirectorFinish:Decodable,Sendable,Equatable {
                 let words=raw.split(whereSeparator:{ $0.isWhitespace || $0=="," })
                 do {
                     if let surface {
-                        guard words.count>1,words[1] != "R" else {
-                            throw DirectionFailure("quad 内用局部坐标直接绘制，不能用 R 引用画布上的原始边缘。")
+                        guard words.count>1,words[1] != "R",words[1] != "F" else {
+                            throw DirectionFailure("quad 内用局部坐标直接绘制，不能用 R 或 F 引用画布上的原始边缘。")
                         }
                         marks.append(try pen.resolve(raw,over:marks,magnification:surface.zoom))
                     } else { marks.append(try Self.draw(raw,on:plate,pen:pen)) }
                 } catch let failure as DirectionFailure {
                     #if ANIMUSE_FILM_HOST
                     if GLM54LiveTest.enabled {
-                        let op=words.count>1 && ["T","K","M","E","R","D","S","B","P","A","m"].contains(words[1]) ? String(words[1]) : "?"
+                        let op=words.count>1 && ["T","K","M","E","R","F","D","S","B","P","A","m"].contains(words[1]) ? String(words[1]) : "?"
                         let flags=["点宽度","重合","折返","双尖","曲线柄","越界","组 x y","路径","压力","超过"].filter { failure.message.contains($0) }
                         if !flags.isEmpty { print("Online finish issue · "+flags.joined(separator:"/")) }
                         print("Online finish error · run \(i+1) · row \(j+1) · \(op) · \(max(0,words.count-2)) arguments")
@@ -1527,6 +1529,7 @@ struct DirectorDetail:Decodable,Sendable,Equatable {
             Local drawing space is square with x 0…960, y \(upper)…960 increasing down. Use ONLY this coordinate system for every point and handle. The reference extent gives the previous [left, top, right, bottom]. Keep within roughly the same extent. The pivot is the neck joint. Paint across it so the head still overlaps the visible neck or collar of the torso. Do not repaint the fixed surrounding layers. Draw actual overlapping shapes through to their joins. Avoid isolated strokes floating over bare skin.
             Think in three dimensions. Construct the visible features on turning planes in the given perspective. Preserve proportion, age, anatomy and expression. Carry the approved drawing language and actual material response through the close shot. Keep the volume readable after occlusion. Let overlapping forms describe depth. Use edge weight and contrast deliberately at the final scale. No text.
             Return only one JSON object with paths, faceSurface, eyes and mouths. Aim for \(aim) purposeful contours with a total limit of \(limit) for paths plus eyes. Use "paths" for ALL fresh head shapes in back-to-front order except the separately listed eyes, brows and lips. Each string is a 6-digit RGB hex colour and a space followed by M x y then any number of L x y, Q cx cy x y or C cx cy cx cy x y, ending Z. An ellipse can instead use E cx cy rx ry with radii 1…\(radius). A tapered brush can use B x0 y0 cx cy x1 y1 width (width 1…\(widthLimit), control projects between ends, width no greater than endpoint distance). E and B use no Z.
+            \(DirectorInk.joinedFillContract)
             Precise edge work can use "RRGGBB R index startPercent endPercent width0 widthMiddle width1" to follow the exact boundary of a contour you drew earlier in the SAME array. Follow the source direction from M by arc length, 0≤start<end≤100, widths 0.1…32 in this local 960 space, zero allowed at the tips. An R stroke always follows its source even where later fills bury the edge. Place it before those fills or select only the exposed interval. Check what is behind and in front of each traced edge.
             Optional foreground is a separate array of finished contours painted ABOVE all eyes and brows but below lips. Use when the actual pose calls for a foreground overlap, for example locks crossing part of a visible eye. Give their real shape and material. Keep the issued number of eyes readable. Omit if not needed. The same total stroke limit includes this array. A gradient on this layer is addressed as foreground#i.
             "faceSurface" is a REQUIRED array of zero-based indices into paths. Identify the actual painted face and its value planes that support the eye openings and the visible lips. Include the cheek, forehead, temple and shadow shapes where relevant. Do not count hair, neck, outline, clothing or accessories. Check where the surface is still exposed after all the paths are painted. Draw every visible eye ON that exposed surface, never floating on a lock of hair or across the far contour. Foreshorten the receding eye and leave out a fully hidden eye.
@@ -3032,6 +3035,7 @@ extension DirectorDetail {
         Optional "glaze" maps EXISTING pigment addresses to gradient objects as below, and may add or replace a gradient on that precise stroke. For paint you ADD in this response use accents#i or newFront#i or eyeInk[j].rim#i or eyeInk[j].iris#i instead. Here j is the original eye index and i counts from zero within each NEW array. Original fixed indices always refer to the original aperture BEFORE insertion. Optional "flatten" is an array of old addresses whose gradient you want removed to reveal that stroke's flat colour. Omission keeps the original. No duplicate or conflicting requests. Up to 18 gradient commands and up to 18 gradients in the resulting drawing.
         \(DirectorDetail.paintContract.replacingOccurrences(of:"\"pigment\"",with:"\"glaze\""))
         Treat the measured arc ranges as locations on the ORIGINAL source stroke. R traces even the parts of that contour that later paint hides. A hidden contour can accidentally outline the back of a form through a nearer face plane. For every address in REQUIRED REVIEW, either redraw that mark in fixes or explicitly list the address in "intentional" when the visible overlap is part of your design. No other addresses in intentional. Omit intentional if none. You may also revise any other mark you choose. Consider separating a trace into shorter intervals and putting additional strokes in accents. No automatic removal or shortening will occur.
+        \(DirectorInk.joinedFillContract)
         Use local drawing coordinates only. Each mark is a single string beginning with six RGB hex digits and a space. M x y then L/Q/C and Z draws a closed silhouette. T x y width ... draws a pressure stroke through 2–12 triples with full widths. A tip may be zero, but not both tips if only two points. R index startPercent endPercent width0 widthMiddle width1 follows part of an earlier contour in the same array, useful for precise tapering. K x0 y0 ax ay bx by x1 y1 width0 widthMid width1 draws an exact cubic pressure stroke. Use the colour, pressure, direction and edge selection you judge appropriate.
         """
 
@@ -4887,13 +4891,20 @@ struct DirectorContactPass:Decodable,Equatable {
             self.feedback=feedback
             var joints=[String:[Int]]()
             func number(_ n:Double) -> Int { Int(n.rounded()) }
+            // Ordinary footsteps use the leg chains. Do not require an
+            // articulated palm on a rig with no palm contact or wrist
+            // performance. Arm performance has its own channel checks.
             for part in parts where ["近臂","远臂","近腿","远腿"].contains(part.joint) {
-                guard let limb=part.limb,let tip=limb.end else { throw DirectorInk.required }
+                guard let limb=part.limb,let tip=limb.end else {
+                    if floorInk==nil && part.joint.hasSuffix("臂") { continue }
+                    throw DirectorInk.required
+                }
                 let axis=[part.pivot,limb.hinge,limb.tip,tip]
                 let lengths=zip(axis,axis.dropFirst()).map { number($0.distance(to:$1)) }
                 joints[part.joint]=axis.flatMap { [number($0.x),number($0.y)] } + lengths
             }
-            guard joints.count==4 else { throw DirectorInk.required }
+            guard joints["近腿"] != nil,joints["远腿"] != nil,
+                  floorInk==nil || joints.count==4 else { throw DirectorInk.required }
             bones=joints
             var samples=[[Int]]()
             let legs=parts.filter { ["近腿","远腿"].contains($0.joint) }

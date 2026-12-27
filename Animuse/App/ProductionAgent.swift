@@ -423,6 +423,8 @@ struct DirectorBoard: Codable, Equatable {
         var failures=[DirectionFailure]()
         do { try requireDrawnFeet(actor,parts:parts) }
         catch let issue as DirectionFailure { failures.append(issue) }
+        do { try checkArmRegistration(actor,parts:parts,pieces:pieces) }
+        catch let issue as DirectionFailure { failures.append(issue) }
         do {
             try requireEyeDesign(actor,parts:parts)
             if tracking,let head=parts.first(where:{ $0.joint=="头" }) {
@@ -1458,7 +1460,7 @@ struct DirectorBoard: Codable, Equatable {
 
     func performanceArtInstruction(_ actor:Int) -> String {
         let joints=performanceJoints(actor).filter { $0 != .head }
-        var text = joints.isEmpty ? "" : "\nFor the original upper-body animation, draw actual non-weight-bearing arm pieces (\(Set(joints.map(\.part)).sorted().joined(separator:","))). Include six limb integers per required arm for shoulder, elbow, wrist and palm articulation. Arm artwork must not be a ground-supporting limb. Do not invent landmarks."
+        var text = joints.isEmpty ? "" : "\nFor the original upper-body animation, draw actual non-weight-bearing arm pieces (\(Set(joints.map(\.part)).sorted().joined(separator:","))). On each required arm x,y is the shoulder. Supply limb:[elbowX,elbowY,wristX,wristY,palmX,palmY]. Measure the shoulder to elbow, elbow to wrist AND wrist to palm. Each length is at least 8. No reverse folds. Keep all bind-pose arm points and handles more than 36 units above the floor. Do not invent landmarks."
         if needsDrawnFeet(actor) {
             text += """
 
@@ -1530,6 +1532,71 @@ struct DirectorBoard: Codable, Equatable {
     /// Check the two drawn ground contacts on the first complete draft.
     /// This also runs when an optional upper-body take was not approved.
     /// A layer named for a tail, ribbon or costume does not classify a rig.
+    /// Check the actual channels before the drawing budget is spent
+    /// correcting an unrelated feature. A missing wrist and an invalid
+    /// three-link bind need different information from the artist.
+    private func checkArmRegistration(_ actor:Int,parts:[DirectorPart],pieces:[DirectorDrawing.Piece]) throws {
+        guard issuedBindings==true,DirectorPartLayout.issuedOrder(parts) else { return }
+        let curves=performanceJoints(actor).filter { $0 != .head }
+        let floor=shots.contains(where:{ $0.authoredSupport })
+        let carries=shots.contains { shot in
+            guard let id=shot.prop,requiresGrasp(id) else { return false }
+            return shot.carry==actor || shot.receivingActor==actor || shot.moves.firstIndex(of:"抛出")==actor
+        }
+        let separated=needsSeparatedPerformance(actor)
+        let dy=DirectorDrawing.stageOffset(pieces.flatMap(\.paths))
+        var missing=[String](),redraw=[String](),notes=[String]()
+        func number(_ v:Double)->String {
+            guard v.isFinite,abs(v)<100_000 else { return "越界" }
+            return DirectorInk.coordinate((v*10).rounded()/10)
+        }
+        func point(_ p:Vec2) -> String { "["+number(p.x)+","+number(p.y)+"]" }
+        for name in ["近臂","远臂"] {
+            let requested=curves.filter { $0.part==name }
+            let hand=floor || separated || (carries && name=="近臂") || requested.contains(where:{ $0.segment==2 })
+            guard hand || !requested.isEmpty else { continue }
+            guard let part=parts.first(where:{ $0.joint==name }),
+                  let source=pieces.first(where:{ $0.part==name }) else { missing.append(name);continue }
+            let registration=source.limb ?? []
+            let box=part.art.bounds
+            var faults=[String]()
+            if box.maxY >= -36 { faults.append("非承重手臂的轮廓和控制柄下缘 y=\(number(box.maxY))，需低于数值 −36，即离地大于 36") }
+            if part.limb==nil || (hand && part.limb?.end==nil) {
+                if ![4,6].contains(registration.count) || (hand && registration.count != 6) {
+                    faults.append("limb 有 \(registration.count) 项。"+(hand ? "当前动作需要掌端，必须是六个整数" : "请标肘腕四整数或含掌端六整数"))
+                } else {
+                    let labels=["肩","肘","腕","掌"]
+                    var joints=[part.pivot]
+                    for k in stride(from:0,to:registration.count,by:2) {
+                        let p=Vec2(Double(registration[k]),Double(registration[k+1])+Double(dy))
+                        let i=joints.count
+                        if !box.contains(p) { faults.append(labels[i]+point(p)+" 伸出手臂外框") }
+                        let axis=p-joints[i-1],n=axis.length
+                        if n<8 { faults.append(labels[i-1]+labels[i]+"仅 "+number(n)+"，至少 8") }
+                        if i>1,axis.dot(joints[i-1]-joints[i-2])<0 { faults.append(labels[i-1]+"处反折，连续骨段方向夹角不能大于 90°") }
+                        joints.append(p)
+                    }
+                    if faults.isEmpty { faults.append("关节过渡重叠。请拉开肘腕与掌端，保持肢段轴线不后折") }
+                }
+            }
+            guard !faults.isEmpty else { continue }
+            redraw.append(name)
+            let bounds=point(Vec2(box.minX,box.minY))+"…"+point(Vec2(box.maxX,box.maxY))
+            let data="\(name) 肩"+point(part.pivot)+"，登记包围盒 "+bounds+"，原稿 limb \(registration.prefix(6))"
+            notes.append(data+"。"+faults.joined(separator:"。"))
+            #if ANIMUSE_GLM_LIVE
+            print("Online arm registration · \(name) · \(registration.count) coordinates · hand needed \(hand) · lower bound \(number(box.maxY)) · \(faults.count) issues")
+            #endif
+        }
+        if !missing.isEmpty {
+            throw DirectionFailure("请补画动作所需的独立层 "+missing.joined(separator:"、")+"，标记关节和画序。",redraw:.limbs(missing))
+        }
+        if !redraw.isEmpty {
+            let guide="。登记值 y 等于原稿 y 加 \(dy)，交稿仍用原稿坐标。x,y 是肩。limb 的顺序为肘、腕、掌，每段长度至少 8，画出各点之间的连续填色。"
+            throw DirectionFailure(notes.joined(separator:"。")+guide,redraw:.parts(redraw))
+        }
+    }
+
     private func requireDrawnFeet(_ actor:Int,parts:[DirectorPart]) throws {
         guard needsDrawnFeet(actor),DirectorPartLayout.issuedOrder(parts) else { return }
         let feet=["近腿","远腿"]

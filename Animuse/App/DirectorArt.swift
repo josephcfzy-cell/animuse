@@ -2933,6 +2933,8 @@ struct DirectorDrawing:Decodable {
         var larger=0
         var edges=0
         var adjoining:Bool { edges>=4 }
+        var region=[Int]()
+        var visibleArea=[Int]()
     }
 
     /// A remote pair of bright/dark chips cannot provide modelling for
@@ -3021,6 +3023,8 @@ struct DirectorDrawing:Decodable {
             print("Online paint regions · largest connected areas \(Array(counts)) · minimum \(minimum)")
         }
         #endif
+        proof.region=body.slots
+        proof.visibleArea=body.counts
         return proof
     }
 
@@ -3143,8 +3147,91 @@ struct DirectorDrawing:Decodable {
         return best
     }
 
+    /// Map the same connected components that failed the actual test,
+    /// including the obscured paint that connects them. Report addresses
+    /// and the closest pair of sampled edges. Never bridge a gap with ink.
+    private static func separationMap(_ proof:PlaneEvidence,side:Int,box:Rect,top:[Int],hidden:Set<Int>,
+                                      painter:[ArtProbe]) throws -> String {
+        let count=side*side
+        guard top.count==count,proof.region.count==count else { return "" }
+        let order=proof.visibleArea.indices.sorted {
+            let a=proof.visibleArea[$0],b=proof.visibleArea[$1]
+            return a==b ? $0<$1 : a>b
+        }
+        guard let largest=order.first else { return "" }
+        func point(_ i:Int) -> Vec2 {
+            let x=box.minX+box.width*(Double(i%side)+0.5)/Double(side)
+            let y=box.minY+box.height*(Double(i/side)+0.5)/Double(side)
+            return Vec2(x,y)
+        }
+        func xy(_ p:Vec2) -> String {
+            let a=DirectorInk.coordinate((p.x*10).rounded()/10),b=DirectorInk.coordinate((p.y*10).rounded()/10)
+            return "("+a+","+b+")"
+        }
+        let labels=Array("ABCDEF")
+        var symbol=[Int:Character](),summary=[String]()
+        var limits=[Int:[Int]](),dominant=[Int:[Int:Int]]()
+        for (i,id) in order.prefix(labels.count).enumerated() { symbol[id]=labels[i] }
+        var grid=[String]()
+        for y in 0..<side {
+            var row=""
+            for x in 0..<side {
+                let n=y*side+x,id=proof.region[n]
+                if hidden.contains(n) { row.append("~");continue }
+                guard id>=0 else { row.append(".");continue }
+                row.append(symbol[id] ?? "+")
+                let label=top[n]
+                if painter.indices.contains(label) { dominant[id,default:[:]][label,default:0]+=1 }
+                if x==0 || y==0 || x==side-1 || y==side-1 ||
+                    proof.region[n-1] != id || proof.region[n+1] != id ||
+                    proof.region[n-side] != id || proof.region[n+side] != id {
+                    limits[id,default:[]].append(n)
+                }
+            }
+            grid.append(row)
+        }
+        func address(_ i:Int) -> String {
+            let j=top[i]
+            return painter.indices.contains(j) ? painter[j].layer+"#"+String(painter[j].slot) : ""
+        }
+        for (k,id) in order.prefix(labels.count).enumerated() {
+            try Task.checkCancellation()
+            let names=(dominant[id] ?? [:]).sorted { a,b in
+                a.value==b.value ? a.key<b.key : a.value>b.value
+            }.prefix(3).map { painter[$0.key].layer+"#"+String(painter[$0.key].slot) }
+            var note="\(labels[k]) \(proof.visibleArea[id]) 格 "+names.joined(separator:" ")
+            if id != largest,let island=limits[id],let main=limits[largest] {
+                var d=Double.infinity,jump=""
+                for i in island {
+                    let p=point(i)
+                    for j in main {
+                        let delta=p.distance(to:point(j))
+                        if delta<d {
+                            d=delta
+                            jump=address(i)+xy(p)+" ↔ "+address(j)+xy(point(j))
+                        }
+                    }
+                }
+                if !jump.isEmpty { note+=" 最近边缘 "+jump }
+            }
+            summary.append(note)
+        }
+        #if ANIMUSE_FILM_HOST
+        if GLM54LiveTest.enabled {
+            let areas=order.prefix(6).map { proof.visibleArea[$0] }
+            print("Online silhouette split · \(areas) visible · \(hidden.count) occluded samples · \(summary.count) addressed regions")
+        }
+        #endif
+        let boxStart=xy(Vec2(box.minX,box.minY)),boxEnd=xy(Vec2(box.maxX,box.maxY))
+        return "\n实际合成连通域。测量坐标从 \(boxStart) 到 \(boxEnd)，逐行向下。字母为不同连通块，+ 为微小块，~ 表示被遮挡的原画，点为空白。层名#笔号从零开始。坐标为格心，并非要求添加笔画的点。请按设计修正原本应该相连的轮廓。\n"+summary.joined(separator:"\n")+"\n"+grid.joined(separator:"\n")
+    }
+
     private static func torsoOrHeadProof(_ part:DirectorPart,painter:[ArtProbe],scale:Int=1) throws -> Int {
-        let side=24*scale,box=part.art.bounds
+        let side=24*scale
+        // A control handle beyond the silhouette is not paint. It must
+        // not dilute coverage or reduce the resolution of this audit.
+        let box=part.inkIndex != nil ? DirectorInk.paintBox(part.art.shapes) : part.art.bounds
+        var frontIDs=Array(repeating:-1,count:side*side)
         var glazed=0
         var exposure=[String:[Int:Int]]()
         var occluded=Set<Int>(),covers=[String:Int]()
@@ -3160,6 +3247,7 @@ struct DirectorDrawing:Decodable {
                 // swatch. Do not award volume to a fully hidden shadow.
                 guard let index=painter.lastIndex(where:{ $0.contains(p) }) else { grid.append(nil);continue }
                 let front=painter[index]
+                frontIDs[grid.count]=index
                 if front.owner != part.joint {
                     if part.inkIndex != nil,front.structural,
                        painter[..<index].contains(where:{ $0.owner==part.joint && $0.structural && $0.contains(p,includeEdge:false) }) {
@@ -3216,7 +3304,8 @@ struct DirectorDrawing:Decodable {
             let goal=96*scale*scale
             let note="\(side)×\(side) 取样中可见 \(seen) 格，至少需 \(goal) 格。最大连通轮廓占 \(100*maxSilhouette/max(1,seen))%，至少需 72%。"
             let layers=seen<goal && (biggest.flatMap { covers[$0] } ?? 0)>=goal-seen ? [part.joint]+[biggest].compactMap { $0 } : [part.joint]
-            throw DirectionFailure("原画精制 · \(part.joint)可见填色过碎或被遮挡。"+note+obstruction+"保留连贯的大轮廓，在遮挡下也画出完整形体。",redraw:.parts(layers))
+            let detail=part.inkIndex==nil ? "" : try separationMap(proof,side:side,box:box,top:frontIDs,hidden:occluded,painter:painter)
+            throw DirectionFailure("原画精制 · \(part.joint)可见填色过碎或被遮挡。"+note+obstruction+"保留连贯的大轮廓，在遮挡下也画出完整形体。"+detail,redraw:.parts(layers))
         }
         let refined=(part.portrait?.paintRevision ?? 0)>=2 || part.portrait?.profileRevision==1
         if scale==1,(part.portrait==nil || (part.joint=="头" && refined)),!proof.adjoining {
