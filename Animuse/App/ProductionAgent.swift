@@ -299,7 +299,11 @@ struct DirectorBoard: Codable, Equatable {
             } else {
                 hint="不需要眼部运动，请去掉 eyeGroups、faceInk 和 pupilInk。"
             }
-            throw DirectionFailure("分镜设计有 \(count) 组可见眼眉，原画可用 \(actual) 组。"+hint,redraw:.parts(["头"]))
+            #if ANIMUSE_FILM_HOST
+            if GLM54LiveTest.enabled { print("Online eye binding · \(count) approved · \(actual) usable") }
+            #endif
+            let request:DirectorInk.Correction=count>0 && head?.inkIndex != nil ? .eyeBinding(count) : .parts(["头"])
+            throw DirectionFailure("分镜设计有 \(count) 组可见眼眉，原画可用 \(actual) 组。"+hint,redraw:request)
         }
     }
     /// A thin filled curve can have a big control hull and almost no ink.
@@ -386,6 +390,7 @@ struct DirectorBoard: Codable, Equatable {
             guard failures.count>1 else { throw first }
             var names=Set<String>()
             for error in failures {
+                if case .eyeBinding?=error.correction { names.insert("头");continue }
                 guard case let .parts(chosen)?=error.correction else { throw first }
                 names.formUnion(chosen)
             }
@@ -1648,6 +1653,9 @@ struct DirectorBoard: Codable, Equatable {
         // One or two shared up/down strokes *within* a paired grip. An
         // absent value preserves the original stationary handshake.
         var handshakeBeat:Int? = nil
+        // Authored palm-to-palm contact, in the same units as prop contact.
+        // Existing boards without the field keep their archived playback.
+        var palmPath:[[Int]]? = nil
         var throwArc:ThrowArc? = nil
         // carry identifies the incoming holder. Only a completed direct
         // exchange switches hands. Throws keep their separate flight clock.
@@ -2241,7 +2249,7 @@ struct DirectorBoard: Codable, Equatable {
 
     func palmBrief(_ actor:Int) -> String {
         if bindsNearPalm(actor) {
-            return "\nThe planned contact locks the actors' near hands. Each actor MUST have an independent 近臂 from its actual shoulder pivot, with limb:[elbowX,elbowY,wristX,wristY,palmX,palmY] in its own coordinates. Give all three links at least 8 units and a natural bend under 90 degrees between adjacent links. Put the three joints and the palm endpoint inside the solid arm and hand paint, with adequate reach to the agreed contact. The contact object, if any, is painted separately. Do not fuse the hand into the body or delete the far arm."
+            return "\nThe planned contact locks the actors' near hands. Each actor MUST have an independent 近臂 from its actual shoulder pivot, with limb:[elbowX,elbowY,wristX,wristY,palmX,palmY] in its own coordinates. Give all three links at least 8 units and a natural bend under 90 degrees between adjacent links. Put the three joints and the palm endpoint inside the solid arm and hand paint, with adequate reach to the agreed contact. The contact object, if any, is painted separately. Design the actual palm and fingers for this contact. The solver positions your palm against the partner. No automatic finger curl. Do not fuse the hand into the body or delete the far arm."
         }
         if needsHandoff { return DirectorStage.handoffArmInstruction }
         if needsHandshakeBeat { return DirectorStage.handshakeArmInstruction }
@@ -2615,6 +2623,14 @@ struct DirectorBoard: Codable, Equatable {
     /// use the narrow staging gap. All other scenes keep the old minimum.
     func minimumGap(at i:Int) -> Int {
         guard cast.count==2,shots.indices.contains(i) else { return Self.gap }
+        // Retain the director's stationary marks through a sequence of
+        // adjacent cuts at the same positions before and after contact.
+        if novelLayout==true,shots.contains(where:{ $0.palmPath != nil }) {
+            var first=i,last=i
+            while first>0,shots[first-1].end==shots[i].end { first-=1 }
+            while last+1<shots.count,shots[last+1].end==shots[i].end { last+=1 }
+            if shots[first...last].contains(where:{ $0.palmPath != nil }) { return 12 }
+        }
         if shots[i].moves==["拥抱","拥抱"] ||
             (shots.indices.contains(i+1) && shots[i+1].moves==["拥抱","拥抱"]) ||
             (i>0 && shots[i-1].moves==["拥抱","拥抱"] && shots[i].end==shots[i-1].end &&
@@ -3475,6 +3491,12 @@ struct DirectorBoard: Codable, Equatable {
                           }) else { throw bad }
                 }
             }
+            if let path=s.palmPath {
+                guard s.moves==["握手","握手"],s.handshakeBeat==nil else {
+                    throw DirectionFailure("\(shot) 的 palmPath 只适用于双手接触，两位角色都选择握手，并省略 handshakeBeat。")
+                }
+                _=try DirectorPropDrawing.Support(path,palms:true)
+            }
             if let beat = s.handshakeBeat {
                 guard (1...2).contains(beat),s.moves == ["握手","握手"] else {
                     throw DirectionFailure("\(shot) 的 handshakeBeat 只能用于双人握手，填 1 或 2；静握请省略。")
@@ -3608,6 +3630,9 @@ struct DirectorBoard: Codable, Equatable {
                   zip(shot.end,shot.end.dropFirst()).allSatisfy({ $0<$1 }) else {
                 throw DirectionFailure(label+"请逐人核对 end，演员从左到右排列，站位在 12–88 内。保持演员次序，不要互换人物。")
             }
+            guard shot.handshakeBeat==nil,shot.moves.contains("握手") == (shot.palmPath != nil) else {
+                throw DirectionFailure(label+"两人握手请由你指定 palmPath，2–9 行 [整镜百分比,横向位移,纵向位移]。从接触到分开的时刻和位移均由剧情决定。不要用 handshakeBeat。其他动作省略 palmPath。")
+            }
             guard shot.moves.allSatisfy(Self.inkMoves.contains),shot.gestureTiming?.isEmpty != false else {
                 throw DirectionFailure(label+"请直接提交关节动作。原地表演用表情和 originalPerformance.curves，移动中表演用前行和 travel。接触动作仅使用已列出的指令，省略 gestureTiming。")
             }
@@ -3624,7 +3649,7 @@ struct DirectorBoard: Codable, Equatable {
         Optional cameraTiming is ONLY for 推进 and 拉远 and only to time part of that move. If included give integer start and end percentages from 0 to 100, at least 25 apart, and curve linear, easeIn, easeOut or easeInOut. Omit on all inserts, single-character and wide shots. Omit focusTiming unless a focus pull is explicitly requested.
         A free gesture is not a move name. Describe the intention in beat and author the limb or head keys yourself. 表情 is the free acting channel. 静候 holds a pose. Do not use gestureTiming or select named nods, shakes, waves or bows. For a solo walker acting while travelling in a full shot, use 前行 and originalPerformance.travel equal to the signed change of the end mark in percentage points, with your curves. Omit body, stride and steps for automatic foot support during such travel. For independent stationary upper body acting, use 表情 and author actual trajectories on originalPerformance, an array with one entry per active actor. Each entry has actor (zero-based) and curves. Each curve needs joint and keys. Joint names head, nearShoulder, nearElbow, nearWrist, farShoulder, farElbow, farWrist, with local degree limits ±35, ±125, ±100, ±55, ±125, ±100, ±55 respectively. Use 3–9 [percent,degrees] integer pairs per joint, at least 8 percent apart. \(cutPoseInstructions) For an exact change of speed give an optional third item [x1,y1,x2,y2] on a key, outgoing cubic Bézier controls to the next pose in integer percentages. Use 0<x1≤x2<100 and 0≤y1≤y2≤100. Omit on the last key. Give a nonzero pose and allow time for it (maximum 360 degrees per second). Time the lead, follow-through and pauses individually. Optional phrasing is fluid or precise. Give the preparation, accents and recovery as keys. For a deliberate finger pose use a wrist key object with at, degrees and fingers (six 0–100 percentages, zero at endpoints). On a planted weight shift a body array may accompany curves, each key has at, x (-36…36), y (-12…48), lean (-16…16). Use neutral endpoints for body. No originalPerformance on a prop, carry or contact shot. Keep stillness where it belongs.
         Draw stationary fixtures and loose independently moving forms in the scenery. Describe their shape, position, depth and motion in the appropriate beat, omit prop for them. Never give an object to a character just to show it. The optional shot prop is a stable ID for one item physically held, transferred or jointly moved by the cast. Describe each such item in top-level propDesigns keyed by ID, including silhouette, material and colour. At most eight distinct props. A carried object has carry equal to the holder's cast index. Preserve ownership across cuts. On a stationary direct exchange, handoff is give for a transfer or withdraw for an offer pulled back. Use 抛出 and 接住 together in a full shot with the same prop and no carry. Background details belong in the scenery.
-        Only if the text involves physical contact: show both actors, approach before stationary contact, keep both on their marks. 握手 needs a separation of 18 points, 拥抱 needs 8–12 on approach and contact. Only when the story calls for it, two people may support a single rigid object by two drawn grips. Give it your own stable prop ID with design. No carry, handoff or propAction on a shared grip. Set both moves to 共同抬举 for lifting on the spot or 共同推拉 for pushing or pulling on the spot, or 共同搬运 for a short shared walk (same signed shift of 1–5 percent for both). Both cast members must first take their marks in the preceding shot. Use 全景 or 双人. Keep a single shared shot, except a carry can continue across a second cut with a change of lens and total displacement at most 5 percent. Keep the same prop ID across those two shots. For paired combat include duel with boolean counter and an optional strikes count for consecutive blows, use 反击 with 闪避 or 受击. Only describe the contacts present. Running and full body jumps need visible feet and adequate room to land.
+        Only if the text involves physical contact: show both actors, approach before stationary contact, keep both on their marks. For palm-to-palm contact use 握手 for both actors, 12–18 percentage points apart in both the preceding and current shot, 全景 or 双人, no prop. Author the shared point in shot.palmPath as 2–9 ordered [percent,dx,dy] integer keys. First key starts contact, last key ends contact. Use times 8–92, at least 4 percentage points apart. End at 100 only for contact through the cut. Offsets are pixels within ±120 relative to a reachable origin between the shoulders on a 1920×1080 stage, x right and y down. Decide the timing, direction, repetition and amplitude yourself. A held position has unchanged offsets. Never use handshakeBeat. Omit palmPath for other actions. 拥抱 needs 8–12 on approach and contact. Only when the story calls for it, two people may support a single rigid object by two drawn grips. Give it your own stable prop ID with design. No carry, handoff or propAction on a shared grip. Set both moves to 共同抬举 for lifting on the spot or 共同推拉 for pushing or pulling on the spot, or 共同搬运 for a short shared walk (same signed shift of 1–5 percent for both). Both cast members must first take their marks in the preceding shot. Use 全景 or 双人. Keep a single shared shot, except a carry can continue across a second cut with a change of lens and total displacement at most 5 percent. Keep the same prop ID across those two shots. For paired combat include duel with boolean counter and an optional strikes count for consecutive blows, use 反击 with 闪避 or 受击. Only describe the contacts present. Running and full body jumps need visible feet and adequate room to land.
         """
     }
 
@@ -4118,6 +4143,7 @@ struct DirectorService {
         }
         if let revision { instructions+=revision.contract }
         var correction:DirectorInk.Correction?
+        var bindingOffered=false
         var previous:T?
         var reference=""
         #if ANIMUSE_GLM_LIVE
@@ -4454,13 +4480,19 @@ struct DirectorService {
                         if let section=(error as? DirectionFailure)?.close { site = .detailSection(section) }
                         else if case .mouths?=site { site = .detailSection(.mouths) }
                     }
+                    if case .eyeBinding?=site {
+                        if !drawing || bindingOffered || site?.input(previous)==nil { site = .parts(["头"]) }
+                        else { bindingOffered=true }
+                    }
                     if detail,site?.localDrawing != true { site=nil }
                     if let site,attempt<standardAttempts || site.metadataOnly || (scenery && site.surfacePatch && attempt<standardAttempts+2) ||
                        (detail && site.localDrawing) || (finishing && site.localFinish) || (drawing && site.smallActorPatch),
                        let data=site.input(previous) {
                         correction=site
                         reference=data
-                        hint="\nCorrect only the requested unit. Validation feedback: "+reason
+                        if case .eyeBinding=site {
+                            hint="\nThe current eye registration did not bind. Choose corrected indices or explicitly request a redraw."
+                        } else { hint="\nCorrect only the requested unit. Validation feedback: "+reason }
                         let note=(localPoses ? "模型局部修正 · " : "模型局部重画 · ")+site.label
                         trace.step(note)
                         await inkReport?(note)
@@ -5162,6 +5194,14 @@ extension DirectorVisualReview {
             return [cut.lowerBound+pad,at(50),cut.upperBound-1-pad]
         }
         if shot.moves.contains("握手") {
+            if let keys=shot.palmPath,let support=try? DirectorPropDrawing.Support(keys,palms:true) {
+                let begin=Int(ceil(Double(span)*support.start)),end=Int(floor(Double(span)*support.stop))
+                let mid=keys[keys.count/2][0]
+                if end>=begin+2 {
+                    let center=keys.count==2 ? (begin+end)/2 : (span*mid+50)/100
+                    return [begin,min(end-1,max(begin+1,center)),end].map { cut.lowerBound+$0 }
+                }
+            }
             let edge=shot.handshakeBeat==2 ? 39 : 43
             return Set([at(edge),at(50),at(100-edge)]).sorted()
         }
@@ -6255,7 +6295,7 @@ extension DirectorService {
         let issue:DirectorDetail
         do {
             issue=try await ask(DirectorDetail.self,system:area.prompt,input:area.input(input)) { drawing in
-                if let updated=try area.applied(drawing),let revised=updated as? T { try validate(revised) }
+                if let updated=try area.applied(drawing) { try validate(updated.originalType(T.self)) }
             }
         } catch let declined as DirectorFinish.Rejected {
             try Task.checkCancellation()
@@ -6267,10 +6307,11 @@ extension DirectorService {
             return nil
         }
         try Task.checkCancellation()
-        guard let drawing=try area.applied(issue),let revised=drawing as? T else {
+        guard let drawing=try area.applied(issue) else {
             await inkReport?("特写精绘 · 模型选择保留原稿")
             return nil
         }
+        let revised=try drawing.originalType(T.self)
         let updated=try DirectorInk.character.proof(revised)
         #if ANIMUSE_GLM_LIVE
         try await GLM54LiveTest.shared.checkDetail(area,base:proof,final:updated)

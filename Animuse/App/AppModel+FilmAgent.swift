@@ -2803,8 +2803,10 @@ extension AppModel {
                             } else {
                                 let drawing = try await client.ask(DirectorDrawing.self,
                                     system:specification + refined,input:description,groundFeet:groundFeet,finishInk:board.originalLook != nil,
+                                    detailInk:board.novelLayout==true && board.needsPortraitDetail(i),
                                     validate:{ drawing in
                                         let parts = try drawing.parts()
+                                        try board.requireFaceScale(i,parts:parts,cels:[])
                                         quality=try board.inspectInk(i,parts:parts,pieces:drawing.pieces,tracking:tracking)
                                         if DirectorPartLayout.issuedOrder(parts),board.shots.contains(where:{
                                             $0.stagedMotion.contains(where:{ $0.actor==i }) || $0.avoidActorOverlap==true

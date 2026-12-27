@@ -1366,7 +1366,7 @@ struct DirectorDrawing:Decodable {
     For visible open eyes on a speaking OR silent actor, add "eyeGroups" on the 头 piece. One row per visible eye, one or two rows. Each row is [first,E,B,P]. Draw that complete eye in E consecutive paths (1–9), immediately followed by B brow paths (1–2) above it. first is the zero-based path index on 头. P counts the final 1–5 moving eye paths (iris first, then any internal colour planes, pupil or reflections you paint), or 0 with no movable pupil. The immediately preceding contour is their eye white. Keep the iris centre well inside the white. Lids may occlude an edge of the iris. Groups must be disjoint from hair and each other. Match eye height and placement across views. Omit for rear views or no exposed eyes. Two exposed eyes ALWAYS use two eyeGroups even when mouths are requested. A speaking profile with ONE eye can instead use faceInk.
     """
     static let fingerInstruction = """
-    Decide the hand pose from the story. Draw the complete contours of fingers even when grouped in a simplified silhouette. Only add the optional fingers rig when all five digits move independently, are fully visible and can be indexed reliably. For a gripping, obscured or relaxed hand, omit fingers and articulate the wrist and palm via limb. For a fully open hand on 近臂 or 远臂 draw the palm separately from five tapered fingers, shorter opposing thumb and little finger, longest middle finger. On that arm include "fingers" with exactly five rows in thumb, index, middle, ring, little order. Each row is [first,count,baseX,baseY,tipX,tipY] using integers. first is the zero-based path index of one complete finger, count 1–3 includes only its adjacent nail or highlights. Use distinct knuckles inside the palm, tips inside their contours, length 5–55 units. Never include sleeve, palm or another finger. Use the same absolute stage coordinates as the saved arm. Omit if fingers cannot be separated or anatomy differs. The engine closes the hand during contact.
+    Decide the hand pose from the story. Draw the complete contours of fingers even when grouped in a simplified silhouette. Only add the optional fingers rig when all five digits move independently, are fully visible and can be indexed reliably. For a gripping, obscured or relaxed hand, omit fingers and articulate the wrist and palm via limb. For a fully open hand on 近臂 or 远臂 draw the palm separately from five tapered fingers, shorter opposing thumb and little finger, longest middle finger. On that arm include "fingers" with exactly five rows in thumb, index, middle, ring, little order. Each row is [first,count,baseX,baseY,tipX,tipY] using integers. first is the zero-based path index of one complete finger, count 1–3 includes only its adjacent nail or highlights. Use distinct knuckles inside the palm, tips inside their contours, length 5–55 units. Never include sleeve, palm or another finger. Use the same absolute stage coordinates as the saved arm. Omit if fingers cannot be separated or anatomy differs. For new story drawings, paint the intended hand pose. Independent curls use the supplied finger keys, and contact places the palm.
     """
     static let hairInstruction = """
     On 头 only, if this design has loose hair you intend to animate, you can paint 1–3 independently moving groups. Keep the contours belonging to each group together. Include optional "hair":[[first,count,rootX,rootY,tipX,tipY,flex]] on that piece. Each row specifies a zero-based path index, 1–5 consecutive contours belonging solely to that lock, scalp attachment and free end in absolute coordinates inside the lock, then flexibility 1–100. Draw locks at least 22 units long. Never include skin, scalp mass, eye, brow or mouth paths. No overlap of indices. Omit for rigid hairstyles.
@@ -2885,7 +2885,8 @@ struct DirectorDrawing:Decodable {
             if GLM54LiveTest.enabled { print("Online exposed layer · \(target) · path \(slot) · \(share)%") }
             #endif
             let note="合成后，\(target) 层第 \(slot+1) 笔（下标 \(slot)）可见面积最大，占约 \(share)%。"
-            throw DirectionFailure("原画精制 · \(part.joint)缺少相接的宽亮暗面。"+note+"请在这块露出的材质上画直接相接的亮面和暗面，两面各占可见区域至少 8%，亮度差至少 13。大材质也可用 cel 分界。不能改被上层遮住的区域来代替。",redraw:.parts([target]))
+            throw DirectionFailure("原画精制 · \(part.joint)缺少相接的宽亮暗面。"+note+"请在这块露出的材质上画直接相接的亮面和暗面，两面各占可见区域至少 8%，亮度差至少 13。大材质也可用 cel 分界。不能改被上层遮住的区域来代替。",redraw:.parts([target]),
+                                   close:target=="头" ? .plane(slot) : nil)
         }
         return seen
     }
@@ -4510,6 +4511,68 @@ struct DirectorDrawing:Decodable {
                    (a[0].distance(b[1])<=36 && a[1].distance(b[0])<=36)
         }
         return a.contains { source in b.contains { source.distance($0)<=36 } }
+    }
+
+    /// Read actual ink through vertical slices. Even a subpixel curved
+    /// stroke can cross the cheek silhouette without its box leaving the
+    /// head. Sample each occupied span on the painted planes below it.
+    static func checkLipSurface(_ head:VectorArt,strokes:[[String]],issue:DirectorDetail,
+                                fit:DirectorInk.Registration,silent:Bool) throws {
+        guard !strokes.isEmpty,let ids=issue.faceSurface else { return }
+        let planes=Set(ids)
+        let layers=head.shapes.enumerated().map { index,shape -> ArtProbe in
+            let ring=LiveCloth.polygon(shape)
+            return .init(slot:index,layer:"头",owner:"头",ring:ring,bounds:Rect.bounding(points:ring),field:nil)
+        }.reversed()
+        let correction:DirectorDetail.Section=silent ? .restMouth : .mouths
+        for (i,cel) in strokes.enumerated() {
+            try Task.checkCancellation()
+            let lines=DirectorPart("",0,0,cel.joined(separator:"\n")).art.shapes
+            guard lines.count==cel.count,!lines.isEmpty else { throw DirectorInk.required }
+            var misses=[Vec2](),points=0
+            for shape in lines {
+                let ring=LiveCloth.polygon(shape)
+                let bounds=Rect.bounding(points:ring)
+                guard !bounds.isEmpty,let last=ring.last else { continue }
+                for c in 0..<24 {
+                    let x=bounds.minX+bounds.width*(Double(c)+0.5)/24
+                    var prior=last,ys=[Double]()
+                    for next in ring {
+                        if (prior.x<=x) != (next.x<=x) {
+                            let ratio=(x-prior.x)/(next.x-prior.x)
+                            ys.append(prior.y+(next.y-prior.y)*ratio)
+                        }
+                        prior=next
+                    }
+                    ys.sort()
+                    for t in stride(from:1,to:ys.count,by:2) where ys[t]>ys[t-1] {
+                        for weight in [0.15,0.5,0.85] {
+                            let p=Vec2(x,ys[t-1]+(ys[t]-ys[t-1])*weight)
+                            points+=1
+                            if let top=layers.first(where:{ $0.contains(p) }),planes.contains(top.slot) { continue }
+                            misses.append(p)
+                        }
+                    }
+                }
+            }
+            let width=DirectorInk.meanWidth(lines)*fit.scale
+            #if ANIMUSE_FILM_HOST
+            if GLM54LiveTest.enabled {
+                print("Online lip support · \(silent ? "rest" : "switch") \(i) · \(points-misses.count)/\(points) · local width \(width)")
+            }
+            #endif
+            guard points>=12,misses.count*5<=points else {
+                let outside=misses.prefix(2).map { p in
+                    let x=Int((p.x*fit.scale+fit.dx).rounded()),y=Int((p.y*fit.scale+fit.dy).rounded())
+                    return "[\(x),\(y)]"
+                }.joined(separator:",")
+                throw DirectionFailure("第 \(i+1) 组唇部有 \(misses.count)/\(points) 个着色采样点未落在露出的 faceSurface 上，问题靠近 \(outside)。请把嘴角和轮廓放回实际脸面，至少 80% 采样需在面内，保留原表情与角度。",close:correction)
+            }
+            if silent && width<1.4 {
+                let actual=String(format:"%.2f",width)
+                throw DirectionFailure("闭口在局部画板上的有效线宽仅 \(actual)。请按实际面积加厚到平均至少 1.4 个局部单位，保留嘴角和表情。",close:correction)
+            }
+        }
     }
 
     /// Work on the submitted head before it is split into animated layers.
@@ -7516,13 +7579,17 @@ struct DirectorPropDrawing: Codable, Sendable {
         var rises:Bool { zip(poses,poses.dropFirst()).contains { $0.offset.y>$1.offset.y } }
         var slides:Bool { poses.contains { abs($0.offset.x-poses[0].offset.x)>=1 } }
 
-        init(_ keys:[[Int]]?) throws {
-            let invalid=DirectionFailure("contact 需要 2–9 行 [百分比,dx,dy] 整数，首行时间 15…35，末行时间 65…85 或 100，相邻至少 4%，位移分别在 ±120 像素以内。")
+        init(_ keys:[[Int]]?,palms:Bool=false) throws {
+            let invalid=palms
+                ? DirectionFailure("palmPath 需要 2–9 行 [百分比,dx,dy] 整数。时间在 8…92 之间且相邻至少 4%，保持接触到镜头末尾时最后一行可用 100。两轴位移在 ±120 像素以内。")
+                : DirectionFailure("contact 需要 2–9 行 [百分比,dx,dy] 整数，首行时间 15…35，末行时间 65…85 或 100，相邻至少 4%，位移分别在 ±120 像素以内。")
             guard let keys,(2...9).contains(keys.count),
                   keys.allSatisfy({ $0.count==3 && (0...100).contains($0[0]) &&
                       (-120...120).contains($0[1]) && (-120...120).contains($0[2]) }),
-                  let a=keys.first,let b=keys.last,(15...35).contains(a[0]),
-                  (65...85).contains(b[0]) || b[0]==100,
+                  let a=keys.first,let b=keys.last,
+                  (palms ? (8...92) : (15...35)).contains(a[0]),
+                  (palms ? (8...92) : (65...85)).contains(b[0]) || b[0]==100,
+                  !palms || keys.dropLast().allSatisfy({ $0[0]<=92 }),
                   zip(keys,keys.dropFirst()).allSatisfy({ $1[0]-$0[0]>=4 }) else { throw invalid }
             poses=keys.map { (Double($0[0])/100,Vec2(Double($0[1]),Double($0[2]))) }
         }

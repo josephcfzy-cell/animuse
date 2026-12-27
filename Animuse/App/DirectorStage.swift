@@ -1223,7 +1223,7 @@ enum DirectorStage {
             try Task.checkCancellation()
             let holding = owners[i].values.contains(actor)
             let shot=board.shots[i]
-            let motion=shot.originalPerformance?.first { $0.actor==actor }
+            let motion=shot.stagedMotion.first { $0.actor==actor }
             let curve=motion?.curves.first { $0.joint.part==part.joint && $0.directsFingers }
             let script=try curve.map { try FingerScript($0,cut:cut) }
             if script != nil { directed=true }
@@ -1234,6 +1234,9 @@ enum DirectorStage {
             var angles=Array(repeating:0.0,count:cut.count)
             let poses = cut.map { frame -> HandPose in
                 if let script { return script.pose(at:frame) }
+                // New direct artwork carries its own hand design. An IK
+                // palm constraint cannot authorize a canned finger pose.
+                if board.novelLayout==true,part.inkIndex != nil { return .init() }
                 if let gesture=actions[i],!holding { return gesture.sample(frame).hand }
                 if measured,let wave=waveBeat(shot,actor:actor,span:span,frame:frame,release:recovery) {
                     if roll != nil { angles[frame-cut.lowerBound]=wave.wristRoll }
@@ -5508,7 +5511,7 @@ enum DirectorStage {
         }
         func rejected(_ line:Int=#line) -> Bool {
             #if ANIMUSE_FILM_HOST
-            if GLM54LiveTest.enabled,authoredGrips != nil {
+            if GLM54LiveTest.enabled,support != nil || authoredGrips != nil {
                 print("Online contact constraint · DirectorStage.swift \(line)")
             }
             #endif
@@ -5525,7 +5528,9 @@ enum DirectorStage {
         }
         let seamTime = seam.map { p.frameClock.seconds($0) }
         if let support {
-            guard authoredGrips != nil else { return rejected() }
+            let directHands=sharedProp==nil && authoredGrips==nil && !moving && seam==nil &&
+                handoff==nil && !pushPull && handshakeBeat==nil
+            guard directHands || (sharedProp != nil && authoredGrips != nil) else { return rejected() }
             // Preserve each submitted time, including fractional frames.
             let samples=support.times(first:first,last:last,seam:seamTime)
             for time in samples where !times.contains(where:{ abs($0-time)<1e-7 }) { times.append(time) }
@@ -5689,7 +5694,18 @@ enum DirectorStage {
                 let placement = transforms[i]
                 let wristGoal = placement.inverted.apply(centre+offsets[i])-arm.palmVector
                 let reach = handoff.map { $0.mode.reach(phase,giving:i == $0.giver) } ?? amount
-                let wrist = arm.wrist.lerp(wristGoal,reach)
+                var wrist = arm.wrist.lerp(wristGoal,reach)
+                // If the segment between two reachable poses crosses the
+                // two-link arm's inner excluded disc, interpolate polar
+                // coordinates during approach and release only. Leave all
+                // authored contact positions and times exactly untouched.
+                if support != nil,reach>0,reach<1,
+                   arm.shoulder.distanceToSegment(arm.wrist,wristGoal)<=abs(arm.upper.length-arm.lower.length)+1e-6 {
+                    let a=arm.wrist-arm.shoulder,b=wristGoal-arm.shoulder
+                    let start=atan2(a.y,a.x),end=atan2(b.y,b.x)
+                    let phi=start+Angle.difference(end,start)*reach
+                    wrist=arm.shoulder+Vec2(cos(phi),sin(phi))*(a.length+(b.length-a.length)*reach)
+                }
                 let yaw = arm.restYaw+Angle.difference(arm.goalYaw,arm.restYaw)*reach
                 let endpoint = (support==nil && (time==first || time==last)) || reach == 0
                 let angles:[Double]
@@ -10779,9 +10795,10 @@ enum DirectorStage {
                 }
             }
             if shot.moves.contains("握手") {
+                let palms=try shot.palmPath.map { try DirectorPropDrawing.Support($0,palms:true) }
                 guard from == end,possessions.isEmpty,rigs.count == 2,sources.allSatisfy({ source in
                     if case .drawing = source { return true }; return false
-                }),try lockDrawnHandshake(rigs,cut:cut,in:&p,handshakeBeat:shot.handshakeBeat) else {
+                }),try lockDrawnHandshake(rigs,cut:cut,in:&p,handshakeBeat:shot.handshakeBeat,support:palms) else {
                     throw DirectionFailure("镜 \(k+1) 握手未通过双人手掌 IK。请先让两位原创三骨手臂角色走近，保持站位，并使用能看到手部的全景。")
                 }
                 p.layers[rigs[0].base].tags.append("director:drawn-handshake:\(k+1):shutter")

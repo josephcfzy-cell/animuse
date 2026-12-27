@@ -342,6 +342,7 @@ enum DirectorInk:String,Sendable {
         let cel:[[Int]?]
         let rows:[[String]]
         let mouths:[[String]]
+        let eyeGroups:[[Int]]?
         let backing:[[String]]
         let registration:Registration?
         let lid:DirectorPropDrawing.Lid?
@@ -390,7 +391,8 @@ enum DirectorInk:String,Sendable {
         if let prop=drawing as? DirectorPropDrawing { gradients=[prop.washes] }
         else if let set=drawing as? DirectorScenery { gradients=set.pieces.map(\.washes) }
         else { gradients=parts.map(\.washes) }
-        return Proof(medium:self,partNames:parts.map(\.part),ground:parts.map(\.ground),cel:parts.map(\.cel),rows:rows,mouths:cels,backing:parts.map { $0.underpaint ?? [] },
+        return Proof(medium:self,partNames:parts.map(\.part),ground:parts.map(\.ground),cel:parts.map(\.cel),rows:rows,mouths:cels,
+                     eyeGroups:parts.first(where:{ $0.part=="头" })?.eyeGroups,backing:parts.map { $0.underpaint ?? [] },
                      registration:Registration(parts),
                      lid:(drawing as? DirectorPropDrawing)?.lid,grips:(drawing as? DirectorPropDrawing)?.grips,
                      contact:(drawing as? DirectorPropDrawing)?.contact,
@@ -1312,11 +1314,13 @@ extension DirectorInk {
         case planes
         case surfacePaint([Int])
         case parts([String])
+        case eyeBinding(Int)
         case mouths
 
         var label:String {
             switch self {
             case .mouths: return "口型"
+            case .eyeBinding: return "眼眉编号"
             case .strokes: return "布景错笔"
             case .marks: return "精描错笔"
             case .tones: return "底色色阶"
@@ -1367,7 +1371,7 @@ extension DirectorInk {
         // insert or remove a drawing. Other replies use the regular cap.
         var metadataOnly:Bool {
             switch self {
-            case .targets,.planes,.stacking,.track,.poses,.objectDesign: return true
+            case .targets,.planes,.stacking,.track,.poses,.objectDesign,.eyeBinding: return true
             default: return false
             }
         }
@@ -1572,6 +1576,13 @@ extension DirectorInk {
             let chosen:[DirectorDrawing.Piece]
             switch self {
             case .strokes,.track,.stacking,.marks,.run,.tones,.finishMotion,.poses,.objectDesign,.localLines,.detailPigment,.detailSection,.targets,.planes,.surfacePaint: return nil
+            case .eyeBinding:
+                if let a=source as? DirectorDrawing.Speaking,a.eyeBoundary != nil { return nil }
+                guard let head=pieces.first(where:{ $0.part=="头" }),head.directPaths else { return nil }
+                let sheet=head.paths.enumerated().map { "\($0.offset) \($0.element)" }.joined(separator:"\n")
+                guard sheet.utf8.count<=52_000,head.paths.count>2 else { return nil }
+                return "\nApproved head geometry. Actual zero-based path numbers and resolved contours. Each line below is one contour.\n"+sheet +
+                    "\nPrevious eyeGroups "+String(describing:head.eyeGroups ?? [])+" · movable hair "+String(describing:head.hair ?? [])
             case .mouths:
                 guard source is DirectorDrawing.Speaking else { return nil }
                 chosen=pieces.filter { $0.part=="头" }
@@ -1593,6 +1604,12 @@ extension DirectorInk {
             switch self {
             case let .detailSection(unit): return unit.contract
             case .localLines: return DirectorLineFault.instructions
+            case let .eyeBinding(count):
+                return """
+                CHECK YOUR OWN EYE INDICES. This approved view has \(count) visible eyes. Inspect the ordered contours you drew. If your existing head already contains all of them, return ONLY {"eyeGroups":[...]}, with exactly \(count) rows. Use the actual numbered paths. Do not repeat or redraw any geometry.
+                \(DirectorDrawing.eyeInstruction)
+                Where gaze moves, P must be positive. The last fixed contour before each iris is the white. Verify first + E is the first brow path index. If the ink itself is missing, jumbled or the geometry is invalid, return only {"redraw":true} to request a new head.
+                """
             case .detailPigment:
                 return "LOCAL PIGMENT REVISION. Only return the corrected pigment object inside a single JSON object with sole key pigment. Preserve all approved drawing commands. "+DirectorDetail.paintContract
             case .poses: return DirectorPoseRevision.instructions
@@ -1679,6 +1696,29 @@ extension DirectorInk {
             guard let raw=try JSONSerialization.jsonObject(with:data) as? [String:Any] else { throw bad }
             let decoder=JSONDecoder()
             switch self {
+            case let .eyeBinding(count):
+                let reissue=DirectionFailure("原眼眉不能直接重新编号，请完整重画头层，保留 \(count) 组可见的眼眉和原表情。",redraw:.parts(["头"]))
+                guard raw.count==1,let rows=raw["eyeGroups"] as? [[Int]],rows.count==count else { throw reissue }
+                func register(_ pieces:inout [DirectorDrawing.Piece]) throws {
+                    guard let i=pieces.firstIndex(where:{ $0.part=="头" }),pieces[i].directPaths,
+                          rows != pieces[i].eyeGroups else { throw reissue }
+                    let n=pieces[i].paths.count
+                    guard rows.allSatisfy({ row in
+                        row.count==4 && row[0]>=0 && row[0]<n && DirectorPart.EyeGroup.eyeCounts.contains(row[1]) &&
+                        (1...2).contains(row[2]) && row[1]+row[2]<=n-row[0] && row[3]>=0 &&
+                        row[3]<row[1] && (row[3]==0 || DirectorPart.EyeGroup.movingCounts.contains(row[3]))
+                    }) else { throw reissue }
+                    pieces[i].eyeGroups=rows
+                }
+                if var actor=draft as? DirectorDrawing.Speaking,actor.eyeBoundary==nil {
+                    try register(&actor.pieces)
+                    if let result=actor as? T { return result }
+                }
+                if var actor=draft as? DirectorDrawing {
+                    try register(&actor.pieces)
+                    if let result=actor as? T { return result }
+                }
+                throw reissue
             case let .detailSection(unit):
                 guard let face=draft as? DirectorDetail,data.count<=40_000 else { throw bad }
                 if let result=try unit.revise(face,raw) as? T { return result }
@@ -1700,10 +1740,11 @@ extension DirectorInk {
                 try board.requireInkProps()
                 if let candidate=board as? T { return candidate }
             case let .poses(actor,indices):
-                let failure=DirectionFailure("仅提交 poses 数组，逐镜给出指定演员的完整关节曲线，保留已有的关节，shot 从 1 开始。",redraw:self)
+                let failure=DirectionFailure("仅提交 poses 数组，每行含 shot、actor、move，另用 curves 给出完整关节曲线，或在仅缺接切确认时用 links 逐一列出关节名。shot 从 1 开始。",redraw:self)
                 guard let board=draft as? DirectorBoard,data.count<=36_000,Set(raw.keys)==["poses"],
                       let set=raw["poses"] as? [[String:Any]],set.count==indices.count,
-                      set.allSatisfy({ Set($0.keys)==["shot","actor","move","curves"] }),
+                      set.allSatisfy({ Set($0.keys)==["shot","actor","move","curves"] ||
+                                       Set($0.keys)==["shot","actor","move","links"] }),
                       let reply=try? decoder.decode(DirectorPoseRevision.self,from:data),
                       let candidate=reply.applying(board,actor:actor,indices:indices),let patched=candidate as? T else {
                     throw failure
