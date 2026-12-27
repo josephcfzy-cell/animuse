@@ -3821,7 +3821,9 @@ struct DirectorService {
         // A successful movement repair can expose an independent framing
         // issue. Permit only short metadata corrections beyond the usual
         // three attempts. No additional full drawing can be requested.
-        let attempts = scenery ? standardAttempts+2 : standardAttempts
+        // A third response on a finish can correct a few strokes or one
+        // run only. Never spend that request on a third whole finish pass.
+        let attempts = standardAttempts+(scenery ? 2 : finishing ? 1 : 0)
         var instructions=system
         if let ink { instructions += ink.instructions }
         if glm,type==DirectorBoard.self {
@@ -4011,7 +4013,7 @@ struct DirectorService {
                     if let adjusted = board as? T { value = adjusted }
                 }
                 try await validate(value)
-                if attempt < attempts, let allButLastAttempt {
+                if attempt < (finishing ? standardAttempts : attempts), let allButLastAttempt {
                     try await allButLastAttempt(value)
                 }
                 try Task.checkCancellation()
@@ -4089,8 +4091,15 @@ struct DirectorService {
                     // A malformed patch doesn't consume its predecessor.
                     // A new, unrelated structural fault can still request a
                     // whole sheet within the original three-response limit.
-                    let site=(error as? DirectionFailure)?.correction ?? (decoded ? nil : correction)
-                    if let site,attempt<standardAttempts || site.metadataOnly,let data=site.input(previous) {
+                    var site=(error as? DirectionFailure)?.correction ?? (decoded ? nil : correction)
+                    // If the artist has already tried a layout-only change
+                    // and still lacks paint, allow fresh geometry while one
+                    // of the original full responses is still available.
+                    if scenery,decoded,attempt<standardAttempts,case .planes?=correction,case .planes?=site {
+                        site=nil
+                    }
+                    if let site,attempt<standardAttempts || site.metadataOnly || (finishing && site.localFinish),
+                       let data=site.input(previous) {
                         correction=site
                         reference=data
                         hint="\nCorrect only the requested unit. Validation feedback: "+reason
@@ -4102,7 +4111,10 @@ struct DirectorService {
                     correction=nil
                     reference=""
                 }
-                guard attempt<standardAttempts else { throw DirectionFailure(reason) }
+                guard attempt<standardAttempts else {
+                    if finishing { throw DirectorFinish.Rejected(note:reason) }
+                    throw DirectionFailure(reason)
+                }
                 if ink != nil || finishing,error is DecodingError || reason.contains("JSON") {
                     hint += "\n严格输出完整的单个 JSON 对象。每条路径只写在一个双引号字符串内。对象之间、路径之间必须有英文逗号，最后一项不要多写逗号，不要省略号或注释。"
                 }

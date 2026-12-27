@@ -4,7 +4,7 @@ import Foundation
 /// draft and issue new strokes on its planes. Only the currently submitted
 /// shapes are addressable. No project history, imported layers or stock art.
 struct DirectorFinish:Decodable,Sendable,Equatable {
-    struct Run:Decodable,Sendable,Equatable {
+    struct Run:Codable,Sendable,Equatable {
         let on:String
         var paths:[String]
         var offsets:[[Double]]?
@@ -314,7 +314,20 @@ struct DirectorFinish:Decodable,Sendable,Equatable {
         return marks.isEmpty ? nil : .marks(marks)
     }
 
+    /// Runs are independent paint operations. A bad clip, excess copies or
+    /// failed interpolation must not ask for every other run all over again.
+    /// Do not drop the offending run, loosen its checks, or change the draft.
     func compile(on canvas:Canvas) throws -> Edition {
+        var active:Int?
+        do { return try compileRuns(on:canvas,active:&active) }
+        catch let failure as DirectionFailure {
+            guard failure.correction==nil,let i=active,runs.indices.contains(i) else { throw failure }
+            let reason="精描组下标 \(i)（从 0 开始） · "+failure.message
+            throw DirectionFailure(reason,redraw:.run(i,canvas.layers.map(\.name)))
+        }
+    }
+
+    private func compileRuns(on canvas:Canvas,active:inout Int?) throws -> Edition {
         guard (1...32).contains(runs.count) else {
             throw DirectionFailure("精描需要 runs 数组，每组指定 on 和 paths，共 1–32 组。")
         }
@@ -325,6 +338,7 @@ struct DirectorFinish:Decodable,Sendable,Equatable {
         var count=0,clipCount=0
         for (i,run) in runs.enumerated() {
             try Task.checkCancellation()
+            active=i
             let address="精描第 \(i+1) 组"
             guard let plate=canvas.layers.first(where:{ $0.name==run.on }) else {
                 throw DirectionFailure(address+"的 on 必须与底稿中的某个图层名完全相同。")
@@ -380,7 +394,7 @@ struct DirectorFinish:Decodable,Sendable,Equatable {
                 } catch let failure as DirectionFailure {
                     #if ANIMUSE_FILM_HOST
                     if GLM54LiveTest.enabled {
-                        let op=words.count>1 && ["T","M","E","R"].contains(words[1]) ? String(words[1]) : "?"
+                        let op=words.count>1 && ["T","M","E","R","D","S","B","P","A","m"].contains(words[1]) ? String(words[1]) : "?"
                         print("Online finish error · run \(i+1) · row \(j+1) · \(op) · \(max(0,words.count-2)) arguments")
                     }
                     #endif
@@ -424,6 +438,7 @@ struct DirectorFinish:Decodable,Sendable,Equatable {
             }
             count+=n
         }
+        active=nil
         guard count>0 else { throw DirectorInk.required }
         var motion=[String:DirectorInk.Movement]()
         for change in changes ?? [] {
@@ -604,11 +619,13 @@ struct DirectorDetail:Decodable,Sendable,Equatable {
             let clearance=max(5,Int(ceil(1.25*toLocal.scale)))
             let eyeRoom=Int(floor(box.width*toLocal.scale*0.4))
             let aim=min(44,limit)
+            let zoom=min(8,max(1,toLocal.scale))
+            let radius=Int(min(480,80*zoom)),widthLimit=Int(24*zoom)
             return """
             CLOSE DRAWING. You are the artist who drew the rough full figure. Redraw the entire visible head layer and its four mouth cels as a finished, animation-ready drawing for the closest shot. Other layers remain fixed. Work only from the actual draft, chosen style and source text. Design the anatomy and every contour yourself. Preserve identity, view, expression at rest, head size, asymmetric details, hair silhouette, clothes and the direction of the key light. Never add a genre motif or invent a visible eye on a hidden face.
             Local drawing space is square with x 0…960, y \(upper)…960 increasing down. Use ONLY this coordinate system for every point and handle. The reference extent gives the previous [left, top, right, bottom]. Keep within roughly the same extent. The pivot is the neck joint. Paint across it so the head still overlaps the visible neck or collar of the torso. Do not repaint the fixed surrounding layers. Draw actual overlapping shapes through to their joins. Avoid isolated strokes floating over bare skin.
             Think in three dimensions. Establish the silhouette from the cranial volume, brow, cheek, nose bridge and tip, lip plane, chin and jaw in a consistent view. Place the visible ear on the side plane toward the back of the skull, clear of the nose. In a profile, cut the projection of the nose directly into the face outline and give the nostril only a fine accent. Respect the age, anatomy and individual construction in the design. Seat the eyes in the skull at the same depth. Establish broad adjoining light and shadow on the skin and hair. Show overlap shadows, a coherent hair mass wrapping around the crown, smaller locks growing from that mass and intentional highlights following their flow. Use varied thin-to-thick curved ink, restrained lower-lid and lip lines, reflected colour and selective hard edges. Act through a subtle, specific expression. No text.
-            Return only one JSON object with paths, eyes and mouths. Aim for \(aim) purposeful contours with a total limit of \(limit) for paths plus eyes. Use "paths" for ALL fresh head shapes in back-to-front order except the animated eyes, brows and lips. Each string is a 6-digit RGB hex colour and a space followed by M x y then any number of L x y, Q cx cy x y or C cx cy cx cy x y, ending Z. An ellipse can instead use E cx cy rx ry with radii 1…80. A tapered brush can use B x0 y0 cx cy x1 y1 width (width 1…24, control between ends). E and B use no Z.
+            Return only one JSON object with paths, eyes and mouths. Aim for \(aim) purposeful contours with a total limit of \(limit) for paths plus eyes. Use "paths" for ALL fresh head shapes in back-to-front order except the animated eyes, brows and lips. Each string is a 6-digit RGB hex colour and a space followed by M x y then any number of L x y, Q cx cy x y or C cx cy cx cy x y, ending Z. An ellipse can instead use E cx cy rx ry with radii 1…\(radius). A tapered brush can use B x0 y0 cx cy x1 y1 width (width 1…\(widthLimit), control projects between ends, width no greater than endpoint distance). E and B use no Z.
             "eyes" is an array with one object per open visible eye in this view. Each has fields "fixed", "iris", "brow", all arrays of painted path strings. Fixed holds lid ink, then the white LAST. Give the white a convex curved aperture and clean corners. Draw the moving iris, pupil and glint together in iris, 1–3 paths. Place the iris centre well inside the aperture. The eyelids can cover part of the iris. At least half of the iris should show. Keep the pupil and highlights within the iris, clear of the edges. Leave room for gaze travel. Your moving group can be fitted as a unit by up to 18 percent inside your own white. Its shape and colour will not change. Use 2–5 paths TOTAL for fixed and iris. Full eye width at most \(eyeRoom) units. A brow uses 1–2 additional paths fully ABOVE the eye with a clear gap of \(clearance) units. Leave the eyes unobstructed. If both are visible, draw both and foreshorten the far one. When no open eye can be articulated or the design should stay unchanged, return {"paths":[],"eyes":[],"mouths":[]} to keep the approved rough.
             "mouths" is four arrays of 1–4 strings, closed, slight, open and wide. Draw positive and strictly increasing heights at a common centre on the face below the eye. Minimum width \(width) in this local space. Do not bake a second mouth into paths. Optionally give jawInk as 1–4 zero-based indices of the chin-bearing base shapes in paths. Optional hair rows are [first,count,rootX,rootY,tipX,tipY,flex] for 1–3 separately drawn, movable locks, index from 0, count 1–5, flex 1–100. Omit controls you cannot support.
             """
@@ -659,7 +676,7 @@ extension DirectorDetail.Window {
 
     private func convert(_ rows:[String],_ location:String="paths") throws -> [String] {
         let local:[String]
-        do { local=try DirectorInk.character.layer(rows) }
+        do { local=try DirectorInk.character.layer(rows,magnification:toLocal.scale) }
         catch let failure as DirectionFailure {
             throw DirectionFailure("特写 \(location) · "+failure.message+"。用六位 RGB、M 起点、完整 L/Q/C 和 Z 闭合，控制点也须落在画板内。")
         }
@@ -703,7 +720,12 @@ extension DirectorDetail.Window {
         guard head.shapes.count==total,!now.isEmpty,
               (0.77...1.32).contains(now.width/box.width),(0.82...1.2).contains(now.height/box.height),
               abs(now.center.x-box.center.x)<=box.width*0.17,abs(now.center.y-box.center.y)<=box.height*0.13 else {
-            throw DirectionFailure("特写与已定稿的头部尺寸或中心不符。请对齐 reference extent 和颈部轴点。")
+            func localBox(_ b:Rect) -> [Int] {
+                [Int(b.minX*toLocal.scale+toLocal.dx),Int(b.minY*toLocal.scale+toLocal.dy),
+                 Int(b.maxX*toLocal.scale+toLocal.dx),Int(b.maxY*toLocal.scale+toLocal.dy)]
+            }
+            guard !now.isEmpty else { throw DirectionFailure("精绘头部没有成形。") }
+            throw DirectionFailure("特写与已定稿的头部尺寸或中心不符。局部画板上交稿边界 \(localBox(now))，原稿 \(localBox(box))，顺序为左、上、右、下。宽度须在原稿 77–132%，高度 82–120%，中心偏移不超原宽的 17% 和原高的 13%。保留颈部轴点。")
         }
         var piece=DirectorDrawing.Piece(part:former.part,x:former.x,y:former.y,paths:paths)
         piece.directPaths=true

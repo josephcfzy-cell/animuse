@@ -1090,7 +1090,9 @@ enum DirectorPen {
 
     static func expand(_ row:String) throws -> String { try expand(row,canvas:.character,precise:false) }
 
-    static func expand(_ row:String,canvas:DirectorInk,precise:Bool = true) throws -> String {
+    static func expand(_ row:String,canvas:DirectorInk,precise:Bool = true,magnification:Double=1) throws -> String {
+        let zoom=precise && magnification.isFinite ? min(8,max(1,magnification)) : 1
+        let limit=24*zoom
         let wide=canvas == .scenery
         let words=row.split(separator:" ")
         guard words.count>=2,["B","P","A","E","S"].contains(words[1]) else { return row }
@@ -1123,17 +1125,24 @@ enum DirectorPen {
         switch words[1] {
         case "P":
             if precise,v.count==7 { v += [50,5] }
-            guard v.count==9,((precise ? 0.25 : 1.0)...24.0).contains(v[6]),(25...75).contains(v[7]),(0...10).contains(v[8]) else { throw bad }
+            guard v.count==9,((precise ? 0.25 : 1.0)...limit).contains(v[6]),(25...75).contains(v[7]),(0...10).contains(v[8]) else { throw bad }
             let a=Vec2(v[0],v[1]),b=Vec2(v[2],v[3]),c=Vec2(v[4],v[5])
             guard a.distance(to:c)>=max(4,v[6]*1.5),(b-a).dot(c-a)>0,(c-b).dot(c-a)>0 else { throw bad }
             let p=ribbon(a,b,c,width:v[6],peak:v[7]/100,lift:0.2+v[8]*0.18)
             try emit("M",p[0])
             for i in stride(from:1,to:p.count,by:3) { try emit("C",p[i],p[i+1],p[i+2]) }
         case "B":
-            guard v.count==7,((precise ? 0.25 : 1.0)...24.0).contains(v[6]) else { throw bad }
+            guard v.count==7,((precise ? 0.25 : 1.0)...limit).contains(v[6]) else {
+                throw DirectionFailure("B 笔触需要起点、控制点、终点和中段宽度，共七项。当前 \(v.count) 项，宽度上限 \(Int(limit))。")
+            }
             let a=Vec2(v[0],v[1]),b=Vec2(v[2],v[3]),c=Vec2(v[4],v[5])
             let length=a.distance(to:c)
-            guard length>=max(3,v[6]),(b-a).dot(c-a)>0,(c-b).dot(c-a)>0 else { throw bad }
+            // A perpendicular tangent is valid. Reversing along the
+            // chord would fold one of the two tapered rails across itself.
+            let left=(b-a).dot(c-a),right=(c-b).dot(c-a)
+            guard length>=max(3,v[6]),precise ? left>=0 && right>=0 : left>0 && right>0 else {
+                throw DirectionFailure("B 笔触两端距离 \(DirectorInk.coordinate(length))，需至少 3 且不短于笔宽 \(DirectorInk.coordinate(v[6]))。控制点投影需在两端之间，转折较大可拆成两笔或用 M/Q 闭合轮廓。")
+            }
             // At t=1/2 the quadratic handle contributes half of its
             // offset. Opposite offsets therefore give the requested width.
             let normal=(c-a).normalized.perpendicular*v[6]
@@ -1141,7 +1150,7 @@ enum DirectorPen {
             try emit("Q",b+normal,c)
             try emit("Q",b-normal,a)
         case "A":
-            guard v.count==6,v[2]-v[0]>=4,(1...40).contains(v[4]),(1...40).contains(v[5]) else { throw bad }
+            guard v.count==6,v[2]-v[0]>=4,(1...(40*zoom)).contains(v[4]),(1...(40*zoom)).contains(v[5]) else { throw bad }
             let left=Vec2(v[0],v[1]),right=Vec2(v[2],v[3])
             // The two cubic handles contribute 3/4 of the height at t=1/2.
             // Linear x along the chord keeps tilted lids from crossing.
@@ -1151,7 +1160,7 @@ enum DirectorPen {
             try emit("C",a-upper,b-upper,right)
             try emit("C",b+lower,a+lower,left)
         case "E":
-            let radius:Double=wide ? 900 : canvas == .prop ? 220 : 80
+            let radius:Double=wide ? 900 : canvas == .prop ? 220 : min(480,80*zoom)
             let small=precise ? 0.25 : 2.0
             guard v.count==4,(small...radius).contains(v[2]),(small...radius).contains(v[3]) else {
                 throw DirectionFailure("E 笔触需中心坐标和两个半径，半径范围 \(small)…\(Int(radius))。")
@@ -2614,8 +2623,10 @@ struct DirectorDrawing:Decodable {
     }
 
     /// A remote pair of bright/dark chips cannot provide modelling for
-    /// the subject. Count shared edges only on the largest visible island.
+    /// the subject. Hidden original paint can connect a silhouette across
+    /// an occluder. It contributes no area, pigment or edge to the proof.
     fileprivate static func planeEvidence<Ink:Equatable>(_ grid:[Ink?],side:Int,minimum:Int,
+                                                        occluded:Set<Int> = [],
                                                         samePlane:((Ink,Ink)->Bool)? = nil,
                                                         halftone:((Ink,Ink,Ink)->Bool)? = nil,
                                                         distinct:(Ink,Ink)->Bool) -> PlaneEvidence {
@@ -2641,12 +2652,15 @@ struct DirectorDrawing:Decodable {
                         // Bound the entire patch relative to its seed.
                         // Comparing neighbouring pixels would allow an
                         // arbitrarily long ramp to become a single chip.
-                        guard let tone=grid[n],!sameTone || tone==shade || samePlane?(tone,shade)==true else { continue }
+                        if let tone=grid[n] {
+                            guard !sameTone || tone==shade || samePlane?(tone,shade)==true else { continue }
+                        } else if sameTone || !occluded.contains(n) { continue }
                         ids[n]=id;queue.append(n)
                     }
                     j += 1
                 }
-                sizes.append(queue.count)
+                let visible=sameTone || occluded.isEmpty ? queue.count : queue.filter { grid[$0] != nil }.count
+                sizes.append(visible)
                 colors.append(shade)
             }
             return (ids,sizes,colors)
@@ -2701,6 +2715,7 @@ struct DirectorDrawing:Decodable {
         let side=24*scale,box=part.art.bounds
         var glazed=0
         var exposure=[String:[Int:Int]]()
+        var occluded=Set<Int>(),covers=[String:Int]()
         guard !box.isEmpty else { throw DirectionFailure("原画的\(part.joint)没有可核对的体积。") }
         var grid=[Pigment?]()
         for y in 0..<side {
@@ -2710,9 +2725,17 @@ struct DirectorDrawing:Decodable {
                            box.minY+box.height*(Double(y)+0.5)/Double(side))
                 // Unsupported visible paint still occludes the underlying
                 // swatch. Do not award volume to a fully hidden shadow.
-                guard let index=painter.lastIndex(where:{ $0.contains(p) }),
-                      painter[index].owner==part.joint else { grid.append(nil);continue }
+                guard let index=painter.lastIndex(where:{ $0.contains(p) }) else { grid.append(nil);continue }
                 let front=painter[index]
+                if front.owner != part.joint {
+                    if part.inkIndex != nil,front.field != nil,
+                       painter[..<index].contains(where:{ $0.owner==part.joint && $0.field != nil && $0.contains(p,includeEdge:false) }) {
+                        occluded.insert(grid.count)
+                        covers[front.layer,default:0]+=1
+                    }
+                    grid.append(nil)
+                    continue
+                }
                 exposure[front.layer,default:[:]][front.slot,default:0]+=1
                 if let material=front.field {
                     grid.append(material.at(p,in:front.bounds))
@@ -2729,18 +2752,30 @@ struct DirectorDrawing:Decodable {
         // Treat a narrow wash consistently on all artwork. A bounded
         // ±6 range from a fixed seed cannot span the 13-unit lightness
         // step. Both seed colours AND the actual boundary must pass.
-        let proof=planeEvidence(grid,side:side,minimum:minimum,
+        let proof=planeEvidence(grid,side:side,minimum:minimum,occluded:occluded,
                                 samePlane:{ $0.distance($1)<=6 },
                                 halftone:{ $0.liesBetween($1,$2) }) { $0.distinguishesPlane($1) }
         #if ANIMUSE_FILM_HOST
         if GLM54LiveTest.enabled {
             if glazed>0 { print("Online cheek pad · \(glazed) samples · grid \(side)") }
+            if !occluded.isEmpty {
+                print("Online silhouette · \(part.joint) · \(occluded.count) behind other layers · \(proof.largest)/\(seen) linked visible samples")
+            }
             print("Online planes · \(part.joint) · \(seen) visible · minimum \(minimum) · \(proof.smaller)+\(proof.larger) samples · \(proof.edges) edges")
         }
         #endif
         let maxSilhouette=proof.largest
         guard seen>=96*scale*scale,maxSilhouette*100 >= seen*72 else {
-            throw DirectionFailure("原画精制 · \(part.joint)可见填色过碎或被遮挡。请用连贯大形保留清晰的头部／衣服轮廓，不要以散点、碎边代替。",redraw:.parts([part.joint]))
+            if scale==1,part.inkIndex != nil {
+                _=try torsoOrHeadProof(part,painter:painter,scale:2)
+                return seen
+            }
+            let biggest=covers.keys.filter(DirectorPartLayout.valid).sorted().max { (covers[$0] ?? 0)<(covers[$1] ?? 0) }
+            let obstruction=biggest.map { "最大遮挡来自 \($0) 层，覆盖 \(covers[$0] ?? 0) 格。" } ?? ""
+            let goal=96*scale*scale
+            let note="\(side)×\(side) 取样中可见 \(seen) 格，至少需 \(goal) 格。最大连通轮廓占 \(100*maxSilhouette/max(1,seen))%，至少需 72%。"
+            let layers=seen<goal && (biggest.flatMap { covers[$0] } ?? 0)>=goal-seen ? [part.joint]+[biggest].compactMap { $0 } : [part.joint]
+            throw DirectionFailure("原画精制 · \(part.joint)可见填色过碎或被遮挡。"+note+obstruction+"保留连贯的大轮廓，在遮挡下也画出完整形体。",redraw:.parts(layers))
         }
         let refined=(part.portrait?.paintRevision ?? 0)>=2 || part.portrait?.profileRevision==1
         if scale==1,(part.portrait==nil || (part.joint=="头" && refined)),!proof.adjoining {
@@ -5790,7 +5825,7 @@ extension DirectorScenery {
                       item.surface==nil,item.building==nil,item.cutouts?.isEmpty != false else {
                     throw DirectionFailure("运动色层请单独分层，不要把带镂空的遮片与运动路径混合。")
                 }
-                do { try track.check(item.attachment?.base ?? item.paths.count,shots:shots) }
+                do { try track.checkBinding(item.paths,shots:shots,attachment:item.attachment) }
                 catch let issue as DirectionFailure { throw DirectionFailure(issue.message,redraw:.track(i,shots)) }
             }
             if let lane=item.transit {
@@ -6295,6 +6330,7 @@ extension DirectorScenery {
         var iconSamples=0
         var iconContours=Set<Int>()
         var iconSwatches=Set<HexColor.RGBA>()
+        var exposed=Array(repeating:0,count:plates.count)
         func samples(_ absent:Set<Int>,step:Int) throws -> (Int,Int,Int,Int) {
             var cells=[Piece.Depth:Int](),shaded=0
             let w=80/Double(step),h=60/Double(step)
@@ -6303,6 +6339,9 @@ extension DirectorScenery {
                 for col in 0..<(24*step) {
                     let point=Vec2((Double(col)+0.5)*w,(Double(row)+0.5)*h)
                     let seen=evaluate(point,offstage:absent).filter(readable)
+                    if issuedInk==true,step==1,absent.isEmpty {
+                        for hit in seen { exposed[hit.plate]+=1 }
+                    }
                     for depth in Set(seen.map({ plates[$0.plate].depth })) { cells[depth,default:0]+=1 }
                     if step==1,absent.isEmpty,let icon=seen.first(where:{ plates[$0.plate].name==landmark }) {
                         iconSamples+=1
@@ -6343,7 +6382,11 @@ extension DirectorScenery {
             if a>=24,b>=24,c>=8,s>=12 { far=a;mid=b;near=c;shadedSamples=s }
         }
         guard far>=24,mid>=24,near>=8 else {
-            throw fail("实际可见远/中/近景格数 \(far)/\(mid)/\(near)；调整遮挡、透明度或明暗区别")
+            let cells=pieces.map { part -> Int in
+                guard let slot=plates.firstIndex(where:{ $0.name==part.name }) else { return 0 }
+                return exposed[slot]
+            }
+            throw fail("实际可见远/中/近景格数 \(far)/\(mid)/\(near)，最少各 24/24/8 格。原图层下标顺序的中心取样可见格数为 \(cells)。请按画面实际空间关系调整景深、叠放或透明度，保留主景和焦点。",planes:true)
         }
         // A long rail can fall completely between the 60 px rows,
         // or occupy a whole row with a single thin edge. Reintegrate
@@ -6532,7 +6575,17 @@ extension DirectorScenery {
             let ground=[846.0,876.0,906.0].contains { y in
                 evaluate(Vec2(mark,y)).contains { readable($0) && !plates[$0.plate].foreground && plates[$0.plate].depth != .far }
             }
-            guard ground else { throw fail("人物站位 \(x)% 下缺少可见承托面。请在 mid 或未标 foreground 的 near 层画出实际地面，经过 (\(Int(mark.rounded())),876)，与下层区分且不被覆盖。") }
+            guard ground else {
+                // Reconsider masking or depth only when a real piece crosses
+                // this support area. No metadata edit can fill a gap in ink.
+                let candidates=pieces.indices.filter { slot in
+                    guard let plate=plates.first(where:{ $0.name==pieces[slot].name }) else { return false }
+                    return [846.0,876.0,906.0].contains { plate.hit(Vec2(mark,$0)) != nil }
+                }
+                let hint=candidates.isEmpty ? "当前没有笔画覆盖该处。" :
+                    "经过站位的原图层下标为 \(candidates)。若实际地面已绘制，检查它的景深、透明度和遮挡。"
+                throw fail("人物站位 \(x)% 下缺少可见承托面。请在 mid 或未标 foreground 的 near 层保留实际地面，经过 (\(Int(mark.rounded())),876)，与下层区分且不被覆盖。"+hint,planes:!candidates.isEmpty)
+            }
             // Broad hollow plates have visible paint on both sides of the
             // actor. Probe the entire corridor, accounting for actual holes
             // and group opacity. Keep the original checks on legacy sets.

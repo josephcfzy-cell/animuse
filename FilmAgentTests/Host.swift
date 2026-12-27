@@ -156,12 +156,14 @@ actor GLM54LiveTest {
             }
         }
         if stage=="finish" {
-            firstPass=passBytes
             passBytes=nil
             approvedPass=nil
             if let text=try? CloudWire.extractText(provider:.anthropic,data:data),
                let a=text.firstIndex(of:"{"),let b=text.lastIndex(of:"}"),a<b {
-                passBytes=Data(text[a...b].utf8)
+                let response=Data(text[a...b].utf8)
+                passBytes=response
+                passHistory.append(response)
+                if passHistory.count>3 { passHistory.removeFirst() }
             }
         }
         if let medium=DirectorInk(rawValue:stage) {
@@ -286,8 +288,8 @@ actor GLM54LiveTest {
         }
         // Independently compare the unbound head and lip contours with
         // the raw provider paths through the recorded coordinate map.
-        let head=try DirectorInk.character.layer(issue.paths).map(area.toStage.path)
-        let lips=try issue.mouths.map { try DirectorInk.character.layer($0).map(area.toStage.path) }
+        let head=try DirectorInk.character.layer(issue.paths,magnification:area.toLocal.scale).map(area.toStage.path)
+        let lips=try issue.mouths.map { try DirectorInk.character.layer($0,magnification:area.toLocal.scale).map(area.toStage.path) }
         guard Array(final.rows[area.index].prefix(head.count))==head,lips==final.mouths else { throw FilmRequestError.failed }
         let actor=try computed.checked()
         guard let face=actor.parts.first(where:{ $0.joint=="头" }) else { throw FilmRequestError.failed }
@@ -476,19 +478,35 @@ actor GLM54LiveTest {
     }
 
     private var passBytes:Data?
-    private var firstPass:Data?
+    private var passHistory=[Data]()
     private var approvedPass:DirectorFinish?
     private var pending=[DirectorInk:Data]()
     private var recentSheets=[Data]()
 
     func confirmPass(_ doc:Data,extra:DirectorFinish,receipts:[Data]) throws {
-        guard doc==passBytes,receipts.last==doc,(1...2).contains(receipts.count),let source=receipts.first else {
+        guard doc==passBytes,receipts.last==doc,(1...3).contains(receipts.count),let source=receipts.first else {
             throw FilmRequestError.failed
         }
+        var cursor=0
+        for actual in passHistory where cursor<receipts.count {
+            if actual==receipts[cursor] { cursor+=1 }
+        }
+        guard cursor==receipts.count else { throw FilmRequestError.failed }
         var recorded=try JSONDecoder().decode(DirectorFinish.self,from:source)
-        if receipts.count==2 {
-            guard firstPass==source,let object=try JSONSerialization.jsonObject(with:doc) as? [String:Any],
-                  Set(object.keys)==["fixes"],let patches=object["fixes"] as? [[String:Any]],
+        for data in receipts.dropFirst() {
+            guard let object=try JSONSerialization.jsonObject(with:data) as? [String:Any] else {
+                throw FilmRequestError.failed
+            }
+            if Set(object.keys)==["run","paint"],let i=object["run"] as? Int,recorded.runs.indices.contains(i),
+               let paint=object["paint"] as? [String:Any] {
+                let bytes=try JSONSerialization.data(withJSONObject:paint)
+                let fresh=try JSONDecoder().decode(DirectorFinish.Run.self,from:bytes)
+                guard (1...24).contains(fresh.paths.count),fresh != recorded.runs[i] else { throw FilmRequestError.failed }
+                recorded.runs[i]=fresh
+                print("Online finish group · run \(i) · \(fresh.paths.count) marks · \(recorded.runs.count-1) other runs retained")
+                continue
+            }
+            guard Set(object.keys)==["fixes"],let patches=object["fixes"] as? [[String:Any]],
                   (1...16).contains(patches.count) else { throw FilmRequestError.failed }
             var changed=Set<[Int]>()
             for patch in patches {
@@ -500,7 +518,7 @@ actor GLM54LiveTest {
             print("Online finish redraw · \(patches.count) corrected strokes · original bindings and all other paths retained")
         }
         guard recorded==extra else { throw FilmRequestError.failed }
-        firstPass=nil
+        passHistory.removeAll()
         passBytes=nil
         approvedPass=extra
     }
@@ -859,7 +877,11 @@ actor GLM54LiveTest {
             origin=VectorArt(shapes:Array(art.shapes[chosen])).bounds.center
             axis=nil
         }
-        var largest=0.0,error=0.0
+        let pins=move.pins ?? []
+        if !pins.isEmpty {
+            guard layer.tags.contains("director:ink-pins:\(pins.count)") else { throw FilmRequestError.failed }
+        }
+        var largest=0.0,error=0.0,flex=0.0
         for k in move.keys {
             let cut=shots[k[0]-1]
             let time=(Double(cut.lowerBound)+Double(cut.count-1)*Double(k[1])/100)/rate
@@ -874,13 +896,22 @@ actor GLM54LiveTest {
                 }
                 let angle=Double(k[4])*weight*Double.pi/180
                 let size=1+weight*(Double(k[5])-100)/100
-                let x=(d.x*cos(angle)-d.y*sin(angle))*size+origin.x+weight*Double(k[2])
-                let y=(d.x*sin(angle)+d.y*cos(angle))*size+origin.y+weight*Double(k[3])
+                var dx=d.x,dy=d.y
+                for (q,pin) in pins.enumerated() {
+                    let u=min(1,hypot(pt.position.x-Double(pin[0]),pt.position.y-Double(pin[1]))/Double(pin[2]))
+                    let factor=weight*(1-3*u*u+2*u*u*u)
+                    dx+=factor*Double(k[6+2*q])
+                    dy+=factor*Double(k[7+2*q])
+                }
+                flex=max(flex,hypot(dx-d.x,dy-d.y))
+                let x=(dx*cos(angle)-dy*sin(angle))*size+origin.x+weight*Double(k[2])
+                let y=(dx*sin(angle)+dy*cos(angle))*size+origin.y+weight*Double(k[3])
                 error=max(error,view[j].distance(to:Vec2(x,y)))
                 largest=max(largest,view[j].distance(to:pt.position))
             }
         }
         guard error<0.0001 else { throw FilmRequestError.failed }
+        if !pins.isEmpty { print("Online flex points · \(pins.count) pins · \(flex) maximum local displacement · \(error) placement error") }
         print("Online directed motion · \(move.keys.count) author keys · \(track.keys.count) time samples · \(points.count) points · reach \(Int(largest.rounded())) px · error below 0.0001")
     }
 
