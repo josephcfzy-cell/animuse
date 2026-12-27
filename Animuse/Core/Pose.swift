@@ -29,6 +29,7 @@ public struct Pose {
     public let time: Double
     public private(set) var boneRest: [UUID: AffineTransform] = [:]
     public private(set) var boneWorld: [UUID: AffineTransform] = [:]
+    private var segmentLength:[UUID:Double] = [:]
     public private(set) var layerTransform: [UUID: AffineTransform] = [:]
     /// Source alpha is keyed before display visibility. Hiding a matte never erases its coverage.
     private(set) var stencilOpacity: [UUID: Double] = [:]
@@ -290,6 +291,9 @@ public struct Pose {
         func place(_ bone:Bone, rotation rotDelta:Double) {
             let a = bone.anim
             let scale = bone.sampledScale(at:t)
+            if bone.independentLength==true,scale.x.isFinite,scale.x>1e-6 {
+                segmentLength[bone.id]=scale.x
+            }
             // Translation is a world-aligned offset layered on top of the parent chain.
             dialRotations[bone.id] = rotDelta
             if curveBones.contains(bone.id) {
@@ -784,7 +788,14 @@ public struct Pose {
         if let key = b.parentCut(at: time) {
             return (key.parentID.flatMap { boneWorld[$0] } ?? .identity) * key.offset
         }
-        return b.parentID.flatMap { boneWorld[$0] } ?? .identity
+        guard let parent=b.parentID,let world=boneWorld[parent] else { return .identity }
+        guard let scale=segmentLength[parent],scale != 1 else { return world }
+        // Undo this segment's own axial scale around the child's *posed*
+        // attachment. Preserve any ancestor scale, parent rotation and
+        // transverse width, including changes made by actions or dials.
+        let x=b.head.x
+        let undo=AffineTransform(a:1/scale,b:0,c:0,d:1,tx:x-x/scale,ty:0)
+        return world*undo
     }
 
     public func parentWorldAngle(of b: Bone) -> Double { parentBasis(of: b).rotation }

@@ -4109,7 +4109,7 @@ struct DirectorNovelAdaptation: Decodable {
     let edits: [Edit]
 
     /// The adaptation pass sees the whole cast before the director
-    /// selects any close-ups. Retain only names cited in an original
+    /// selects any close-ups. Retain only roles cited in an original
     /// event. The event index belongs to the input, before split/merge.
     struct Player:Codable {
         let name:String
@@ -4119,7 +4119,7 @@ struct DirectorNovelAdaptation: Decodable {
 
     static let castInstructions="""
 
-    If the passage shows one to three distinct named characters physically present and acting, also return "players", one entry for each named on-screen character. Each entry has "name" (exact proper name as printed, up to 22 characters) and "event" (the original one-based Event number containing that name). Keep a silent partner who gives a look, nod or smile. Do not turn remembered people, voices off screen, bystanders, titles, pronouns, aliases for the same person or objects into actors. Omit players when uncertain. A drawing on a surface, a printed name or the object of a comparison is not necessarily a character.
+    Identify the people physically participating in the visible events, including an unnamed or silent partner required by a shared action. For one to three distinguishable participants include "players", one entry per person. Give "name" and "event". Use an exact printed proper name when available. Otherwise copy a short unambiguous role, relation or occupation identifying that participant verbatim from the original event. Maximum 22 characters. "event" is the original one-based event containing that exact text. Resolve pronouns and aliases to the same actor. Do not duplicate a person under multiple labels. Check that each side of an interaction is accounted for. Do not cast people who only exist in a memory, picture, off-screen voice, comparison or passing mention. Never invent names. Leave uncertain identities out of the list.
     """
 
     // An object close-up hides the owner's face. Ask the adapting
@@ -4480,7 +4480,7 @@ struct DirectorNovelAdaptation: Decodable {
                           role.name==role.name.trimmingCharacters(in:.whitespacesAndNewlines) &&
                           input[role.event-1].text.range(of:role.name,options:.literal) != nil
                       }) else {
-                    throw DirectionFailure("players 仅列一至三名在场表演的角色。每个 name 逐字出自原始 event 指定的那一句。别名或无法确认的情况请省略。")
+                    throw DirectionFailure("players 仅列一至三名在场表演的角色。每个 name 用原文姓名或可唯一指代该人的称谓，逐字出自指定的原始 event。同一人的别名只登记一次。")
                 }
             }
             return .init(text:text,source:spans,held:plan.held,players:plan.players)

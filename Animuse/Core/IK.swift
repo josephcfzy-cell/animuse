@@ -20,6 +20,38 @@ public enum IK {
         let b = a - s * (.pi - beta)
         return (a, b)
     }
+
+    /// Orthographic projection of a two-link chain with a specified plane
+    /// of flexion. A circle in the plane normal to root→target contains all
+    /// possible hinges. Preserve the artist's rest offset and project the
+    /// additional radius into screen space. The other component is depth,
+    /// so no link ever grows, even for a nearly head-on view.
+    struct Projection {
+        let a,b:Double
+        let upper,lower:Double
+    }
+
+    static func project(root:Vec2,l1:Double,l2:Double,restBend:Double,
+                        target:Vec2,lateral:Int) -> Projection? {
+        let direct=target-root,d=direct.length
+        guard (-100...100).contains(lateral),l1>0,l2>0,d>1e-5,
+              d<=l1+l2+1e-6,d>=abs(l1-l2)-1e-6 else { return nil }
+        let distance=sqrt(max(0,l1*l1+l2*l2+2*l1*l2*cos(restBend)))
+        guard distance>1e-5 else { return nil }
+        let axis=direct/d,normal=Vec2(axis.y,-axis.x)
+        let along=(d*d+(l1-l2)*(l1+l2))/(2*d)
+        let radius=sqrt(max(0,(l1-along)*(l1+along)))
+        let rest=l1*l2*sin(restBend)/distance
+        let base=max(-radius,min(radius,rest))
+        let visible=base+(radius-abs(base))*Double(lateral)/100
+        let hinge=axis*along+normal*visible
+        let distal=direct-hinge
+        let upper=hinge.length/l1,lower=distal.length/l2
+        // A fully end-on joint has no stable axis for a painted segment.
+        guard upper>=0.12,lower>=0.12,upper<=1.000001,lower<=1.000001 else { return nil }
+        return Projection(a:hinge.angle,b:distal.angle,upper:min(1,upper),lower:min(1,lower))
+    }
+
 }
 
 // MARK: - Editable multi-joint controllers

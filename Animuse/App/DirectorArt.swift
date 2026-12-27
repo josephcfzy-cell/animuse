@@ -5065,6 +5065,30 @@ struct DirectorDrawing:Decodable {
             }
         }
 
+        /// Horizontal strips of the actual supporting paint in the
+        /// same space as the lip handles. A row can have disjoint
+        /// intervals or no exposed surface. No target is selected.
+        func visibleStrips() -> [[Int]] {
+            guard fit.scale>0 else { return [] }
+            var result=[[Int]]()
+            for y in stride(from:-750,through:750,by:125) {
+                var runs=[y],left:Int?
+                let v=(Double(y)-fit.dy)/fit.scale
+                for x in stride(from:-1100,through:1120,by:20) {
+                    let p=Vec2((Double(x)-fit.dx)/fit.scale,v)
+                    let shown=x<=1100 && planes.contains(layers.first { $0.contains(p) }?.slot ?? -1)
+                    if shown,left==nil { left=x }
+                    if !shown,let a=left {
+                        runs.append(a)
+                        runs.append(x-20)
+                        left=nil
+                    }
+                }
+                result.append(runs)
+            }
+            return result
+        }
+
         // A mouth may sit to either side and at any height. Report
         // intervals of visible paint, never a suggested mouth position.
         func survey(_ lines:[VectorShape],label:String,trace:Bool=true) -> String? {
@@ -7647,6 +7671,96 @@ extension DirectorScenery {
         return views
     }
 
+    /// Relate the artist's named marks to the actual planes underneath.
+    /// Scan at their ordinates, including asymmetric eyes, tilted heads
+    /// and the hidden side of a turn. No anatomical landmarks are added.
+    private static func featureReadback(_ art:VectorArt,marks:[ProductionContour],labels:[String],
+                                        drawing:DirectorDetail,fit:DirectorInk.Registration,
+                                        owner:(Vec2)->Int?) throws -> [String] {
+        let ids=Set(drawing.faceSurface ?? []).filter { marks.indices.contains($0) && marks[$0].opacity>0 }
+        let face=Rect.bounding(points:ids.flatMap { marks[$0].lines.flatMap { $0 } })
+        guard !ids.isEmpty,!face.isEmpty,face.width>0,face.height>0 else { return [] }
+        func units(_ v:Double) -> Int {
+            guard v.isFinite,abs(v)<1_000_000 else { return 0 }
+            return Int(v.rounded())
+        }
+        func x(_ v:Double) -> Int { units(v*fit.scale+fit.dx) }
+        func y(_ v:Double) -> Int { units(v*fit.scale+fit.dy) }
+        func extent(_ prefix:String) -> Rect? {
+            let list=labels.indices.filter { labels[$0].hasPrefix(prefix) }
+            let frame=DirectorInk.paintBox(list.map { art.shapes[$0] })
+            return frame.isEmpty ? nil : frame
+        }
+        var notes=[String]()
+        var sites=[(String,Rect)]()
+        var apertures=[Rect]()
+        for (i,eye) in drawing.eyes.enumerated() {
+            let group="eyes[\(i)]."
+            guard !eye.fixed.isEmpty,let white=labels.firstIndex(of:group+"fixed#\(eye.fixed.count-1)") else { continue }
+            let rect=DirectorInk.paintBox([art.shapes[white]])
+            guard !rect.isEmpty else { continue }
+            apertures.append(rect)
+            sites.append(("eye \(i)",rect))
+            if let brow=extent(group+"brow#") {
+                sites.append(("brow \(i)",brow))
+            }
+            // Measure the two lid boundaries at three abscissae. Use
+            // entered path segments, never the rectangular eye box.
+            var slices=[[Int]]()
+            for u in [0.10,0.50,0.90] {
+                let v=rect.minX+rect.width*u
+                var crossings=[Double]()
+                for line in marks[white].lines {
+                    for (a,b) in zip(line,line.dropFirst()) where (a.x>v) != (b.x>v) {
+                        crossings.append(a.y+(b.y-a.y)*(v-a.x)/(b.x-a.x))
+                    }
+                }
+                if let a=crossings.min(),let b=crossings.max(),a<b {
+                    slices.append([x(v),y(a),y(b)])
+                }
+            }
+            notes.append(labels[white]+" aperture sections [x,top,bottom] \(slices)")
+        }
+        let lips=extent("mouths[0]#")
+        if let lips { sites.append(("rest mouth",lips)) }
+        guard !sites.isEmpty else { return [] }
+        if apertures.count==2 {
+            let sorted=apertures.sorted { $0.center.x<$1.center.x }
+            let a=sorted[0],b=sorted[1]
+            let offset=b.center-a.center
+            notes.append("Eye centre separation [dx,dy] \(units(offset.x*fit.scale)),\(units(offset.y*fit.scale)), open gap \(units((b.minX-a.maxX)*fit.scale)).")
+        }
+        if let lips,!apertures.isEmpty {
+            let c=apertures.reduce(Vec2.zero) { $0+$1.center }*(1/Double(apertures.count))
+            let d=lips.center-c
+            notes.append("Rest mouth minus mean aperture centre [dx,dy] \(units(d.x*fit.scale)),\(units(d.y*fit.scale)). Surface below lips \(units((face.maxY-lips.maxY)*fit.scale)).")
+        }
+        let named=sites.map { ($0.0,$0.1.center.y) }
+        let levels=(1...9).map { ("section",face.minY+Double($0)*face.height/10) }
+        var rows=[String]()
+        for (name,v) in named+levels {
+            try Task.checkCancellation()
+            // Weighted and overlapping fills may have holes. The outer
+            // extremes below are not an assertion of continuous paint.
+            var covered=[Int](),shown=[Int]()
+            for j in 0..<96 {
+                let u=face.minX+(Double(j)+0.5)*face.width/96
+                let p=Vec2(u,v)
+                guard ids.contains(where:{ marks[$0].contains(p) }) else { continue }
+                covered.append(x(u))
+                if let at=owner(p),ids.contains(at) { shown.append(x(u)) }
+            }
+            guard let left=covered.first,let right=covered.last else { continue }
+            let front=shown.isEmpty ? "covered" : "\(shown[0])…\(shown[shown.count-1])"
+            rows.append("\(name) \(y(v)) \(left)…\(right) \(front) \(shown.count)/\(covered.count)")
+        }
+        #if ANIMUSE_GLM_LIVE
+        print("Online face construction · \(apertures.count) openings · \(lips==nil ? 0 : 1) mouth · \(rows.count) sections")
+        #endif
+        return ["Construction measurements in your local units. No prescribed ratios."] + notes +
+            ["Cross sections at your feature centres and across your face planes. Name, y, outer x span under other strokes, exposed span, exposed/inside probes out of 96. Spans can contain gaps."] + rows
+    }
+
     static func faceReadback(_ art:VectorArt,addresses:[String],drawing:DirectorDetail,toLocal fit:DirectorInk.Registration) throws -> (text:String,check:[String]) {
         let marks=art.shapes.map(ProductionContour.init)
         guard marks.count==addresses.count,marks.count<=80,fit.scale>0 else { throw DirectorInk.required }
@@ -7743,11 +7857,13 @@ extension DirectorScenery {
         if GLM54LiveTest.enabled { print("Online portrait readback · \(notes.count) marks · \(dim) largely covered · \(near) low contrast") }
         #endif
         let views=try apertureViews(art,marks:marks,addresses:addresses,drawing:drawing,fit:fit,owner:owner)
+        let construction=try featureReadback(art,marks:marks,labels:addresses,drawing:drawing,fit:fit,owner:owner)
         let crossing=try surfaceCrossings(art,marks:marks,labels:addresses,drawing:drawing,fit:fit)
         let text="""
         Visible head and resting mouth on the local 960 square. Grid cells are 24 units, y down. Dot is empty. Values range from 0 dark to 9 light. A small accent may lie between cell centres.
         \(rows.joined(separator:"\n"))
         \(views.joined(separator:"\n"))
+        \(construction.joined(separator:"\n"))
         Per address [left,top,right,bottom] after clipping, visible/inside probes in an independent 8 by 8 sample of that shape. Under identifies a covering stroke. Faint means little colour difference from the underlying paint. Both can be intentional.
         Edge ΔY is the signed mean brightness jump in 0…255 units from visible neighbouring paint into that contour. Positive means brighter. An oval or an isolated value can be intentional. Judge whether each prominent shape belongs to the chosen surface and whether it is attached to the form in this view.
         \(notes.joined(separator:"\n"))
@@ -9080,27 +9196,46 @@ struct DirectorPropDrawing: Codable, Sendable {
     }
 
     func pathArt() throws -> VectorArt {
-        let bad = DirectionFailure("原创道具未通过轮廓和尺寸检查，未使用预设替代。")
+        func bad(_ reason:String) -> DirectionFailure {
+            #if ANIMUSE_GLM_LIVE
+            print("Online prop bounds · "+reason)
+            #endif
+            return DirectionFailure("原创道具检查。"+reason)
+        }
         let contours = paths.flatMap(contoursAsWritten)
-        guard (4...48).contains(contours.count) else { throw bad }
-        for path in contours {
+        guard (4...48).contains(contours.count) else {
+            throw bad("展开后有 \(contours.count) 条轮廓，需 4…48 条。每条独立闭合，沿用原物件的形状与次序。")
+        }
+        var outside=[Int]()
+        for (i,path) in contours.enumerated() {
             try Task.checkCancellation()
-            guard DirectorInk.prop.coordinates(path) != nil else { throw bad }
+            if DirectorInk.prop.coordinates(path)==nil { outside.append(i) }
+        }
+        if !outside.isEmpty {
+            throw bad("第 \(outside.prefix(8)) 笔不合规（从 0 计），展开后每笔 2…36 段，端点和控制柄均须在 −240…240 内。")
         }
         var art = DirectorPart("prop",0,0,contours.joined(separator:"\n")).art
         if let washes {
-            guard washes.count<=48,art.shapes.count==paths.count,casework==nil else { throw bad }
+            guard washes.count<=48,art.shapes.count==paths.count,casework==nil else {
+                throw bad("渐变需要每条 paths 对应一个色面，当前 \(paths.count) 条指令对应 \(art.shapes.count) 面。渐变组最多 48 个。")
+            }
             var covered=Set<Int>()
             for band in washes {
                 for i in try band.indices(paths.count) {
-                    guard covered.insert(i).inserted else { throw bad }
+                    guard covered.insert(i).inserted else { throw bad("第 \(i) 笔（从 0 计）的渐变重复，请只保留一次。") }
                     try band.wash.paint(&art.shapes[i])
                 }
             }
         }
         let b = art.bounds
-        guard art.shapes.count == contours.count, !b.isEmpty, b.width >= 24, b.height >= 12,
-              abs(b.center.x) <= 60, abs(b.center.y) <= 60 else { throw bad }
+        guard art.shapes.count==contours.count,!b.isEmpty else {
+            throw bad("收到 \(contours.count) 条轮廓，只能读取 \(art.shapes.count) 条或没有实际面积。")
+        }
+        guard b.width>=24,b.height>=12,abs(b.center.x)<=60,abs(b.center.y)<=60 else {
+            func n(_ x:Double) -> Double { (x*10).rounded()/10 }
+            let size="外框 \(n(b.width))×\(n(b.height))，中心 [\(n(b.center.x)),\(n(b.center.y))]。"
+            throw bad(size+"宽至少 24，高至少 12，中心每轴在 ±60 以内。保持形状、方向和相对位置，画稿及其握点使用同一局部坐标。")
+        }
         return art
     }
 }

@@ -2022,6 +2022,10 @@ public struct Bone: Codable, Hashable, Identifiable {
     /// Bone-local width compensation driven by the evaluated longitudinal
     /// scale. Nil keeps legacy poses, keys and serialized files unchanged.
     var squashStretch: Double?
+    /// Segment scale compensation. The scaled segment moves the child's
+    /// head, but its length does not scale or shear the next segment.
+    /// Nil retains ordinary inherited scale in old projects.
+    var independentLength: Bool?
     /// When set, this bone's two-bone chain (parent + itself) aims at the target bone every frame (live IK, no bake).
     public var ikTargetID: UUID?
     /// Marks this bone as an IK handle: dragging it translates it instead of rotating.
@@ -5634,6 +5638,7 @@ extension Bone {
                       isIKTarget: c.decodeIfPresent(Bool.self, forKey: .isIKTarget) ?? false)
         controlLabel = try c.decodeIfPresent(String.self, forKey: .controlLabel)
         squashStretch = try c.decodeIfPresent(Double.self, forKey: .squashStretch)
+        independentLength = try c.decodeIfPresent(Bool.self, forKey: .independentLength)
         ikChain = try c.decodeIfPresent(IKChain.self, forKey: .ikChain)
         parentCuts = try c.decodeIfPresent([BoneParentCut].self, forKey: .parentCuts)
         ikLocked = try c.decodeIfPresent(Bool.self, forKey: .ikLocked)

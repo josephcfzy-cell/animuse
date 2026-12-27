@@ -101,8 +101,9 @@ enum FilmSceneContinuity {
                     throw DirectionFailure("第 \(i+1) 镜延续上镜实际终点 \(start)，请撤回冲突的 inkStart。",redraw:reply)
                 }
             } else if let v=shot.inkStart {
-                guard v.count==count,allowed(v) else {
-                    throw DirectionFailure("第 \(i+1) 镜的 inkStart 按出场顺序给出 \(count) 个 12–88 的整数，间隔至少 18。",redraw:reply)
+                let spacing=board.entranceGap(at:i)
+                guard v.count==count,allowed(v,gap:spacing) else {
+                    throw DirectionFailure("第 \(i+1) 镜的 inkStart 按出场顺序给出 \(count) 个 12–88 的整数，间隔至少 \(spacing)。",redraw:reply)
                 }
                 start=v
             } else {
@@ -260,8 +261,8 @@ enum FilmSceneContinuity {
         }
     }
 
-    static func allowed(_ stage:[Int]) -> Bool {
+    static func allowed(_ stage:[Int],gap:Int=18) -> Bool {
         !stage.isEmpty && stage.allSatisfy { (12...88).contains($0) } &&
-        zip(stage,stage.dropFirst()).allSatisfy { $1-$0 >= 18 }
+        zip(stage,stage.dropFirst()).allSatisfy { $1-$0 >= gap }
     }
 }
