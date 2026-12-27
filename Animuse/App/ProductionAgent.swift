@@ -2093,38 +2093,19 @@ struct DirectorBoard: Codable, Equatable {
             case ink = "国漫水墨"
 
             var marker:String { "【原画精制·" + rawValue + "】" }
-            // Separate drawing decisions from layout. A set painter should
-            // never be asked to put the actor's eyes on the background.
+            // A style selection names a tradition. The director supplies the
+            // line, paint and design decisions once, in shared artDirection.
             var figure:String {
-                switch self {
-                case .anime:
-                    return "Japanese cel animation. Build the skull before the fringe. Sweep a fine cheek contour into the jaw, taper the upper lid over a clear iris and reserve a clean catchlight. Group hair into unequal curved masses sharing one broken reflection. Cut a crisp shadow below bangs and collar; let cloth folds die out away from tension."
-                case .comic:
-                    return "American graphic animation. Design a distinctive brow, cheek wedge and jaw in perspective. Counterpose long straights with short compressed curves. Join cast shadows into deep ink shapes under the jaw, lapel and sleeve; keep an open light plane across the eyes. Use a few tapered cuts of light, no panel borders or lettering."
-                case .ink:
-                    return "Chinese ink animation. Shape the face with spare curved eyelid and nose accents, leaving lit skin open. Vary the pressure of long flowing hair and cloth edges; turn each fold from a broad root to a dry point. Concentrate dark ink and one mineral pigment at the focal detail. Preserve the specified era and clothing."
-                }
+                "Figure · \(rawValue). Carry the approved design and mark-making into this specific body and its visible features. Maintain the same identity at each scale."
             }
             var setting:String {
-                switch self {
-                case .anime:
-                    return "Use a consistent horizon and vanishing point. Cluster fine environmental detail around the landmark, with soft sky bounce, a sharp cast shadow and a quieter band of color behind the cast."
-                case .comic:
-                    return "Compose interlocking wedges of light and black, an oblique foreground crop and one strong perspective diagonal. Reserve a clear countershape behind the action; avoid evenly spaced grids."
-                case .ink:
-                    return "Use overlapping, unequal landscape or architectural masses. Open one interval of light mist between depths, fading the far forms into it. Describe the landmark with a few sharp brush-shaped edges and keep negative space."
-                }
+                "Set · \(rawValue). Derive the visible space from these events and carry the director's treatment of edges, depth and materials into the drawing."
             }
             var direction:String {
-                switch self {
-                case .anime:
-                    return "Japanese cel animation. Fine tapered contours, clean two-step face shadows, grouped hair locks with a single reflected band. Give props crisp bevel glints. Frame the action with detailed midground planes against soft, low-contrast distant shapes."
-                case .comic:
-                    return "American graphic animation. Sculpt angular forms with bold outer ink and strong connected shadow masses. Use decisive bevels on props. Stage diagonals and alternating light and dark planes, keeping quiet negative space behind faces."
-                case .ink:
-                    return "Chinese ink animation. Shape rhythmic swept contours and tapered fabric folds, with restrained mineral-color accents. Echo brush curves in object edges. Layer distant graded washes and mist openings around a crisp midground landmark."
-                }
+                "Style selection · \(rawValue). Author the drawing language for this particular story. Decide how form, edges, light and movement relate."
             }
+            // Compatibility parameters for earlier layered portrait and set
+            // archives. A newly issued drawing supplies its own paint.
             var contourScale:Double {
                 switch self {
                 case .anime: return 0.85
@@ -2435,16 +2416,10 @@ struct DirectorBoard: Codable, Equatable {
             return "\(i+1) \(s.lens) · \(s.moves[actor]) · \(s.beat)"
         }
         let priority=close.isEmpty
-            ? "Prioritize the read at full length: negative space between limbs, tapered joints and one recognizable contour break."
-            : "The face is seen close. Construct the forehead, cheeks, nose, lips, chin and jaw in the approved view. For each visible open eye, arch the upper lid with a Q or C curve. Keep the tapered brow at least 4 drawing units above the white, including control points. Keep the moving iris centre well inside the white and the majority of its surface exposed at rest. Mark the specified eye rig so the light and gaze can move."
-        let strokes:String
-        switch style {
-        case .anime: strokes="Use S curves for flowing locks and fabric. Try A for the white, E for a fitted iris, narrow B for the brow and hair reflections. Leave room for live eyelid ink."
-        case .comic: strokes="Keep angular M/L shadow shapes. Set a few bold B strokes along the brow, cheek wedge and garment tension lines."
-        case .ink: strokes="Use long B sweeps ending in empty space, one deliberate S wash per broad material, and spare brush cuts at the eyes."
-        }
-        let proportions="For a natural adult human unless the story specifies otherwise, block 6–8 head lengths, eyes near mid-skull, a tapered chin, shoulders wider than the head, elbows near the waist, wrists at the hip and legs about half the figure. Adapt to age, anatomy and stylization. A hair mass needs a crown, a part and grouped tips. Avoid a smooth helmet, ball joints and parallel tube limbs."
-        return "\n"+style.figure+" "+priority+" "+strokes+" "+proportions
+            ? "Check how the silhouette reads at the approved distances and during the intended motion."
+            : "Design for the closest approved view as well as the wide view. Construct visible features on the same turning surface. Respect perspective, foreshortening, overlap and the approved number of eyes. For articulated eyes leave clear room in each aperture for the moving iris and eyelid. Check the visible mouth against its surrounding planes at the camera scale."
+        let construction="Choose proportions and anatomical landmarks from this design. Establish volumes and balance before interior details. Place pivots inside their moving masses and draw enough actual overlap to keep the intended joins intact in motion. Let local forms, material and light determine where each stroke begins and ends."
+        return "\n"+style.figure+" "+priority+" "+construction
             + "\nApproved shot data for this actor's design only. Draw one relaxed bind pose without scenery, other characters, held props or baked-in action: "+cues.joined(separator:" / ")
     }
     func requireOriginalLook(active:Bool) throws {

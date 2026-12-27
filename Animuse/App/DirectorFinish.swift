@@ -2198,14 +2198,76 @@ struct DirectorRehearsal:Decodable,Equatable {
         let arms:[Arm]
         let attention:[Int]?
     }
+
+    struct Region:Encodable {
+        let layer:String
+        var watchedIn=[Int]()
+        var insertIn=[Int]()
+        var wholeLayer=false
+        // A set reference comes from actual placed paths, including their
+        // animated shape and transform at the same time as the hand.
+        var boxes=[[Int]]()
+    }
+
+    private struct Feature:Hashable {
+        let layer:UUID
+        let name:String
+        let paths:Range<Int>
+
+        func box(_ pose:Pose,in p:Project,at percent:Int) -> [Int]? {
+            guard let item=p.layer(layer),pose.isVisible(item),let world=pose.layerTransform[layer],
+                  let art=item.vectorArt(at:pose.time,samplingPaint:false),
+                  let b=DirectorScenery.Detail(piece:name,paths:paths).box(art) else { return nil }
+            let corners=[Vec2(b.minX,b.minY),Vec2(b.minX,b.maxY),Vec2(b.maxX,b.minY),Vec2(b.maxX,b.maxY)]
+            let projected=Rect.bounding(points:corners.map { world.apply($0) })
+            let extent=[projected.minX,projected.minY,projected.maxX,projected.maxY]
+            guard !projected.isEmpty,extent.allSatisfy({ $0.isFinite && abs($0)<100_000 }) else { return nil }
+            return [percent]+extent.map { Int($0.rounded()) }
+        }
+    }
     struct Beat:Encodable {
         let shot,actor,frames:Int
         let name,lens,event:String
         let curves:[Motion.Curve]
         let positions:[Sample]
+        let setRegions:[Region]
     }
     struct Sheet {
         let beats:[Beat]
+
+        // An actor can act on a previously established part of the set
+        // without looking at it now. Supply evidence, never infer a target
+        // or a hand command from a gaze tag or a word in the story.
+        private static func features(_ name:String,locations:[String],set:DirectorScenery,
+                                     aims:[Int:DirectorStage.InkTarget],in p:Project) -> [(Feature,Region)] {
+            var order=[Feature](),data=[Feature:Region]()
+            let shots=locations.indices.filter { locations[$0]==name }
+            func key(_ d:DirectorScenery.Detail) -> Feature? {
+                guard let layer=p.layers.first(where:{ $0.name==name+" · "+d.piece &&
+                    $0.tags.contains("film-original-set") && $0.tags.contains("film-set:"+name) }) else { return nil }
+                let id=Feature(layer:layer.id,name:d.piece,paths:d.paths)
+                if data[id]==nil {
+                    order.append(id)
+                    data[id]=Region(layer:d.piece)
+                }
+                return id
+            }
+            for (local,i) in shots.enumerated() {
+                if let aim=aims[i],let id=key(aim.detail) { data[id]?.watchedIn.append(i+1) }
+                if let insert=set.focusInk(shot:local+1),let id=key(insert) { data[id]?.insertIn.append(i+1) }
+            }
+            // Include the artist's named planes too. No need to register
+            // an eye target for a physical action with a different focus.
+            let layers=set.pieces.filter { $0.name==set.landmark } + set.pieces.filter { $0.name != set.landmark }
+            for piece in layers where !piece.paths.isEmpty {
+                if let id=key(.init(piece:piece.name,paths:0..<piece.paths.count)) { data[id]?.wholeLayer=true }
+            }
+            var result=[(Feature,Region)]()
+            for id in order.prefix(12) {
+                if let entry=data[id] { result.append((id,entry)) }
+            }
+            return result
+        }
 
         init?(_ board:DirectorBoard,project p:Project,cuts:[Range<Int>],locations:[String],
               sets:[String:DirectorScenery]) throws {
@@ -2214,7 +2276,7 @@ struct DirectorRehearsal:Decodable,Equatable {
             var records=[Beat](),references=0
             for actor in board.cast.indices {
                 let aims=DirectorStage.inkTargets(board,actor:actor,locations:locations,sets:sets,in:p)
-                guard !aims.isEmpty,let root=p.layers.first(where:{
+                guard let root=p.layers.first(where:{
                     $0.parentID==nil && $0.order==30+actor*50 && $0.name==board.cast[actor].name &&
                     $0.tags.contains("director:ink-actor")
                 }) else { continue }
@@ -2236,6 +2298,10 @@ struct DirectorRehearsal:Decodable,Equatable {
                     guard !chains.isEmpty else { continue }
                     let keys=curves.flatMap(\.keys).map(\.at)
                     let times=Set(keys+[0,25,50,75,100]).sorted()
+                    var regions=[(Feature,Region)]()
+                    if let set=sets[locations[i]] {
+                        regions=Self.features(locations[i],locations:locations,set:set,aims:aims,in:p)
+                    }
                     var samples=[Sample]()
                     for at in times {
                         try Task.checkCancellation()
@@ -2258,11 +2324,20 @@ struct DirectorRehearsal:Decodable,Equatable {
                         guard !arms.isEmpty else { continue }
                         let target=aims[i]?.center(pose,in:p).flatMap(location)
                         if target != nil { references+=1 }
+                        if at==0 || at==50 || at==100 {
+                            for j in regions.indices {
+                                guard let box=regions[j].0.box(pose,in:p,at:at),
+                                      regions[j].1.boxes.last?.dropFirst().elementsEqual(box.dropFirst()) != true else { continue }
+                                regions[j].1.boxes.append(box)
+                                references+=1
+                            }
+                        }
                         samples.append(.init(percent:at,arms:arms,attention:target))
                     }
                     if !samples.isEmpty {
                         records.append(.init(shot:i+1,actor:actor,frames:cuts[i].count,name:board.cast[actor].name,
-                                             lens:shot.lens,event:shot.beat,curves:curves,positions:samples))
+                                             lens:shot.lens,event:shot.beat,curves:curves,positions:samples,
+                                             setRegions:regions.compactMap { $0.1.boxes.isEmpty ? nil : $0.1 }))
                     }
                 }
             }
@@ -2285,6 +2360,7 @@ struct DirectorRehearsal:Decodable,Equatable {
 
         static let prompt="""
         REVIEW STAGED ACTING. You directed the supplied novel. Your own set and actors have now been drawn. Judge the actual trajectories against the text before the final take. Each record gives one-based shot, zero-based actor, your approved arm curves and measured positions on the 1920 by 1080 stage. Coordinates are x right, y down, before camera zoom. 近臂 is near, 远臂 is far. Each joints array goes shoulder, elbow, wrist, then palm if drawn. attention is the actual centre of the part of your set this actor looks at. Looking and reaching are separate decisions. From the story decide whether the hand should approach that region, pull away, point elsewhere, or stay put. Compare wrist or palm motion with your intended destination. Correct a reversed action, wrong bend, undesired contact or visible motion that contradicts the intent. A deliberate near miss must stop short.
+        setRegions are measured context from this SAME location. Each entry names an artist layer and gives [shotPercent,left,top,right,bottom] in stage coordinates. An unchanged box is listed once. wholeLayer is the extent of a full layer. A smaller watchedIn or insertIn region is the exact group of set paths you selected previously, marked with the original shot numbers. Check these across cuts even if this shot has no attention. Distinguish the physical target from mere eye focus using the source passage. Decide the correct side of the shoulder from those boxes and the story, accounting for the measured mirror flag. Compare first, peak and last hand positions. Keep every connected cut pose continuous when changing direction.
         Return exactly {"edits":[]} to keep all keys, or {"edits":[{"shot":integer,"actor":integer,"curves":[...]}]}. One entry per revised actor and cut. Include only the changed joint curves using joint, keys and optional link or phrasing. Never change the story, the gaze target, staging, frames, or other joints. You control the new signed angles and timing. Do not insert motion unrelated to the text.
         Local positive rotation is clockwise when mirror is false. A downward arm turns LEFT with a positive shoulder angle and RIGHT with a negative angle. Reverse the screen directions when mirror is true. Elbow adds to shoulder rotation, wrist adds to both. Consider the observed bind pose. Limits are ±125 shoulder, ±100 elbow, ±55 wrist. Use 3–9 integer [percent,degrees] keys, at least 8 percent apart, including 0 and 100, at least one nonzero value. At most 360 degrees per second at 24 fps. Preserve intentional spacing and holds. Every nonzero cut pose requires link=true and matching keys on the same joint at both sides. Correct all linked partners together even when the arm is out of frame. A linked hold may use two keys. No accented or finger keys.
         """

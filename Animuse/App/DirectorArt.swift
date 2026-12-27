@@ -1369,7 +1369,7 @@ struct DirectorDrawing:Decodable {
     Decide the hand pose from the story. Draw the complete contours of fingers even when grouped in a simplified silhouette. Only add the optional fingers rig when all five digits move independently, are fully visible and can be indexed reliably. For a gripping, obscured or relaxed hand, omit fingers and articulate the wrist and palm via limb. For a fully open hand on 近臂 or 远臂 draw the palm separately from five tapered fingers, shorter opposing thumb and little finger, longest middle finger. On that arm include "fingers" with exactly five rows in thumb, index, middle, ring, little order. Each row is [first,count,baseX,baseY,tipX,tipY] using integers. first is the zero-based path index of one complete finger, count 1–3 includes only its adjacent nail or highlights. Use distinct knuckles inside the palm, tips inside their contours, length 5–55 units. Never include sleeve, palm or another finger. Use the same absolute stage coordinates as the saved arm. Omit if fingers cannot be separated or anatomy differs. The engine closes the hand during contact.
     """
     static let hairInstruction = """
-    On 头 only, where loose hair is visible, paint 1–3 independent locks (fringe, side lock or ponytail). Give each a separate narrow tapered contour with highlights immediately after it. Include optional "hair":[[first,count,rootX,rootY,tipX,tipY,flex]] on that piece. Each row specifies a zero-based path index, 1–5 consecutive contours belonging solely to that lock, scalp attachment and free end in absolute coordinates inside the lock, then flexibility 1–100. Draw locks at least 22 units long. Never include skin, scalp mass, eye, brow or mouth paths. No overlap of indices. Omit for rigid hairstyles.
+    On 头 only, if this design has loose hair you intend to animate, you can paint 1–3 independently moving groups. Keep the contours belonging to each group together. Include optional "hair":[[first,count,rootX,rootY,tipX,tipY,flex]] on that piece. Each row specifies a zero-based path index, 1–5 consecutive contours belonging solely to that lock, scalp attachment and free end in absolute coordinates inside the lock, then flexibility 1–100. Draw locks at least 22 units long. Never include skin, scalp mass, eye, brow or mouth paths. No overlap of indices. Omit for rigid hairstyles.
     """
     static let instructions = """
     Draw ONE original detailed full-body layered vector character facing the requested direction. Choose the viewing angle to suit the story unless an angle or binding view is specified. Draw the head, neck, shoulders, hands and pelvis from one coherent viewpoint. JSON only.
@@ -1383,7 +1383,7 @@ struct DirectorDrawing:Decodable {
     Draw complete underlying forms. On a torso, leg or arm with a hidden gap, optionally draw the missing paint with "underpaint" on the body piece (1–4 extra closed path strings, same solid colours as that piece, fully behind the later artwork). These paths are separate from the indexed paths array. Omit if already complete.
     Use ASCII JSON punctuation. Write each path on a single line in one quoted string. Separate paths and pieces with commas.
     For base pieces: Use x,y as the rotation pivot at the attachment joint, inside the bounds of that piece's own contours. Do not put the pivot on a different piece or outside the artwork. ALL path coordinates absolute world units: horizontal -240..240 centered at 0, top -520, feet y=0, y grows down. Overlap joints. For each arm or leg you can accurately articulate, include a piece-level "limb":[hingeX,hingeY,tipX,tipY] (elbow/wrist or knee/ankle), integers inside that part's own bounds. Draw a nearly extended bind pose with both segments at least 8 units long and no backward fold. For a biped that crouches or walks, prefer explicitly articulated near and far legs with six limb integers (knee, ankle, toe), aligned ground contacts and naturally bent knee direction. Do not invent landmarks on unsupported anatomy. For an independently articulated hand or foot, optionally append two integers endX,endY to limb (six integers total), the palm or toe endpoint inside the same piece. Its segment must be at least 8 units long, not fold backwards, and the two hinge transitions must be distinct. A right-angle ankle is allowed. Use four integers if unsure; never invent a hand or foot. Omit the field when the anatomy is uncertain or the piece is not an arm/leg. Do not invent joints. For an embrace-ready character, include six limb integers on BOTH arms and optionally a torso-only "embrace":[upperX,upperY,lowerX,lowerY] with two actual contact landmarks on the facing-side upper and lower torso inside its contours, separated vertically by at least 12 units. Omit if uncertain. Draw 14-48 layered solid contours for simple actors, up to 96 for complex layered designs, rich rim lights, eyes, silhouette, joints and shadows. Each standard path string: 6 hex digits, space, then M x y followed by L x y, Q cx cy x y or C cx cy cx cy x y, finish Z. Separate numbers with spaces. No other markup.
-    Design the head as a readable silhouette with a hair mass and, where visible, a face plane and distinct eye detail. Carry one costume motif and a small accent through the outfit. Use broad shadows under overlaps and reserve thin highlights for focal details. Keep fingers and garment hems legible. Match the requested art direction and anatomy.
+    Match the approved art direction and anatomy. Construct the visible surfaces and distinctive silhouette from the design, maintaining perspective, material and the intended focus. Give moving parts enough clearance to read through the shot.
     For cel-shaded art only, optionally add one "cel":[pathIndex,angle,edge,depth] to a piece for its largest hair, coat or fabric fill. Example [0,120,65,20] shades path 0 towards bottom left. Index is zero-based, angle 0–359 degrees clockwise from right, shadow starts at 40–85 percent, darkens 8–32 percent. Use a consistent light direction. Omit for flat art, ink lines, eyes, skin, small accents or already shaded areas.
     \(DirectorPen.instructions)
     \(hairInstruction)
@@ -2297,7 +2297,9 @@ struct DirectorDrawing:Decodable {
 
     static let originalQualityInstructions = """
 
-    ORIGINAL ART REFINEMENT. Draw entirely new editable cutouts from this character description and the shared look. Build one immediately readable silhouette with a story-specific hair/head mass and costume edge; avoid a generic stack of ovals or an outfit that could belong to any role. Begin with connected head, neck and body paint, then material planes. BOTH the visible head and visible torso must have a substantial contiguous light/mid plane and an adjoining shadow plane, projecting in the shared lighting direction and harmonizing with the same material. Draw shadow shapes that explain the volume rather than scattered speckle, or use the optional native hard-edge cel fill on one of their large character shapes. A hidden colour, an unreadably thin rim or isolated bright dots do not establish a second plane. Keep details at the actor's focus, not busy texture throughout. Keep substantial neck paint overlapping the body beside its pivot. For every actual joint you declare, continue the painted base limb across elbow/knee and wrist/ankle, to the palm/toe if supplied. Do not hide a hole with a separate sleeve, hair or decorative detail. Use a flowing line of action, distinct shoulder and hip angles and naturally tapering limbs. Keep the distinctive silhouette, fabric folds and cast shadows in actual curved paths. Shape a few narrow, darker fabric planes following tension from waist, elbow or shoulder, with a long edge tapering back into the same material. For an open hand draw a single connected palm under the fingers from wrist through every knuckle, with visible gaps between adjacent extended fingertips. Never use tiny disconnected islands under the finger roots. Keep open hand digits separate and uncrossed in thumb-to-little order, with continuous paint along each finger axis. Do not mark a clenched hand as five open fingers. Separate visible locks, collars, cuffs, outerwear and jewellery into the named editable detail pieces where they belong. Use tapered specular shapes along the hair flow and small crisp reflections on hard ornaments. Use larger quieter shadow masses on cloth. Keep the core face, eyes and mouth free of costume accents. When drawing a visible face, start with one broad connected base beneath the eyes through the jaw towards the neck. Describe the temple, cheek and nose with a few deliberate curved planes, keeping the eye sockets clear. Keep moving fringe, eye shapes and mouth poses independent of that base. Retain any intentional face cel shading. Where eyes are visible, use a curved upper lid with a clear arch, an individually drawn iris inset from the eye white, and a separate expressive tapered brow. Leave a clean gap between brow and lid. In close shots, give the iris room to move with its own solid contour, distinct from a hand-painted glint. If the hairstyle allows, separate a few long tapered locks drawn from root to tip and mark them with the existing hair schema. Keep one continuous base colour along each intended moving strand. If adding shine, draw one slimmer, lighter tapered ribbon inside its base along the hair flow, with darker accents separate. Group these contours with the same moving lock. For a curved fabric fold use linked smooth strokes from the wide tension point to one narrow tip. Mark only visible eyes; preserve their scale, spacing and iris pigment in the front view. Use the prescribed eyeGroups or faceInk schema, never both on the same head. Leave eyes unmarked for deliberate silhouettes and hidden faces. Keep any intentional cel boundary on the piece. Preserve the exact path grammar and all existing facial, mouth and limb requirements. Do not add a backdrop, title, labels or grading fields.
+    ORIGINAL ART REFINEMENT. Draw the same individual across scales and poses. Preserve visible distinctions in construction, posture, plane changes, thickness, texture and direction of light. Establish a continuous silhouette with real overlapping paint around pivot points. Measure the visible head and torso separately. Each needs broad adjoining value planes on its actual material, readable in the final stack. Connect the planes consistently with the shared light and the volumes of this design. Use the contour, brush or shading tools you choose. Avoid unrelated marks to meet a count.
+    Continue actual base limb paint through every declared hinge and endpoint. A separate overlay cannot hold a limb together. For an explicitly articulated open hand, cover the knuckles and finger roots with one continuous palm, keep each finger axis inside its paint, and preserve distinct, uncrossed fingertips in thumb-to-little order. Do not register a closed hand as five open fingers.
+    Where facial features are visible, construct them on a coherent surface that turns with this view. Support visible eyes and mouth on the actual face. Do not count hidden regions. Keep independently moving details separate. Leave room for the iris inside its aperture and for the eyelid to move without scraping the brow. Mark exposed eyes using only one eye rig. Make sure the mouth cels read with the other visible contours and no overlapping duplicate permanent lip line. A hidden feature needs no invented detail. Follow the supplied path grammar and register every independently moving area against the contours you drew.
     """
 
     private struct Pigment:Hashable {
@@ -3200,15 +3202,33 @@ struct DirectorDrawing:Decodable {
             throw DirectionFailure("原画精制需要完整的分层角色头部和躯干，不能以局部素材代替。")
         }
         let painter=try artPainter(parts,angle:angle)
-        let quality=try verifyOriginalArtQuality(parts,head:head,body:body,painter:painter)
-        if let turns,DirectorPartLayout.issuedOrder(parts) {
-            try verifyBodyContact(parts,painter:painter,turns:turns)
+        return try verifyOriginalArtQuality(parts,head:head,body:body,painter:painter,turns:turns)
+    }
+
+    /// The stack may include additional paths drawn by the artist under a
+    /// moving part. Only layers actually accepted by the assembly can bear
+    /// a joint. These contours have no slot in a visible paths array.
+    private static func loadedPaint(_ parts:[DirectorPart],painter:[ArtProbe]) throws -> [ArtProbe] {
+        guard DirectorPartLayout.issuedOrder(parts),parts.contains(where:{ $0.hiddenInk != nil }) else { return painter }
+        var support=painter
+        // Issued layers keep the same submitted order in every view.
+        for layer in DirectorPartLayout.stack(parts,angle:nil) where layer.repair {
+            try Task.checkCancellation()
+            let name=layer.driver.joint
+            for shape in layer.art.shapes {
+                let ring=LiveCloth.polygon(shape)
+                guard ring.count>=3,let field=TonalField(shape) else { continue }
+                support.append(.init(slot:-1,layer:name,owner:name,ring:ring,bounds:Rect.bounding(points:ring),field:field))
+            }
         }
-        return quality
+        #if ANIMUSE_FILM_HOST
+        if GLM54LiveTest.enabled { print("Online hidden support · \(support.count-painter.count) accepted authored contours") }
+        #endif
+        return support
     }
 
     private static func verifyOriginalArtQuality(_ parts:[DirectorPart],head:DirectorPart,body:DirectorPart,
-                                                  painter:[ArtProbe]) throws -> OriginalArtQuality {
+                                                  painter:[ArtProbe],turns:Set<Int>? = nil) throws -> OriginalArtQuality {
         let h=try torsoOrHeadProof(head,painter:painter),b=try torsoOrHeadProof(body,painter:painter)
         let eyes=head.eyeGroups ?? head.profileEye.map { [$0] } ?? []
         if !eyes.isEmpty {
@@ -3224,9 +3244,10 @@ struct DirectorDrawing:Decodable {
                 throw DirectionFailure("原画精制 · 标记的眼睛或可动瞳孔在最终画稿中不可见。第 \(failure+1) 组 \(why)。请检查眼白和瞳孔对比、发丝遮挡、眼下底色及路径顺序，只标记实际露出的眼睛。",redraw:.parts(["头"]),close:.eye(failure))
             }
         }
+        let support=try loadedPaint(parts,painter:painter)
         func anchored(_ labels:Set<String>,near site:Vec2,radius:Double,also:String? = nil) -> Bool {
             func painted(_ label:String,at p:Vec2) -> Bool {
-                painter.contains { $0.layer==label && $0.structural && $0.contains(p,includeEdge:false) }
+                support.contains { $0.layer==label && $0.structural && $0.contains(p,includeEdge:false) }
             }
             var hits=0
             for y in -2...2 {
@@ -3266,8 +3287,8 @@ struct DirectorDrawing:Decodable {
             guard let chain=part.limb else { continue } // No invented anatomical chain.
             try Task.checkCancellation()
             let art=[part.pivot,chain.hinge,chain.tip]+(chain.end.map { [$0] } ?? [])
-            // The actual limb, not its optional sleeve, must support the
-            // registered pivots; hidden suggestions cannot count as paint.
+            // The driven limb includes accepted underlying ink. A loose
+            // overlay or rejected underpaint cannot support a pivot.
             var gaps=art.filter { !anchored([part.joint],near:$0,radius:8) }
             for (a,b) in zip(art,art.dropFirst()) {
                 for t in [0.25,0.5,0.75] {
@@ -3280,7 +3301,7 @@ struct DirectorDrawing:Decodable {
                 failures.append((part.joint,"肢体轴点或连线在 "+addresses+" 附近缺少实际填色"))
                 continue
             }
-            let tissue=painter.filter { $0.layer==part.joint && $0.structural }
+            let tissue=support.filter { $0.layer==part.joint && $0.structural }
             // Measure in both directions. Send the artist the two ends
             // of the interruption instead of proposing a shape or colour.
             // The palm/toe keeps the existing attachment and interval checks.
@@ -3306,6 +3327,9 @@ struct DirectorDrawing:Decodable {
             #endif
             let gaps=failures.map { $0.name+"的"+$0.reason }.joined(separator:"。")
             throw DirectionFailure("原画精制 · "+gaps+"。按落地后的坐标测量。核对每层的 x、y 和 limb。每一段连线必须落在该部件连续的底色内部，即使衣服会遮住它。单独的袖片或鞋子不计入本层。",redraw:.parts(failures.map(\.name)))
+        }
+        if let turns,DirectorPartLayout.issuedOrder(parts) {
+            try verifyBodyContact(parts,painter:support,turns:turns)
         }
         return .init(headSamples:h,bodySamples:b,articulatedSites:sites)
     }
@@ -5509,7 +5533,7 @@ struct DirectorScenery: Codable, Sendable {
     static let instructions = """
     Draw one ORIGINAL production background for the supplied story and location. Return strict JSON only.
     Return an object with background (six hex digits) and pieces (an ordered array of objects with name and paths). Paths is a nonempty list of coloured path strings.
-    Use 3-12 named editable depth layers in painter order (far to near), 2-20 closed colored contours per layer, 12-100 total. Canvas 1920x1080, y down, when foot marks are supplied support them near y=880, otherwise use the floor in the shot. Compose story-specific architecture, terrain, props, depth, lighting and shadows; do not include actors, captions or generic placeholder objects. Use distinct silhouettes and rich lighting. Keep the actor area clear. For directional shading on an existing contour, optional piece field "lights":[{"path":0,"to":"334455","angle":90}] adds a native gradient to the zero-based contour. Use at most eight per piece, distinct path indices, 0–360 degrees. Optional "foreground":true on at most two pieces places that actual paint in front of actors. Never cover the face or main action. If depth and foot marks are given, frames and apertures may span the shot, leaving a genuine opening for the actor. Otherwise keep foreground low or along an edge. For an actual opening in a foreground piece (a window, railing or foliage gaps), optional "cutouts" lists 1–4 closed contours inside that piece in the same path format. These subtract alpha. For actual tinted glass or mist, optional piece "opacity" is an integer from 10 to 100 percent. Apply it to the whole piece so overlapping paths share one translucent sheet. Omit it for opaque art. All other pieces are behind actors. Each path: six hex digits (no #), space, M x y followed by L x y, Q cx cy x y or C cx cy cx cy x y, finish Z. Absolute coordinates, coordinate bounds x -300...2220 y -300...1380. No SVG markup or external resources. The background color fills the whole stage.
+    Use 3-12 named editable depth layers in painter order (far to near), 2-20 closed colored contours per layer, 12-100 total. Canvas 1920x1080, y down, when foot marks are supplied support them near y=880, otherwise use the floor in the shot. Compose the space and light from the story and approved direction. Keep moving actors, their carried props and captions out of the set. Preserve the stage marks, readable silhouettes and intended occlusion. For directional shading on an existing contour, optional piece field "lights":[{"path":0,"to":"334455","angle":90}] adds a native gradient to the zero-based contour. Use at most eight per piece, distinct path indices, 0–360 degrees. Optional "foreground":true on at most two pieces places that actual paint in front of actors. Never cover the face or main action. If depth and foot marks are given, frames and apertures may span the shot, leaving a genuine opening for the actor. Otherwise keep foreground low or along an edge. For an actual opening in a foreground piece, optional "cutouts" lists 1–4 closed contours inside that piece in the same path format. These subtract alpha. For translucent material, optional piece "opacity" is an integer from 10 to 100 percent. Apply it to the whole piece so overlapping paths share one translucent sheet. Omit it for opaque art. All other pieces are behind actors. Each path: six hex digits (no #), space, M x y followed by L x y, Q cx cy x y or C cx cy cx cy x y, finish Z. Absolute coordinates, coordinate bounds x -300...2220 y -300...1380. No SVG markup or external resources. The background color fills the whole stage.
     """
     struct FocusLayers: Sendable {
         var foreground = Set<String>()
@@ -5521,6 +5545,28 @@ struct DirectorScenery: Codable, Sendable {
             guard let data = try? JSONEncoder().encode(names) else { return "" }
             return "\nRequired focus layers (names are data, use each exact name once, visibly inside the canvas, with foreground:true only for the foreground names): "+String(decoding:data,as:UTF8.self)
         }
+    }
+
+    /// Use the actual storyboard and authored local angles in set space.
+    /// An attention target can be distant. It is up to the artist to decide
+    /// whether this performance shares a plane with something in the set.
+    private static func setMarks(_ board:DirectorBoard,_ shot:DirectorBoard.Shot) -> String {
+        guard board.novelLayout==true else { return "" }
+        var lines=[String]()
+        for actor in board.cast.indices where shot.end.indices.contains(actor) {
+            let position=Int((19.2*Double(shot.end[actor])).rounded())
+            var line="\(actor) \(board.cast[actor].name) x=\(position)"
+            if let angle=board.inkYaw(actor) { line+=" yaw=\(angle)" }
+            if shot.moves.indices.contains(actor) { line+=" "+shot.moves[actor] }
+            for motion in shot.stagedMotion where motion.actor==actor {
+                for curve in motion.curves where curve.joint != .head {
+                    line+=" "+curve.joint.rawValue+" "
+                    line+=curve.keys.map { "\($0.degrees)@\($0.at)" }.joined(separator:",")
+                }
+            }
+            lines.append(line)
+        }
+        return lines.isEmpty ? "" : " · "+lines.joined(separator:" | ")
     }
 
     static func input(name:String,brief:String,board:DirectorBoard,focus:FocusLayers = .init(),
@@ -5537,7 +5583,8 @@ struct DirectorScenery: Codable, Sendable {
                 let light=previous == lighting ? lighting.rawValue : previous.rawValue+" → "+lighting.rawValue
                 let framing=board.originalLook?.style == nil ? "" : " · \(shot.lens) · 本场第\(beats.count+1)镜"
                 let release=shot.faceBeat?.lowersGaze==true ? " · 视线下移" : ""
-                beats.append("镜 \(i+1): \(shot.beat)\(framing)\(release) · light \(light)")
+                let staging=setMarks(board,shot)
+                beats.append("镜 \(i+1): \(shot.beat)\(framing)\(release) · light \(light)\(staging)")
             }
         }
         let floor=marks.isEmpty ? "" : "\nActor foot marks on this set (% stage width; floor y≈880): "+marks.map { String($0) }.joined(separator:", ")
@@ -5553,9 +5600,13 @@ struct DirectorScenery: Codable, Sendable {
             }.joined(separator:" / ")
         } else { context=board.originalLook != nil && !aligned.isEmpty ? aligned.joined(separator:" / ") : brief }
         let layout=board.originalLook?.style.map {
-            "\n"+$0.setting+" Dedicate the sharpest edges to the landmark outside the actor corridor. Keep high-contrast trim, posts and horizon tangencies away from the actors' heads above the listed marks."
+            "\n"+$0.setting+" Decide what lies at each depth from the shot and action. A looked-at subject can be distant. If the story requires touching the set, align the relevant surface with the actor's reach at the intended moment. Keep the key silhouette and its action readable."
         } ?? ""
-        return "Location: \(name)\nShared art direction: \(board.sharedAssetDirection)\(layout)\nStory data: \(context)\nShots staging here: " +
+        let actorKey = board.novelLayout==true ? """
+
+        Actor data in each shot gives index, name, final stage x in pixels, optional facing yaw (0 front, negative left, positive right), move and any authored local arm rotations as signed degrees@shotPercent. For an unmirrored downward bind, positive shoulder angles turn the arm to screen left and negative to screen right. Each child rotation adds to its parent. The angles describe the planned performance. Use them to compose this location. Do not paint the actors into the set.
+        """ : ""
+        return "Location: \(name)\nShared art direction: \(board.sharedAssetDirection)\(layout)\(actorKey)\nStory data: \(context)\nShots staging here: " +
             beats.joined(separator:" / ")+floor+focus.directions+insertDirections(local.map { board.shots[$0] }) +
             gazeBrief(board)
     }
