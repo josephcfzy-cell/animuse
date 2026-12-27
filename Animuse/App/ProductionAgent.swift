@@ -3556,13 +3556,13 @@ struct DirectorBoard: Codable, Equatable {
             for perf in s.originalPerformance ?? [] {
                 let previous=i==0 ? FilmSceneContinuity.opening(self,brief:brief) : shots[i-1].end
                 guard previous.indices.contains(perf.actor),s.end[perf.actor]-previous[perf.actor]==(perf.travel ?? 0) else {
-                    throw DirectionFailure("\(shot) 的原创表演与站位不一致：原地表演的演员须与上一镜站在同一位置，走位须恰好等于两镜的站位差。请核对 end 和 travel，或删去这段 originalPerformance。")
+                    throw placementIssue("\(shot) 的原创表演与站位不一致：原地表演的演员须与上一镜站在同一位置，走位须恰好等于两镜的站位差。请核对 end 和 travel，或删去这段 originalPerformance。",at:i)
                 }
             }
             let gap = minimumGap(at:i)
             guard (gap==Self.gap || novelLayout==true || FilmAgentStory.requestsEmbrace(brief)),
                   zip(s.end,s.end.dropFirst()).allSatisfy({ $1 - $0 >= gap }) else {
-                throw DirectionFailure("\(shot) 的站位顺序或间隔不合规。只修正该镜头的 end，按角色顺序从左到右至少间隔 \(gap)%，如 \(sample)。")
+                throw placementIssue("\(shot) 的站位顺序或间隔不合规。只修正该镜头的 end，按角色顺序从左到右至少间隔 \(gap)%，如 \(sample)。",at:i)
             }
         }
         try checkCutPoses(brief)
@@ -3640,6 +3640,23 @@ struct DirectorBoard: Codable, Equatable {
     // contact and two-body or object constraints.
     static let inkMoves = moves.filter { !["挥手","前行挥手","点头","摇头","鞠躬","回望","蓄力"].contains($0) }
 
+    /// Return only the contiguous group of marks that can be affected
+    /// by a rejected position, including the preceding arrival. Do not
+    /// extend through a location change or a subsequent travelling shot.
+    func placementIssue(_ message:String,at i:Int) -> DirectionFailure {
+        guard novelLayout==true,shots.indices.contains(i) else { return DirectionFailure(message) }
+        func holds(_ shot:Shot) -> Bool {
+            shot.location==nil && shot.moves.allSatisfy {
+                ["静候","表情","握手","拥抱","共同抬举","共同推拉"].contains($0)
+            }
+        }
+        var a=i,b=i
+        while a>0,holds(shots[a]) { a-=1 }
+        while b+1<shots.count,holds(shots[b+1]) { b+=1 }
+        guard b-a<8 else { return DirectionFailure(message) }
+        return DirectionFailure(message,redraw:.placement(Array(a...b)))
+    }
+
     func requireNovelLayout() throws {
         guard (1...3).contains(cast.count),(1...24).contains(shots.count) else {
             throw DirectionFailure("请先核对演员数 1–3 和镜头表行数，至多 24 镜。")
@@ -3651,7 +3668,23 @@ struct DirectorBoard: Codable, Equatable {
             }
             guard shot.end.allSatisfy(Self.stage.contains),
                   zip(shot.end,shot.end.dropFirst()).allSatisfy({ $0<$1 }) else {
-                throw DirectionFailure(label+"请逐人核对 end，演员从左到右排列，站位在 12–88 内。保持演员次序，不要互换人物。")
+                throw placementIssue(label+"请逐人核对 end，演员从左到右排列，站位在 12–88 内。保持演员次序，不要互换人物。",at:i)
+            }
+            // Separate spatial errors from ownership and lens errors.
+            // Do not coerce either person's mark to match another cut.
+            if cast.count==2,let move=shot.moves.first,
+               ["共同抬举","共同推拉","握手","拥抱"].contains(move) {
+                guard shot.moves.allSatisfy({ $0==move }),i>0,["全景","双人"].contains(shot.lens) else {
+                    throw DirectionFailure(label+"原地双人接触需要双方使用相同动作，前镜先就位，本镜用全景或双人。")
+                }
+                if ["共同抬举","共同推拉"].contains(move) {
+                    guard let shared=shot.prop,shot.carry==nil,shots.filter({ $0.prop==shared }).count==1 else {
+                        throw DirectionFailure(label+"原地共同操作要在当前一镜提交唯一的 prop，不写 carry。相同物件在其他镜只写进 beat。")
+                    }
+                }
+                guard shots[i-1].end==shot.end else {
+                    throw placementIssue(label+"原地接触的 end 和上镜到达位置不同。请让双方先抵达你决定的握点，再保持站位。",at:i)
+                }
             }
             guard shot.handshakeBeat==nil,shot.moves.contains("握手") == (shot.palmPath != nil) else {
                 throw DirectionFailure(label+"两人握手请由你指定 palmPath，2–9 行 [整镜百分比,横向位移,纵向位移]。从接触到分开的时刻和位移均由剧情决定。不要用 handshakeBeat。其他动作省略 palmPath。")
@@ -4144,7 +4177,8 @@ struct DirectorService {
         // the original attempts, even when one of the patches is rejected.
         // A scene can require a final exposure decision after a motion
         // correction. Only an index/metadata response gets the extra turn.
-        let regularLimit = standardAttempts+(scenery ? 3 : (drawing || detail) ? 2 : (finishing || localPoses) ? 1 : 0)
+        let layoutRepair=localPoses && novelLayout && revision==nil
+        let regularLimit = standardAttempts+(scenery ? 3 : (drawing || detail || layoutRepair) ? 2 : (finishing || localPoses) ? 1 : 0)
         // A late misspelled pen command may consume one very small reply
         // beyond this limit. No extra full commission or layer is allowed.
         let attempts=regularLimit+((drawing || prop) ? 1 : 0)
@@ -4314,6 +4348,9 @@ struct DirectorService {
                 if let correction,let previous {
                     value=try correction.apply(document,to:previous)
                     #if ANIMUSE_GLM_LIVE
+                    if case let .placement(indices)=correction,let first=previous as? DirectorBoard,let next=value as? DirectorBoard {
+                        try await GLM54LiveTest.shared.checkPlacement(document,first,next,allowed:indices)
+                    }
                     if case .objectDesign=correction,let first=previous as? DirectorBoard,let next=value as? DirectorBoard {
                         try await GLM54LiveTest.shared.checkObjectDesign(document,first,next)
                     }
@@ -4533,6 +4570,7 @@ struct DirectorService {
                         site=nil
                     }
                     if case .objectDesign?=site,!localPoses { site=nil }
+                    if case .placement?=site,!layoutRepair { site=nil }
                     if case let .poses(actor,indices)?=site {
                         // A local story revision has authority over exactly
                         // the requested shots, even at a two-sided cut.
@@ -5864,7 +5902,7 @@ extension DirectorService {
             let revised = try await ask(DirectorScenery.self,system:DirectorScenery.instructions+correction+depth+design,
                 input:DirectorScenery.input(name:name,brief:brief,board:board,focus:required,places:locations,marks:marks ?? []),
                 finishInk:marks != nil) {
-                try $0.checkSetCues(shots:locations.filter { $0==name }.count)
+                try $0.checkSetCues(shots:locations.filter { $0==name }.count,fresh:board.novelLayout==true)
                 try $0.checkSurfaceCues(board,places:locations,location:name)
                 if let marks {
                     _ = try $0.productionEvidence(marks:marks,requiresFocusForeground:needsForeground,focus:required)

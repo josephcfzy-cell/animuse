@@ -260,7 +260,7 @@ enum DirectorInk:String,Sendable {
             let rows=source.keys.map { row in
                 row.enumerated().map { (i,n) in (i==2 || i==3 || i>=6) ? vector(n) : n }
             }
-            return Movement(run:source.run,pivot:origin,linear:source.linear,pins:influences,opacity:source.opacity,keys:rows)
+            return Movement(run:source.run,pivot:origin,mount:source.mount,joins:source.joins,linear:source.linear,pins:influences,opacity:source.opacity,keys:rows)
         }
 
         func registered(_ part:DirectorDrawing.Piece) -> DirectorDrawing.Piece {
@@ -892,6 +892,13 @@ extension DirectorInk {
     struct Movement:Codable,Sendable,Equatable {
         var run:[Int]?
         var pivot:[Int]?
+        // A true mount is the artist's assertion that the rotating
+        // selection is physically joined to stationary paint at the pivot.
+        // nil preserves earlier projects, false allows a free rotation.
+        var mount:Bool?
+        // Exact contacts in stationary material. Names survive painter
+        // reordering and per-window changes to the contour count.
+        var joins:[String:[Int]]?
         var linear:Bool?
         // Optional, bounded local deformation handles in rest space. Never
         // infer these from a layer name, a colour or a kind of object.
@@ -903,6 +910,8 @@ extension DirectorInk {
         static let instructions="""
 
         You choreograph movement in the location as well as drawing it. Where the source describes visible change, put the moving forms in a separate layer or path run and give that piece a "movement" object. Omit on static pieces. Never use a named effect. Each movement.keys row is [localShot,percent,dx,dy,degrees,scalePercent], six integers. Use only the LOCAL numbers given in Shots staging here, not sentence or global numbers. Local shots start at 1 in this location. Within each moving shot give 2–8 ordered poses from 0 to 100 percent. Values are absolute relative to the drawing: [dx,dy] in pixels, clockwise rotation -360…360, uniform scale 10…300 with 100 unchanged. Hold the last pose through unlisted shots. Optional movement.linear=true for even speed. Optional movement.run=[first,count] selects consecutive paths, first is zero-based, otherwise the whole layer moves. For rotation set movement.pivot=[x,y]. To flex from a fixed end instead, give pivot=[rootX,rootY,freeX,freeY]; only the free end moves fully. Use the actual drawing coordinates. Keep the scene readable. Do not invent motions absent from the story.
+        For a rigid turn in place explicitly choose movement.mount, a boolean. If the moving part rotates ON A FIXED SUPPORT set it true. Draw both the stationary material and the turning material on the same layer. Give just the rotating strokes as run, leaving the stationary strokes outside it. Put pivot=[x,y] well inside real paint on BOTH parts. Draw visibly through the pivot to prevent a gap. Keep dx and dy zero and omit pins. Do not rotate the fixed structure. If the form spins freely without a bearing, set mount false. A flexible deformation uses a four-number pivot or pins instead.
+        With mount true give movement.joins, a dictionary. For every visible connection of this structure to another layer, use that other layer's EXACT name as key and an [x,y] integer point INSIDE THE TWO STATIONARY PAINTED SURFACES as value. Up to three. Give {} only for a self-contained mechanism with no external contact visible. Paint the full connection from the actual support to the axis. A distant background showing through a gap does not count. Use the same depth on both sides. The renderer never fills a missing connection.
         To deform different parts of a flexible form independently you may add movement.pins, 1–4 triples [x,y,radius] in drawing pixels, each over actual path points or handles. The pin has full influence at its centre, fading smoothly to zero at its radius. Append one signed pair [localDX,localDY] per pin to EVERY keys row, as extra integers in that row after scale, in the same order. Offsets are from the resting shape, before rotation and scale. Keep each offset length below half the radius. Across overlapping pins keep the sum of length/radius below 0.6. Without pins keep six integers per key.
         """
 
@@ -1018,11 +1027,47 @@ extension DirectorInk {
             let local:[[Double]]
         }
 
+        // A rigid motion with zero translation preserves its centre
+        // continuously, including between keys. Require an actual overlap,
+        // not just two intersecting bounding boxes. This never moves a
+        // pivot, shortens a stroke, or inserts a missing piece of paint.
+        private func checkMount(_ art:VectorArt,issued:Int,moving:Range<Int>) throws {
+            guard mount==true else { return }
+            guard let p=pivot,p.count==2,pins==nil,opacity==nil,run != nil,moving.count<issued,
+                  keys.allSatisfy({ $0.count==6 && $0[2]==0 && $0[3]==0 }) else {
+                throw DirectionFailure("固定转轴要同时画固定和转动两部分。run 只圈定转动部分，pivot 用两个数，平移为 0，不用 pins 或 opacity。")
+            }
+            let center=Vec2(Double(p[0]),Double(p[1]))
+            let probes=[center,center+Vec2(0.5,0),center-Vec2(0.5,0),center+Vec2(0,0.5),center-Vec2(0,0.5)]
+            for turns in [true,false] {
+                let shapes=(0..<issued).compactMap { i -> VectorShape? in
+                    guard moving.contains(i)==turns,art.shapes[i].opacity>0 else { return nil }
+                    return art.shapes[i]
+                }
+                let hit=DirectorDrawing.Retouch.paintCoverage(VectorArt(shapes:shapes),tolerance:0)
+                if !probes.allSatisfy(hit) {
+                    let side=turns ? "转动" : "固定"
+                    throw DirectionFailure("转轴 [\(p[0]),\(p[1])] 与"+side+"部分的实际填色没有可靠重叠。请检查 run 或重选两者共有的内部支点。")
+                }
+            }
+        }
+
+        func requireMountDecision() throws {
+            if mount==true,joins==nil {
+                throw DirectionFailure("有固定轴的机构须用 movement.joins 登记与周围图层的支承接点。仅无可见外部连接时交空对象。")
+            }
+            guard mount==nil,pins==nil,pivot?.count != 4,
+                  keys.allSatisfy({ $0.count==6 && $0[2]==0 && $0[3]==0 }),
+                  Set(keys.map { $0[4] }).count>1 else { return }
+            throw DirectionFailure("原地旋转请指定 movement.mount。有固定支点填 true，独立自由转动填 false。由你判断物理连接。")
+        }
+
         private func bind(_ art:VectorArt,shots:Int,attachment:Attachment?) throws -> Binding {
             try attachment?.validate(count:art.shapes.count,whole:run==nil)
             let issued=attachment?.base ?? art.shapes.count
             try check(issued,shots:shots)
             let moving=try indices(issued)
+            try checkMount(art,issued:issued,moving:moving)
             let extra=Set(attachment?.moving ?? [])
             let data=PointEditing.points(in:art)
             guard (1...4096).contains(data.count) else { throw invalid }
@@ -1055,7 +1100,7 @@ extension DirectorInk {
 
         func checkBinding(_ paths:[String],shots:Int,attachment:Attachment?) throws {
             // No field to sample in ordinary rigid motion.
-            if pins==nil,pivot?.count != 4 {
+            if pins==nil,pivot?.count != 4,mount != true {
                 try check(attachment?.base ?? paths.count,shots:shots)
                 return
             }
@@ -1410,7 +1455,9 @@ extension DirectorInk {
         case marks([DirectorFinish.Mark])
         case tones
         case finishMotion([String],Int)
+        private struct Mark:Decodable { let shot:Int, end:[Int] }
         case poses(Int,[Int])
+        case placement([Int])
         case objectDesign
         case localLines([DirectorLineFault])
         case detailPigment
@@ -1436,6 +1483,7 @@ extension DirectorInk {
             case .detailSection: return "特写分组"
             case .poses: return "关节接切"
             case .objectDesign: return "手持物设计"
+            case .placement: return "镜间站位"
             case let .localLines(rows): return "特写错笔 × "+String(rows.count)
             case let .run(i,_): return "精描第 \(i+1) 组"
             case .track: return "场景运动"
@@ -1478,7 +1526,7 @@ extension DirectorInk {
         // insert or remove a drawing. Other replies use the regular cap.
         var metadataOnly:Bool {
             switch self {
-            case .targets,.planes,.stacking,.track,.poses,.objectDesign,.eyeBinding: return true
+            case .targets,.planes,.stacking,.track,.poses,.placement,.objectDesign,.eyeBinding: return true
             default: return false
             }
         }
@@ -1501,7 +1549,11 @@ extension DirectorInk {
         }
 
         private struct MouthBank:Decodable { let mouths:[[String]] }
-        private struct TrackPatch:Decodable { let layer:Int;let movement:Movement }
+        private struct TrackPatch:Decodable {
+            let layer:Int
+            let movement:Movement
+            let support:[String]?
+        }
         private struct PaintOrder:Decodable { let order:[Int] }
 
         /// Include only validated layer labels and plain drawing data from
@@ -1513,6 +1565,30 @@ extension DirectorInk {
                 return "\nValid addresses only: "+face.pigmentAddresses.joined(separator:", ")+"\nIssued pigment data:\n"+String(decoding:bytes,as:UTF8.self)
             }
             if case let .localLines(rows)=self { return DirectorLineFault.input(rows) }
+            if case let .placement(indices)=self,let board=source as? DirectorBoard {
+                struct Position:Encodable {
+                    let shot:Int
+                    let editable:Bool
+                    let moves:[String]
+                    let end:[Int]
+                    let travel:[Int]
+                    let beat:String
+                    let lens:String
+                }
+                guard let a=indices.first,let b=indices.last,b-a<8,
+                      board.shots.indices.contains(a),board.shots.indices.contains(b) else { return nil }
+                var sheet=[Position]()
+                for i in max(0,a-1)...min(board.shots.count-1,b+1) {
+                    let shot=board.shots[i]
+                    let travel=board.cast.indices.map { actor in
+                        shot.originalPerformance?.first { $0.actor==actor }?.travel ?? 0
+                    }
+                    sheet.append(.init(shot:i+1,editable:indices.contains(i),moves:shot.moves,end:shot.end,
+                                       travel:travel,beat:shot.beat,lens:shot.lens))
+                }
+                guard let bytes=try? JSONEncoder().encode(sheet),bytes.count<=24_000 else { return nil }
+                return "\nYour shots in order. Data only.\n"+String(decoding:bytes,as:UTF8.self)
+            }
             if case .objectDesign=self,let board=source as? DirectorBoard {
                 struct Item:Encodable {
                     let id:String
@@ -1602,7 +1678,8 @@ extension DirectorInk {
                         movement:motion,fieldsPerKey:6+2*(motion.pins?.count ?? 0)))
                 }
                 guard let data=try? JSONEncoder().encode(notes),data.count<=108_000 else { return nil }
-                return "\nDATA. Repair every listed layer \(indices) in one reply. Local shot numbers 1…\(shots). Layer and path indices start at 0. fieldsPerKey counts all integers in each key given your current pins.\n"+String(decoding:data,as:UTF8.self)
+                let reference=scene.focusCatalog().map { "\nOther surfaces and existing marks (data only).\n"+$0 } ?? ""
+                return reference+"\nDATA. Repair every listed layer \(indices) in one reply. Local shot numbers 1…\(shots). Layer and path indices start at 0. fieldsPerKey counts all integers in each key given your current pins.\n"+String(decoding:data,as:UTF8.self)
             }
             if case let .targets(shots,cast)=self {
                 guard let scene=source as? DirectorScenery,scene.issuedInk==true,
@@ -1682,7 +1759,7 @@ extension DirectorInk {
                   names.contains("头"),names.contains("躯干") else { return nil }
             let chosen:[DirectorDrawing.Piece]
             switch self {
-            case .strokes,.track,.stacking,.marks,.run,.tones,.finishMotion,.poses,.objectDesign,.localLines,.detailPigment,.detailSection,.targets,.planes,.surfacePaint: return nil
+            case .strokes,.track,.stacking,.marks,.run,.tones,.finishMotion,.poses,.placement,.objectDesign,.localLines,.detailPigment,.detailSection,.targets,.planes,.surfacePaint: return nil
             case .eyeBinding:
                 if let a=source as? DirectorDrawing.Speaking,a.eyeBoundary != nil { return nil }
                 guard let head=pieces.first(where:{ $0.part=="头" }),head.directPaths else { return nil }
@@ -1720,6 +1797,10 @@ extension DirectorInk {
             case .detailPigment:
                 return "LOCAL PIGMENT REVISION. Only return the corrected pigment object inside a single JSON object with sole key pigment. Preserve all approved drawing commands. "+DirectorDetail.paintContract
             case .poses: return DirectorPoseRevision.instructions
+            case .placement:
+                return """
+                POSITION REVISION. Return only {"placements":[{"shot":integer,"end":[integers]}]}. Use each editable shot number exactly once. Leave cast, actions, lenses, events, timing, object ownership and all non-editable positions untouched. Choose stage x percentages in cast order, 12…88, strictly increasing. Keep stationary actors on the same mark at every cut. Preserve explicit travel when present. In particular the arrival and the subsequent standing contact use identical marks. Keep other pairs at least 18 percentage points apart, 12–18 for 握手, 8–12 for 拥抱, including their approach and fixed holds. Keep all valid existing positions if possible.
+                """
             case .objectDesign:
                 return """
                 HELD DESIGN REVISION. Only return a JSON object with sole field "propDesigns". Its value is a dictionary. Keys must exactly equal the listed id strings. Each value is your own complete, single-line design in Chinese (a plain string up to 180 characters, not a nested object). Preserve earlier valid descriptions. Design any missing object from the text, including structure, silhouette, scale in the hand, local colour and material. Omit objects not listed. Use an empty dictionary when there are none. Keep every action, actor, timing, framing and object ID unchanged.
@@ -1743,7 +1824,7 @@ extension DirectorInk {
                 """
             case .track:
                 return """
-                LOCAL MOVEMENT REVISION. Return only {"tracks":[{"layer":n,"movement":{"keys":[...]}}]} including every specified zero-based layer n exactly once. Do not return any paths or any layer not listed. Repair your trajectories and preserve the intended events. The timing of each local shot with motion runs from 0 to 100. Every key needs 6 integers plus two offsets for each pin. If you choose rigid motion, omit pins and all pin offsets. A pivot of two coordinates rotates the whole selection, a four-coordinate pivot defines a fixed and a moving end. Omit opacity from movement. Omit run to move the whole layer. Do not omit motion.
+                LOCAL MOVEMENT REVISION. Return only {"tracks":[{"layer":n,"movement":{"keys":[...]}}]} including every specified zero-based layer n exactly once. Do not replace any existing paths or return any layer not listed. Only if you have a real mounted joint and its stationary material is missing, each corrected track may include "support" beside "movement", an array of 1–4 new stationary path strings to draw that missing connection through the pivot. They are appended to the same layer after its existing paths. Keep the run within the original paint. Do not use a dot or a floating patch as a substitute for the supporting form. Never remove a declared mount to pass validation. Repair your trajectories and preserve the intended events. The timing of each local shot with motion runs from 0 to 100. Every key needs 6 integers plus two offsets for each pin. If you choose rigid motion, omit pins and all pin offsets. A pivot of two coordinates rotates the whole selection, a four-coordinate pivot defines a fixed and a moving end. Omit opacity from movement. Omit run to move the whole layer. Do not omit motion.
                 """+Movement.instructions
             case .targets:
                 return """
@@ -1839,6 +1920,24 @@ extension DirectorInk {
                 if let result=face as? T { return result }
             case let .localLines(rows):
                 return try DirectorLineFault.applying(raw,rows,to:draft)
+            case let .placement(indices):
+                let invalid=DirectionFailure("仅重交指定镜头的 placements，每行只含 shot 和 end，按演员顺序给出完整站位。",redraw:self)
+                guard var board=draft as? DirectorBoard,data.count<=8192,Set(raw.keys)==["placements"],
+                      let objects=raw["placements"] as? [[String:Any]],objects.count==indices.count,
+                      objects.allSatisfy({ Set($0.keys)==["shot","end"] }),
+                      let rows=try? decoder.decode([String:[Mark]].self,from:data)["placements"] else { throw invalid }
+                var open=Set(indices),changed=false
+                for row in rows {
+                    let shot=row.shot,end=row.end
+                    guard shot>0,shot<=board.shots.count,
+                          open.remove(shot-1) != nil,end.count==board.cast.count,
+                          end.allSatisfy({ (12...88).contains($0) }),
+                          zip(end,end.dropFirst()).allSatisfy({ $0<$1 }) else { throw invalid }
+                    if board.shots[shot-1].end != end { changed=true }
+                    board.shots[shot-1].end=end
+                }
+                guard open.isEmpty,changed,let result=board as? T else { throw invalid }
+                return result
             case .objectDesign:
                 let invalid=DirectionFailure("仅提交 propDesigns 对象，键逐字使用指定 id，值为 1–180 字的模型设计。",redraw:self)
                 guard var board=draft as? DirectorBoard,data.count<=14_000,raw.count==1,
@@ -1910,7 +2009,8 @@ extension DirectorInk {
             case let .track(indices,shots):
                 let invalid=DirectionFailure("只返回 tracks 数组，每个指定的 layer 下标及修订后的 movement 各一次。",redraw:self)
                 guard var set=draft as? DirectorScenery,raw.count==1,let patches=raw["tracks"] as? [[String:Any]],
-                      patches.count==indices.count,patches.allSatisfy({ Set($0.keys)==["layer","movement"] }),
+                      patches.count==indices.count,patches.allSatisfy({ Set($0.keys)==["layer","movement"] ||
+                          Set($0.keys)==["layer","movement","support"] && $0["support"] is [String] }),
                       let rows=try? decoder.decode([TrackPatch].self,from:JSONSerialization.data(withJSONObject:patches)),
                       Set(rows.map(\.layer))==Set(indices) else { throw invalid }
                 var errors=[String]()
@@ -1919,7 +2019,30 @@ extension DirectorInk {
                     guard set.pieces.indices.contains(i),set.pieces[i].movement != nil else { throw invalid }
                     do {
                         guard patch.movement.opacity==nil else { throw DirectionFailure("不能在 movement 内写 opacity。") }
-                        try patch.movement.checkBinding(set.pieces[i].paths,shots:shots,attachment:set.pieces[i].attachment)
+                        if set.pieces[i].movement?.mount==true,patch.movement.mount != true {
+                            throw DirectionFailure("请保留原稿已登记的固定转轴。")
+                        }
+                        if let issued=set.pieces[i].movement?.joins,!issued.isEmpty,
+                           patch.movement.joins?.isEmpty != false {
+                            throw DirectionFailure("已明确的图层连接不能省去。请核对接点。")
+                        }
+                        var paths=set.pieces[i].paths
+                        if let support=patch.support {
+                            guard set.issuedInk==true,patch.movement.mount==true,
+                                  set.pieces[i].attachment==nil,(1...4).contains(support.count),
+                                  paths.count+support.count<=40,patch.movement.run != nil else {
+                                throw DirectionFailure("固定转轴只允许在本层尾部补画 1–4 条固定轮廓，本层不超过 40 笔。")
+                            }
+                            _=try patch.movement.indices(paths.count)
+                            for stroke in support {
+                                let command=try DirectorInk.scenery.resolve(stroke,over:paths)
+                                guard DirectorScenery.usableContour(command) else { throw DirectorInk.required }
+                                paths.append(command)
+                            }
+                        }
+                        try patch.movement.requireMountDecision()
+                        try patch.movement.checkBinding(paths,shots:shots,attachment:set.pieces[i].attachment)
+                        set.pieces[i].paths=paths
                     } catch let problem as DirectionFailure { errors.append("layer \(i) · "+problem.message) }
                     set.pieces[i].movement=patch.movement
                 }
@@ -2404,5 +2527,50 @@ extension DirectorInk.Movement {
         }
         return Self(run:run,pivot:pivot.map { flip($0,indices:[0,2]) },linear:linear,
                     pins:pins?.map { flip($0,indices:[0]) },opacity:opacity,keys:turn)
+    }
+}
+
+extension DirectorScenery {
+    /// Check issued registration in rest space. For a mounted piece these
+    /// contours are excluded from the rotation, including new finish ink.
+    func checkJoins(_ i:Int) throws {
+        guard pieces.indices.contains(i),let move=pieces[i].movement,let joins=move.joins else { return }
+        let layer=pieces[i]
+        guard move.mount==true,joins.count<=3 else {
+            throw DirectionFailure("movement.joins 仅用于固定转轴，每个机构最多登记三个外部支承点。")
+        }
+        if joins.isEmpty { return }
+        func fixed(_ plate:Piece) throws -> (Vec2) -> Bool {
+            guard (plate.opacity ?? 100)>0 else { throw DirectorInk.required }
+            let n=plate.attachment?.base ?? plate.paths.count
+            guard n>0,n<=plate.paths.count else { throw DirectorInk.required }
+            let moving=try plate.movement?.indices(n)
+            let rows=(0..<n).filter { moving?.contains($0) != true }.map { plate.paths[$0] }
+            let art=DirectorPart("",0,0,rows.joined(separator:"\n")).art
+            guard !rows.isEmpty,art.shapes.count==rows.count else {
+                throw DirectionFailure("登记接点的两层都必须有固定不动的轮廓。")
+            }
+            return DirectorDrawing.Retouch.paintCoverage(art,tolerance:0)
+        }
+        let here=try fixed(layer)
+        for (name,at) in joins.sorted(by:{ $0.key<$1.key }) {
+            let matches=pieces.indices.filter { $0 != i && pieces[$0].name==name }
+            guard matches.count==1,let other=matches.first,at.count==2,
+                  (-300...2220).contains(at[0]),(-300...1380).contains(at[1]) else {
+                throw DirectionFailure("请用另一个现有图层的准确名称和 [x,y] 两个整数登记 joins。")
+            }
+            let plate=pieces[other]
+            guard layer.depth==plate.depth,(layer.foreground==true)==(plate.foreground==true) else {
+                throw DirectionFailure("相互连接的固定色面必须属于同一景深与前后关系，请检查支承层。")
+            }
+            let there=try fixed(plate),p=Vec2(Double(at[0]),Double(at[1]))
+            let probes=[p,p+Vec2(0.5,0),p-Vec2(0.5,0),p+Vec2(0,0.5),p-Vec2(0,0.5)]
+            guard probes.allSatisfy(there) else {
+                throw DirectionFailure("joins 接点 \(at) 不在第 \(other) 层的固定填色内，请核对该层的实际形状。")
+            }
+            guard probes.allSatisfy(here) else {
+                throw DirectionFailure("joins 接点 \(at) 没有落在本层的固定填色内。请核对位置，若缺少支撑请用 support 补画贯穿接点的结构。")
+            }
+        }
     }
 }

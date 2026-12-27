@@ -1298,11 +1298,26 @@ struct DirectorDrawing:Decodable {
                     let acting=try decoder.container(keyedBy:ActingKeys.self)
                     if acting.contains(.movement),try !acting.decodeNil(forKey:.movement) {
                         attachment="movement"
-                        guard DirectorPartLayout.freeOwner(part) != nil,
-                              let track=try? acting.decode(DirectorInk.Movement.self,forKey:.movement) else {
-                            throw DirectionFailure("独立 movement 只绑定到编号附加层。该字段是含 keys 和可选 opacity 的对象，不能写在基础骨骼层。")
+                        guard DirectorPartLayout.freeOwner(part) != nil else {
+                            throw DirectionFailure("movement 归属错误。独立运动只绑定到带 +编号 的附加层，基础骨骼层由分镜控制。")
                         }
-                        try track.check(rows.count,shots:1440)
+                        let track:DirectorInk.Movement
+                        do { track=try acting.decode(DirectorInk.Movement.self,forKey:.movement) }
+                        catch let issue as DecodingError {
+                            let context:DecodingError.Context?
+                            switch issue {
+                            case let .dataCorrupted(c),let .keyNotFound(_,c),let .typeMismatch(_,c),let .valueNotFound(_,c):
+                                context=c
+                            @unknown default: context=nil
+                            }
+                            let path=context?.codingPath.compactMap { key -> String? in
+                                if let i=key.intValue { return "[\(i)]" }
+                                return ["keys","opacity","pivot","linear","run","pins"].contains(key.stringValue) ? key.stringValue : nil
+                            }.joined() ?? ""
+                            throw DirectionFailure("movement 格式不符 "+path+"。请提交含 keys 的对象，关键帧按镜头和时间排列。")
+                        }
+                        guard track.mount==nil,track.joins==nil else { throw DirectionFailure("movement.mount 仅用于场景图层。") }
+                    try track.check(rows.count,shots:1440)
                         inkMovement=track
                     }
                 } catch let issue as DirectionFailure {
@@ -6275,7 +6290,7 @@ extension DirectorScenery {
         pieces.first { $0.watch?.isEmpty == false }
     }
 
-    func checkSetCues(shots:Int) throws {
+    func checkSetCues(shots:Int,fresh:Bool=false) throws {
         guard pieces.filter({ $0.watch?.isEmpty == false }).count<=1 else {
             throw DirectionFailure("每个地点只在一件注视对象上写 paint.watch")
         }
@@ -6293,6 +6308,8 @@ extension DirectorScenery {
                 do {
                     guard track.opacity==nil else { throw DirectionFailure("场景层不能在 movement 内写 opacity。") }
                     try track.checkBinding(item.paths,shots:shots,attachment:item.attachment)
+                    if fresh { try track.requireMountDecision() }
+                    try checkJoins(i)
                 } catch let issue as DirectionFailure {
                     invalidTracks.append(i)
                     reasons.append("layer \(i) · "+issue.message)
