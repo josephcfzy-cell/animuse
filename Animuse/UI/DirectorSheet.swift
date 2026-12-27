@@ -901,7 +901,10 @@ private struct DirectorShotEditor:View {
                     Text("两位原创角色需有肩、肘、腕及掌端，握住后同步起落。").font(.caption)
                 }
             }
-            if (shot.moves.contains("抛出") && shot.moves.contains("接住")) || shot.throwArc != nil {
+            if let flight=shot.flight {
+                Text("抛接 · \(flight.release)% 出手 · \(flight.arrival)% 接住")
+                Text("中点高于掌端连线 \(flight.rise) 像素，飞行中旋转 \(flight.spin)°。").font(.caption)
+            } else if (shot.moves.contains("抛出") && shot.moves.contains("接住")) || shot.throwArc != nil {
                 Picker("抛接弧线",selection:$shot.throwArc) {
                     Text("按距离自动").tag(nil as DirectorBoard.ThrowArc?)
                     ForEach(DirectorBoard.ThrowArc.allCases,id:\.self) { arc in

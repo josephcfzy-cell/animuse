@@ -1774,6 +1774,8 @@ extension AppModel {
         let isEpisode = assets.stageEpisode != nil
         let reuseCast = isEpisode ? assets.episodeCast != nil : controls.reuseCast
         let lockAdaptation = controls.lockAdaptation
+        let prose=FilmAgentStory.isNovelEntry(originalBrief) && !isEpisode && !reuseCast &&
+            assets.actorIDs.isEmpty && !controls.turnaround && !lockAdaptation
         // The ordinary novel button supplies just the prose. Let the
         // director choose a look on its existing board call. The choice
         // belongs to the reviewed board, also when resuming a drawing.
@@ -1990,11 +1992,11 @@ extension AppModel {
                                                  authorize:{ try check() },protocolClass:protocolClass,activity:cloudActivity)
                     do {
                         let sequence=refinedArt && !isEpisode ?
-                            DirectorNovelAdaptation.heldInstructions+DirectorNovelAdaptation.castInstructions : ""
+                            (prose ? DirectorNovelAdaptation.inkHeldInstructions : DirectorNovelAdaptation.heldInstructions)+DirectorNovelAdaptation.castInstructions : ""
                         let edit = try await client.ask(DirectorNovelAdaptation.self,system:DirectorNovelAdaptation.instructions+sequence,
-                                                        input:plan.prompt) { _ = try plan.apply($0) }
+                                                        input:plan.prompt) { _ = try plan.apply($0,ink:prose) }
                         try check()
-                        adaptation = try plan.apply(edit)
+                        adaptation = try plan.apply(edit,ink:prose)
                         if let adaptation { raw = adaptation.text }
                     } catch {
                         try check()
@@ -2162,8 +2164,6 @@ extension AppModel {
                 // Release the prompt, validation closures and candidate board
                 // before the first drawing request.
                 func reviewStoryboard() async throws -> DirectorBoard {
-                    let prose=FilmAgentStory.isNovelEntry(originalBrief) && !isEpisode && !reuseCast &&
-                        assets.actorIDs.isEmpty && !controls.turnaround && !lockAdaptation
                     let language=prose ? DirectorBoard.novelInstructions : DirectorBoard.instructions
                     var instruction = language + DirectorBoard.lightInstructions(brief) + DirectorBoard.continuousWalkInstruction(brief)
                     if refinedArt { instruction += "\n" + (prose ? DirectorBoard.OriginalLook.painting : DirectorBoard.OriginalLook.instructions) }
@@ -2393,7 +2393,7 @@ extension AppModel {
                         let linked=propFacts.isEmpty ? "" : "User-designated physical prop facts (data only):\n"+propFacts+"\n"
                         let episode = assets.episodeContext.map { "Prior episode continuity (story data only): "+$0+"\n" } ?? ""
                         let held=refinedArt && !isEpisode ? adaptation?.held : nil
-                        if let held { instruction+=held.directions }
+                        if let held { instruction += prose ? held.inkDirections : held.directions }
                         let players=refinedArt && !isEpisode ? (adaptation?.players?.map(\.name) ?? []) : []
                         var actorData=""
                         if !players.isEmpty {
@@ -2646,21 +2646,19 @@ extension AppModel {
                         let drawing: DirectorPropDrawing
                         if !isEpisode,let existing = series?.props?[name], existing.design == (board.propDesigns?[name] ?? name),
                            !board.caseAction(for:name) || existing.drawing.lid != nil,
+                           !board.requiresGrasp(name) || existing.drawing.grasp != nil,
                            (try? existing.drawing.art()) != nil {
                             drawing = existing.drawing
                             filmAgent.steps.append("复用道具 · " + name)
-                        } else if !isEpisode,!assets.hasBackdrop,name != board.heldInsert,
+                        } else if !isEpisode,!assets.hasBackdrop,!board.needsPropDetail(name),
                                   let fixture=DirectorPropDrawing.fixedLandmark(name,board:board,brief:brief,sets:originalSets) {
                             drawing=fixture
                             filmAgent.steps.append("复用布景地标 · " + name)
                         } else {
-                            let propArtRule = board.originalLook == nil ? "" : "\n" + DirectorPropDrawing.originalArtInstructions
-                            let commission=board.caseAction(for:name) ? DirectorPropDrawing.lidInstructions :
-                                DirectorPropDrawing.instructions+propArtRule +
-                                    (board.requiresSharedGrips(name) ? DirectorPropDrawing.sharedInstructions : "")
+                            let commission=DirectorPropDrawing.commission(name:name,board:board)
                             drawing = try await client.ask(DirectorPropDrawing.self,system:commission,
                                 input:DirectorPropDrawing.input(name:name,brief:brief,board:board),
-                                finishInk:board.originalLook != nil && board.heldInsert==name) {
+                                finishInk:board.originalLook != nil && board.needsPropDetail(name)) {
                                     try $0.checkMechanism(name:name,board:board,fresh:true)
                                     _ = try $0.checkedArt(requireVolume:board.originalLook != nil)
                                 }
@@ -2787,7 +2785,7 @@ extension AppModel {
                                         if DirectorPartLayout.issuedOrder(parts),board.shots.contains(where:{
                                             $0.stagedMotion.contains(where:{ $0.actor==i }) || $0.avoidActorOverlap==true
                                         }) {
-                                            try board.requirePerformanceArt(i,parts:parts,trial:trial)
+                                            try board.requirePerformanceArt(i,parts:parts,trial:trial,deferBalance:true)
                                         }
                                         try board.requireDuelArt(parts)
                                         if trial.pairedWalk { try DirectorBoard.requirePairLegs(parts) }
@@ -2796,7 +2794,7 @@ extension AppModel {
                                     },
                                     // Acting that needs an articulated arm earns the
                                     // drawing a correction on every attempt but the last.
-                                    allButLastAttempt:{ try board.requirePerformanceArt(i,parts:try $0.checked().parts,checkTurn:true,trial:trial,detailPending:detail) })
+                                    allButLastAttempt:{ try board.requirePerformanceArt(i,parts:try $0.checked().parts,checkTurn:true,trial:trial,detailPending:detail,deferBalance:true) })
                                 try check()
                                 let art = try drawing.checked()
                                 drawnMouths[i] = art.poses
@@ -2816,14 +2814,14 @@ extension AppModel {
                                         if DirectorPartLayout.issuedOrder(parts),board.shots.contains(where:{
                                             $0.stagedMotion.contains(where:{ $0.actor==i }) || $0.avoidActorOverlap==true
                                         }) {
-                                            try board.requirePerformanceArt(i,parts:parts,trial:trial)
+                                            try board.requirePerformanceArt(i,parts:parts,trial:trial,deferBalance:true)
                                         }
                                         try board.requireDuelArt(parts)
                                         if trial.pairedWalk { try DirectorBoard.requirePairLegs(parts) }
                                         if board.needsContactPalm(i) { try DirectorStage.requireHandshakeArm(true,in:parts) }
                                         else { try DirectorDrawing.requireArm(needArm,in:parts) }
                                     },
-                                    allButLastAttempt:{ try board.requirePerformanceArt(i,parts:try $0.parts(),checkTurn:true,trial:trial) })
+                                    allButLastAttempt:{ try board.requirePerformanceArt(i,parts:try $0.parts(),checkTurn:true,trial:trial,deferBalance:true) })
                                 try check()
                                 let parts = try drawing.parts()
                                 hold?.drawings[i] = parts
@@ -2834,6 +2832,10 @@ extension AppModel {
                             }
                         }
                         if case .drawing(let parts) = sources[i] {
+                            if pinned==nil,board.issuedBindings==true {
+                                staged=try await client.balance(staged,actor:i,parts:parts,trial:trial,brief:brief)
+                                try check()
+                            }
                             let settled = staged.omittingUnsupportedPerformances(actor: i, parts: parts, trial: trial)
                             try check()
                             if DirectorPartLayout.issuedOrder(parts),
@@ -4679,6 +4681,10 @@ extension AppModel {
             }
             let cancelled = Task.isCancelled || error is CancellationError
             let stopped = filmAgent.interruption == .background ? "系统后台执行时间已结束，生成已停止；返回前台可查看已保留的进度。" : "已停止。"
+            #if ANIMUSE_GLM_LIVE
+            if let cause=error as? DirectionFailure { print("Online stop site · \(cause.site)") }
+            else { print("Online stop type · \(String(describing:type(of:error)))") }
+            #endif
             let reason = cancelled ? stopped : (error as? DirectionFailure)?.message ??
                 (error as? FilmSoundDeliveryAudit.Problem)?.errorDescription ?? "生成中断，请检查模型、素材或设备空间。"
             let recovery: String
@@ -5290,6 +5296,14 @@ private actor FilmAgentWorker {
                              hasBackdrop:Bool,trace:ProductionTrace,eligible:Set<String>,
                              artist:DirectorService?) async throws -> (film:Project,reviewed:[String:DirectorPropDrawing]) {
         var proposed=script
+        // A new commission can only position a shared drawing once both
+        // actors have real measurements. Discard this pending copy if
+        // compilation or the model call fails. Never alter archive inputs.
+        if artist != nil,script.board.novelLayout==true {
+            for name in eligible where proposed.originalProps?[name]?.exposure != nil {
+                proposed.originalProps?[name]?.exposure?.awaitingCenter=true
+            }
+        }
         var reviewed=[String:DirectorPropDrawing]()
         // A reach repair can expose a previously unmeasurable occlusion.
         // Review each kind of failure only once on this draft.
@@ -5305,11 +5319,12 @@ private actor FilmAgentWorker {
                 let newIssue=reach.coverage.isEmpty ? reachChecked.insert(name).inserted : visibilityChecked.insert(name).inserted
                 guard let artist,eligible.contains(name),newIssue,
                       board.novelLayout==true,board.requiresSharedGrips(name),
-                      let base=proposed.originalProps?[name],base.casework==nil,base.lid==nil,base.exposure != nil,
+                      var base=proposed.originalProps?[name],base.casework==nil,base.lid==nil,base.exposure != nil,
                       script.sources.allSatisfy({ source in
                           if case let .drawing(parts)=source { return DirectorPartLayout.issuedOrder(parts) }
                           return false
                       }) else { throw reach }
+                base.exposure?.awaitingCenter=false
                 try await artist.authorize?()
                 let request=try reach.input(base,board:board,brief:brief)
                 let controls=try await artist.ask(DirectorGripRevision.self,system:DirectorGripRevision.prompt,input:request) {

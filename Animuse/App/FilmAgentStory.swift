@@ -4131,13 +4131,14 @@ struct DirectorNovelAdaptation: Decodable {
         let alreadyHeld:Bool
         let actions:[DirectorBoard.Shot.PropAction]
         var reaction:Mood? = nil
+        var closingWords:String? = nil
         // Validate the cited words locally. Only indices and closed
         // choices enter the director's instructions.
         struct Response:Codable {
             enum Look:String,Codable { case down="垂眼",bow="低头" }
             let after:Int
             let words:String
-            let mood:Mood
+            var mood:Mood? = nil
             var look:Look? = nil
         }
         var between:[Response]? = nil
@@ -4162,7 +4163,8 @@ struct DirectorNovelAdaptation: Decodable {
             }
             text+="首次持有镜写同名 prop、carry:0 和静候，省略 faceBeat。道具细节用手持物特写，表盘特写只适用于场景大钟。人物反应镜省略 prop、carry、propAction，握持会自动延续。"
             for cue in between ?? [] {
-                text+="第 \(cue.after) 次操作之后、第 \(cue.after+1) 次操作之前，保留独立人物反应镜，faceBeat.mood 为 \(cue.mood.rawValue)。"
+                guard let mood=cue.mood else { continue }
+                text+="第 \(cue.after) 次操作之后、第 \(cue.after+1) 次操作之前，保留独立人物反应镜，faceBeat.mood 为 \(mood.rawValue)。"
                 if let look=cue.look { text+="这一镜 faceBeat.detail 写 \(look.rawValue)。" }
             }
             if let reaction {
@@ -4171,7 +4173,30 @@ struct DirectorNovelAdaptation: Decodable {
             return text
         }
 
+        // The adaptation cites events. It never chooses a face rig
+        // or converts a cited word into a fixed expression.
+        var inkDirections:String {
+            let order=actions.map(\.rawValue).joined(separator:" → ")
+            var note="\n原文有同一人手持同一物件，操作依次为 \(order)。在实际操作镜头写 propAction，同一物件保留同一个 prop，carry 是实际持有人。"
+            if alreadyHeld { note+="一开始已经持有，第一镜即写 prop、carry。" }
+            for cue in between ?? [] {
+                note+="在第 \(cue.after) 和 \(cue.after+1) 次操作之间留出原文中的人物反应。"
+            }
+            if closingWords != nil || reaction != nil { note+="在最后一个物件动作之后保留原文中的人物反应。" }
+            return note+"请自己在看得到人物的镜头用 eyeTracks 或关节轨道表现反应。持物时用 freePerformance，物件镜头只拍物件。"
+        }
+
+        private func performed(_ shot:DirectorBoard.Shot) -> Bool {
+            guard shot.propAction==nil,shot.actorView?.angle != .back else { return false }
+            if let detail=DirectorBoard.DetailLens(rawValue:shot.lens),detail != .face && detail != .eyes { return false }
+            return shot.eyeTrack(0) != nil || shot.stagedMotion.contains {
+                $0.actor==0 && (!$0.curves.isEmpty || $0.body?.isEmpty==false)
+            }
+        }
+
         func check(_ board:DirectorBoard) throws {
+            let directed=board.issuedExpressions==true
+            let directions=directed ? inkDirections : self.directions
             // Only the single-actor hinged-object rig can make this
             // guarantee. Never add an owner or alter the cast.
             guard board.cast.count==1 else { return }
@@ -4189,7 +4214,8 @@ struct DirectorNovelAdaptation: Decodable {
                 let span=(events[cue.after-1]+1)..<events[cue.after]
                 let found=span.contains { i in
                     let shot=shots[i]
-                    guard let beat=shot.faceBeat,beat.actor==0,beat.mood==cue.mood.rawValue,
+                    if directed { return performed(shot) }
+                    guard let beat=shot.faceBeat,beat.actor==0,beat.mood==cue.mood?.rawValue,
                           shot.actorView?.angle != .back,shot.propAction==nil else { return false }
                     if let look=cue.look,beat.detail != look.rawValue { return false }
                     if let lens=DirectorBoard.DetailLens(rawValue:shot.lens) {
@@ -4198,6 +4224,14 @@ struct DirectorNovelAdaptation: Decodable {
                     return DirectorBoard.lenses.contains(shot.lens)
                 }
                 guard found else { throw DirectionFailure("第 \(cue.after) 次操作后的中间反应缺失或顺序不符。"+directions) }
+            }
+            if directed {
+                if closingWords != nil || reaction != nil {
+                    guard shots.dropFirst(end+1).contains(where:performed) else {
+                        throw DirectionFailure("手持物操作后看不到原文中的人物反应。"+directions)
+                    }
+                }
+                return
             }
             if let reaction {
                 let visible=shots.indices.contains { i in
@@ -4217,6 +4251,11 @@ struct DirectorNovelAdaptation: Decodable {
         }
     }
     var held:HeldSequence? = nil
+
+    static let inkHeldInstructions = """
+
+    Keep separate visible events in order. If one character operates a small rigid object with a real hinge in their own hand, include "held" alongside edits. Use noun (1–16 consecutive characters copied from the source), alreadyHeld (boolean), actions (1–4 successive changes open or close). If a visible reaction intervenes, add "between", an array of {after,words}, one per interval. Give the 1-based operation just completed and 1–16 consecutive characters of the original reaction. For a visible reaction following the last operation add "closingWords", also copied exactly (1–16 characters). Keep a separate beat for each such reaction, including a short ending. Do not classify emotions. Omit held in all other cases. Do not equate holding or moving a thing with opening it.
+    """
 
     static let heldInstructions = """
 
@@ -4363,7 +4402,7 @@ struct DirectorNovelAdaptation: Decodable {
             }.joined(separator:"\n")
         }
 
-        func apply(_ plan:DirectorNovelAdaptation) throws -> Result {
+        func apply(_ plan:DirectorNovelAdaptation,ink:Bool=false) throws -> Result {
             guard plan.edits.count <= 4, plan.edits.isEmpty || canEdit else { throw Self.invalid }
             let commands = plan.edits.sorted { $0.event < $1.event }
             var consumed = Set<Int>(), spans = events.map { [Self.span($0.span)] }
@@ -4406,8 +4445,15 @@ struct DirectorNovelAdaptation: Decodable {
                   baseline.cloudVoice == proposed.cloudVoice, baseline.preview == proposed.preview, baseline.localOnly == proposed.localOnly,
                   baseline.visualReview == proposed.visualReview else { throw Self.invalid }
             if let held=plan.held {
-                try HeldSequence.checkHinge(held.noun)
+                if !ink { try HeldSequence.checkHinge(held.noun) }
                 let responses=held.between ?? []
+                if let words=held.closingWords {
+                    guard ink,(1...16).contains(words.count),!words.trimmingCharacters(in:.whitespacesAndNewlines).isEmpty,
+                          baseline.rows.contains(where:{ $0.text.contains(words) }) else {
+                        throw DirectionFailure("closingWords 须逐字引用原文最后一次操作后的反应。")
+                    }
+                }
+                guard ink || responses.allSatisfy({ $0.mood != nil }) else { throw Self.invalid }
                 guard responses.count<held.actions.count,
                       zip(responses,responses.dropFirst()).allSatisfy({ $0.after<$1.after }),
                       responses.allSatisfy({ cue in
@@ -4421,7 +4467,7 @@ struct DirectorNovelAdaptation: Decodable {
                       baseline.rows.contains(where:{ $0.text.contains(held.noun) }),
                       (1...4).contains(held.actions.count),
                       zip(held.actions,held.actions.dropFirst()).allSatisfy({ $0 != $1 }),
-                      spans.count>=held.actions.count+responses.count+(held.reaction==nil ? 0 : 1) else {
+                      spans.count>=held.actions.count+responses.count+(held.reaction==nil && held.closingWords==nil ? 0 : 1) else {
                     throw DirectionFailure("held 只记录原文中明确的手持物名称和依次开合的动作。若有后续反应请保留独立事件。")
                 }
             }

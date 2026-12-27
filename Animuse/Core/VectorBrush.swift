@@ -201,7 +201,15 @@ enum VectorBrush {
     /// Used by the live preview, Shelf's pressure test card, touch commit and AI.
     static func footprint(tip: Tip, points: [Vec2], pressure: [Double] = [], width: Double, color: String,
                           spacing: Double = 1, angle: Double = 0, seed: Int = 1, texture: String? = nil,
-                          imageStamp: ImageStamp? = nil, pressureOpacity: Int = 0, fixedWidth: Bool = false) throws -> VectorArt {
+                          imageStamp: ImageStamp? = nil, pressureOpacity: Int = 0, fixedWidth: Bool = false,
+                          diameters:[Double]? = nil) throws -> VectorArt {
+        // Authored drawing commands can specify the diameter of each
+        // knot directly. Keep Pencil pressure calibration for the editor.
+        if let diameters {
+            guard width.isFinite,width>=1,tip == .chisel || tip == .bristle,pressure.isEmpty,
+                  diameters.count==points.count,diameters.allSatisfy({ (0...width).contains($0) }),
+                  diameters.contains(where:{ $0>0 }) else { throw Problem.parameters }
+        }
         guard tip == .freehand || (pressureOpacity == 0 && !fixedWidth),
               (1...512).contains(points.count), points.allSatisfy(VectorPointAnimation.valid),
               pressure.isEmpty || pressure.count == points.count, pressure.allSatisfy({ (0...1).contains($0) }),
@@ -219,7 +227,7 @@ enum VectorBrush {
         var knots: [Dab] = []
         for (i, p) in points.enumerated() {
             let force = pressure.isEmpty ? 1 : pressure[i]
-            let r = width * (0.08 + 0.42 * force)
+            let r = diameters.map { $0[i]*0.5 } ?? width * (0.08 + 0.42 * force)
             if let last = knots.last, p.distance(to: last.p) < 1e-6 {
                 knots[knots.count-1].r = max(last.r, r)
             } else { knots.append(Dab(p: p, r: r)) }
@@ -229,7 +237,7 @@ enum VectorBrush {
         switch tip {
         case .freehand: throw Problem.parameters
         case .blob, .eraser, .chisel:
-            let simple = reduced(knots, tolerance: min(0.45, width*0.04))
+            let simple = diameters == nil ? reduced(knots, tolerance: min(0.45, width*0.04)) : knots
             let transform: AffineTransform = tip == .chisel
                 ? .rotation(radians: rad - 0.68) * .scale(1, 0.29) : .identity
             let inverse = transform.inverted
@@ -238,7 +246,7 @@ enum VectorBrush {
             shapes.append(VectorShape(fillHex: color, commands: path))
         case .bristle:
             var rng = SeededRandom(seed: seed)
-            let simple = reduced(knots, tolerance: min(0.7, width*0.065))
+            let simple = diameters == nil ? reduced(knots, tolerance: min(0.7, width*0.065)) : knots
             for strand in 0..<8 {
                 let offset = Double(strand)/3.9 - 0.89 + rng.range(-0.035,0.035)
                 let radius = rng.range(0.065, 0.158)
@@ -442,6 +450,7 @@ enum VectorBrush {
         if samples.count == 1 { return Shapes.circle(center:first.p,r:first.r) }
         var path: [PathCommand] = []
         func arc(_ dab: Dab, from start: Double, span: Double) {
+            if dab.r==0 { return }
             let pieces = max(1,Int(ceil(span/(Double.pi/2))))
             let step = span/Double(pieces), control = (4.0/3)*tan(step/4)
             for i in 0..<pieces {

@@ -145,6 +145,7 @@ enum DirectorStage {
         var inkYaw:Int? = nil
         var directInk=false
         var issuedMotion=false
+        var authoredContact=false
         var supportCentre:Vec2? = nil
         var inkFacing:Double? {
             guard let yaw=inkYaw,yaw != 0 else { return nil }
@@ -951,7 +952,7 @@ enum DirectorStage {
                 return holding ? .grip : .init()
             }
             if let sender = shot.moves.firstIndex(of:"抛出"),let receiver = shot.receivingActor {
-                let flight = flightFrames(cut)
+                let flight = shot.flight?.frames(cut) ?? flightFrames(cut)
                 let duration = Double(min(3,max(1,flight.release-cut.lowerBound)))
                 if actor == sender {
                     return grasp(ramp(Double(flight.release-frame)/duration))
@@ -2192,6 +2193,9 @@ enum DirectorStage {
     /// at the wrist. Root facing is applied once by the actor group.
     private static func placeHand(_ rig:Rig,board:DirectorBoard,cuts:[Range<Int>],
                                   fastener:DirectorFigure.Fastening?,in p:inout Project) throws {
+        // The same palm holds the prop throughout a move. A camera
+        // insert cannot introduce a separate lift-to-chest gesture.
+        guard board.issuedBindings != true else { return }
         var plan=DirectorFigure.HandAct.plan(board,cuts)
         var held=Set<Int>()
         if let name=board.heldInsert,let first=board.shots.firstIndex(where:{ $0.prop==name && $0.carry==0 }) {
@@ -2645,6 +2649,7 @@ enum DirectorStage {
             }
             sockets.append((group,range,eye,brow,travel))
         }
+        let commissioned=board.issuedExpressions==true && part.inkIndex != nil
         let directLids=body.tags.contains("director:ink-actor") && part.portrait==nil &&
             art.shapes.allSatisfy({ $0.liquidMode == .normal || $0.liquidMode == .clip })
         var movingIris=[Range<Int>]()
@@ -2687,7 +2692,10 @@ enum DirectorStage {
             let clearance=cornea ? browClearance(art.shapes[group.first+group.eye],under:art.shapes[hairStart...]) : nil
             // Tilt both lids around the socket, with the brow leading the
             // turn. Use projected width so the far eye doesn't go flat.
-            let roll=direction == nil ? 0 : side*0.24*socket.height/socket.width
+            // The novel protocol names this channel browTilt. A legacy
+            // expression used it to shear the lids too, changing the
+            // requested aperture even when the pupil stayed still.
+            let roll=commissioned || direction == nil ? 0 : side*0.24*socket.height/socket.width
             func slope(_ pose:EyePose) -> Double {
                 roll*max(-1,min(1,(pose.tilt+paired*pose.lids.angle)/18))
             }
@@ -2755,6 +2763,11 @@ enum DirectorStage {
                         let reach=dy+extra*drop*max(0,1-abs(pose.gaze))
                         var glance=Vec2(dx*pose.gaze,reach*pose.gazeY)
                         if directLids,radius>0 { return point+glance }
+                        if commissioned {
+                            // A fixed stroke and every Bézier handle on
+                            // its aperture receive the same vertical map.
+                            return Vec2(point.x,y)
+                        }
                         if let reflection {
                             let x=reflection.width*0.045,y=reflection.height*0.04
                             glance.x -= max(-x,min(x,glance.x*0.37))
@@ -2834,7 +2847,6 @@ enum DirectorStage {
                 }
             }
         }
-        let commissioned=board.issuedExpressions==true && part.inkIndex != nil
         let phrases:[FilmAgentStory.FacePhrase?]=cuts.enumerated().map { i,cut in
             guard !commissioned,board.originalLook != nil,!cut.isEmpty else { return nil }
             return FilmAgentStory.FacePhrase(actor:actor,shot:board.shots[i],cut:cut,cue:"",
@@ -5714,6 +5726,22 @@ enum DirectorStage {
         guard Set(left.chain+right.chain).count == 6,
               left.placement.apply(left.shoulder).x<right.placement.apply(right.shoulder).x else { return rejected() }
         let a = left.centre-offsets[0],b = right.centre-offsets[1]
+        func placementNotes() -> [[Int]] {
+            arms.enumerated().map { (i,arm) in
+                let shoulder=arm.placement.apply(arm.shoulder),hand=arm.placement.apply(arm.tip)
+                var sites=[shoulder,hand]
+                if let head=ReadableHead(i,rigs[i],p),let m=rest.layerTransform[head.layer] {
+                    let matrix=m * rest.skinMatrix(forBone:head.bone) * head.bind
+                    let bounds=Rect.bounding(points:head.probes.map(matrix.apply))
+                    sites.append(Vec2(bounds.minX,bounds.minY))
+                    sites.append(Vec2(bounds.maxX,bounds.maxY))
+                }
+                return sites.flatMap { point -> [Int] in
+                    guard point.x.isFinite,point.y.isFinite,abs(point.x)<100_000,abs(point.y)<100_000 else { return [] }
+                    return [Int(point.x.rounded()),Int(point.y.rounded())]
+                }
+            }
+        }
         let contact:Vec2,stroke:Double
         if let support {
             guard let location=support.origin(a,b,innerA:left.inner,outerA:left.outer,
@@ -5723,7 +5751,7 @@ enum DirectorStage {
                     let name=String(tag.dropFirst("director:shared-object:".count))
                     throw DirectorGripRevision.Reach(name:name,
                         left:.init(left.centre,inner:left.inner,outer:left.outer),
-                        right:.init(right.centre,inner:right.inner,outer:right.outer))
+                        right:.init(right.centre,inner:right.inner,outer:right.outer),actors:placementNotes())
                 }
                 throw DirectionFailure("提交的共同握点轨迹无法落入两人手臂的共同触达区。请核对站位、握点、物件长度及位移，不缩短原始轨迹。")
             }
@@ -5923,7 +5951,7 @@ enum DirectorStage {
                let tag=prop.tags.first(where:{ $0.hasPrefix("director:shared-object:") }) {
                 throw DirectorGripRevision.Reach(name:String(tag.dropFirst("director:shared-object:".count)),
                     left:.init(left.centre,inner:left.inner,outer:left.outer),
-                    right:.init(right.centre,inner:right.inner,outer:right.outer),coverage:samples)
+                    right:.init(right.centre,inner:right.inner,outer:right.outer),coverage:samples,actors:placementNotes())
             }
         }
         p = candidate
@@ -8039,7 +8067,7 @@ enum DirectorStage {
     /// A fixed optical axis for the entire swept set of marks. Intersect
     /// the ranges that keep the widest view on canvas and the closest view
     /// inside the safe area. Do not add movement to an unkeyed close-up.
-    private static func frameInk(_ bounds:Rect,window:[Int]?,cut:Range<Int>,in p:inout Project) throws {
+    private static func frameInk(_ bounds:Rect,window:[Int]?,cut:Range<Int>,subjectSpan:Double?=nil,in p:inout Project) throws {
         let fail=DirectionFailure("特写原画没有足够的取景余量。请缩小或移动选区，让整个运动过程与画布四周保持距离。")
         let w=p.canvasWidth*0.5,h=p.canvasHeight*0.5
         let cue=window ?? [74,74,50,50]
@@ -8049,7 +8077,7 @@ enum DirectorStage {
                        min(bounds.minY,p.canvasHeight-bounds.maxY)/h)
         let safe=0.97
         guard unit.isFinite,margin.isFinite,margin>0 else { throw fail }
-        let far=max(1.0,365/max(bounds.width,bounds.height),(1-safe)/margin)
+        let far=max(1.0,365/(subjectSpan ?? max(bounds.width,bounds.height)),(1-safe)/margin)
         let near=min(64.0,safe/unit)
         guard far<=near else { throw fail }
         func zoom(_ n:Int) -> Double { min(near,max(far,Double(n)/100/unit)) }
@@ -8531,7 +8559,8 @@ enum DirectorStage {
         // head. In particular a one-arm curve controls only that chain.
         // The support solver may move the feet or lock a hand. It has
         // no authority over an independent head, arm or costume channel.
-        let authoredUpper=rig.issuedMotion && (["前行","退场","握手","拥抱","共同搬运","共同抬举","共同推拉","奔跑","奔跑急停"].contains(action))
+        let authoredDelivery=rig.authoredContact && ["抛出","接住"].contains(action)
+        let authoredUpper=authoredDelivery || rig.issuedMotion && (["前行","退场","握手","拥抱","共同搬运","共同抬举","共同推拉","奔跑","奔跑急停"].contains(action))
         let neutral=authoredUpper || (rig.directInk && (action=="静候" || action=="表情"))
         let pulse = neutral ? 0 : sin(Double.pi*u)
         // Phase is derived from the eased distance travelled, not just wall
@@ -10356,6 +10385,7 @@ enum DirectorStage {
             if case .drawing(let parts)=sources[i],parts.allSatisfy({ $0.portrait==nil }) {
                 rig.directInk=DirectorPartLayout.issuedOrder(parts) || board.originalLook != nil || board.inkYaw(i) != nil
                 rig.issuedMotion=board.novelLayout==true && DirectorPartLayout.issuedOrder(parts)
+                rig.authoredContact=rig.issuedMotion && board.issuedBindings==true
                 if rig.directInk {
                     p.layers[rig.base].tags.append("director:ink-actor")
                     rig.supportCentre=supportCentre(parts)
@@ -10509,7 +10539,7 @@ enum DirectorStage {
                     throw DirectionFailure("共同搬运需要至少两秒的独立镜头、同方向同位移且保持演员间距。")
                 }
             }
-            if let prop = shot.prop, !shot.moves.contains("共同抬举"),!sharedCarry,!sharedPushPull {
+            if let prop=shot.prop,!shot.sharedContact,!board.referencesShared(shot) {
                 let sender = shot.moves.firstIndex(of:"抛出") ?? shot.carry
                 let receiver = shot.receivingActor
                 let label = PropFactory.labels[prop] ?? prop
@@ -10519,10 +10549,29 @@ enum DirectorStage {
                     }
                     if possessions[prop] == nil {
                         let art = try propArt(prop)
-                        let size:Double=prop==board.heldInsert ? (board.caseAction(for:prop) ? heldCaseSize : 82) : 125
-                        let layer = PropFactory.makeLayer(name:label,art:art,position:.zero,size:size,order:220+k,
+                        let anchor=try originalProps?[prop]?.palmBinding(art)
+                        guard !board.requiresGrasp(prop) || anchor != nil else {
+                            throw DirectionFailure("单人持物需要画师给出 grasp，不能把画稿中心当作握点。")
+                        }
+                        let size:Double
+                        let position:Vec2
+                        if let anchor {
+                            size=anchor.size
+                            position=(art.bounds.center-anchor.point)*(size/max(1,art.bounds.width,art.bounds.height))
+                        } else {
+                            // Only an older saved drawing may rely on the
+                            // previous centred transform and stock scale.
+                            size=prop==board.heldInsert ? (board.caseAction(for:prop) ? heldCaseSize : 82) : 125
+                            position = .zero
+                        }
+                        var layer = PropFactory.makeLayer(name:label,art:art,position:position,size:size,order:220+k,
                                                          tags:["prop","film-prop:"+prop])
-                        possessions[prop] = PropContinuity(layer:p.layers.count)
+                        if let anchor {
+                            layer.pivot = .zero
+                            layer.anim.rotation=Track(defaultValue:anchor.angle)
+                            layer.tags.append("director:ink-grasp")
+                        }
+                        possessions[prop] = PropContinuity(layer:p.layers.count,orientation:anchor?.angle ?? 0)
                         p.layers.append(layer)
                     }
                     let layer = possessions[prop]!.layer
@@ -10530,7 +10579,7 @@ enum DirectorStage {
                         p.layers[layer].tags.append("film-transfer")
                     }
                     if possessions[prop]!.moments.isEmpty || receiver != nil || shot.handoff != nil {
-                        possessions[prop]!.moments.append(.init(shot:k,holder:sender,receiver:receiver,arc:shot.throwArc,
+                        possessions[prop]!.moments.append(.init(shot:k,holder:sender,receiver:receiver,arc:shot.throwArc,flight:shot.flight,
                                                                  handoff:shot.handoff,turnHandoff:shot.hasTurnHandoff))
                     }
                 } else if possessions[prop] == nil &&
@@ -10609,7 +10658,7 @@ enum DirectorStage {
             // The near wrist then follows the tilted socket and the prop
             // is baked from that evaluated wrist, even off camera.
             let cradling:Bool
-            if let key=board.heldInsert,possessions[key]?.owner==0,
+            if board.issuedBindings != true,let key=board.heldInsert,possessions[key]?.owner==0,
                shot.prop==nil || shot.prop==key,
                shot.originalPerformance?.isEmpty != false,shot.handBeat==nil,
                shot.moves.count==1,["静候","表情","点头","摇头"].contains(shot.moves[0]) {
@@ -10946,7 +10995,7 @@ enum DirectorStage {
                 }
                 let art=try propArt(name)
                 let binding=board.requiresSharedGrips(name) || drawing.grips != nil ? try drawing.sharedBinding(art) : nil
-                let support=try binding.map { _ in try DirectorPropDrawing.Support(drawing.contact) }
+                let support=try binding.map { _ in try DirectorPropDrawing.Support(drawing.contact,exposure:drawing.exposure) }
                 let size=binding?.size ?? 125
                 // Exactly the source-to-local transform used by makeLayer.
                 let factor=size/max(art.bounds.width,art.bounds.height,1)
@@ -10994,7 +11043,7 @@ enum DirectorStage {
             // channels are writable, even when a free action spans a walk.
             for performance in shot.freePerformance ?? [] {
                 let actor=performance.actor
-                let channels=shot.openJoints(actor,holding:possessions.values.contains(where:{ $0.owner==actor }) || shot.prop != nil)
+                let channels=shot.openJoints(actor,holding:possessions.values.contains(where:{ $0.owner==actor }) || shot.prop != nil,authoredGrip:board.issuedBindings==true)
                 guard rigs.indices.contains(actor),rigs[actor].issuedMotion,
                       performance.curves.allSatisfy({ channels.contains($0.joint) }) else {
                     throw DirectionFailure("镜 \(k+1) 空闲关节指令与持物或接触约束重叠。")
@@ -11349,6 +11398,19 @@ enum DirectorStage {
                 shotRepair?.camera.contains(i) != true &&
                 (specified || !fixed.contains(where:(cameraIntent+" "+board.shots[i].beat).lowercased().contains))
         }
+        if directedInk,board.issuedBindings==true {
+            // Frame the same animated layer that actually travels with
+            // the hand. Its owner, orientation and on-screen size can
+            // change across a cut. No pose or prop copy for the camera.
+            for (i,cut) in cuts.enumerated() where eligible(i) {
+                let shot=board.shots[i]
+                guard shot.lens==DirectorBoard.DetailLens.held.rawValue,let id=shot.prop else { continue }
+                guard let slot=possessions[id]?.layer else { throw DirectionFailure("持物特写缺少原始道具图层。") }
+                try heldLens(slot,cut:cut,issued:true,window:shot.inkFrame,in:&p)
+                p.layers[slot].tags.append("director:detail:\(i+1):"+shot.lens)
+                inserts[i]=p.layers[slot].id
+            }
+        }
         if rigs.count==2,board.originalLook != nil,directedInk || !requestsStageFocus(brief) {
             func single(_ i:Int) -> Int? {
                 let shot=board.shots[i]
@@ -11418,6 +11480,7 @@ enum DirectorStage {
             for (i,cut) in cuts.enumerated() where i>framedThrough && eligible(i) {
                 let shot=board.shots[i]
                 if let lens=detail(i) {
+                    if lens == .held,board.issuedBindings==true { continue }
                     if lens == .held,let key=shot.prop,let slot=possessions[key]?.layer {
                         var last=i
                         while cuts.indices.contains(last+1) {
@@ -13225,7 +13288,7 @@ enum DirectorStage {
     }
 
     private static func hasContactOutsideHold(_ shot:DirectorBoard.Shot,owner:Int) -> Bool {
-        shot.actorView?.actor == owner || shot.throwArc != nil ||
+        shot.actorView?.actor == owner || shot.throwArc != nil || shot.flight != nil ||
             shot.moves.contains(where:DirectorBoard.contactMoves.contains) ||
             shot.originalPerformance?.contains(where:{ $0.actor == owner }) == true ||
             shot.gestureTiming?.contains(where:{ $0.actor == owner }) == true || shot.listenerReaction?.actor == owner
@@ -13560,10 +13623,12 @@ enum DirectorStage {
             let holder:Int
             let receiver:Int?
             let arc:DirectorBoard.ThrowArc?
+            let flight:DirectorBoard.Shot.Flight?
             let handoff:DirectorBoard.Handoff?
             let turnHandoff:Bool
         }
         let layer:Int
+        let orientation:Double
         var moments:[Moment] = []
         var owner:Int? { moments.last.flatMap { $0.receiver ?? $0.holder } }
     }
@@ -13650,12 +13715,16 @@ enum DirectorStage {
         }
         // Follow PropFactory's uniform scale, without the fixed stroke
         // margins in the resulting VectorArt bounds.
-        let scale=heldCaseSize/max(plate.art.bounds.width,plate.art.bounds.height,1)
-        // The fingers cradle the lower third. Keep the cover clear of
-        // the supporting palm and put the clasp opposite its pivot.
-        let lift=Vec2(heldCaseSize*0.26,-heldCaseSize*0.453)
-        art=art.transformed(by:.translation(lift))
-        let fixed=(plate.hinge-plate.art.bounds.center)*scale+lift
+        let scale:Double,fixed:Vec2
+        if let anchor=try model.palmBinding(plate.art) {
+            scale=anchor.size/max(plate.art.bounds.width,plate.art.bounds.height,1)
+            fixed=(plate.hinge-anchor.point)*scale
+        } else {
+            scale=heldCaseSize/max(plate.art.bounds.width,plate.art.bounds.height,1)
+            let lift=Vec2(heldCaseSize*0.26,-heldCaseSize*0.453)
+            art=art.transformed(by:.translation(lift))
+            fixed=(plate.hinge-plate.art.bounds.center)*scale+lift
+        }
         let inward=plate.normal
         let across=inward.perpendicular
         let rest=PointEditing.points(in:art)
@@ -13724,21 +13793,28 @@ enum DirectorStage {
     // Compose over the union of all the presented object silhouettes
     // and the supporting hand. A lid coming towards the camera must
     // never pump the zoom or lose the open half of the object.
-    private static func heldLens(_ index:Int,cut:Range<Int>,in p:inout Project) throws {
-        let failed=DirectionFailure("手持物特写无法在完整动作中保留物件，请用静候并给动作留出独立镜头。")
+    private static func heldLens(_ index:Int,cut:Range<Int>,issued:Bool=false,window:[Int]?=nil,in p:inout Project) throws {
+        let failed=DirectionFailure("手持物特写中物件不可见或运动范围超出可取景区域。请调整握点、动作范围或取景。")
         guard cut.count>=3,p.camera.useTrackCenter,p.layers.indices.contains(index) else { throw failed }
         let object=p.layers[index]
         var sweep:Rect?
-        for frame in cut {
+        var span=0.0
+        let times=issued ? try drawnWalkSampleTimes(cut,in:p,shutter:true) : cut.map { p.frameClock.seconds($0) }
+        for time in times {
             try Task.checkCancellation()
-            let time=p.frameClock.seconds(frame)
             guard object.anim.opacity.value(at:time)>0.99,let art=object.vectorArt(at:time,samplingPaint:false),
                   let pose=Pose(project:p,time:time).layerTransform[object.id] else { throw failed }
             let box=art.transformed(by:pose).bounds
             guard !box.isEmpty else { throw failed }
+            span=max(span,box.width,box.height)
             sweep=sweep?.union(box) ?? box
         }
         guard let sweep,let source=object.art else { throw failed }
+        if issued {
+            guard span.isFinite,span>0 else { throw failed }
+            try frameInk(sweep,window:window,cut:cut,subjectSpan:span,in:&p)
+            return
+        }
         let axis=sweep.center
         let zoom=min(36,min(p.canvasWidth*0.71/sweep.width,p.canvasHeight*0.62/sweep.height))
         guard zoom.isFinite,zoom>=2,zoom*max(source.bounds.width,source.bounds.height)>245,
@@ -13803,15 +13879,28 @@ enum DirectorStage {
                 layer.anim.opacity.setKey(time:Double(firstFrame-1)/24,value:0,easing:.segmentStep)
             }
             layer.anim.opacity.setKey(time:Double(firstFrame)/24,value:1,easing:.segmentStep)
-            var angle = 0.0
+            var angle = prop.orientation
             for (i,cue) in prop.moments.enumerated() {
                 let cut = cuts[cue.shot]
                 let stop = i+1 < prop.moments.count ? cuts[prop.moments[i+1].shot].lowerBound : end
-                let (release,catchFrame) = flightFrames(cut)
+                let release:Int,catchFrame:Int
+                if let planned=cue.flight {
+                    guard let key=planned.frames(cut),key.arrival-key.release>=4 else {
+                        throw DirectionFailure("镜 \(cue.shot+1) 抛接时钟无效，请核对 flight。")
+                    }
+                    (release,catchFrame)=key
+                } else {
+                    (release,catchFrame)=flightFrames(cut)
+                }
                 var flight:(a:Vec2,b:Vec2,rise:Double)?
                 if let receiver = cue.receiver, cue.handoff == nil {
                     let a = hand(cue.holder,release), b = hand(receiver,catchFrame)
-                    flight = (a,b,cue.arc?.lift ?? min(278,max(160,abs(b.x-a.x)*0.44)))
+                    if let authored=cue.flight {
+                        flight=(a,b,Double(authored.rise))
+                        layer.tags.append("director:issued-flight:\(cue.shot+1):\(release):\(catchFrame)")
+                    } else {
+                        flight=(a,b,cue.arc?.lift ?? min(278,max(160,abs(b.x-a.x)*0.44)))
+                    }
                     // A sound can only be anchored at a real articulated grip.
                     // Flat legacy artwork still renders but gets no contact proof.
                     if grip(cue.holder) != nil, let binding = grip(receiver) {
@@ -13819,7 +13908,8 @@ enum DirectorStage {
                                                            giver:cue.holder,receiver:receiver,grip:binding))
                     }
                     layer.anim.rotation.setKey(time:Double(release)/24,value:angle,easing:.linear)
-                    angle += receiver > cue.holder ? 288 : -288
+                    if let authored=cue.flight { angle+=Double(authored.spin) }
+                    else { angle += receiver > cue.holder ? 288 : -288 }
                     layer.anim.rotation.setKey(time:Double(catchFrame)/24,value:angle,easing:.segmentStep)
                 }
                 // Direct exchange has no flight, spin or catch Foley. Use
