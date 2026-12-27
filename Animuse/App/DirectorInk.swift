@@ -1165,7 +1165,7 @@ extension DirectorScenery {
         var ids=Set<Int>()
         for piece in pieces {
             for row in piece.inserts ?? [] {
-                guard row.count==3,(1...local.count).contains(row[0]),
+                guard row.count==3,row[0] > 0, row[0] <= local.count,
                       local[row[0]-1].lens==DirectorBoard.DetailLens.fixture.rawValue,
                       ids.insert(row[0]).inserted,let detail=focusInk(shot:row[0]),detail.piece==piece.name,
                       let b=detail.box(DirectorPart("",0,0,piece.paths.joined(separator:"\n")).art),
@@ -1199,7 +1199,7 @@ extension DirectorScenery {
             guard let rows=piece.gaze,!rows.isEmpty else { continue }
             let art=DirectorPart("",0,0,piece.paths.joined(separator:"\n")).art
             for row in rows {
-                guard row.count==4,(1...local.count).contains(row[0]),local[row[0]-1].moves.indices.contains(row[1]),
+                guard row.count==4,row[0] > 0, row[0] <= local.count,local[row[0]-1].moves.indices.contains(row[1]),
                       actors[row[0],default:[]].insert(row[1]).inserted,
                       piece.paths.indices.contains(row[2]),row[3]>0,row[3]<=piece.paths.count-row[2],
                       let box=Detail(piece:piece.name,paths:row[2]..<(row[2]+row[3])).box(art),
@@ -1238,7 +1238,7 @@ extension DirectorStage {
             for piece in set.pieces {
                 guard let rows=piece.gaze,!rows.isEmpty else { continue }
                 for row in rows where row.count==4 && row[1]==actor {
-                    guard (1...indices.count).contains(row[0]),piece.paths.indices.contains(row[2]),
+                    guard row[0] > 0, row[0] <= indices.count,piece.paths.indices.contains(row[2]),
                           row[3]>0,row[3]<=piece.paths.count-row[2] else { continue }
                     let i=indices[row[0]-1],shot=board.shots[i]
                     guard DirectorBoard.DetailLens(rawValue:shot.lens)?.isInsert != true,
@@ -2150,6 +2150,23 @@ extension DirectorInk {
     /// Exact projection of filled line, quadratic and cubic segments.
     /// Editor handles and the pick tolerance can overlap when two actual
     /// painted features have plenty of separation at the camera scale.
+    static func meanWidth(_ strokes:[VectorShape]) -> Double {
+        var width=0.0
+        for shape in strokes {
+            let ring=LiveCloth.polygon(shape)
+            guard ring.count>2,var a=ring.last else { continue }
+            var area=0.0
+            for b in ring {
+                area+=a.x*b.y-b.x*a.y
+                a=b
+            }
+            let box=Rect.bounding(points:ring)
+            let span=max(box.width,box.height)
+            if span>0 { width=max(width,abs(area)/(2*span)) }
+        }
+        return width
+    }
+
     static func paintBox(_ shapes:[VectorShape]) -> Rect {
         var extrema=[Vec2]()
         func roots(_ a:Double,_ b:Double,_ c:Double) -> [Double] {

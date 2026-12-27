@@ -15415,7 +15415,7 @@ struct ShotMotionRetake: Decodable {
         var candidate = original, written = 0
         for change in normalized {
             try Task.checkCancellation()
-            guard (1...roster.count).contains(change.channel), (1...12).contains(change.keys.count),
+            guard change.channel > 0, change.channel <= roster.count, (1...12).contains(change.keys.count),
                   change.keys.allSatisfy({ (1..<(cut.count-1)).contains($0.frame) }),
                   zip(change.keys,change.keys.dropFirst()).allSatisfy({ $0.0.frame < $0.1.frame })
             else { throw invalid }

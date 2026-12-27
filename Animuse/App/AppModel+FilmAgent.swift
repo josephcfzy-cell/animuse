@@ -2775,7 +2775,9 @@ extension AppModel {
                                     system:specification + refined + "\n" + DirectorDrawing.Speaking.instructions + acting,
                                     input:description,groundFeet:groundFeet,finishInk:board.originalLook != nil,detailInk:detail,
                                     validate:{ drawing in
-                                        let parts = try drawing.checked().parts
+                                        let result=try drawing.checked()
+                                        let parts=result.parts
+                                        try board.requireFaceScale(i,parts:parts,cels:result.poses)
                                         quality=try board.inspectInk(i,parts:parts,pieces:drawing.pieces,tracking:tracking)
                                         if DirectorPartLayout.issuedOrder(parts),board.shots.contains(where:{
                                             $0.stagedMotion.contains(where:{ $0.actor==i }) || $0.avoidActorOverlap==true
@@ -2964,7 +2966,7 @@ extension AppModel {
             try check()
             phase = "编排动作"
             var voiceScript = script
-            let board = voicePlan.paced(script.board)
+            var board = voicePlan.paced(script.board)
             let wardrobeByActor=Dictionary(uniqueKeysWithValues:board.cast.enumerated().compactMap { i,role -> (Int,[String:String])? in
                 guard isEpisode,let colors=series?.actors.first(where:{ $0.role.name.utf8.elementsEqual(role.name.utf8) })?.wardrobe,
                       !colors.isEmpty else { return nil }
@@ -3165,6 +3167,56 @@ extension AppModel {
             var film = try await worker.compile(actingScript(),brief:brief,seconds:seconds,source:source,
                                                 hasBackdrop:assets.hasBackdrop,trace:trace)
             try check()
+            // Only measure a fresh direct drawing. Never submit imported art,
+            // a user's project, audio, images or a recovered dubbing take.
+            var restaged=false
+            if board.novelLayout==true,dubbing==nil,!assets.hasBackdrop,!reusedAssembledArt,
+               script.shotRepair==nil,let sets=script.originalSets,sets.values.allSatisfy({ $0.issuedInk==true }),
+               script.sources.allSatisfy({ source in
+                   if case let .drawing(parts)=source { return DirectorPartLayout.issuedOrder(parts) }
+                   return false
+               }),let sheet=try await worker.rehearsal(board,in:film,cuts:proofCuts,locations:locations,sets:sets) {
+                try check()
+                let manual=configured.trimmingCharacters(in:.whitespacesAndNewlines)
+                if let model=manual.isEmpty ? CloudWire.pickModel(detectedModels) : manual,!model.isEmpty {
+                    let director=DirectorService(provider:provider,url:address,key:key,model:model,trace:trace,
+                        generation:cloudGeneration(for:model),authorize:{ try check() },protocolClass:protocolClass,activity:cloudActivity)
+                    update("模型复核动作与画面位置",0.39)
+                    if let notes=try await director.rehearse(sheet,board:board,brief:brief,cuts:proofCuts) {
+                        try check()
+                        if notes.edits.isEmpty {
+                            trace.step("动作复核 · 模型保留已有关键帧")
+                        } else {
+                            let revised=try sheet.applying(notes,to:board,brief:brief,cuts:proofCuts)
+                            var candidate=actingScript()
+                            candidate.board=revised
+                            // Recheck actual rigging, flooring, cuts and framing
+                            // transactionally. A failed trial cannot leak keys.
+                            do {
+                                let take=try await worker.compile(candidate,brief:brief,seconds:seconds,source:source,
+                                                                  hasBackdrop:false,trace:trace)
+                                try check()
+                                #if ANIMUSE_GLM_LIVE
+                                try await GLM54LiveTest.shared.confirmRehearsal(notes,before:board,after:revised)
+                                #endif
+                                board=revised
+                                script.board=revised
+                                for change in notes.edits {
+                                    let i=change.shot-1
+                                    voiceScript.board.shots[i].originalPerformance=revised.shots[i].originalPerformance
+                                }
+                                restaged=true
+                                film=take
+                                let count=notes.edits.reduce(0) { $0+$1.curves.count }
+                                trace.step("动作复核 · 模型依据实测位置修订 \(count) 条关节曲线")
+                            } catch let issue as DirectionFailure {
+                                try check()
+                                trace.step("动作复核 · 修订未通过舞台约束，保留已验证的原有动作 · "+issue.message,failed:true)
+                            }
+                        }
+                    }
+                }
+            }
             trace.step("动作编排完成 · 进入面部与镜头检查")
             // Use one face pass for the review copy, repair copy and delivery.
             // A silent listener's closed switch never enters the voice schedule.
@@ -3223,7 +3275,7 @@ extension AppModel {
             // Refresh composite approvals after changing silhouette, ink
             // or acting. Saved scene artwork itself remains editable.
             let reviewVersion = 34
-            let cachedVisualApproved = !repaintedArt && !finish.changed && reusableSceneDraft &&
+            let cachedVisualApproved = !restaged && !repaintedArt && !finish.changed && reusableSceneDraft &&
                 (reusablePropDraft || (script.originalProps ?? [:]).isEmpty) && saved?.visualPassed == true &&
                 (board.originalLook == nil || saved?.faceReviewVersion == reviewVersion)
             var visualSamples: Int? = pixelReview && cachedVisualApproved ? count : nil
@@ -5201,6 +5253,12 @@ actor FilmStageCompiler {
 
 private actor FilmAgentWorker {
     private let stageCompiler=FilmStageCompiler()
+
+    func rehearsal(_ board:DirectorBoard,in p:Project,cuts:[Range<Int>],locations:[String],
+                   sets:[String:DirectorScenery]) throws -> DirectorRehearsal.Sheet? {
+        try DirectorRehearsal.Sheet(board,project:p,cuts:cuts,locations:locations,sets:sets)
+    }
+
     func compile(_ script:FilmAgentStory.Script, brief:String, seconds:Int, source:Project,
                  hasBackdrop:Bool,trace:ProductionTrace? = nil) async throws -> Project {
         try await stageCompiler.compile(script,brief:brief,seconds:seconds,source:source,

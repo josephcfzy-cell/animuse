@@ -2174,3 +2174,152 @@ struct DirectorLineFault:Encodable,Sendable {
         throw invalid
     }
 }
+
+
+/// The director can see a hand's path only after the cast and the set
+/// have both been drawn. Measure in stage pixels so a zoom, a pan or
+/// projected perspective does not change the sign of a reach.
+struct DirectorRehearsal:Decodable,Equatable {
+    typealias Motion=DirectorBoard.OriginalPerformance
+    struct Take:Decodable,Equatable {
+        let shot:Int
+        let actor:Int
+        let curves:[Motion.Curve]
+    }
+    let edits:[Take]
+
+    struct Arm:Encodable {
+        let layer:String
+        let mirror:Bool
+        let joints:[[Int]]
+    }
+    struct Sample:Encodable {
+        let percent:Int
+        let arms:[Arm]
+        let attention:[Int]?
+    }
+    struct Beat:Encodable {
+        let shot,actor,frames:Int
+        let name,lens,event:String
+        let curves:[Motion.Curve]
+        let positions:[Sample]
+    }
+    struct Sheet {
+        let beats:[Beat]
+
+        init?(_ board:DirectorBoard,project p:Project,cuts:[Range<Int>],locations:[String],
+              sets:[String:DirectorScenery]) throws {
+            guard board.novelLayout==true,board.shots.count==cuts.count,
+                  locations.count==cuts.count else { return nil }
+            var records=[Beat](),references=0
+            for actor in board.cast.indices {
+                let aims=DirectorStage.inkTargets(board,actor:actor,locations:locations,sets:sets,in:p)
+                guard !aims.isEmpty,let root=p.layers.first(where:{
+                    $0.parentID==nil && $0.order==30+actor*50 && $0.name==board.cast[actor].name &&
+                    $0.tags.contains("director:ink-actor")
+                }) else { continue }
+                let children=root.childIDs.compactMap { p.layer($0) }
+                for (i,shot) in board.shots.enumerated() {
+                    guard let action=shot.originalPerformance?.first(where:{ $0.actor==actor }),
+                          action.travel==nil,action.body==nil,action.steps==nil,
+                          action.allowOverlapRepair != true,shot.moves.indices.contains(actor),
+                          shot.moves[actor]=="表情",!DirectorBoard.hasPerformanceContact(shot),
+                          shot.actorView==nil,shot.listenerReaction==nil,shot.handBeat==nil else { continue }
+                    let curves=action.curves.filter { $0.joint != .head && !$0.directsFingers }
+                    guard !curves.isEmpty,cuts[i].count>=12 else { continue }
+                    var chains=[(String,Layer,[Bone])]()
+                    for label in Set(curves.map { $0.joint.part }).sorted() {
+                        guard let layer=children.first(where:{ $0.name==root.name+" · "+label }) else { continue }
+                        let bones=layer.boundBoneIDs.compactMap { p.bone($0) }
+                        if (2...3).contains(bones.count) { chains.append((label,layer,bones)) }
+                    }
+                    guard !chains.isEmpty else { continue }
+                    let keys=curves.flatMap(\.keys).map(\.at)
+                    let times=Set(keys+[0,25,50,75,100]).sorted()
+                    var samples=[Sample]()
+                    for at in times {
+                        try Task.checkCancellation()
+                        let f=cuts[i].lowerBound+((cuts[i].count-1)*at+50)/100
+                        let pose=Pose(project:p,time:p.frameClock.seconds(f))
+                        func location(_ v:Vec2) -> [Int]? {
+                            guard v.x.isFinite,v.y.isFinite,abs(v.x)<100_000,abs(v.y)<100_000 else { return nil }
+                            return [Int(v.x.rounded()),Int(v.y.rounded())]
+                        }
+                        var arms=[Arm]()
+                        for (label,layer,chain) in chains {
+                            guard let transform=pose.layerTransform[layer.id],pose.isVisible(layer),
+                                  let first=chain.first,chain.allSatisfy({ pose.boneWorld[$0.id] != nil }) else { continue }
+                            let points=[pose.boneHead(first)]+chain.map { pose.boneTail($0) }
+                            let joints=points.compactMap { location(transform.apply($0)) }
+                            guard joints.count==points.count else { continue }
+                            let reflected=transform.a*transform.d<transform.b*transform.c
+                            arms.append(Arm(layer:label,mirror:reflected,joints:joints))
+                        }
+                        guard !arms.isEmpty else { continue }
+                        let target=aims[i]?.center(pose,in:p).flatMap(location)
+                        if target != nil { references+=1 }
+                        samples.append(.init(percent:at,arms:arms,attention:target))
+                    }
+                    if !samples.isEmpty {
+                        records.append(.init(shot:i+1,actor:actor,frames:cuts[i].count,name:board.cast[actor].name,
+                                             lens:shot.lens,event:shot.beat,curves:curves,positions:samples))
+                    }
+                }
+            }
+            guard references>0,!records.isEmpty else { return nil }
+            beats=records
+            #if ANIMUSE_FILM_HOST
+            if GLM54LiveTest.enabled {
+                print("Online rehearsal · \(records.count) beats · \(references) references · live stage coordinates")
+            }
+            #endif
+        }
+
+        func input(_ brief:String) throws -> String? {
+            let encoder=JSONEncoder()
+            encoder.outputFormatting=[.sortedKeys,.withoutEscapingSlashes]
+            let data=try encoder.encode(beats)
+            guard data.count<=78_000 else { return nil }
+            return DirectorBoard.storyField(brief)+"\nSTAGED DATA\n"+String(decoding:data,as:UTF8.self)
+        }
+
+        static let prompt="""
+        REVIEW STAGED ACTING. You directed the supplied novel. Your own set and actors have now been drawn. Judge the actual trajectories against the text before the final take. Each record gives one-based shot, zero-based actor, your approved arm curves and measured positions on the 1920 by 1080 stage. Coordinates are x right, y down, before camera zoom. 近臂 is near, 远臂 is far. Each joints array goes shoulder, elbow, wrist, then palm if drawn. attention is the actual centre of the part of your set this actor looks at. Looking and reaching are separate decisions. From the story decide whether the hand should approach that region, pull away, point elsewhere, or stay put. Compare wrist or palm motion with your intended destination. Correct a reversed action, wrong bend, undesired contact or visible motion that contradicts the intent. A deliberate near miss must stop short.
+        Return exactly {"edits":[]} to keep all keys, or {"edits":[{"shot":integer,"actor":integer,"curves":[...]}]}. One entry per revised actor and cut. Include only the changed joint curves using joint, keys and optional link or phrasing. Never change the story, the gaze target, staging, frames, or other joints. You control the new signed angles and timing. Do not insert motion unrelated to the text.
+        Local positive rotation is clockwise when mirror is false. A downward arm turns LEFT with a positive shoulder angle and RIGHT with a negative angle. Reverse the screen directions when mirror is true. Elbow adds to shoulder rotation, wrist adds to both. Consider the observed bind pose. Limits are ±125 shoulder, ±100 elbow, ±55 wrist. Use 3–9 integer [percent,degrees] keys, at least 8 percent apart, including 0 and 100, at least one nonzero value. At most 360 degrees per second at 24 fps. Preserve intentional spacing and holds. Every nonzero cut pose requires link=true and matching keys on the same joint at both sides. Correct all linked partners together even when the arm is out of frame. A linked hold may use two keys. No accented or finger keys.
+        """
+    }
+}
+
+
+extension DirectorRehearsal.Sheet {
+    func applying(_ review:DirectorRehearsal,to original:DirectorBoard,brief:String,
+                  cuts:[Range<Int>]) throws -> DirectorBoard {
+        if review.edits.isEmpty { return original }
+        let invalid=DirectionFailure("请只提交回读列表中实际需要改动的手臂曲线。每个镜号、演员组合至多一次。保留已有骨架和站位，不重复未改动的关节。")
+        guard review.edits.count<=beats.count,cuts.count==original.shots.count else { throw invalid }
+        var board=original,seen=Set<Int>()
+        for revision in review.edits {
+            guard let beat=beats.first(where:{ $0.shot==revision.shot && $0.actor==revision.actor }),
+                  !revision.curves.isEmpty,revision.curves.count<=beat.curves.count,
+                  Set(revision.curves.map(\.joint)).count==revision.curves.count,
+                  board.cast.indices.contains(beat.actor),seen.insert(beat.shot*4+beat.actor).inserted else { throw invalid }
+            let index=beat.shot-1
+            guard var actions=board.shots[index].originalPerformance,
+                  let k=actions.firstIndex(where:{ $0.actor==beat.actor }) else { throw invalid }
+            for curve in revision.curves {
+                guard let old=beat.curves.first(where:{ $0.joint==curve.joint }),old != curve,
+                      let j=actions[k].curves.firstIndex(of:old),curve.joint != .head,
+                      !curve.directsFingers,curve.phrasing != .accented else { throw invalid }
+                if let report=DirectorPoseRevision.diagnosis(curve) {
+                    throw DirectionFailure("镜 \(beat.shot) 的关节曲线。"+report)
+                }
+                actions[k].curves[j]=curve
+            }
+            try actions[k].validateTiming(cuts[index])
+            board.shots[index].originalPerformance=actions
+        }
+        _=try board.checked(brief:brief)
+        return board
+    }
+}

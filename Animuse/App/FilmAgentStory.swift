@@ -4299,7 +4299,8 @@ struct DirectorNovelAdaptation: Decodable {
             let rows = baseline.rows.filter { $0.beat != nil }
             return zip(events,rows).enumerated().map { i, pair in
                 let (event,row) = pair
-                let parts = event.clauses.indices.map { "clause \($0+1)" }.joined(separator:", ")
+                let parts = event.clauses.isEmpty ? "no split point" :
+                    event.clauses.indices.map { "clause \($0+1)" }.joined(separator:", ")
                 let speech = row.dialogue == nil ? "" : " · dialogue cue"
                 if walkEvents.contains(i) {
                     return "Event \(i+1) · \(row.text)\(speech) · locked walk: never split or merge this event"
@@ -4316,7 +4317,8 @@ struct DirectorNovelAdaptation: Decodable {
             var consumed = Set<Int>(), spans = events.map { [Self.span($0.span)] }
             var changes: [(NSRange,String)] = []
             for edit in commands.reversed() {
-                guard (1...events.count).contains(edit.event), consumed.insert(edit.event).inserted else { throw Self.invalid }
+                guard edit.event > 0, edit.event <= events.count,
+                      consumed.insert(edit.event).inserted else { throw Self.invalid }
                 let i = edit.event-1, event = events[i]
                 guard !walkEvents.contains(i) else { throw Self.invalid }
                 switch edit.operation {
@@ -4329,7 +4331,11 @@ struct DirectorNovelAdaptation: Decodable {
                     let next = spans.remove(at:i+1)
                     spans[i].append(contentsOf:next)
                 case .split:
-                    guard let clause = edit.clause, (1...event.clauses.count).contains(clause) else { throw Self.invalid }
+                    // An instruction may target an event with no clause breaks.
+                    // Check both bounds before converting a one-based index.
+                    guard let clause = edit.clause, clause > 0, clause <= event.clauses.count else {
+                        throw Self.invalid
+                    }
                     let separator = event.clauses[clause-1], end = NSMaxRange(event.span)
                     guard separator.location > event.span.location, NSMaxRange(separator) < end else { throw Self.invalid }
                     changes.append((separator,"。"))

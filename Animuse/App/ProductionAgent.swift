@@ -302,6 +302,47 @@ struct DirectorBoard: Codable, Equatable {
             throw DirectionFailure("分镜设计有 \(count) 组可见眼眉，原画可用 \(actual) 组。"+hint,redraw:.parts(["头"]))
         }
     }
+    /// A thin filled curve can have a big control hull and almost no ink.
+    /// Project the area per unit length at the chosen face coverage. This
+    /// is a preflight estimate. The final camera also fits the swept pose.
+    func requireFaceScale(_ actor:Int,parts:[DirectorPart],cels:[[VectorShape]]) throws {
+        guard novelLayout==true,let head=parts.first(where:{ $0.joint=="头" && $0.inkIndex != nil }) else { return }
+        let cuts=portraitShots(actor).map { shots[$0] }
+        let close=cuts.filter { $0.lens==DetailLens.face.rawValue }
+        if !close.isEmpty,let mouth=cels.first,!mouth.isEmpty {
+            let size=DirectorInk.paintBox(head.art.shapes)
+            guard !size.isEmpty else { return }
+            let unit=max(size.width/1920,size.height/1080)
+            let coverage=close.map { $0.inkFrame?.prefix(2).max() ?? 74 }.max() ?? 74
+            let zoom=min(64.0,Double(coverage)/100/unit)
+            let thickness=DirectorInk.meanWidth(mouth)*zoom
+            #if ANIMUSE_FILM_HOST
+            if GLM54LiveTest.enabled { print("Online mouth preflight · \(thickness) px average width · estimated zoom \(zoom)") }
+            #endif
+            if thickness<1.35 {
+                let width=String(format:"%.2f",thickness)
+                throw DirectionFailure("闭口线按面部特写比例投影，最实的一笔平均仅 \(width) 像素。请保留唇角和表情，加厚真实填色到投影后平均至少 1.35 像素，不能只扩大曲线柄。四组口型仍须逐级张开。",redraw:.mouths,close:.mouths)
+            }
+        }
+        // Compare two independently authored mobile iris fills, never
+        // manufacture a second eye or impose a preferred aperture shape.
+        guard !close.isEmpty || cuts.contains(where:{ $0.lens==DetailLens.eyes.rawValue }),
+              let eyes=head.eyeGroups,eyes.count==2,eyes.allSatisfy({ $0.pupil>0 && $0.range(in:head.art) != nil }),
+              let view=inkYaw(actor),abs(view)<=55 else { return }
+        let sizes=eyes.map { e -> Rect in
+            let first=e.first+e.eye-e.pupil
+            return DirectorInk.paintBox([head.art.shapes[first]])
+        }
+        guard sizes.allSatisfy({ !$0.isEmpty }) else { return }
+        let small=sizes[0].height<sizes[1].height ? 0 : 1
+        let a=sizes[small],b=sizes[1-small]
+        let ratio=cos(Double(view)*Angle.deg2rad)
+        if a.height<b.height*0.55 && a.width<b.width*0.72*ratio {
+            let dims=sizes.map { String(format:"%.2f × %.2f",$0.width,$0.height) }
+            throw DirectionFailure("镜头中同时露出的两个可动虹膜尺寸为 \(dims)，在 \(view)° 视角中高度和宽度都相差过大。请依据同一头部透视重画 eyes[\(small)]，用眼睑开口和遮挡表达远近，避免虹膜本身缩成孤点。",redraw:.parts(["头"]),close:.eye(small))
+        }
+    }
+
     /// Group independent paint failures into one ordered local revision.
     /// An eye group can blink without a pupil, but when the *artist* also
     /// assigned a gaze target, every exposed eye must be able to track it.
@@ -3338,7 +3379,7 @@ struct DirectorBoard: Codable, Equatable {
                 guard Set(performances.map(\.actor)).count == performances.count else {
                     throw DirectionFailure("\(shot) 的同一位演员只能有一段原创表演，请合并或删去重复的 actor。")
                 }
-                guard (1...cast.count).contains(performances.count) else {
+                guard performances.count > 0, performances.count <= cast.count else {
                     throw DirectionFailure("\(shot) 的原创表演需要 1–\(cast.count) 段；不需要时请省略 originalPerformance。")
                 }
                 guard s.gestureTiming == nil else {
@@ -3369,7 +3410,7 @@ struct DirectorBoard: Codable, Equatable {
                 }
             }
             if let cues = s.gestureTiming {
-                guard (1...cast.count).contains(cues.count), Set(cues.map(\.actor)).count == cues.count,
+                guard cues.count > 0, cues.count <= cast.count, Set(cues.map(\.actor)).count == cues.count,
                       s.prop == nil, s.carry == nil, !matchedShots.contains(i), !recalledShots.contains(i),
                       !s.moves.contains(where:{ ["握手","拥抱","共同抬举","共同搬运","共同推拉","抛出","接住"].contains($0) }) else {
                     throw DirectionFailure("\(shot) 的 gestureTiming 每位演员最多一个，不能与持物、接触或动作接切混用。")
@@ -4052,13 +4093,14 @@ struct DirectorService {
         let prop = type == DirectorPropDrawing.self
         let visual = type == DirectorVisualReview.self
         guard reviewPNGs.isEmpty || visual else { throw DirectionFailure("仅视觉审片允许发送生成帧。") }
-        let gestures=type == DirectorGestures.self
+        let rehearsal=type == DirectorRehearsal.self
+        let gestures=type == DirectorGestures.self || rehearsal
         let finishing=type == DirectorFinish.self
         let insert=type == DirectorInsertDrawing.self
         let detail=type == DirectorDetail.self || insert
         let artwork = visual || detail || finishing || scenery || prop || type == DirectorDrawing.self || type == DirectorDrawing.Speaking.self
         let budget:FilmCloudPlanner.Budget = artwork ? .artwork : .storyboard
-        let stage = insert ? "布景特写精绘" : detail ? "特写精绘" : gestures ? "动作原画" : finishing ? "原画精描" : visual ? "视觉审片" : type == DirectorStoryReview.self ? "剧情语义审查" : scenery ? "原创场景绘制" : prop ? "原创道具绘制" : artwork ? "角色绘制" : "分镜"
+        let stage = insert ? "布景特写精绘" : detail ? "特写精绘" : gestures ? (rehearsal ? "动作复核" : "动作原画") : finishing ? "原画精描" : visual ? "视觉审片" : type == DirectorStoryReview.self ? "剧情语义审查" : scenery ? "原创场景绘制" : prop ? "原创道具绘制" : artwork ? "角色绘制" : "分镜"
         var hint = ""
         let drawing = type == DirectorDrawing.self || type == DirectorDrawing.Speaking.self
         let glm=CloudWire.GLM54Messages.matches(wire,url,model)
@@ -4151,7 +4193,7 @@ struct DirectorService {
             do {
                 raw = try await FilmCloudPlanner.text(request,budget:pondered ? .artwork : budget,
                                                       protocolClass:protocolClass,directorBoard:type == DirectorBoard.self,
-                                                      artStage:insert ? "insert" : detail ? "detail" : gestures ? "gestures" : finishing ? "finish" : ink?.rawValue)
+                                                      artStage:insert ? "insert" : detail ? "detail" : gestures ? (rehearsal ? "rehearsal" : "gestures") : finishing ? "finish" : ink?.rawValue)
                 await activity?(nil)
             }
             catch {
@@ -4160,6 +4202,11 @@ struct DirectorService {
                 // Only fixed classifications reach the trace or interface. Never
                 // forward NSError.userInfo, headers, endpoint or a provider body.
                 let diagnostic = Self.diagnose(error,stage:stage)
+                #if ANIMUSE_FILM_HOST
+                if GLM54LiveTest.enabled {
+                    print("Online request diagnostic · \(diagnostic.code) · \(stage) · request \(attempt)")
+                }
+                #endif
                 // A truncated board, set or figure can still use its last
                 // commissioned correction. Keep the same request budget,
                 // authorization checks and per-response token ceiling.
@@ -4181,6 +4228,29 @@ struct DirectorService {
                     continue
                 }
                 trace.step("\(stage)请求 · \(diagnostic.code) · 未自动重试",failed:true)
+                // An optional refinement has an already verified live base.
+                // Do not repeat a paid transport, hide authentication or TLS
+                // failures, or apply anything from a partial response.
+                if finishing || detail || rehearsal {
+                    var unavailable=(error as? URLError)?.code == .timedOut
+                    if let issue=error as? FilmRequestError {
+                        switch issue {
+                        case .status(let code) where (500...599).contains(code): unavailable=true
+                        case .cutOff: unavailable=true
+                        default: break
+                        }
+                    }
+                    if unavailable {
+                        try Task.checkCancellation()
+                        try await authorize?()
+                        #if ANIMUSE_FILM_HOST
+                        if GLM54LiveTest.enabled {
+                            print("Online optional pass unavailable · \(diagnostic.code) · retaining verified live source")
+                        }
+                        #endif
+                        throw DirectorFinish.Rejected(note:diagnostic.message)
+                    }
+                }
                 throw DirectionFailure(diagnostic.message)
             }
             try Task.checkCancellation()
@@ -4355,7 +4425,7 @@ struct DirectorService {
                 let reason = (error as? DirectionFailure)?.message ?? Self.unreadable(error)
                 trace.step("校验失败 · "+reason,failed:true)
                 hint = "\nCorrect this validation error and return the whole JSON again: "+reason+cutReminder
-                if gestures,error is DecodingError {
+                if gestures,!rehearsal,error is DecodingError {
                     hint += "\n每条曲线是有 joint 和 keys 的对象。keys 是数组的数组。每键只写两个整数 [百分比,角度]，需要自定缓动才在这两个数后加一个含四个整数的数组。百分比和缓动值按 0 到 100 的整数写。保留自己的表演意图。"
                     #if ANIMUSE_GLM_LIVE
                     if let failure=error as? DecodingError {
@@ -4711,7 +4781,7 @@ You are a continuity editor, NOT the original director. Compare the user's exact
                   Set(response.changes.map(\.shot))==targets else { throw invalid }
             var board=original
             for entry in response.changes {
-                guard (1...board.shots.count).contains(entry.shot) else { throw invalid }
+                guard entry.shot > 0, entry.shot <= board.shots.count else { throw invalid }
                 let i=entry.shot-1
                 guard entry.replacement.weight==original.shots[i].weight else {
                     throw DirectionFailure("局部返修须保留第 \(entry.shot) 镜原有的 weight \(original.shots[i].weight)。")
@@ -6146,8 +6216,8 @@ extension DirectorService {
                 try combined.inspectFinish(edition)?.requestContrast()
             })
         } catch let rejected as DirectorFinish.Rejected {
-            // Only content failures of this *additional* pass reach this
-            // branch. Never absorb cancellation, provider or document errors.
+            // A rejected or unavailable additional pass may retain this
+            // exact approved drawing. Check cancellation and authorization again.
             try Task.checkCancellation()
             try await authorize?()
             try await validate(base)
@@ -6272,5 +6342,23 @@ extension DirectorService {
         trace.step(note)
         await inkReport?(note)
         return (revised,updated)
+    }
+}
+
+
+extension DirectorService {
+    func rehearse(_ sheet:DirectorRehearsal.Sheet,board:DirectorBoard,brief:String,
+                  cuts:[Range<Int>]) async throws -> DirectorRehearsal? {
+        guard let data=try sheet.input(brief) else { return nil }
+        do {
+            return try await ask(DirectorRehearsal.self,system:DirectorRehearsal.Sheet.prompt,input:data) { proposal in
+                _=try sheet.applying(proposal,to:board,brief:brief,cuts:cuts)
+            }
+        } catch let error as DirectorFinish.Rejected {
+            try Task.checkCancellation()
+            try await authorize?()
+            trace.step("动作复核未通过，保留模型已编排的原动作 · "+error.note,failed:true)
+            return nil
+        }
     }
 }

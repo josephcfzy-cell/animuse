@@ -23,7 +23,7 @@ actor GLM54LiveTest {
         if prompt.hasPrefix("PERSPECTIVE PAINT.") || prompt.contains("FULL HUMAN FIGURE") {
             return "preset"
         }
-        if let artStage,["finish","gestures","detail","insert"].contains(artStage) || DirectorInk(rawValue:artStage) != nil { return artStage }
+        if let artStage,["finish","gestures","detail","insert","rehearsal"].contains(artStage) || DirectorInk(rawValue:artStage) != nil { return artStage }
         if prompt.contains("Adapt these ordered events") { return "adaptation" }
         if prompt.contains("continuity editor") { return "review" }
         if prompt.hasPrefix("HELD DESIGN REVISION.") { return "design-repair" }
@@ -168,6 +168,13 @@ actor GLM54LiveTest {
             if let text=try? CloudWire.extractText(provider:.anthropic,data:data),
                let a=text.firstIndex(of:"{"),let b=text.lastIndex(of:"}"),a<b {
                 poseBytes=Data(text[a...b].utf8)
+            }
+        }
+        if stage=="rehearsal" {
+            rehearsalBytes=nil
+            if let text=try? CloudWire.extractText(provider:.anthropic,data:data),
+               let a=text.firstIndex(of:"{"),let b=text.lastIndex(of:"}"),a<b {
+                rehearsalBytes=Data(text[a...b].utf8)
             }
         }
         if stage=="gestures" {
@@ -441,6 +448,8 @@ actor GLM54LiveTest {
         try Self.compareLayout(issued,checked,additions:[])
         issuedBoard=issued
         approvedActions=[]
+        rehearsalSource=nil
+        rehearsalTake=nil
     }
 
     private static func compareLayout(_ original:DirectorBoard,_ staged:DirectorBoard,
@@ -508,6 +517,34 @@ actor GLM54LiveTest {
     }
 
     private var gestureBytes:Data?
+    private var rehearsalBytes:Data?
+    private var rehearsalSource:DirectorBoard?
+    private var rehearsalTake:DirectorBoard?
+
+    func confirmRehearsal(_ note:DirectorRehearsal,before:DirectorBoard,after:DirectorBoard) throws {
+        guard let data=rehearsalBytes,try JSONDecoder().decode(DirectorRehearsal.self,from:data)==note else {
+            throw FilmRequestError.failed
+        }
+        var witness=before,edited=0
+        for item in note.edits {
+            let i=item.shot-1
+            guard witness.shots.indices.contains(i),var performance=witness.shots[i].originalPerformance,
+                  let a=performance.firstIndex(where:{ $0.actor==item.actor }) else { throw FilmRequestError.failed }
+            for curve in item.curves {
+                guard curve.joint != .head,let j=performance[a].curves.firstIndex(where:{ $0.joint==curve.joint }),
+                      curve != performance[a].curves[j] else { throw FilmRequestError.failed }
+                performance[a].curves[j]=curve
+                edited+=1
+            }
+            witness.shots[i].originalPerformance=performance
+        }
+        guard edited>0,witness==after else { throw FilmRequestError.failed }
+        rehearsalSource=before
+        rehearsalTake=after
+        rehearsalBytes=nil
+        print("Online rehearsal registered · \(edited) model curves · all other instructions unchanged")
+    }
+
     private var approvedActions:[DirectorGestures.Action]=[]
     static func jointSummary(_ board:DirectorBoard) -> String {
         let all=board.shots.flatMap(\.stagedMotion).flatMap(\.curves)
@@ -585,7 +622,8 @@ actor GLM54LiveTest {
     func checkAction(_ p:Project,board:DirectorBoard,cuts:[Range<Int>]) throws {
         guard board.shots.count==cuts.count else { throw FilmRequestError.failed }
         if let issuedBoard {
-            try Self.compareLayout(issuedBoard,board,additions:approvedActions)
+            try Self.compareLayout(issuedBoard,rehearsalSource ?? board,additions:approvedActions)
+            if let take=rehearsalTake { try Self.compareLayout(take,board,additions:[]) }
             print("Online authored layout · \(board.shots.count) shots · marks, lenses, acquisitions and keys unchanged")
         }
         for layer in p.layers where layer.tags.contains(DirectorInk.eyeClip) {
@@ -635,7 +673,7 @@ actor GLM54LiveTest {
         var passed=0,missing=0
         for item in approvedActions {
             guard board.shots.indices.contains(item.shot-1),board.cast.indices.contains(item.actor) else { throw FilmRequestError.failed }
-            let row=board.shots[item.shot-1].stagedMotion.first { $0.actor==item.actor }
+            let row=(rehearsalSource ?? board).shots[item.shot-1].stagedMotion.first { $0.actor==item.actor }
             for curve in item.curves {
                 if let saved=row?.curves.first(where:{ $0.joint==curve.joint }) {
                     guard saved==curve else { throw FilmRequestError.failed }
@@ -2959,6 +2997,12 @@ actor GLM54LiveTest {
             } : []
             if lens.isInsert && lens != .held && actor.isEmpty { throw FilmRequestError.failed }
             var width=0.0,height=0.0,start:CameraState?
+            let closed:Layer?
+            if direct,lens == .face,let focus=DirectorBoard.focusIndex(board.shots[i],count:board.cast.count),
+               board.cast.indices.contains(focus) {
+                closed=p.layers.first { $0.name==board.cast[focus].name+" · 闭合" }
+            } else { closed=nil }
+            var lips=0,least=Double.infinity,peak=0.0
             let opposite=lens == .hand ? p.layers.first { $0.tags.contains("director:body:远臂") } : nil
             var margin=Double.infinity
             let grip=lens == .hand ? DirectorFigure.HandAct.plan(board,cuts)[i] : nil
@@ -2983,6 +3027,10 @@ actor GLM54LiveTest {
                 let pose=Pose(project:p,time:Double(tick)/(2*p.frameClock.rate))
                 let camera=pose.camera
                 if start==nil { start=camera }
+                if let closed,pose.isVisible(closed),let paint=VectorPointPose(layer:closed,pose:pose) {
+                    let thickness=DirectorInk.meanWidth(paint.canvas.shapes)*camera.zoom
+                    least=min(least,thickness);peak=max(peak,thickness);lips+=1
+                }
                 guard pose.isVisible(target),let first=start,
                       lens == .hand ? abs(first.zoom-camera.zoom)<0.001 : first.center.distance(to:camera.center)<0.01,
                       window || (camera.zoom>=first.zoom-0.001 && camera.zoom<=first.zoom*1.05),
@@ -3113,6 +3161,10 @@ actor GLM54LiveTest {
                 }
                 width=max(width,box.width*camera.zoom)
                 height=max(height,box.height*camera.zoom)
+            }
+            if lips>0 {
+                print("Online projected mouth · \(lips) half frames · mean stroke \(least)…\(peak) px")
+                guard peak.isFinite,peak>=0.8 else { throw FilmRequestError.failed }
             }
             print("Online detail · shot \(i+1) · \(lens.rawValue) · \(cut) · peak \(Int(width)) × \(Int(height)) · zoom \(start?.zoom ?? 0)")
             if window,let first=start,let last=priorZoom {
