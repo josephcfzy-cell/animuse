@@ -1221,11 +1221,17 @@ actor GLM54LiveTest {
             guard let yaw=board.inkYaw(i),board.originalLook != nil else { continue }
             guard let root=p.layers.first(where:{ $0.parentID==nil && $0.order==30+i*50 && $0.name==board.cast[i].name }),
                   root.tags.contains(DirectorStage.yawTag+String(yaw)),
-                  cuts.allSatisfy({ root.anim.scaleX.value(at:p.frameClock.seconds($0.lowerBound))>0 }) else {
+                  cuts.allSatisfy({ cut in
+                      cut.allSatisfy { root.anim.scaleX.value(at:p.frameClock.seconds($0))>0 }
+                  }) else {
                 print("Online orientation · unexpected reflection")
                 throw FilmRequestError.failed
             }
-            print("Online orientation · actor \(i) · \(yaw) degrees · original handedness")
+            let moving=board.shots.filter { shot in
+                let move=shot.moves[i]
+                return DirectorFootwork.walks(move) || DirectorFootwork.needs(move)
+            }.count
+            print("Online orientation · actor \(i) · \(yaw) degrees · \(moving) travel shots · original handedness")
         }
         for (s,shot) in board.shots.enumerated() {
             if let credit=shot.speaker {
@@ -2319,8 +2325,17 @@ actor GLM54LiveTest {
             for (i,group) in groups.enumerated() {
                 if let plate=group["ground"] as? [String:Any] {
                     guard let issued=proof.ground[i],group["part"] as? String=="躯干",
-                          let strokes=plate["paths"] as? [String],plate["opacity"] as? Int==issued.opacity,
+                          let strokes=plate["paths"] as? [String],
                           try medium.layer(strokes)==issued.paths else { throw FilmRequestError.failed }
+                    let amounts:[Int]
+                    if let percent=plate["opacity"] as? Int {
+                        amounts=Array(repeating:percent,count:strokes.count)
+                    } else if let list=plate["opacity"] as? [Int] {
+                        amounts=list
+                    } else { throw FilmRequestError.failed }
+                    guard amounts.count==strokes.count,amounts==issued.alphas,
+                          amounts.allSatisfy({ (1...100).contains($0) }) else { throw FilmRequestError.failed }
+                    print("Online floor pigments · \(amounts.count) paths · \(Set(amounts).count) opacity levels")
                 } else if proof.ground[i] != nil { throw FilmRequestError.failed }
                 let rows=group["underpaint"] as? [String] ?? []
                 guard try rows.map(medium.compile)==proof.backing[i] else { throw FilmRequestError.failed }
@@ -2456,10 +2471,12 @@ actor GLM54LiveTest {
                     if let plate=proof.ground[i] {
                         let placed=plate.placed(proof.registration)
                         guard let ink=part.floorInk,ink.shapes.count==placed.paths.count else { return false }
-                        for (row,shape) in zip(placed.paths,ink.shapes) {
-                            guard let path=DirectorPart("",0,0,row).art.shapes.first,
+                        let levels=plate.alphas
+                        guard levels.count==ink.shapes.count,placed.alphas==levels else { return false }
+                        for (j,shape) in ink.shapes.enumerated() {
+                            guard let path=DirectorPart("",0,0,placed.paths[j]).art.shapes.first,
                                   path.commands==shape.commands,path.fillHex==shape.fillHex,
-                                  abs(shape.opacity-Double(plate.opacity)/100)<1e-9 else { return false }
+                                  abs(shape.opacity-Double(levels[j])/100)<1e-9 else { return false }
                         }
                     } else if part.floorInk != nil { return false }
                 }
@@ -2875,7 +2892,7 @@ actor GLM54LiveTest {
     /// Report only fixed categories, never the trace itself. A correction
     /// can contain the director's own field names and production notes.
     static func drawingFailure(_ detail:String,notes:String) {
-        let codes=["movement 归属错误","movement 格式不符","movement.mount","movement.joins","转轴","foreground","景深","inserts","gaze","opacity","light","landmark","镂空","图层","上限","重复","透明度","可见眼眉","两眼","分组","精绘","虹膜","主景特写","movement","盖面","铰链","路径","口型","板层","轮廓","颈部","眼球","膝","画幅","交接","肢体","手指","接缝",
+        let codes=["movement 归属错误","movement 格式不符","movement.mount","movement.joins","转轴","foreground","景深","inserts","gaze","ground","opacity","light","landmark","镂空","图层","上限","重复","透明度","可见眼眉","两眼","分组","精绘","虹膜","主景特写","movement","盖面","铰链","路径","口型","板层","轮廓","颈部","眼球","膝","画幅","交接","肢体","手指","接缝",
                    "色面","投影","RGB","字段","关节","角色","布景","道具","服饰","笔触","T 须","旧格式字段","空层","超过 1200","轴点","承托面","折返","遮挡","近景","景层","原画","JSON"]
         let flags=codes.filter(detail.contains).joined(separator:" / ")
         let count=notes.components(separatedBy:"paths[").count-1

@@ -311,10 +311,38 @@ enum DirectorInk:String,Sendable {
     /// swatch, size or stock mark when the artist omits this plate.
     struct Ground:Codable,Equatable,Sendable {
         let paths:[String]
-        let opacity:Int
+        /// Retain the original representation when showing the draft to
+        /// the artist again. A single value is an explicit plate-wide rate.
+        enum Coverage:Codable,Equatable,Sendable {
+            case plate(Int),individual([Int])
 
+            init(from decoder:Decoder) throws {
+                let value=try decoder.singleValueContainer()
+                if let one=try? value.decode(Int.self) { self = .plate(one) }
+                else { self = .individual(try value.decode([Int].self)) }
+            }
+
+            func encode(to encoder:Encoder) throws {
+                var out=encoder.singleValueContainer()
+                switch self {
+                case .plate(let value): try out.encode(value)
+                case .individual(let values): try out.encode(values)
+                }
+            }
+        }
+        let opacity:Coverage
+
+        var alphas:[Int] {
+            switch opacity {
+            case .plate(let value): return Array(repeating:value,count:paths.count)
+            case .individual(let values): return values
+            }
+        }
+        private var valid:Bool {
+            (1...6).contains(paths.count) && alphas.count==paths.count && alphas.allSatisfy { (1...100).contains($0) }
+        }
         func compiled() throws -> Self {
-            guard (1...6).contains(paths.count),(1...100).contains(opacity) else { throw Self.invalid }
+            guard valid else { throw Self.invalid }
             let ink=Self(paths:try DirectorInk.character.layer(paths),opacity:opacity)
             _=try ink.art()
             return ink
@@ -329,10 +357,11 @@ enum DirectorInk:String,Sendable {
         }
 
         static var invalid:DirectionFailure {
-            DirectionFailure("ground 只可放在躯干上。用 1–6 笔 paths 和 1–100 整数 opacity 直接绘制地面接触光影，所有控制点 x -240…240，y -96…96。不需地面笔迹时请省略。",redraw:.parts(["躯干"]))
+            DirectionFailure("ground 只可放在躯干上。用 1–6 笔 paths 直接绘制地面接触光影。opacity 可为 1–100 的整数，或者与 paths 一一对应的 1–100 整数数组，所有控制点 x -240…240，y -96…96。不需地面笔迹时请省略。",redraw:.parts(["躯干"]))
         }
         func art() throws -> VectorArt {
-            guard (1...6).contains(paths.count),(1...100).contains(opacity) else { throw Self.invalid }
+            guard valid else { throw Self.invalid }
+            let values=alphas
             for row in paths {
                 guard let points=DirectorInk.character.coordinates(row,withinCanvas:false),
                       points.indices.allSatisfy({ abs(points[$0])<=($0%2==0 ? 240.0 : 96.0) }) else { throw Self.invalid }
@@ -341,7 +370,7 @@ enum DirectorInk:String,Sendable {
             guard ink.shapes.count==paths.count,!ink.bounds.isEmpty else { throw Self.invalid }
             for k in ink.shapes.indices {
                 guard !VectorArt(shapes:[ink.shapes[k]]).bounds.isEmpty else { throw Self.invalid }
-                ink.shapes[k].opacity=Double(opacity)/100
+                ink.shapes[k].opacity=Double(values[k])/100
             }
             return ink
         }
@@ -2124,7 +2153,11 @@ extension DirectorInk {
                                          after:context && j+1<run.paths.count ? run.paths[j+1] : nil))
                 }
                 guard let data=try? JSONEncoder().encode(targets),data.count<=45000 else { return nil }
-                return "\nDATA. Repair only these \(targets.count) invalid marks. before and after are context.\n"+String(decoding:data,as:UTF8.self)
+                let groups=Dictionary(grouping:rows,by:\.run)
+                let index=groups.keys.sorted().map { k in
+                    "run \(k) rows \((groups[k] ?? []).map(\.row))"
+                }.joined(separator:"; ")
+                return "\nDATA. Repair exactly \(targets.count) invalid marks. "+index+". before and after are context.\n"+String(decoding:data,as:UTF8.self)
             }
             if case let .track(indices,shots)=self {
                 guard let scene=source as? DirectorScenery,!indices.isEmpty,
@@ -2301,7 +2334,7 @@ extension DirectorInk {
             case .localLines: return DirectorLineFault.instructions
             case let .seams(layers):
                 return """
-                DIRECT INK JOINT REPAIR. Draw only the missing small areas on \(layers.joined(separator:" / ")). Return {"seams":[{"on":"layer name","paths":["..."]}]} with exactly one entry per requested layer. Use 1 to 4 closed M L Q C Z paths with your own six-digit RGB per entry. These are new visible strokes UNDER your existing paint in the same moving layer. They must join it continuously, cover the reported gap and stay within the supplied limits. Start inside A on the grid. Reach into B near the pivot. Overlapping bridge marks may join one another. Do not trace a grid or invent new features. Follow the anatomy, light and material of the surrounding drawing. Use your original draft coordinates and keep every existing contour, joint and pose. Never paint a held object into the figure. For a neck gap paint support on 躯干 up to and past the underside of the head, across the actual pivot, under the face. If the pivot or shape itself is wrong and you need a full layer redraw, return only {"redraw":true}.
+                DIRECT INK JOINT REPAIR. Draw only the missing small areas on \(layers.joined(separator:" / ")). Return {"seams":[{"on":"layer name","paths":["..."]}]} with exactly one entry per requested layer. Use 1 to 4 closed M L Q C Z paths with your own six-digit RGB per entry. These are new visible strokes UNDER your existing paint in the same moving layer. They must join it continuously, cover the reported gap and stay within the supplied limits. Start inside A on the original grid. Reach into B near the pivot. An additional P/T panel in the validation feedback shows actual connected paint after rotation, centred on the solved pivot. Read it as a contact check. Submit original unrotated draft coordinates. Overlapping bridge marks may join one another. Do not trace a grid or invent new features. Follow the anatomy, light and material of the surrounding drawing. Use your original draft coordinates and keep every existing contour, joint and pose. Never paint a held object into the figure. For a neck gap paint support on 躯干 up to and past the underside of the head, across the actual pivot, under the face. If the pivot or shape itself is wrong and you need a full layer redraw, return only {"redraw":true}.
                 """
             case let .shade(name,slot):
                 return """
@@ -2354,7 +2387,7 @@ extension DirectorInk {
                 """
             case .marks:
                 return """
-                LOCAL FINISH REDRAW. You are the artist of the supplied drawing. Each requested mark failed validation for the stated reason. Where local960 is true use x and y in 0…960 on that local panel. Otherwise use the original painting coordinates. Return ONE object with a single key "fixes", an array. For each listed mark in order, copy its zero-based "run" and "row" numbers and draw a corrected "stroke" string. Each element has exactly those THREE keys, no extra fields. Do not return the whole pass, surrounding marks or movement. Keep intended placement, weight, colour and style. Match the current drawing's coordinate system.
+                LOCAL FINISH REDRAW. You are the artist of the supplied drawing. Each requested mark failed validation for the stated reason. Where local960 is true use x and y in 0…960 on that local panel. Otherwise use the original painting coordinates. Return ONE object with a single key "fixes", an array. For each listed mark exactly once, copy its zero-based "run" and "row" numbers and draw a corrected "stroke" string. Keep the numbers even if you change order. A replacement must differ from the rejected string. Each element has exactly those THREE keys, no extra fields. Do not return the whole pass, surrounding marks or movement. Keep intended placement, weight, colour and style. Match the current drawing's coordinate system.
                 Use a complete filled contour with six RGB hex digits, space, M x y, at least two L x y, Q cx cy x y or C cx cy cx cy x y segments then Z. Or use six RGB digits followed by T x y width x y width for two distinct points. One width per point, each 0.25 to 32. A cubic K requires exactly 11 numbers, four x y pairs then start, middle, end widths. Coordinates use at most three decimals. No comments.
                 """
             case .track:
@@ -2402,7 +2435,7 @@ extension DirectorInk {
                 """
             case let .parts(names):
                 var rule=top+"""
-                Return "pieces" containing exactly these replacement layer names, one complete piece per name: \(names.joined(separator:", ")). Keep the same part string, order and joint conventions. Include all existing features of those parts. Reconsider their own geometry, skin overlaps, material values, pivot and bindings. Use x,y for the joint on the part itself and a nonempty paths array. Use the unshifted coordinates of the draft. Preserve the articulation needed for the action. Only these pieces will be swapped, in place. If incomplete is true, the reference ends before a bad stroke. Redraw the COMPLETE part including all paint beyond that point. Never return incomplete. If 躯干 has ground, retain its ground plate including opacity and paths relative to the floor.
+                Return "pieces" containing exactly these replacement layer names, one complete piece per name: \(names.joined(separator:", ")). Keep the same part string, order and joint conventions. Include all existing features of those parts. Reconsider their own geometry, skin overlaps, material values, pivot and bindings. Use x,y for the joint on the part itself and a nonempty paths array. Use the unshifted coordinates of the draft. Preserve the articulation needed for the action. Only these pieces will be swapped, in place. If incomplete is true, the reference ends before a bad stroke. Redraw the COMPLETE part including all paint beyond that point. Never return incomplete. If 躯干 has ground, retain its ground plate including opacity and paths relative to the floor. Only 躯干 may have ground. All its path coordinates, including curve handles, use x -240…240, y -96…96. Opacity is an integer percent from 1 to 100 for all strokes or an array with one integer percent per path.
                 Use negative y above the actor's ground. All control points x -240…240, y -520…0. Each path is a string of six hex digits, space, M x y then L, Q or C with 2, 4 or 6 absolute coordinates, ending Z. You may use cel:[pathIndex,angle,edge,depth] on a broad continuous paint surface for a hard shadow division. Angle 0–359 clockwise from right, edge 40–85 percent, depth 8–32 percent. Indices start at zero. For any attached layer (including part names with +), keep the same owner and numbered ID, painting order and overlap. Keep existing valid registration metadata. Include part, x, y, paths and any cel or shading you need.
                 \(DirectorInk.shading)
                 """
@@ -2670,18 +2703,44 @@ extension DirectorInk {
                 paint.runs[i]=fresh
                 if let result=paint as? T { return result }
             case let .marks(rows):
-                let invalid=DirectionFailure("精描 fixes 只重交所列的 run、row、stroke，各组下标从 0 数起。",redraw:self)
-                guard var paint=draft as? DirectorFinish,Set(raw.keys)==["fixes"],
-                      let dataRows=raw["fixes"] as? [[String:Any]],dataRows.count==rows.count,
-                      dataRows.allSatisfy({ Set($0.keys)==["run","row","stroke"] }),
-                      let changes=try? decoder.decode([String:[DirectorFinish.Mark]].self,from:data)["fixes"] else { throw invalid }
-                for (patch,prior) in zip(changes,rows) {
-                    let i=prior.run,j=prior.row
-                    guard patch.run==i,patch.row==j,paint.runs.indices.contains(i),
-                          paint.runs[i].paths.indices.contains(j),paint.runs[i].paths[j]==prior.stroke,
-                          !patch.stroke.isEmpty,patch.stroke != prior.stroke,patch.stroke.utf8.count<=1200 else { throw invalid }
-                    paint.runs[i].paths[j]=patch.stroke
+                func reject(_ note:String) -> DirectionFailure {
+                    #if ANIMUSE_GLM_LIVE
+                    print("Online finish address issue · \(rows.count) required · "+note)
+                    #endif
+                    return DirectionFailure("精描 fixes 只重交所列的 run、row、stroke，各组下标从 0 数起。"+note,redraw:self)
                 }
+                guard var paint=draft as? DirectorFinish,Set(raw.keys)==["fixes"],
+                      let dataRows=raw["fixes"] as? [[String:Any]] else { throw reject("请只提交 fixes 数组。") }
+                guard dataRows.count==rows.count else {
+                    throw reject("共需 \(rows.count) 笔，收到 \(dataRows.count) 笔。")
+                }
+                guard dataRows.allSatisfy({ Set($0.keys)==["run","row","stroke"] }),
+                      let changes=try? decoder.decode([String:[DirectorFinish.Mark]].self,from:data)["fixes"] else {
+                    throw reject("每项仅含 run 和 row 两个整数与一条 stroke 字符串。")
+                }
+                // A batch is keyed by a pair of original indices. Never
+                // attach a repair to the source at the same array offset.
+                // Validate every key and the locked draft before applying.
+                var replacements=[[Int]:String]()
+                for patch in changes {
+                    let key=[patch.run,patch.row]
+                    guard replacements.updateValue(patch.stroke,forKey:key)==nil else {
+                        throw reject("地址 \(key) 重复。")
+                    }
+                }
+                for prior in rows {
+                    let i=prior.run,j=prior.row
+                    guard paint.runs.indices.contains(i),paint.runs[i].paths.indices.contains(j),
+                          paint.runs[i].paths[j]==prior.stroke else { throw DirectorInk.required }
+                    guard let fresh=replacements.removeValue(forKey:[i,j]) else {
+                        throw reject("缺少 run \(i) row \(j)，请核对原始下标。")
+                    }
+                    guard !fresh.isEmpty,fresh != prior.stroke,fresh.utf8.count<=1200 else {
+                        throw reject("run \(i) row \(j) 是无效原笔，必须给出一条新的完整绘画指令。")
+                    }
+                    paint.runs[i].paths[j]=fresh
+                }
+                guard replacements.isEmpty else { throw reject("请只改指定的错笔。") }
                 if let result=paint as? T { return result }
             case let .track(indices,_):
                 let invalid=DirectionFailure("只返回 tracks 数组，每个指定的 layer 下标及修订后的 movement 各一次。",redraw:self)

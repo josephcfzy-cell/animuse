@@ -651,6 +651,11 @@ struct DirectorFinish:Decodable,Sendable,Equatable {
         do { return try compileRuns(on:revising(canvas),active:&active) }
         catch let failure as DirectionFailure {
             guard failure.correction==nil,let i=active,runs.indices.contains(i) else { throw failure }
+            #if ANIMUSE_GLM_LIVE
+            let fields=["on","clip","follow","quad","brush","offsets","wash","路径","范围","上限","超出","交集","添加","投影","移动","层数"]
+            let related=fields.filter { failure.message.contains($0) }.joined(separator:"/")
+            print("Online finish group issue · \(i) · \(failure.site) · "+related)
+            #endif
             let reason="精描组下标 \(i)（从 0 开始） · "+failure.message
             throw DirectionFailure(reason,redraw:.run(i,canvas.layers.map(\.name)))
         }

@@ -3829,6 +3829,7 @@ enum DirectorStage {
         var result=[Int:[Int:Double]]()
         for (i,shot) in board.shots.enumerated() {
             for (actor,move) in shot.moves.enumerated() where DirectorBoard.isSprint(move) || shot.airborneCatch {
+                if board.inkYaw(actor) != nil { continue }
                 let direction=staging[i].end[actor]>staging[i].start[actor] ? 1.0 : -1.0
                 result[i,default:[:]][actor]=direction
                 for delta in [-1,1] {
@@ -10931,6 +10932,9 @@ enum DirectorStage {
             if let recalled = move.recalled { directions = exitDirections[recalled] }
             p.markers?.append(Marker(time:Double(cut.lowerBound)/24,name:"\(k+1) · \(shot.beat)",colorHex:"#FAB956"))
             for i in directions.indices where end[i] != from[i] {
+                // A view explicitly commissioned by the model is part of
+                // the art. Travel never authorizes a horizontal flip.
+                if rigs[i].inkYaw != nil { continue }
                 // Keep the established facing on holds and evasions; a profile
                 // should turn only before purposeful travel. Original artwork
                 // turns the same way: a leftward walk must not run backwards.

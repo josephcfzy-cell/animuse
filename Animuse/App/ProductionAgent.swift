@@ -252,12 +252,34 @@ struct DirectorBoard: Codable, Equatable {
 
     static let inkViewPrompt="\nChoose the drawn viewing angle for each freely standing character yourself. For a role who stays on a mark throughout the sequence without physical contact, prop work, travel or a separately staged turn, include integer yaw in that cast entry. It is the face and body angle in the actual drawing, measured from frontal toward screen left (negative) or screen right (positive). 0 faces the viewer, -90 and 90 are full profiles. All intermediate values are valid. Consider the subject of attention, silhouettes, expression and camera. Keep this one angle across the cuts. Choose the angle from this story. Omit yaw when the role needs a contact or travel rig. In EVERY cast entry include integer visibleEyes (0, 1 or 2) for the primary drawing, counting exposed, open eyes that can be animated. Choose from the actual anatomy, pose and occlusion at rest. A near-frontal human normally shows both even when speaking. Use 1 only when just one is visible. Use 0 for a concealed or closed gaze or a design without articulated eyes. A walking rig will be drawn in side view. Account for any deliberate concealment in design."
 
-    /// A single orientation can span the independent standing shots of
-    /// an actor. Contact solvers, travel and separately drawn turnarounds
-    /// still require their own registration. No search of the story text.
+    static let novelViewPrompt="""
+
+    In each cast entry choose visibleEyes (0, 1 or 2 exposed animated eyes) according to the anatomy, occlusion and view you choose for the drawing. For each independently standing, walking, running or jumping actor, also choose integer yaw from -90 to 90. It is the actual drawing angle, not a rotation effect. Zero faces the viewer. Negative values face screen left and positive values screen right. Absolute 90 is a full profile. Choose the angle according to the performance and direction of attention. The same drawing retains its handedness when it moves. Stage travel and gaze independently. Omit yaw on rigs requiring prop interaction, paired contact, planted hand support or separate turn drawings.
+    """
+
+    // A signed travel direction does not describe a drawing's viewing
+    // angle. An independent performer may move across the camera while
+    // looking at it, or step back. Keep that authored angle across cuts.
+    private func independentTravelView(_ actor:Int) -> Bool {
+        guard issuedWalking==true,shots.contains(where:{ shot in
+            guard shot.moves.indices.contains(actor) else { return false }
+            return DirectorFootwork.walks(shot.moves[actor]) || DirectorFootwork.needs(shot.moves[actor])
+        }) else { return false }
+        return shots.allSatisfy { shot in
+            guard shot.moves.indices.contains(actor),!Self.hasPerformanceContact(shot),
+                  shot.actorView?.actor != actor,shot.duel==nil,shot.handoff==nil,
+                  shot.handBeat==nil,shot.gestureTiming==nil,!shot.forwardCatch else { return false }
+            let move=shot.moves[actor]
+            return move=="静候" || move=="表情" || DirectorFootwork.walks(move) || DirectorFootwork.needs(move)
+        }
+    }
+
+    /// Explicit contacts and separately drawn turns still require
+    /// their own registration. Do not search the story for a view.
     func inkYaw(_ actor:Int) -> Int? {
-        guard cast.indices.contains(actor),let yaw=cast[actor].yaw,(-90...90).contains(yaw),
-              !shots.isEmpty,shots.allSatisfy({ shot in
+        guard cast.indices.contains(actor),let yaw=cast[actor].yaw,(-90...90).contains(yaw) else { return nil }
+        if independentTravelView(actor) { return yaw }
+        guard !shots.isEmpty,shots.allSatisfy({ shot in
                   shot.moves.indices.contains(actor) && ["静候","表情","点头","摇头"].contains(shot.moves[actor]) &&
                   !Self.hasPerformanceContact(shot) && shot.actorView?.actor != actor &&
                   shot.duel==nil && shot.handoff==nil && shot.handBeat==nil && shot.gestureTiming==nil &&
@@ -285,8 +307,10 @@ struct DirectorBoard: Codable, Equatable {
 
     func inkDirection(_ actor:Int) -> String {
         var view=inkFacing(actor)
-        if walkingDrawing(actor) {
-            view+=". Draw the travelling pose in side view with articulated near and far limbs."
+        if independentTravelView(actor) {
+            view+=". Draw independently articulated limbs with the perspective and foreshortening of this chosen view. Preserve the near and far silhouettes when they pass one another. The feet must work at the actual length you give them."
+        } else if walkingDrawing(actor) {
+            view+=". Draw articulated near and far limbs in the registered orientation needed for the contact."
         }
         guard cast.indices.contains(actor),let count=cast[actor].visibleEyes else { return view }
         switch count {
@@ -377,6 +401,8 @@ struct DirectorBoard: Codable, Equatable {
             }
         }
         var failures=[DirectionFailure]()
+        do { try requireDrawnFeet(actor,parts:parts) }
+        catch let issue as DirectionFailure { failures.append(issue) }
         do {
             try requireEyeDesign(actor,parts:parts)
             if tracking,let head=parts.first(where:{ $0.joint=="头" }) {
@@ -1395,9 +1421,24 @@ struct DirectorBoard: Codable, Equatable {
     func needsSeparatedPerformance(_ actor:Int)->Bool {
         shots.contains { $0.avoidActorOverlap==true || $0.originalPerformance?.contains(where:{$0.actor==actor && $0.avoidSelfOverlap==true}) == true }
     }
+    func needsDrawnFeet(_ actor:Int) -> Bool {
+        guard issuedBindings==true else { return false }
+        return shots.contains { shot in
+            guard shot.moves.indices.contains(actor) else { return false }
+            let move=shot.moves[actor]
+            return DirectorFootwork.needs(move) || (issuedWalking==true && DirectorFootwork.walks(move)) || shot.authoredSupport
+        }
+    }
+
     func performanceArtInstruction(_ actor:Int) -> String {
         let joints=performanceJoints(actor).filter { $0 != .head }
         var text = joints.isEmpty ? "" : "\nFor the original upper-body animation, draw actual non-weight-bearing arm pieces (\(Set(joints.map(\.part)).sorted().joined(separator:","))). Include six limb integers per required arm for shoulder, elbow, wrist and palm articulation. Arm artwork must not be a ground-supporting limb. Do not invent landmarks."
+        if needsDrawnFeet(actor) {
+            text += """
+
+            Your performance uses ground constraints. For BOTH 近腿 and 远腿 supply a separate connected drawing from hip to sole and limb:[kneeX,kneeY,ankleX,ankleY,toeX,0]. The last point is a support marker on the actual contact edge under the foot. Put it on painted ground at y=0. Keep each ankle at least 8 units above the ground, knee between hip and ankle, every bone at least 8 units long. Both feet rest on that same line in this bind drawing. Check the actual curve, not only its control handles. Include independent 近臂 and 远臂 with elbow, wrist and palm endpoints. Keep all six pivot coordinates in their own painted part. You control the designs, proportions and angle.
+            """
+        }
         let hands=fingerJoints(actor)
         if !hands.isEmpty {
             text += "\nThe actor performs a precise finger gesture. Draw the actual contours of a relaxed five-digit hand with valid separate fingers in anatomical thumb-to-little order on "+hands.sorted().joined(separator:", ")+". The engine bends each digit. Keep the neutral palm and wrist fully visible."
@@ -1420,13 +1461,13 @@ struct DirectorBoard: Codable, Equatable {
             text += "\nFor a torso punch, give 近臂 a visible skin-filled palm around its explicit end, wrist and elbow. Use a straight relaxed arm hanging from the forward shoulder, total length around 45% of the character height."
         }
         if shots.contains(where:{ $0.moves.indices.contains(actor) && Self.isSprint($0.moves[actor]) }) {
-            text += "\nRunning needs a side-view biped, two independent arms hanging clear of the floor and two full legs. Give BOTH legs limb:[kneeX,kneeY,ankleX,ankleY,toeX,0] with a slight natural knee bend, the ankle above the sole and the visible toe at y=0. Give both arms elbow, wrist and hand marks. Draw the neutral standing pose."
+            text += "\nFor running, keep two independent arms clear of the floor and articulate both legs in your chosen view. Give BOTH legs limb:[kneeX,kneeY,ankleX,ankleY,toeX,0] with a slight natural knee bend, the ankle above the sole and the visible toe at y=0. Give both arms elbow, wrist and hand marks. Draw the neutral standing pose."
         }
         if shots.contains(where:{ $0.forwardCatch }) {
             if shots.contains(where:{ $0.catchPerformance?.knees == true }) {
-                text += "\nFor a two-knee landing draw BOTH legs with matching thigh and shin lengths, hip and ankle levels and knee thickness. Each knee needs a filled rounded contour with actual vertices around the hinge, plus a distinct ankle and short foot. Leave the knees visible. No long skirt."
+                text += "\nFor a two-knee landing draw BOTH legs with matching thigh and shin lengths, hip and ankle levels and knee thickness. Each knee needs a filled rounded contour with actual vertices around the hinge, plus a distinct ankle and short foot. Leave the knees visible. Keep articulation clear in the lower-body design."
             }
-            text += "\nFor a forward stumble or dive and push back to standing draw a right-facing biped, no tail. Always author facing right even for leftward travel. The stage mirrors the complete rig once. Keep the near shoulder slightly behind the far shoulder, both close to torso centre. Draw separate hanging arms with explicit elbow, wrist and filled palm ends. Wrists slightly below hip height. Both knees bend to the right and both soles and marked toes touch y=0."
+            text += "\nFor a forward stumble or dive and push back to standing register the support joints facing right in the contact solver’s coordinates. For leftward support the stage reflects the complete rig once. Keep the near shoulder slightly behind the far shoulder, both close to torso centre. Draw separate hanging arms with explicit elbow, wrist and filled palm ends. Wrists slightly below hip height. Both knees bend to the right and both soles and marked toes touch y=0."
         }
         if shots.contains(where:{ $0.moves.indices.contains(actor) && $0.moves[actor]=="扑跃" }) {
             text += "\nFor a jumping biped, supply separate near and far legs with limb:[kneeX,kneeY,ankleX,ankleY,toeX,0]. Place both soles at y=0 with visible foot length, ankles above toes and knees slightly bent. Give both non-supporting arms explicit elbow, wrist and palm landmarks for the launch swing. Keep the drawing in neutral stance."
@@ -1460,14 +1501,52 @@ struct DirectorBoard: Codable, Equatable {
         }
     }
 
+    /// Check the two drawn ground contacts on the first complete draft.
+    /// This also runs when an optional upper-body take was not approved.
+    /// A layer named for a tail, ribbon or costume does not classify a rig.
+    private func requireDrawnFeet(_ actor:Int,parts:[DirectorPart]) throws {
+        guard needsDrawnFeet(actor),DirectorPartLayout.issuedOrder(parts) else { return }
+        let feet=["近腿","远腿"]
+        let missing=feet.filter { name in !parts.contains(where:{ $0.joint==name }) }
+        guard missing.isEmpty else {
+            throw DirectionFailure("承重缺少独立原画层 "+missing.joined(separator:"、"),redraw:.limbs(missing))
+        }
+        func value(_ n:Double) -> String { String((n*10).rounded()/10) }
+        func xy(_ p:Vec2) -> String { "["+value(p.x)+","+value(p.y)+"]" }
+        var faults=[String](),layers=[String]()
+        for part in parts where feet.contains(part.joint) {
+            let bottom=DirectorInk.paintBottom(part.art.shapes)
+            let bounds=part.art.bounds
+            let chain=part.limb
+            let toe=chain?.end
+            var report=[String]()
+            if let limb=chain,let toe {
+                if abs(toe.y)>1 { report.append("脚尖偏离地面") }
+                if limb.tip.y>=toe.y || limb.tip.y<=part.pivot.y { report.append("请核对踝的高度") }
+                if !limb.valid(from:part.pivot,in:bounds) { report.append("膝踝方向、轴点或链长无效") }
+            } else { report.append("需要六个 limb 坐标") }
+            if bottom.map({ abs($0)<=2 }) != true { report.append("实际鞋底偏离地面") }
+            guard !report.isEmpty else { continue }
+            let tip=toe.map(xy) ?? "缺少"
+            let ankle=chain.map { xy($0.tip) } ?? "缺少"
+            let ink=bottom.map(value) ?? "无"
+            let detail=part.joint+" 髋"+xy(part.pivot)+" 踝"+ankle+" 脚尖"+tip+"，曲线下缘 y="+ink
+            faults.append(detail+"。"+report.joined(separator:"、"))
+            layers.append(part.joint)
+            #if ANIMUSE_GLM_LIVE
+            print("Online foot registration · \(part.joint) · sole y \(ink) · \(report.joined(separator:" / "))")
+            #endif
+        }
+        if !layers.isEmpty {
+            let note="。反馈为登记后的舞台值。请在原稿坐标中修正，画到真实地面。保持髋位置。每条腿的 limb 给出膝、踝、接地脚尖。鞋底曲线和脚尖均在地面 y=0，踝在脚尖上方、髋下方。"
+            throw DirectionFailure(faults.joined(separator:"。")+note,redraw:.parts(layers))
+        }
+    }
+
     func requirePerformanceArt(_ actor:Int,parts:[DirectorPart],checkTurn:Bool = false,
                                trial:DirectorStage.SupportTrial? = nil,detailPending:Bool=false,deferBalance:Bool=false) throws {
         let measuredActor=issuedBindings==true && DirectorPartLayout.issuedOrder(parts)
-        let footSupport=measuredActor && shots.contains { shot in
-            guard shot.moves.indices.contains(actor) else { return false }
-            let move=shot.moves[actor]
-            return DirectorFootwork.needs(move) || (issuedWalking==true && DirectorFootwork.walks(move)) || shot.authoredSupport
-        }
+        let footSupport=measuredActor && needsDrawnFeet(actor)
         if measuredActor {
             var required=Set(performanceJoints(actor).map(\.part))
             if shots.contains(where:{ shot in
@@ -1487,23 +1566,7 @@ struct DirectorBoard: Codable, Equatable {
                 throw DirectionFailure("已提交的表演缺少独立图层 \(missing.joined(separator:"、"))，请补画这些部件并指定各自画序。",redraw:.limbs(missing))
             }
         }
-        // A tail, ribbon or other separately issued contour is not a
-        // leg classification. The actual chains and ground contacts
-        // determine whether the authored biped motion is executable.
-        if footSupport {
-            var faults=[String](),layers=[String]()
-            for name in ["近腿","远腿"] {
-                guard let part=parts.first(where:{ $0.joint==name }) else { continue }
-                if let limb=part.limb,let toe=limb.end,abs(toe.y)<=1,abs(part.art.bounds.maxY)<=2,
-                   limb.tip.y<toe.y,limb.tip.y>part.pivot.y,limb.valid(from:part.pivot,in:part.art.bounds) { continue }
-                let toe=part.limb?.end.map { String(Int($0.y.rounded())) } ?? "缺少"
-                faults.append("\(name) 脚尖 y=\(toe)，鞋底 y=\(Int(part.art.bounds.maxY.rounded()))。")
-                layers.append(name)
-            }
-            if !layers.isEmpty {
-                throw DirectionFailure(faults.joined()+"请保持原画坐标系。给出膝、踝、脚尖共六个 limb 坐标。登记后鞋底和脚尖在地面 y=0，脚踝在脚尖上方和髋下方。",redraw:.parts(layers))
-            }
-        }
+        if footSupport { try requireDrawnFeet(actor,parts:parts) }
         try requireDuelArt(parts)
         if checkTurn { try requireTurnLegArt(actor,parts:parts) }
         // Only request corrections while the artist can retry. A pinned
@@ -1547,7 +1610,7 @@ struct DirectorBoard: Codable, Equatable {
                 }
                 for name in ["近腿","远腿"] {
                     guard let leg=parts.first(where:{ $0.joint==name }),let limb=leg.limb,
-                          let toe=limb.end,abs(toe.y)<=1,abs(leg.art.bounds.maxY)<=2,
+                          let toe=limb.end,abs(toe.y)<=1,(footSupport || abs(leg.art.bounds.maxY)<=2),
                           limb.tip.y<toe.y,limb.tip.y>leg.pivot.y,
                           limb.valid(from:leg.pivot,in:leg.art.bounds) else {
                         throw DirectionFailure("跌坐起身、奔跑和跳跃角色需要两条完整腿链，请为近腿、远腿分别标注膝盖、脚踝、脚尖，脚尖和鞋底都应落在 y=0。")
@@ -5303,7 +5366,8 @@ struct DirectorService {
                     if drawing {
                         switch action {
                         case .eyeBinding?,.shade?,.seams?,.mouths?,.faceMap?,.limbs?: canPaint=true
-                        case let .parts(names)?: canPaint=names.count==1
+                        case let .parts(names)?:
+                            canPaint=names.count==1 || (groundFeet && names.count==2 && Set(names)==Set(["近腿","远腿"]))
                         default: break
                         }
                     }

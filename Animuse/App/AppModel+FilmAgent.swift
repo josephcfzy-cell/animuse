@@ -2171,7 +2171,7 @@ extension AppModel {
                     var instruction = language + DirectorBoard.lightInstructions(brief) + DirectorBoard.continuousWalkInstruction(brief)
                     if refinedArt { instruction += "\n" + (prose ? DirectorBoard.OriginalLook.painting : DirectorBoard.OriginalLook.instructions) }
                     if assets.actorIDs.isEmpty && !controls.turnaround && refinedArt {
-                        instruction += DirectorBoard.inkViewPrompt
+                        instruction += prose ? DirectorBoard.novelViewPrompt : DirectorBoard.inkViewPrompt
                     }
                     if controls.turnaround {
                         instruction += """
@@ -2741,7 +2741,7 @@ extension AppModel {
                             phase = "绘制角色 \(i+1)/\(count)"
                             let direction = board.inkDirection(i)
                             let needArm = board.needsTimedArm(i)
-                            let groundFeet = board.needsPerformanceSupport(i) || trial.pairedWalk || board.shots.contains { shot in
+                            let groundFeet = board.needsDrawnFeet(i) || board.needsPerformanceSupport(i) || trial.pairedWalk || board.shots.contains { shot in
                                 guard shot.moves.indices.contains(i) else { return false }
                                 let move=shot.moves[i]
                                 return shot.forwardCatch || DirectorBoard.isSprint(move) || move=="扑跃" ||

@@ -1645,7 +1645,7 @@ struct DirectorDrawing:Decodable {
     If an element has its own changing shape or position relative to the actor, put it in its own numbered layer. Draw the layer at rest overlapping its owner. You can animate up to four such layers right here, or in the final ink pass. For a visible change that contributes to the performance, including a fleeting mark on the face, draw that change separately. You decide the marks, the strokes that share one timing and when each is visible.
     Optional movement on a numbered layer only. Use keys with six integers per row [shot,percent,dx,dy,degrees,scalePercent], shot 1-based from the supplied beat list, 2–8 ordered rows per affected shot from 0 to 100 percent. dx,dy relative to your drawing within ±160, clockwise degrees, scale 25–200 (100 unchanged). Optional pivot [x,y] or [fixedX,fixedY,freeX,freeY] in actor space. For exposure changes add opacity inside movement, one 0–100 integer per key. The first opacity holds before your first key. The last pose holds through unlisted shots. Never move the base head or torso this way. No run. Omit movement when the layer should stay still.
     Use a single flat pieces array, back to front in the exact painter order you want on screen. Decide which layers pass behind or cover others in this view. Overlap each attachment with its base, and use only part,x,y,paths and optional cel on the attachment. Its x,y are inside its own drawing. It shares the owner's motion and skin. Keep all joint and acting controls on base pieces and leave required facial features and contacts visible.
-    If ground contact or a cast shadow is visible, paint it yourself. Only on 躯干, optionally include "ground" with keys paths (1–6 coloured closed contours) and opacity (1–100 integer percent per stroke). This separate plate follows the actor along the floor behind the body. Local floor coordinates x -240…240, y -96…96 with the floor line at 0. Match the actual stance, chosen light and view. Omit for no floor paint. No automatic shadow is added.
+    If ground contact or a cast shadow is visible, paint it yourself. Only on 躯干, optionally include "ground" with keys paths (1–6 coloured closed contours) and opacity (one integer percent 1–100 shared by all paths, OR an array of integer percentages 1–100 in the exact order of paths). This separate plate follows the actor along the floor behind the body. Local floor coordinates x -240…240, y -96…96 with the floor line at 0. Match the actual stance, chosen light and view. Omit for no floor paint. No automatic shadow is added.
     Draw complete underlying forms. On a torso, leg or arm with a hidden gap, optionally draw the missing paint with "underpaint" on the body piece (1–4 extra closed path strings, same solid colours as that piece, fully behind the later artwork). These paths are separate from the indexed paths array. Omit if already complete.
     Use ASCII JSON punctuation. Write each path on a single line in one quoted string. Separate paths and pieces with commas.
     For base pieces: Use x,y as the rotation pivot at the attachment joint, inside the bounds of that piece's own contours. Do not put the pivot on a different piece or outside the artwork. ALL path coordinates absolute world units: horizontal -240..240 centered at 0, top -520, feet y=0, y grows down. Overlap joints. For each arm or leg you can accurately articulate, include a piece-level "limb":[hingeX,hingeY,tipX,tipY] (elbow/wrist or knee/ankle), integers inside that part's own bounds. Draw a nearly extended bind pose with both segments at least 8 units long and no backward fold. For a biped that crouches or walks, prefer explicitly articulated near and far legs with six limb integers (knee, ankle, toe), aligned ground contacts and naturally bent knee direction. Do not invent landmarks on unsupported anatomy. For an independently articulated hand or foot, optionally append two integers endX,endY to limb (six integers total), the palm or toe endpoint inside the same piece. Its segment must be at least 8 units long, not fold backwards, and the two hinge transitions must be distinct. A right-angle ankle is allowed. Use four integers if unsure; never invent a hand or foot. Omit the field when the anatomy is uncertain or the piece is not an arm/leg. Do not invent joints. For an embrace-ready character, include six limb integers on BOTH arms and optionally a torso-only "embrace":[upperX,upperY,lowerX,lowerY] with two actual contact landmarks on the facing-side upper and lower torso inside its contours, separated vertically by at least 12 units. Omit if uncertain. Draw 14-48 layered solid contours for simple actors, up to 96 for complex layered designs, rich rim lights, eyes, silhouette, joints and shadows. Each standard path string: 6 hex digits, space, then M x y followed by L x y, Q cx cy x y or C cx cy cx cy x y, finish Z. Separate numbers with spaces. No other markup.
@@ -3391,7 +3391,7 @@ struct DirectorDrawing:Decodable {
         guard let torso=try support("躯干") else {
             throw DirectionFailure("躯干需要实际的连通底色。",redraw:.parts(["躯干"]))
         }
-        var seams=[String](),proofs=0
+        var seams=[String](),targets=[String](),proofs=0
         func mark(_ p:Vec2) -> String { "[\(Int(p.x.rounded())),\(Int(p.y.rounded()))]" }
         for part in parts where part.joint=="头" || part.limb != nil {
             try Task.checkCancellation()
@@ -3417,7 +3417,29 @@ struct DirectorDrawing:Decodable {
                     tip=joint+(plate.closest(to:q)-joint).rotated(by:radians)
                     edge=torso.closest(to:tip)
                 }
-                seams.append("\(part.joint)轴点 \(mark(joint)) 在 \(angle)° 时，主色面边缘约 \(mark(tip))，躯干连续底色边缘约 \(mark(edge))")
+                // Show the actual posed support islands. A plate-wide
+                // bounding box or a decorative stroke can hide this gap.
+                // Give positions relative to the solved pivot so the same
+                // observation remains useful after draft registration.
+                let target=part.joint=="头" ? "躯干" : part.joint
+                if !targets.contains(target) { targets.append(target) }
+                var panel=[String]()
+                for y in -8...8 {
+                    var row=""
+                    for x in -8...8 {
+                        let offset=Vec2(Double(x*3),Double(y*3))
+                        let moving=plate.holds(joint+offset.rotated(by:-radians))
+                        let fixed=torso.holds(joint+offset)
+                        row+=moving ? (fixed ? "*" : "P") : (fixed ? "T" : ".")
+                    }
+                    panel.append(row)
+                }
+                let context="。下面是该角度下的连通主色面。P 为\(part.joint)，T 为躯干，* 为重合，. 为空。中心是轴点，横向向右、纵向向下，每格 3 舞台单位。"
+                let position="\(part.joint)轴点 \(mark(joint)) 在 \(angle)° 时，主色面边缘约 \(mark(tip))，躯干连续底色边缘约 \(mark(edge))"
+                seams.append(position+context+"\n"+panel.joined(separator:"\n"))
+                #if ANIMUSE_GLM_LIVE
+                print("Online disconnected support · \(part.joint) · \(angle) degrees · distance \(tip.distance(to:edge))")
+                #endif
                 break
             }
         }
@@ -3425,7 +3447,12 @@ struct DirectorDrawing:Decodable {
         if GLM54LiveTest.enabled { print("Online support seams · \(proofs) overlaps · \(seams.count) breaks · \(turns.count) keyed angles") }
         #endif
         guard seams.isEmpty else {
-            throw DirectionFailure("接缝没有连到躯干主体。"+seams.joined(separator:"。")+"。坐标为落地后的舞台值。保留原画设计，只在躯干层把原有颈肩或髋部底色连续延伸到关节下方，留出运动交叠。孤立色块不能承托关节。",redraw:.parts(["躯干"]))
+            let guide="接缝没有连到躯干主体。以下为落地后舞台坐标。按原稿坐标在指定层续画连通底色，让关节在这些角度下仍有交叠。孤立色块不能承托关节。\n"
+            // For a moving limb repair that limb in the original joint
+            // frame. Under a rotating head the support belongs to the trunk.
+            // The full trunk can be reissued if all five ends need attention.
+            let repair:DirectorInk.Correction=targets.count<=4 ? .seams(targets) : .parts(["躯干"])
+            throw DirectionFailure(guide+seams.joined(separator:"\n"),redraw:repair)
         }
     }
 
