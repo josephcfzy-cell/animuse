@@ -5244,6 +5244,12 @@ enum DirectorStage {
         let dynamicSamples:Int
         let dynamicOutside:Int
         let worstMargin:Double
+        struct Excursion {
+            let frame:Int
+            let centre:Double
+            let limits:ClosedRange<Double>
+        }
+        var worst:Excursion?
     }
 
     static func supportMargin(_ x:Double,low:Double,high:Double) -> Double? {
@@ -5320,12 +5326,16 @@ enum DirectorStage {
         }
         var supported=0,outside=0,dynamic=0,dynamicOutside=0
         var worst=Double.infinity
+        var excursion:BalanceReport.Excursion?
         for i in samples.indices {
             let s=samples[i]
             guard let interval=s.support,let height=s.height,
                   let margin=supportMargin(s.centre.x,low:interval.lowerBound,high:interval.upperBound) else { continue }
             supported += 1
-            worst=min(worst,margin)
+            if margin<worst {
+                worst=margin
+                excursion = .init(frame:cut.lowerBound+i,centre:s.centre.x,limits:interval)
+            }
             if margin<0 { outside += 1 }
             // Exclude flight and takeoff/landing transitions from the
             // centered finite-difference acceleration diagnostic.
@@ -5338,7 +5348,7 @@ enum DirectorStage {
             }
         }
         guard supported>0,worst.isFinite else { return nil }
-        return .init(supported:supported,outside:outside,dynamicSamples:dynamic,dynamicOutside:dynamicOutside,worstMargin:worst)
+        return .init(supported:supported,outside:outside,dynamicSamples:dynamic,dynamicOutside:dynamicOutside,worstMargin:worst,worst:excursion)
     }
 
     private static func tagDrawnBalance(_ rig:Rig,shot:Int,cut:Range<Int>,in p:inout Project,flight:LeapEnvelope? = nil,
@@ -8067,6 +8077,33 @@ enum DirectorStage {
     /// A fixed optical axis for the entire swept set of marks. Intersect
     /// the ranges that keep the widest view on canvas and the closest view
     /// inside the safe area. Do not add movement to an unkeyed close-up.
+    /// An artist-defined set detail has its own address and exposure.
+    /// Measure only the selected paths, through any deformation and
+    /// camera shutter samples, without picking a character as a proxy.
+    private static func plateLens(_ index:Int,detail:DirectorScenery.Detail,cut:Range<Int>,window:[Int]?,
+                                  in p:inout Project) throws {
+        let bad=DirectionFailure("主景特写的选区在镜头中没有持续可见的路径，或超出取景容量。")
+        let times=try drawnWalkSampleTimes(cut,in:p,shutter:true)
+        guard p.camera.useTrackCenter,p.camera.multiplane==nil,p.camera.subjectCues==nil,p.camera.smartChannels==nil,
+              !times.isEmpty,p.layers.count+p.bones.count<=180_000/times.count else { throw bad }
+        let layer=p.layers[index]
+        var sweep:Rect?,span=0.0
+        for time in times {
+            try Task.checkCancellation()
+            let pose=Pose(project:p,time:time)
+            guard pose.isVisible(layer),let matrix=pose.layerTransform[layer.id],
+                  let art=layer.vectorArt(at:time,samplingPaint:false),
+                  detail.paths.lowerBound>=0,detail.paths.upperBound<=art.shapes.count else { throw bad }
+            let selected=art.shapes[detail.paths].flatMap { LiveCloth.polygon($0) }
+            let b=Rect.bounding(points:selected.map(matrix.apply))
+            guard !b.isEmpty else { throw bad }
+            span=max(span,b.width,b.height)
+            sweep=sweep?.union(b) ?? b
+        }
+        guard let box=sweep else { throw bad }
+        try frameInk(box,window:window,cut:cut,subjectSpan:span,in:&p)
+    }
+
     private static func frameInk(_ bounds:Rect,window:[Int]?,cut:Range<Int>,subjectSpan:Double?=nil,in p:inout Project) throws {
         let fail=DirectionFailure("特写原画没有足够的取景余量。请缩小或移动选区，让整个运动过程与画布四周保持距离。")
         let w=p.canvasWidth*0.5,h=p.canvasHeight*0.5
@@ -8892,6 +8929,19 @@ enum DirectorStage {
             guard let window = timing.window(cut), camera.useTrackCenter,
                   camera.multiplane?.camera3D?.enabled != true, camera.multiplane?.stereo == nil,
                   camera.subjectCues == nil, camera.smartChannels == nil else { throw problem }
+            if let gate=board.inkCamera {
+                try gate.validate(board)
+                guard let take=gate.take(i),take.keys != nil else { throw problem }
+                for frame in cut {
+                    let expected=try take.sample(frame,cut:cut,timing:timing)
+                    let time=film.frameClock.seconds(frame)
+                    guard abs(camera.zoom.value(at:time)-expected.zoom)<0.00001,
+                          abs(camera.x.value(at:time)-expected.center.x)<0.00001,
+                          abs(camera.y.value(at:time)-expected.center.y)<0.00001 else { throw problem }
+                }
+                notes.append("第 \(i+1) 镜 · 原画运镜 · \(timing.title) · \(window.count) 帧")
+                continue
+            }
             let first = window.lowerBound, last = window.upperBound
             let frames = Set([cut.lowerBound,first,last,cut.upperBound-1]).sorted()
             var expected = CameraAnimation()
@@ -9426,9 +9476,20 @@ enum DirectorStage {
     /// Recompute both chains from the inverse evaluated layer transform,
     /// including root lean and mirrored facing. No independent target clamp.
     static func applyOriginalSupport(_ performance:DirectorBoard.OriginalPerformance,rig:Rig,
-                                     cut:Range<Int>,in p:inout Project) throws -> Int {
+                                     cut:Range<Int>,in p:inout Project,shot:Int) throws -> Int {
         guard let keys=performance.body else { return 0 }
-        let bad=DirectionFailure("原创身体动作无法同时满足双脚接地、骨骼可达性与关节约束。")
+        func number(_ v:Double)->String { String(format:"%.2f",v) }
+        func fault(_ message:String,_ time:Double?=nil,revisable:Bool=true,line:UInt=#line)->DirectionFailure {
+            var whereAt="第 \(shot) 镜，角色 \(performance.actor)"
+            if let t=time {
+                let frame=t*24-Double(cut.lowerBound)
+                let percent=100*frame/Double(max(1,cut.count-1))
+                whereAt += "，镜内第 \(number(frame+1)) 帧（\(number(percent))%）"
+            }
+            var error=DirectionFailure(whereAt+"，"+message,line:line)
+            if revisable,performance.travel==nil { error.support=(shot-1,performance.actor) }
+            return error
+        }
         typealias Performance=DirectorBoard.OriginalPerformance
         let travel=performance.travel ?? 0
         let frames=try Performance.bodyFrames(keys,cut:cut,travel:travel)
@@ -9436,19 +9497,19 @@ enum DirectorStage {
         let spans=steps.isEmpty ? [] : try Performance.stepFrames(steps,cut:cut,travel:travel)
         func footGoal(_ j:Int,_ t:Double) throws -> Performance.FootSample {
             if steps.isEmpty { return .init(x:0,y:0,planted:true) }
-            guard let value=Performance.footSample(steps,spans:spans,foot:j==0 ? .near : .far,frame:t*24,travel:travel) else { throw bad }
+            guard let value=Performance.footSample(steps,spans:spans,foot:j==0 ? .near : .far,frame:t*24,travel:travel) else { throw fault("未取得足部轨迹。",t,revisable:false) }
             return value
         }
         guard rig.scale==1,p.layers.indices.contains(rig.base),p.layers.indices.contains(rig.shadow),
-              rig.joints["尾"]==nil else { throw bad }
+              rig.joints["尾"]==nil else { throw fault("角色比例或身体绑定不支持双足约束。",revisable:false) }
         let times=try drawnWalkSampleTimes(cut,in:p,shutter:true)
         guard !times.isEmpty,times.count<=1440,p.layers.count+p.bones.count<=500_000/times.count,
-              let first=times.first,let last=times.last else { throw bad }
+              let first=times.first,let last=times.last else { throw fault("镜头时长或舞台图层数超出支撑复核上限。",revisable:false) }
         let base=p.layers[rig.base]
         let x=base.anim.x.value(at:first),y=base.anim.y.value(at:first),sx=base.anim.scaleX.value(at:first)
         guard base.parentID==nil,base.pivot == .zero,abs(abs(sx)-1)<1e-7,
               abs(base.anim.scaleY.value(at:first)-1)<1e-7,abs(base.anim.rotation.value(at:first))<1e-7,
-              abs(base.anim.x.value(at:last)-x-performance.travelPixels)<1e-7,abs(base.anim.y.value(at:last)-y)<1e-5 else { throw bad }
+              abs(base.anim.x.value(at:last)-x-performance.travelPixels)<1e-7,abs(base.anim.y.value(at:last)-y)<1e-5 else { throw fault("根层初始变换或镜头首尾位置与走位不一致。",revisable:false) }
         let rest=Pose(project:p,time:first)
         struct Leg {
             let chain:[Int]
@@ -9463,20 +9524,20 @@ enum DirectorStage {
         for label in ["近腿","远腿"] {
             guard let chain=rig.drawnLimbs[label],chain.count==3,Set(chain).count==3,
                   chain.allSatisfy({p.bones.indices.contains($0)}),let i=rig.joints[label],
-                  p.layers.indices.contains(i) else { throw bad }
+                  p.layers.indices.contains(i) else { throw fault("\(label)缺少完整髋膝踝绑定。",revisable:false) }
             let a=p.bones[chain[0]],b=p.bones[chain[1]],foot=p.bones[chain[2]],layer=p.layers[i]
             guard layer.boundBoneIDs==[a.id,b.id,foot.id],b.parentID==a.id,foot.parentID==b.id,
                   foot.tags.contains("director:foot"),[a,b,foot].allSatisfy({!$0.isIKTarget && $0.ikTargetID==nil && abs($0.anim.rotation.value(at:first))<1e-6}),
                   let m=rest.layerTransform[layer.id],let ink=VectorPointPose(layer:layer,pose:rest),
-                  !ink.canvas.bounds.isEmpty,ink.canvas.bounds.maxY.isFinite else { throw bad }
+                  !ink.canvas.bounds.isEmpty,ink.canvas.bounds.maxY.isFinite else { throw fault("\(label)原画与腿链绑定不一致。",revisable:false) }
             let hip=rest.restHead(a),ankle=m.apply(rest.boneHead(foot)),toe=m.apply(rest.boneTail(foot))
             let bend=abs(b.restAngle)>1e-6 ? (b.restAngle>0 ? -1.0 : 1.0) : 1
             guard rest.restHead(foot).y>hip.y,rest.restTail(a).distance(to:rest.restHead(b))<1e-7,
                   rest.restTail(b).distance(to:rest.restHead(foot))<1e-7,
-                  abs(toe.y-(869+Double(performance.actor)*11))<=12 else { throw bad }
+                  abs(toe.y-(869+Double(performance.actor)*11))<=12 else { throw fault("\(label)足尖距地面超过 12 或髋膝踝链断开。",revisable:false) }
             legs.append(.init(chain:chain,layer:i,hip:hip,ankle:ankle,toe:toe,floor:ink.canvas.bounds.maxY,bend:bend))
         }
-        guard Set(legs.flatMap(\.chain)).count==6 else { throw bad }
+        guard Set(legs.flatMap(\.chain)).count==6 else { throw fault("近腿与远腿共享骨骼。",revisable:false) }
         var candidate=p
         var prior=[[0.0,0,0],[0.0,0,0]]
         var previousTime:Double?
@@ -9485,7 +9546,7 @@ enum DirectorStage {
         let fit=performance.allowPelvisFit == true && steps.isEmpty && travel==0
         for t in times {
             try Task.checkCancellation()
-            guard let sample=DirectorBoard.OriginalPerformance.bodySample(keys,frames:frames,frame:t*24,travel:travel) else { throw bad }
+            guard let sample=DirectorBoard.OriginalPerformance.bodySample(keys,frames:frames,frame:t*24,travel:travel) else { throw fault("缺少身体曲线样本。",t,revisable:false) }
             candidate.layers[rig.base].anim.x.setKey(time:t,value:x+sample.x,easing:.linear)
             candidate.layers[rig.base].anim.y.setKey(time:t,value:y+sample.y,easing:.linear)
             candidate.layers[rig.base].anim.rotation.setKey(time:t,value:sample.lean,easing:.linear)
@@ -9499,17 +9560,17 @@ enum DirectorStage {
                 for leg in legs {
                     guard let m=placement.layerTransform[p.layers[leg.layer].id],
                           let range=plantedDrop(hip:m.apply(leg.hip),ankle:leg.ankle,
-                              upper:p.bones[leg.chain[0]].length,lower:p.bones[leg.chain[1]].length) else { throw bad }
+                              upper:p.bones[leg.chain[0]].length,lower:p.bones[leg.chain[1]].length) else { throw fault("髋部下移无法让脚踝进入可达范围。",t) }
                     low=max(low,range.lowerBound)
                     high=min(high,range.upperBound)
                 }
-                guard low<=high else { throw bad }
+                guard low<=high else { throw fault("双脚同时锁定时髋部下移区间为空，范围 \(number(low))…\(number(high))。",t) }
                 limits.append(low...high)
             }
         }
         var drops=Array(repeating:0.0,count:times.count)
         if fit {
-            guard let resolved=plantedEnvelope(limits,times:times) else { throw bad }
+            guard let resolved=plantedEnvelope(limits,times:times) else { throw fault("髋部下移轨迹无法同时满足步点和限速。") }
             drops=resolved
         }
         let maxDrop=drops.max() ?? 0
@@ -9523,24 +9584,26 @@ enum DirectorStage {
             let placement=Pose(project:candidate,time:t)
             for (j,leg) in legs.enumerated() {
                 let a=p.bones[leg.chain[0]],b=p.bones[leg.chain[1]],foot=p.bones[leg.chain[2]]
-                guard let m=placement.layerTransform[p.layers[leg.layer].id] else { throw bad }
+                guard let m=placement.layerTransform[p.layers[leg.layer].id] else { throw fault("腿部缺少舞台变换。",t,revisable:false) }
                 let goal=try footGoal(j,t)
                 let offset=Vec2(goal.x,goal.y)
                 let ankle=m.inverted.apply(leg.ankle+offset),toe=m.inverted.apply(leg.toe+offset)
                 let d=ankle.distance(to:leg.hip),yaw=(toe-ankle).angle
                 let neutral=t==first || t==last
                 guard d.isFinite,d>=abs(a.length-b.length)-1e-6,d<=a.length+b.length+1e-6,
-                      abs(toe.distance(to:ankle)-foot.length)<1e-5 else { throw bad }
+                      abs(toe.distance(to:ankle)-foot.length)<1e-5 else {
+                    throw fault("\(j==0 ? "近" : "远")腿髋踝距离 \(number(d))，可达区间 \(number(abs(a.length-b.length)))…\(number(a.length+b.length))。",t)
+                }
                 let sol=IK.solve(root:leg.hip,l1:a.length,l2:b.length,target:ankle,bend:leg.bend)
                 let raw=neutral ? [0.0,0,0] : [sol.a*Angle.rad2deg-a.restAngle,
                     (sol.b-sol.a)*Angle.rad2deg-b.restAngle,(yaw-sol.b)*Angle.rad2deg-foot.restAngle]
                 for (k,index) in leg.chain.enumerated() {
                     let angle=prior[j][k]+Angle.difference(raw[k]*Angle.deg2rad,prior[j][k]*Angle.deg2rad)*Angle.rad2deg
                     guard angle.isFinite,abs(angle)<=180,
-                          abs((candidate.bones[index].constraints?.clamp(angle) ?? angle)-angle)<1e-6 else { throw bad }
+                          abs((candidate.bones[index].constraints?.clamp(angle) ?? angle)-angle)<1e-6 else { throw fault("\(j==0 ? "近" : "远")腿关节 \(k+1) 角度 \(number(angle)) 度超出骨骼限位。",t) }
                     if !steps.isEmpty || maxDrop>1e-6,let previousTime {
                         let dt=t-previousTime
-                        guard dt>0,abs(angle-prior[j][k])<=540*dt+1e-6 else { throw bad }
+                        guard dt>0,abs(angle-prior[j][k])<=540*dt+1e-6 else { throw fault("\(j==0 ? "近" : "远")腿关节 \(k+1) 转速超过每秒 540 度。",t) }
                     }
                     prior[j][k]=angle
                     candidate.bones[index].anim.rotation.setKey(time:t,value:angle,easing:.linear)
@@ -9559,12 +9622,12 @@ enum DirectorStage {
                   abs(root.anim.y.value(at:t)-y-target.y-drops[index])<1e-6,
                   abs(root.anim.rotation.value(at:t)-target.lean)<1e-6,
                   abs(root.anim.scaleX.value(at:t)-sx)<1e-6,
-                  abs(root.anim.scaleY.value(at:t)-1)<1e-6 else { throw bad }
+                  abs(root.anim.scaleY.value(at:t)-1)<1e-6 else { throw fault("身体曲线落键后与原稿不一致。",t,revisable:false) }
             let pose=Pose(project:candidate,time:t)
             meaningful = meaningful || abs(target.x)+abs(target.y+drops[index])+abs(target.lean)>1
             if maxDrop>1e-6 {
                 let point=Vec2(target.x,target.y+drops[index])
-                if let previousRoot,point.distance(to:previousRoot)>120*(t-times[index-1])+1e-6 { throw bad }
+                if let previousRoot,point.distance(to:previousRoot)>120*(t-times[index-1])+1e-6 { throw fault("髋部位移速度超过每秒 120。",t) }
                 previousRoot=point
             }
             var contacts=0
@@ -9578,42 +9641,56 @@ enum DirectorStage {
                       m.apply(pose.boneHead(foot)).distance(to:leg.ankle+offset)<1e-4,
                       m.apply(pose.boneTail(foot)).distance(to:leg.toe+offset)<1e-4,
                       let ink=VectorPointPose(layer:layer,pose:pose),!ink.canvas.bounds.isEmpty,
-                      ink.canvas.bounds.maxY.isFinite,ink.canvas.bounds.maxY<=leg.floor+8,
-                      goal.y > -12 || ink.canvas.bounds.maxY<=leg.floor+goal.y+8 else { throw bad }
+                      ink.canvas.bounds.maxY.isFinite else {
+                    throw fault("\(j==0 ? "近" : "远")腿踝或趾未锁定在目标点。",t)
+                }
+                let cap=leg.floor+8+(goal.y > -12 ? 0 : goal.y)
+                if ink.canvas.bounds.maxY>cap {
+                    throw fault("\(j==0 ? "近" : "远")腿原画底端 \(number(ink.canvas.bounds.maxY))，允许下限 \(number(cap))，请调整重心或步点。",t)
+                }
                 let ankle=m.apply(pose.boneHead(foot)),toe=m.apply(pose.boneTail(foot))
                 footX.append(toe.x)
                 if goal.planted { contactX += [ankle.x,toe.x] }
             }
-            guard contacts>=1 else { throw bad }
+            guard contacts>=1 else { throw fault("双脚同时离地。",t) }
             if !steps.isEmpty {
                 guard footX.count==2,originalFootOrder(legs[1].toe.x-legs[0].toe.x,footX[1]-footX[0]),
-                      let low=contactX.min(),let high=contactX.max(),high-low>=1 else { throw bad }
+                      let low=contactX.min(),let high=contactX.max(),high-low>=1 else { throw fault("双足交叉或支撑区间不足 1。",t) }
                 var centre=0.0
                 for (label,weight) in balanceWeights {
                     guard let i=rig.joints[label],let ink=VectorPointPose(layer:candidate.layers[i],pose:pose),
-                          !ink.canvas.bounds.isEmpty,ink.canvas.bounds.center.x.isFinite else { throw bad }
+                          !ink.canvas.bounds.isEmpty,ink.canvas.bounds.center.x.isFinite else { throw fault("缺少可测量的身体部件 \(label)。",t,revisable:false) }
                     centre += ink.canvas.bounds.center.x*weight
                 }
-                guard let margin=supportMargin(centre,low:low,high:high),margin>=0 else { throw bad }
+                guard let margin=supportMargin(centre,low:low,high:high),margin>=0 else { throw fault("重心 x=\(number(centre))，脚底可支撑 x=\(number(low))…\(number(high))。正方向向右。",t) }
                 worstSupport=min(worstSupport,margin)
             }
             if contacts==1 { singleSupport += 1 } else { doubleSupport += 1 }
             for label in ["近臂","远臂"] {
                 guard let index=rig.joints[label],let ink=VectorPointPose(layer:candidate.layers[index],pose:pose),
                       !ink.canvas.bounds.isEmpty,ink.canvas.bounds.maxY.isFinite,
-                      ink.canvas.bounds.maxY<=869+Double(performance.actor)*11+2 else { throw bad }
+                      ink.canvas.bounds.maxY<=869+Double(performance.actor)*11+2 else { throw fault("\(label)没有有效画幅或已穿过地面。",t) }
             }
         }
-        guard meaningful || !steps.isEmpty else { throw bad }
+        guard meaningful || !steps.isEmpty else { throw fault("身体曲线没有有效位移。") }
         // The existing balance estimator is an approximate diagnostic,
         // not a force proof. A missing diagnostic must not become a pass.
         let contact:((Int,Int)->Bool)? = steps.isEmpty ? nil : { frame,j in
             Performance.footSample(steps,spans:spans,foot:j==0 ? .near : .far,frame:Double(frame),travel:travel)?.planted == true
         }
-        guard let report=try auditDrawnBalance(rig,cut:cut,in:candidate,contact:contact),
-              report.supported==cut.count,report.outside==0 else { throw bad }
+        guard let report=try auditDrawnBalance(rig,cut:cut,in:candidate,contact:contact) else {
+            throw fault("无法复核脚底位置或身体重心。",revisable:false)
+        }
+        guard report.supported==cut.count else {
+            throw fault("足底支撑区间缺失 \(cut.count-report.supported) 帧，请检查步点。",revisable:!steps.isEmpty)
+        }
+        if report.outside>0,let e=report.worst {
+            let time=candidate.frameClock.seconds(e.frame)
+            let movable=e.frame>cut.lowerBound && e.frame<cut.upperBound-1
+            throw fault("全镜 \(report.outside) 帧重心越界，最差处重心 x=\(number(e.centre))，脚底可支撑 x=\(number(e.limits.lowerBound))…\(number(e.limits.upperBound))。舞台 x 正方向向右。",time,revisable:movable)
+        }
         if !steps.isEmpty {
-            guard singleSupport>0,doubleSupport>0,worstSupport.isFinite else { throw bad }
+            guard singleSupport>0,doubleSupport>0,worstSupport.isFinite else { throw fault("步点缺少单脚或双脚支撑阶段。") }
             candidate.layers[rig.base].tags.append("director:original-step-support:\(cut.lowerBound):\(singleSupport):\(doubleSupport):\(worstSupport)")
         }
         if maxDrop>1e-6 {
@@ -10286,6 +10363,7 @@ enum DirectorStage {
         func finishStageLap(_ section:StaticString) {}
         #endif
         checkpoint?("校验分镜与动作时钟")
+        try board.inkCamera?.validate(board)
         _ = try board.checked(brief:brief)
         try board.validateClock(seconds)
         guard (6...60).contains(seconds),board.shots.count <= seconds*2,sources.count == board.cast.count else { throw DirectionFailure("请确认片长和所有角色素材。") }
@@ -10763,7 +10841,10 @@ enum DirectorStage {
                             sprintFacing:runningDirections[k]?[i],restArms:rests[i])
                     }
                 }
-                if shot.cameraTiming != nil { continue }
+                // These camera keys are installed on the complete film
+                // clock after the sparse blocking samples. Do not add
+                // keyword-triggered pans or lens-specific breathing.
+                if board.inkCamera != nil || shot.cameraTiming != nil { continue }
                 let middle = (positions[0]+positions[positions.count-1])*9.6
                 var z = 1.0, cx = 960.0, cy = 540.0
                 switch shot.lens {
@@ -10868,7 +10949,28 @@ enum DirectorStage {
                     p.layers[head].anim.rotation.setKey(time:time,value:base.value(at:time)+lean,easing:.linear)
                 }
             }
-            if let timing = shot.cameraTiming {
+            if let sheet=board.inkCamera {
+                if let take=sheet.take(k),take.keys != nil {
+                    for frame in cut {
+                        let key=try take.sample(frame,cut:cut,timing:shot.cameraTiming)
+                        let t=p.frameClock.seconds(frame)
+                        let ease:Easing=frame==cut.upperBound-1 ? .segmentStep : .linear
+                        p.camera.x.setKey(time:t,value:key.center.x,easing:ease)
+                        p.camera.y.setKey(time:t,value:key.center.y,easing:ease)
+                        p.camera.zoom.setKey(time:t,value:key.zoom,easing:ease)
+                    }
+                } else if DirectorCameraPlan.detail(shot) {
+                    // Registration view until the animated detail has real
+                    // bounds. frameInk will replace both ends and every
+                    // intermediate frame after the final poses are known.
+                    for frame in [cut.lowerBound,cut.upperBound-1] {
+                        let t=p.frameClock.seconds(frame)
+                        p.camera.x.setKey(time:t,value:p.canvasWidth/2,easing:.segmentStep)
+                        p.camera.y.setKey(time:t,value:p.canvasHeight/2,easing:.segmentStep)
+                        p.camera.zoom.setKey(time:t,value:1,easing:.segmentStep)
+                    }
+                } else { throw DirectionFailure("第 \(k+1) 镜没有模型的运镜指令。") }
+            } else if let timing = shot.cameraTiming {
                 try timedLens(timing,lens:shot.lens,blocking:move,cut:cut,camera:&p.camera)
             }
             if let match = matched[k] {
@@ -11073,7 +11175,7 @@ enum DirectorStage {
                     if !motion.curves.isEmpty {
                         samples = try applyOriginalPerformance(motion,rig:rig,cut:cut,in:&candidate,shot:k+1)
                     }
-                    let support=try applyOriginalSupport(motion,rig:rig,cut:cut,in:&candidate)
+                    let support=try applyOriginalSupport(motion,rig:rig,cut:cut,in:&candidate,shot:k+1)
                     let collision=try auditOriginalCollision(rig,cut:cut,in:candidate)
                     return (candidate,samples,support,collision)
                 }
@@ -11232,7 +11334,7 @@ enum DirectorStage {
         let cameraIntent = FilmAgentStory.routingBrief(brief)
         let explicitCamera = ["固定机位","横移","推近","拉远","特写","俯拍","仰拍","镜头","机位","全景","双人景"]
             .contains(where:cameraIntent.contains)
-        if !explicitCamera,walks.isEmpty,matches.isEmpty,carryRun==nil,
+        if board.inkCamera != nil || !explicitCamera,walks.isEmpty,matches.isEmpty,carryRun==nil,
            !blocking.contains(where:{ $0.recalled != nil || $0.matchCamera }),
            sources.allSatisfy({ if case .drawing = $0 { return true }; return false }) {
             let members = framingMembers(rigs,in:p)
@@ -11293,7 +11395,7 @@ enum DirectorStage {
         // Contact shots already have verified IK. Do not invalidate that
         // proof with a generic full-body reframe: include the actual palms,
         // both heads/torsos, acting arm art and the shared prop instead.
-        if !explicitCamera,walks.isEmpty,matches.isEmpty,carryRun==nil,
+        if board.inkCamera != nil || !explicitCamera,walks.isEmpty,matches.isEmpty,carryRun==nil,
            !blocking.contains(where:{ $0.recalled != nil || $0.matchCamera }),
            rigs.count==2,sources.allSatisfy({ if case .drawing = $0 { return true }; return false }) {
             let members = framingMembers(rigs,in:p)
@@ -11392,6 +11494,7 @@ enum DirectorStage {
         let fixed=["固定","锁定","横移","定镜","静止机位","全身入镜","全程全景","不推近","俯拍","仰拍",
                    "locked","static camera","full body","wide shot"]
         func eligible(_ i:Int) -> Bool {
+            if board.inkCamera?.take(i)?.keys != nil { return false }
             let specified=directedInk && DirectorBoard.DetailLens(rawValue:board.shots[i].lens) != nil
             return !lockedCamera.contains(i) && !matchedShots.contains(i) &&
                 blocking[i].start==blocking[i].end && blocking[i].recalled==nil &&
@@ -11404,9 +11507,24 @@ enum DirectorStage {
             // change across a cut. No pose or prop copy for the camera.
             for (i,cut) in cuts.enumerated() where eligible(i) {
                 let shot=board.shots[i]
+                if shot.lens==DirectorBoard.DetailLens.fixture.rawValue {
+                    let place=locations[i]
+                    let number=locations.prefix(i+1).filter { $0==place }.count
+                    guard let detail=originalSets?[place]?.focusInk(shot:number),
+                          let layer=p.layers.firstIndex(where:{ $0.tags.contains("film-set:"+place) &&
+                              $0.tags.contains("film-ink-detail") && $0.name==place+" · "+detail.piece }) else {
+                        // A layout-only pass may run before the set exists.
+                        if includeScenery { throw DirectionFailure("第 \(i+1) 镜缺少指定布景选区。") }
+                        continue
+                    }
+                    try plateLens(layer,detail:detail,cut:cut,window:board.inkWindow(i),in:&p)
+                    p.layers[layer].tags.append("director:detail:\(i+1):"+shot.lens)
+                    inserts[i]=p.layers[layer].id
+                    continue
+                }
                 guard shot.lens==DirectorBoard.DetailLens.held.rawValue,let id=shot.prop else { continue }
                 guard let slot=possessions[id]?.layer else { throw DirectionFailure("持物特写缺少原始道具图层。") }
-                try heldLens(slot,cut:cut,issued:true,window:shot.inkFrame,in:&p)
+                try heldLens(slot,cut:cut,issued:true,window:board.inkWindow(i),in:&p)
                 p.layers[slot].tags.append("director:detail:\(i+1):"+shot.lens)
                 inserts[i]=p.layers[slot].id
             }
@@ -11457,7 +11575,7 @@ enum DirectorStage {
                 // A left-facing drawing already sits on the other side
                 // of the eye line, before any shot-level reflection.
                 guard let target=try detailLens(lens,base:rigs[actor].base,index:index,head:skull,
-                        cut:cut,location:locations[i],set:nil,reversed:skull.portrait.map { $0.view == .left } ?? (actor==1),inkFrame:shot.inkFrame,in:&p)
+                        cut:cut,location:locations[i],set:nil,reversed:skull.portrait.map { $0.view == .left } ?? (actor==1),inkFrame:board.inkWindow(i),in:&p)
                 else { throw DirectionFailure("镜 \(i+1) 双人表演特写无法完整保留指定演员的眼睛或面孔，请调整站位或使用普通近景。") }
                 p.layers[target].tags.append("director:detail:\(i+1):"+lens.rawValue)
                 portraits.insert(i)
@@ -11480,7 +11598,7 @@ enum DirectorStage {
             for (i,cut) in cuts.enumerated() where i>framedThrough && eligible(i) {
                 let shot=board.shots[i]
                 if let lens=detail(i) {
-                    if lens == .held,board.issuedBindings==true { continue }
+                    if directedInk,board.issuedBindings==true,lens == .held || lens == .fixture { continue }
                     if lens == .held,let key=shot.prop,let slot=possessions[key]?.layer {
                         var last=i
                         while cuts.indices.contains(last+1) {
@@ -11538,7 +11656,7 @@ enum DirectorStage {
                     if let index=rigs[0].joints["头"],
                        let target=try detailLens(lens,base:rigs[0].base,index:index,head:skull,cut:cut,
                             location:locations[i],set:originalSets?[locations[i]],insertRig:rigs[0],
-                            localShot:locations.prefix(i+1).filter { $0==locations[i] }.count,contact:sliderFrames,inkFrame:shot.inkFrame,in:&p) {
+                            localShot:locations.prefix(i+1).filter { $0==locations[i] }.count,contact:sliderFrames,inkFrame:board.inkWindow(i),in:&p) {
                         p.layers[target].tags.append("director:detail:\(i+1):"+lens.rawValue)
                         if lens.isInsert { inserts[i]=p.layers[target].id }
                         else { portraits.insert(i) }
@@ -14839,13 +14957,21 @@ enum DirectorStage {
             }
             if lens == .fixture {
                 guard let plate=p.layer(inserts[i]),plate.tags.contains("film-ink-detail"),plate.tags.contains(tag),
-                      rigs.count==1 else { throw DirectionFailure("主景特写缺少该镜头指定的布景路径。") }
+                      !rigs.isEmpty else { throw DirectionFailure("主景特写缺少该镜头指定的布景路径。") }
                 isolated.insert(i)
             }
         }
-        guard !isolated.isEmpty,let rig=rigs.first else { return }
+        guard !isolated.isEmpty else { return }
         let clock=p.frameClock
-        for index in [rig.base,rig.shadow] {
+        // Hand-bound layers live outside the actor group. Include them
+        // in the same exposure change, preserving their exact tracks.
+        var excluded=Set(rigs.flatMap { [$0.base,$0.shadow] })
+        if board.issuedBindings==true {
+            for i in p.layers.indices where p.layers[i].tags.contains("director:ink-grasp") {
+                excluded.insert(i)
+            }
+        }
+        for index in excluded.sorted() {
             let source=p.layers[index].anim.opacity
             guard !source.isMuted,source.modifier==nil else { throw DirectionFailure("主景特写无法保留角色原始曝光。") }
             var exposure=source
@@ -16947,7 +17073,7 @@ extension DirectorStage {
             for (i,cut) in active.enumerated() where !cut.isEmpty {
                 guard let lens=detail(i) else { continue }
                 guard yaw==final,try detailLens(lens,base:root,index:index,head:part,cut:cut,location:places[i],
-                                  set:sets?[places[i]],reversed:true,inkFrame:board.shots[i].inkFrame,in:&candidate) != nil else { return [] }
+                                  set:sets?[places[i]],reversed:true,inkFrame:board.inkWindow(i),in:&candidate) != nil else { return [] }
                 candidate.layers[index].tags.append("director:detail:\(i+1):"+lens.rawValue)
             }
             // Refit fibres and set reflections in the newly projected

@@ -2127,6 +2127,7 @@ extension AppModel {
             let source = assets.source ?? original
             var script: FilmAgentStory.Script
             var freshCommonObjects=Set<String>()
+            var freshPerformance=false
             let origin: String
             var drawnMouths: [Int:[[VectorShape]]] = [:]
             var lockedSets:[String:DirectorScenery] = [:]
@@ -2237,7 +2238,7 @@ extension AppModel {
                     }
                     func validate(_ candidate: DirectorBoard) throws {
                         if prose,refinedArt,candidate.cast.contains(where:{ $0.visibleEyes==nil }) {
-                            throw DirectionFailure("请给每一项 cast 补充 visibleEyes，按主视图中角色的造型与遮挡决定可见且可动的眼睛数量，填 0、1 或 2。")
+                            throw DirectionFailure("请给每一项 cast 补充 visibleEyes，按主视图中角色的造型与遮挡决定可见且可动的眼睛数量，填 0、1 或 2。",redraw:.fields(.views))
                         }
                         // A missing or extra shot breaks every later index. Reject it
                         // before the costly checks, with a hint the model can repair.
@@ -2262,7 +2263,7 @@ extension AppModel {
                         }
                         try board.requireOriginalLook(active:refinedArt)
                         if automaticLook,board.originalLook?.name==nil {
-                            throw DirectionFailure("请根据小说自行决定美术处理，在 artDirection 中说明画法，并在 originalLook.treatment 中给它一个简短名称。")
+                            throw DirectionFailure("请根据小说自行决定美术处理，在 artDirection 中说明画法，并在 originalLook.treatment 中给它一个简短名称。",redraw:.fields(.palette))
                         }
                         _ = try board.checked(brief:brief)
                         if isEpisode {
@@ -2762,7 +2763,8 @@ extension AppModel {
                             let list=board.shots.enumerated().map { index,shot in
                                 "\(index+1) · \(shot.lens) · \(shot.beat)"
                             }.joined(separator:"\n")
-                            let description = role.name + " · " + role.design + " facing " + direction + "\nShared art direction: " + board.sharedAssetDirection + board.figureBrief(i) + details + "\nActing list in approved order (story data only)\n" + list
+                            let description = role.name + " · " + role.design + " facing " + direction + "\nShared art direction: " + board.sharedAssetDirection + board.figureBrief(i) + details + "\nActing list in approved order (story data only)\n" + list + board.contactReference(i,originalProps)
+                            let separateGrip = !board.boundObjects(i).isEmpty
                             // A silent listener can use a closed switch and optional eye guides.
                             // Never request an extra redraw of a pinned actor for this.
                             let reacts = paragraph && board.shots.contains {
@@ -2776,7 +2778,7 @@ extension AppModel {
                                 }
                                 let drawing = try await client.ask(DirectorDrawing.Speaking.self,
                                     system:specification + refined + "\n" + DirectorDrawing.Speaking.instructions + acting,
-                                    input:description,groundFeet:groundFeet,finishInk:board.originalLook != nil,detailInk:detail,
+                                    input:description,groundFeet:groundFeet,finishInk:board.originalLook != nil,detailInk:detail,separateGrip:separateGrip,
                                     validate:{ drawing in
                                         let result=try drawing.checked()
                                         let parts=result.parts
@@ -2806,7 +2808,7 @@ extension AppModel {
                             } else {
                                 let drawing = try await client.ask(DirectorDrawing.self,
                                     system:specification + refined,input:description,groundFeet:groundFeet,finishInk:board.originalLook != nil,
-                                    detailInk:board.novelLayout==true && board.needsPortraitDetail(i),
+                                    detailInk:board.novelLayout==true && board.needsPortraitDetail(i),separateGrip:separateGrip,
                                     validate:{ drawing in
                                         let parts = try drawing.parts()
                                         try board.requireFaceScale(i,parts:parts,cels:[])
@@ -2946,6 +2948,20 @@ extension AppModel {
                     }
                 }
                 try await assembleCast()
+                if staged.issuedBindings==true,staged.inkCamera==nil,!assets.hasBackdrop,
+                   assets.actorIDs.isEmpty,!reuseCast,saved==nil,resume==nil {
+                    freshPerformance=staged.shots.contains { shot in
+                        (shot.originalPerformance ?? []).contains { $0.body != nil && $0.travel==nil }
+                    }
+                    let sheet=try DirectorCameraPlan.requests(staged,brief:brief,cuts:voicePlan.paced(staged).cuts(seconds),sources:sources)
+                    if !sheet.isEmpty {
+                        update("按原画构图和运镜",0.373)
+                        let plan=try await client.directCamera(staged,requests:sheet,brief:brief)
+                        try check()
+                        staged.inkCamera=plan
+                        filmAgent.steps.append("模型按原画范围编排 \(plan.camera.count) 镜构图与运镜")
+                    }
+                }
                 hold = nil
                 if controls.turnaround {
                     // The shot compiler expects exactly the views used by the script.
@@ -3174,7 +3190,7 @@ extension AppModel {
             let count = board.shots.count
             update("编排动作与镜头",0.38)
             var contactArtist:DirectorService?
-            if !freshCommonObjects.isEmpty,board.novelLayout==true,!isEpisode,dubbing==nil,
+            if !freshCommonObjects.isEmpty || freshPerformance,board.novelLayout==true,!isEpisode,dubbing==nil,
                !assets.hasBackdrop,!reusedAssembledArt,script.shotRepair==nil {
                 let manual=configured.trimmingCharacters(in:.whitespacesAndNewlines)
                 if let model=manual.isEmpty ? CloudWire.pickModel(detectedModels) : manual,!model.isEmpty {
@@ -3183,10 +3199,18 @@ extension AppModel {
                 }
             }
             let staging=try await worker.compileWithContacts(actingScript(),brief:brief,seconds:seconds,source:source,
-                hasBackdrop:assets.hasBackdrop,trace:trace,eligible:freshCommonObjects,artist:contactArtist)
+                hasBackdrop:assets.hasBackdrop,trace:trace,eligible:freshCommonObjects,rebalance:freshPerformance,artist:contactArtist)
             try check()
             var film=staging.film
             let reviewed=staging.reviewed
+            if let measured=staging.balanced {
+                board=measured
+                script.board=measured
+                for i in measured.shots.indices {
+                    voiceScript.board.shots[i].originalPerformance=measured.shots[i].originalPerformance
+                }
+                filmAgent.steps.append("模型已根据完整原画的支撑范围修订重心，画稿、运镜和上身表演保持不变")
+            }
             // Only publish a revision once the whole shot, including both
             // wrists and the camera, compiles with the model's new controls.
             if !reviewed.isEmpty {
@@ -3201,7 +3225,7 @@ extension AppModel {
             }
             // Only measure a fresh direct drawing. Never submit imported art,
             // a user's project, audio, images or a recovered dubbing take.
-            var restaged=false
+            var restaged=staging.balanced != nil
             if board.novelLayout==true,dubbing==nil,!assets.hasBackdrop,!reusedAssembledArt,
                script.shotRepair==nil,let sets=script.originalSets,sets.values.allSatisfy({ $0.issuedInk==true }),
                script.sources.allSatisfy({ source in
@@ -5290,11 +5314,11 @@ actor FilmStageCompiler {
 private actor FilmAgentWorker {
     private let stageCompiler=FilmStageCompiler()
 
-    // Only this run's model-produced common contacts are eligible.
+    // Only this run's model-produced common contacts or body curves are eligible.
     // No library assets, resume material or edits leave the device.
     func compileWithContacts(_ script:FilmAgentStory.Script,brief:String,seconds:Int,source:Project,
-                             hasBackdrop:Bool,trace:ProductionTrace,eligible:Set<String>,
-                             artist:DirectorService?) async throws -> (film:Project,reviewed:[String:DirectorPropDrawing]) {
+                             hasBackdrop:Bool,trace:ProductionTrace,eligible:Set<String>,rebalance:Bool,
+                             artist:DirectorService?) async throws -> (film:Project,reviewed:[String:DirectorPropDrawing],balanced:DirectorBoard?) {
         var proposed=script
         // A new commission can only position a shared drawing once both
         // actors have real measurements. Discard this pending copy if
@@ -5308,14 +5332,34 @@ private actor FilmAgentWorker {
         // A reach repair can expose a previously unmeasurable occlusion.
         // Review each kind of failure only once on this draft.
         var reachChecked=Set<String>(),visibilityChecked=Set<String>()
+        var attempts=[Int:[Int:Int]]()
         while true {
             try Task.checkCancellation()
             do {
                 let film=try await compile(proposed,brief:brief,seconds:seconds,source:source,
                                            hasBackdrop:hasBackdrop,trace:trace)
-                return (film,reviewed)
+                return (film,reviewed,attempts.isEmpty ? nil : proposed.board)
+            } catch let error as DirectionFailure {
+                // A body curve can pass the early leg-distance check and
+                // still fail on the final rig, e.g. a rotated silhouette
+                // moves its projected centre of mass outside both feet.
+                let before=proposed.board
+                guard rebalance,let artist,let witness=error.support,
+                      before.issuedBindings==true,before.novelLayout==true,
+                      before.shots.indices.contains(witness.index),before.cast.indices.contains(witness.actor),
+                      proposed.sources.indices.contains(witness.actor),
+                      case let .drawing(parts)=proposed.sources[witness.actor],DirectorPartLayout.issuedOrder(parts),
+                      (attempts[witness.index]?[witness.actor] ?? 0)<2 else { throw error }
+                attempts[witness.index,default:[:]][witness.actor,default:0] += 1
+                let trial=DirectorStage.SupportTrial(cuts:before.cuts(seconds),brief:brief)
+                trace.step("实测重心 · "+error.message)
+                #if ANIMUSE_GLM_LIVE
+                print("Online support proof · "+error.message)
+                #endif
+                proposed.board=try await artist.reviseBalance(before,actor:witness.actor,index:witness.index,
+                    parts:parts,trial:trial,brief:brief,issue:error)
             } catch let reach as DirectorGripRevision.Reach {
-                let name=reach.name,board=script.board
+                let name=reach.name,board=proposed.board
                 let newIssue=reach.coverage.isEmpty ? reachChecked.insert(name).inserted : visibilityChecked.insert(name).inserted
                 guard let artist,eligible.contains(name),newIssue,
                       board.novelLayout==true,board.requiresSharedGrips(name),

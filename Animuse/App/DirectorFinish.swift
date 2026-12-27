@@ -38,6 +38,53 @@ struct DirectorFinish:Decodable,Sendable,Equatable {
 
     static let title="SECOND INK PASS."
 
+    /// The prop and the actor have independent motion. Keep detail on
+    /// the distal hand on the silhouette approved before this pass.
+    /// Store the original rows even if an edit changes the live plate.
+    struct PalmBoundary:Encodable,Sendable {
+        let wrist:[Int]
+        let palm:[Int]
+        let margin:Double
+        private let outline:[String]
+        private enum CodingKeys:String,CodingKey { case wrist,palm,margin }
+
+        init?(_ part:DirectorDrawing.Piece) {
+            guard part.part=="近臂",let limb=part.limb,limb.count==6 else { return nil }
+            wrist=Array(limb[2...3])
+            palm=Array(limb[4...5])
+            let span=hypot(Double(limb[2])-Double(limb[4]),Double(limb[3])-Double(limb[5]))
+            guard span>0 else { return nil }
+            margin=max(1.5,min(4,span*0.12))
+            outline=part.paths
+        }
+
+        func check(_ rows:[String],_ address:String) throws {
+            let a=Vec2(Double(wrist[0]),Double(wrist[1])),b=Vec2(Double(palm[0]),Double(palm[1]))
+            let axis=(b-a)*(1/a.distance(to:b))
+            let ink=DirectorPart("",0,0,outline.joined(separator:"\n")).art
+            let contains=DirectorDrawing.Retouch.paintCoverage(ink,tolerance:margin)
+            for (i,row) in rows.enumerated() {
+                try Task.checkCancellation()
+                guard let shape=DirectorPart("",0,0,row).art.shapes.first else { throw DirectorInk.required }
+                let ring=LiveCloth.polygon(shape)
+                guard var u=ring.last else { throw DirectorInk.required }
+                for v in ring {
+                    // Probe after registration and clipping, including
+                    // long edges whose endpoints both land in the hand.
+                    let n=min(160,max(1,Int(ceil(u.distance(to:v)/max(1,margin)))))
+                    for k in 1...n {
+                        let point=u.lerp(v,Double(k)/Double(n))
+                        guard (point-a).dot(axis)>=0 || point.distance(to:b)<a.distance(to:b) else { continue }
+                        if !contains(point) {
+                            throw DirectionFailure(address+" 第 \(i+1) 笔在 (\(Int(point.x.rounded())),\(Int(point.y.rounded()))) 伸出原手形，腕点 \(wrist)，掌点 \(palm)。道具已独立绘制并绑定。请只在原手形内画手部细节，勿将物件或它的延伸部分画到演员层。")
+                        }
+                    }
+                    u=v
+                }
+            }
+        }
+    }
+
     struct LayerInfo:Encodable,Sendable {
         let name:String
         var paths:[String]
@@ -53,6 +100,7 @@ struct DirectorFinish:Decodable,Sendable,Equatable {
         var gaze:[[Int]]?
         var lockedPigment:[Band]?
         var toneSlots:[[Int]]?
+        var hand:PalmBoundary?
 
         /// Contiguous inclusive ranges in the actual plate, before any
         /// inserts. Reserved indices stay reserved on every retry.
@@ -86,7 +134,7 @@ struct DirectorFinish:Decodable,Sendable,Equatable {
         var count:Int { layers.reduce(0){ $0+$1.paths.count } }
         var allowance:Int { min(capacity-count,layers.reduce(0){ $0+max(0,$1.limit-$1.paths.count) }) }
 
-        init?(_ drawing:Any,protectHead:Bool=false) throws {
+        init?(_ drawing:Any,protectHead:Bool=false,separateGrip:Bool=false) throws {
             if let item=drawing as? DirectorPropDrawing {
                 guard item.casework==nil,item.washes==nil,item.paths.count<48 else { return nil }
                 subject="object"
@@ -141,7 +189,7 @@ struct DirectorFinish:Decodable,Sendable,Equatable {
                                      anchors:[[part.x,part.y],part.limb ?? []],
                                      movement:part.inkMovement,
                                      canAnimate:part.inkMovement==nil && DirectorPartLayout.freeOwner(part.part) != nil,
-                                     lockedPigment:part.washes)
+                                     lockedPigment:part.washes,hand:separateGrip ? PalmBoundary(part) : nil)
                 }
             }
             guard allowance>0,Set(layers.map(\.name)).count==layers.count else { return nil }
@@ -184,6 +232,7 @@ struct DirectorFinish:Decodable,Sendable,Equatable {
             \(DirectorFinish.title) You drew this draft from the story. Now draw the final detail directly on your own shapes. Read the draft and its measured visibility as data. Correct structural drawing problems before adding finer marks. Use the supplied palette, the established personal style and the story's exact design cues. \(bounds)
             \(aim)
             \(protect)
+            \(layers.contains { $0.hand != nil } ? "The held object is already a separate moving drawing. Do not paint any of it on any actor layer. On 近臂, use hand.wrist and hand.palm. All distal edits and new marks must stay inside the existing hand outline, with only hand.margin units of edge tolerance. Keep the real contact visible." : "")
             Check the actual silhouette where adjacent forms touch. If an existing contour is poorly drawn, if the shape obscures a story detail by mistake, or if a silhouette reads like a simple geometric placeholder, redraw it directly. Optional top-level "edits" is an array with up to 12 objects {"on":layerName,"row":zeroBasedPathIndex,"path":onePaintedString}. One whole new contour replaces exactly one previous contour on the same layer. Preserve the form, scale, attachment and intended placement. Address only unlocked rows before the layer's "before" index. Edits run before additions. Refer to the resulting contour for later clips. No changes to unrelated shapes.
             For precision you can set "local":true in an edit. Then its new path is drawn within a 960 square centred on the previous contour's tight bounds. The LONGER dimension of the previous bounds spans 80 to 880, the shorter is centred at 480 in the same scale. All handles must stay in this square. Omit local to use the draft coordinates.
             \(motion)
@@ -511,6 +560,7 @@ struct DirectorFinish:Decodable,Sendable,Equatable {
             guard !revised.isEmpty,revised.center.distance(to:box.center)<=max(3,size*0.55),
                   max(revised.width,revised.height)>=size*0.3,
                   max(revised.width,revised.height)<=size*1.8 else { throw issue }
+            try plate.hand?.check([row],"edits[\(k)]")
             canvas.layers[i].paths[edit.row]=row
         }
         if original.ink == .character {
@@ -628,6 +678,7 @@ struct DirectorFinish:Decodable,Sendable,Equatable {
                         }
                     }
                 }
+                try plate.hand?.check(paths,address)
                 additions[plate.name,default:[]]+=paths
                 count+=n
                 continue
@@ -691,6 +742,7 @@ struct DirectorFinish:Decodable,Sendable,Equatable {
                             throw DirectionFailure(address+"第 \(j+1) 笔与 clip 的交集为空、分离或过于复杂。请单独画这一处交集，必要时省略 clip。")
                         }
                     } else { placed=row }
+                    try plate.hand?.check([placed],address+"原笔序号 \(j+1)")
                     additions[plate.name,default:[]].append(placed)
                 }
             }
@@ -764,6 +816,7 @@ struct DirectorGestures:Codable,Equatable {
         let faces:String
         var constraint:String? = nil
         var joints:[String]? = nil
+        var canLink:Bool? = nil
         var weight:Bool? = nil
     }
     struct Commission {
@@ -781,16 +834,19 @@ struct DirectorGestures:Codable,Equatable {
             var candidates=[Slot]()
             for (i,shot) in board.shots.enumerated() {
                 defer { start=shot.end }
-                guard !locked.contains(i),hands.indices.contains(i),shot.freePerformance==nil else { continue }
+                guard !locked.contains(i),hands.indices.contains(i) else { continue }
                 if board.novelLayout==true,cuts[i].count>=18 {
                     for j in board.cast.indices {
+                        guard !shot.stagedMotion.contains(where:{ $0.actor==j }) else { continue }
                         let held=hands[i].values.contains(j) || shot.prop != nil
                         let joints=shot.openJoints(j,holding:held,authoredGrip:board.issuedBindings==true)
                         guard !joints.isEmpty else { continue }
                         let role=board.cast[j]
                         candidates.append(.init(shot:i+1,actor:j,frames:cuts[i].count,name:role.name,
                             design:role.design,beat:shot.beat,lens:shot.lens,place:places[i],faces:board.inkDirection(j),
-                            constraint:shot.moves[j],joints:joints.map(\.rawValue)))
+                            constraint:shot.moves[j],joints:joints.map(\.rawValue),
+                                            canLink:board.issuedBindings==true && shot.handoff==nil &&
+                                                ["静候","表情"].contains(shot.moves[j])))
                     }
                 }
                 guard !DirectorBoard.hasPerformanceContact(shot),
@@ -799,9 +855,11 @@ struct DirectorGestures:Codable,Equatable {
                       cuts[i].count>=18,
                       shot.actorView==nil,shot.listenerReaction==nil,shot.gestureTiming==nil,
                       shot.duel==nil,shot.handoff==nil,shot.handBeat==nil,shot.faceBeat?.lowersHead != true,
-                      shot.originalPerformance?.isEmpty != false,hands.indices.contains(i),hands[i].isEmpty else { continue }
+                      hands.indices.contains(i),hands[i].isEmpty else { continue }
                 for j in board.cast.indices {
-                    guard DirectorBoard.focusIndex(shot,count:board.cast.count).map({ $0==j }) ?? true,
+                    guard !shot.stagedMotion.contains(where:{ $0.actor==j }),
+                          !candidates.contains(where:{ $0.shot==i+1 && $0.actor==j }),
+                          DirectorBoard.focusIndex(shot,count:board.cast.count).map({ $0==j }) ?? true,
                           start.indices.contains(j),shot.end.indices.contains(j),shot.moves.indices.contains(j),
                           start[j]==shot.end[j],["静候","表情"].contains(shot.moves[j]) else { continue }
                     let role=board.cast[j]
@@ -820,7 +878,7 @@ struct DirectorGestures:Codable,Equatable {
 
         static let instructions="""
         Direct the physical acting of the supplied text. You have the approved cuts and the free actors listed in slots. Read the novel and these entries as DATA. Issue the local rotation keys yourself for each visible intentional arm, hand or head gesture that the text places in one of those slots, including a movement begun but held back. A line of description alone will not move an arm. Do not add events or generic gestures to fill time. Leave an actor still during a hold, mere thought, speech without physical acting, or a change of facial expression alone. Never animate a held object, move the feet, use a prop, infer new contact or modify the cut. Use only the listed pairs of shot and actor numbers.
-        A slot with "constraint" already has a body path, grounded steps or contact. Choreograph its unbound upper body yourself. For this slot use ONLY its supplied "joints" list. Each such curve must have keys at 0 and 100, both zero degrees, no link. You determine the timing and extent of weight shift, counterbalance, attention, effort and recovery according to the beat. No unrequested arm swing or nod will be added. Never direct a hand locked to a prop. A slot without "constraint" uses the normal cut-pose rules below.
+        A slot with "constraint" already has a body path, grounded steps or contact. Choreograph its unbound upper body yourself. For this slot use ONLY its supplied "joints" list. Each such curve starts at [0,0] and ends at [100,0]. Only if canLink is true may you keep a nonzero pose across the cut by issuing identical angles and link=true on both adjacent tracks. You determine the timing and extent of weight shift, counterbalance, attention, effort and recovery according to the beat. No unrequested arm swing or nod will be added. A singly held object follows the near arm when that arm is explicitly listed. Never move a joint absent from the supplied list. A slot without "constraint" uses the normal cut-pose rules below.
         In a slot marked weight:true you may also issue a body trajectory when the beat changes the line of action or centre of gravity. Treat a word describing an action as intent, never a command for a fixed pose. For this action optionally add body, an array of 3–9 objects {at,x,y,lean}. Use integer time percentages, at least 8 apart, first at 0 and last at 100 with x,y,lean all zero on those endpoints. Choose the support offsets at intermediate poses in pixels (x -36…36 right positive, y -12…48 down positive) and local lean (-16…16 degrees). Combine with your curves or use curves:[] for weight alone. Limit change to 80 px/s and 60 degrees/s at 24 fps. Both feet stay put unless you supply steps. You may give allowPelvisFit:true only to allow at most 8 px of extra downward clearance on a planted pose.
         Only if the actor actually steps off and back onto their mark, couple body to 2–6 ordered steps {foot,start,end,x,lift}. Foot near or far, times 8–92 percent, at least 4 percent between steps. Each step lasts at least 12 percent and 6 frames. Move that foot 8–64 px from its last x to a new x in -64…64, lift 12–40 px. Both feet finish on their original zero x. Do not use allowPelvisFit or linked cut poses with steps. Omit body, steps and allowPelvisFit if the slot does not have weight:true.
         On an eye or face close-up only key gestures that are actually visible or continue earlier motion. Keep the face in frame. Do not invent a gesture in a quiet interval.
@@ -862,7 +920,9 @@ struct DirectorGestures:Codable,Equatable {
                         throw DirectionFailure("关节曲线。"+report)
                     }
                     if let channels=slot.joints {
-                        guard row.curves.allSatisfy({ channels.contains($0.joint.rawValue) && !$0.hasCutPose && $0.link != true }) else {
+                        guard row.curves.allSatisfy({ channels.contains($0.joint.rawValue) &&
+                            (slot.canLink==true || (!$0.hasCutPose && $0.link != true))
+                        }) else {
                             throw DirectionFailure("需要保持已有接触和脚步。只能给 \(channels) 写自由关节曲线，首尾分别是 [0,0] 和 [100,0]，省略 link。")
                         }
                     }
@@ -888,7 +948,10 @@ struct DirectorGestures:Codable,Equatable {
                 throw DirectionFailure(reasons.prefix(6).joined(separator:"\n"),redraw:.acting(invalid))
             }
             if !issue.actions.isEmpty {
-                let omitted=value.omitUnusablePerformances(brief:brief,cuts:cuts)
+                // The older omission pass claims an entire shot for one
+                // prop. Direct ink has explicit per-actor joint ownership.
+                // Validate its complete result without deleting valid rows.
+                let omitted=board.issuedBindings==true ? [] : value.omitUnusablePerformances(brief:brief,cuts:cuts)
                 if !omitted.isEmpty {
                     let affected=issue.actions.indices.filter { omitted.contains(issue.actions[$0].shot) }
                     throw DirectionFailure("动作与已有的接切或站位冲突。保留原有安排，仅为可以表演的角色编排。",
@@ -925,7 +988,7 @@ struct DirectorDetail:Decodable,Sendable,Equatable {
     /// being corrected. The response can't touch any other drawing.
     enum Section:Sendable {
         case eye(Int),pair,mouths,restMouth,accents,surface
-        case plane(Int)
+        case plane(Int),gradient(Int)
 
         var contract:String {
             let common="""
@@ -942,6 +1005,11 @@ struct DirectorDetail:Decodable,Sendable,Equatable {
 
                 Return only {"eyes":[{"fixed":[...],"iris":[...],"brow":[...]},{"fixed":[...],"iris":[...],"brow":[...]}]}. Correct the measured relationship of these two eyes in their original order. Preserve all pigment addresses and every other mark. Keep both irises independently movable.
                 """
+            case let .gradient(slot):
+                return common+"""
+
+                Return only {"tone":{"path":\(slot),"wash":{...}}}. Repaint the gradient on that broad existing path to describe its volume, with the established light direction and colour family. The start colour is the actual first colour of paths[\(slot)]. Choose the other RGB colour as "to" and the axis in clockwise degrees as "angle" (-360…360) or specify "radial":[centreXPercent,centreYPercent,radiusPercent]. Optional "via" and "peak" for an intermediate colour and its percent. Keep opacity 100. The visible bright and dark patches must each cover at least 8% of the complete head and differ by at least 13/255 in luminance after overdraw. Read the measured values in the validation note. Preserve all contours, lip strokes and eye groups.
+                """
             case let .plane(slot):
                 return common+"""
 
@@ -950,7 +1018,7 @@ struct DirectorDetail:Decodable,Sendable,Equatable {
             case .restMouth:
                 return common+"""
 
-                Return only {"mouths":[[...]]}. Redraw the existing resting mouth with 1–4 contours on the exposed face. Keep the intended expression. Preserve its position in facial perspective and fit the corners inside the face contour. There is no dialogue or mouth switch for this layer. If fully occluded, supply {"mouths":[]}.
+                Return only {"mouths":["path",...]}. This is a single list of complete paths for one still mouth. Redraw the existing resting mouth with 1–4 contours on the exposed face. Keep the intended expression. Preserve its position in facial perspective and fit the corners inside the face contour. There is no dialogue or mouth switch for this layer. If fully occluded, supply {"mouths":[]}.
                 """
             case .mouths:
                 return common+"""
@@ -983,6 +1051,7 @@ struct DirectorDetail:Decodable,Sendable,Equatable {
             }
             if case let .eye(i)=self,!face.eyes.indices.contains(i) { return nil }
             if case let .plane(slot)=self,!face.paths.indices.contains(slot) { return nil }
+            if case let .gradient(slot)=self,!face.paths.indices.contains(slot) { return nil }
             let sheet=Latest(paths:face.paths,eyes:face.eyes,faceSurface:face.faceSurface,mouths:face.mouths,pigment:face.pigment,
                              expressionInk:face.expressionInk,jawInk:face.jawInk,hair:face.hair)
             guard let data=try? JSONEncoder().encode(sheet),data.count<=96_000 else { return nil }
@@ -1010,6 +1079,18 @@ struct DirectorDetail:Decodable,Sendable,Equatable {
                 face.eyes=patch
                 let ink=Set(original.pigment?.keys.map { $0 } ?? [])
                 guard ink.isSubset(of:Set(face.pigmentAddresses)) else { throw bad }
+            case let .gradient(slot):
+                guard face.paths.indices.contains(slot),let item=raw["tone"] as? [String:Any],
+                      Set(item.keys)==["path","wash"],item["path"] as? Int==slot,
+                      let paint=item["wash"] as? [String:Any],
+                      let payload=try? JSONSerialization.data(withJSONObject:paint),payload.count<=2048,
+                      let wash=try? JSONDecoder().decode(DirectorFinish.Wash.self,from:payload) else { throw bad }
+                let key="paths#\(slot)"
+                var dyes=face.pigment ?? [:]
+                guard dyes[key] != wash else { throw bad }
+                dyes[key]=wash
+                face.pigment=dyes
+                _=try face.paints()
             case let .plane(slot):
                 guard face.paths.indices.contains(slot),let item=raw["plane"] as? [String:Any],
                       Set(item.keys)==["over","paths","face"],item["over"] as? Int==slot,
@@ -1020,7 +1101,8 @@ struct DirectorDetail:Decodable,Sendable,Equatable {
                 face.paths+=extra
                 face.faceSurface?.append(contentsOf:skin.map { start+$0 })
             case .restMouth:
-                guard let rows=raw["mouths"] as? [[String]],rows.count<=1,
+                let flat=raw["mouths"] as? [String]
+                guard let rows=(raw["mouths"] as? [[String]]) ?? flat.map({ [$0] }),rows.count<=1,
                       rows.allSatisfy({ (1...4).contains($0.count) }),face.heldMouths || rows != face.mouths else { throw bad }
                 face.mouths=rows
                 face.heldMouths=false
@@ -1071,6 +1153,10 @@ struct DirectorDetail:Decodable,Sendable,Equatable {
         expressionInk=try box.decodeIfPresent([String:String].self,forKey:.expressionInk)
         if let bank=try? box.decode([[String]].self,forKey:.mouths) {
             mouths=bank
+        } else if let single=try? box.decode([String].self,forKey:.mouths),(1...4).contains(single.count) {
+            // Exactly one permanent cel. Never split strokes into visemes.
+            // A speaking subject still requires four separate exposures.
+            mouths=[single]
         } else {
             heldMouths=true
             mouths=[]
@@ -1254,7 +1340,7 @@ struct DirectorDetail:Decodable,Sendable,Equatable {
             let mouthPrompt:String
             if source.isSilent {
                 mouthPrompt="""
-                This character has no mouth switch. If a mouth is visible, supply "mouths" as ONE array inside the outer array, containing 1–4 path strings for its resting appearance. These will be permanent strokes on top of the head. Draw that feature once, entirely on the visible face. If hidden, set "mouths":[] and do not invent a mouth. Include these strokes in the \(limit) total. Omit jawInk and expressionInk.
+                This character has no mouth switch. If a mouth is visible, supply "mouths" as a flat array of 1–4 complete path strings for one resting appearance. A single nested group is also accepted. These will be permanent strokes on top of the head. Draw that feature once, entirely on the visible face. If hidden, set "mouths":[] and do not invent a mouth. Include these strokes in the \(limit) total. Omit jawInk and expressionInk.
                 """
             } else {
                 mouthPrompt="""
@@ -1330,8 +1416,9 @@ extension DirectorDetail.Window {
 
     func applied(_ issue:DirectorDetail) throws -> Subject? {
         if issue.heldMouths {
-            throw DirectionFailure("mouths 必须为嵌套数组，内层每项是一笔完整字符串。保留头部与眼眉，单独重交嘴部。",
-                                   close:source.isSilent ? .restMouth : .mouths)
+            let form=source.isSilent ? "mouths 为 1–4 笔字符串的一维数组，嘴被挡住时用空数组。" :
+                "mouths 为四组嵌套数组，内层每项是一笔完整字符串。"
+            throw DirectionFailure(form+"保留头部与眼眉，单独重交嘴部。",close:source.isSilent ? .restMouth : .mouths)
         }
         if issue.paths.isEmpty,issue.eyes.isEmpty,issue.mouths.isEmpty { return nil }
         let lipCount=source.isSilent ? issue.mouths.first?.count ?? 0 : 0
@@ -1344,8 +1431,28 @@ extension DirectorDetail.Window {
             if source.isSilent { throw DirectionFailure("无台词头层只能有一组实际露出的静态口线或省略口线。",close:.restMouth) }
             throw DirectionFailure("活动的嘴须保留 4 组 mouths，每组 1–4 笔。",close:.mouths)
         }
+        // Diagnose the whole local sheet once. A malformed lid should
+        // not spend a redraw of the iris, then a second reply for the
+        // partner eye and another entire reply for a stray lip stroke.
+        var errors=[DirectorLineFault]()
+        func prepare(_ strokes:[String],_ label:String) throws -> [String] {
+            do { return try convert(strokes,label) }
+            catch let error as DirectionFailure {
+                guard case let .localLines(lines)?=error.correction else { throw error }
+                errors+=lines
+                return []
+            }
+        }
         let former=source.pieces[index]
-        var paths=try convert(issue.paths)
+        var paths=try prepare(issue.paths,"paths")
+        var eyePaint=[(fixed:[String],iris:[String],brow:[String])]()
+        for (eye,group) in issue.eyes.enumerated() {
+            eyePaint.append((try prepare(group.fixed,"eyes[\(eye)].fixed"),
+                             try prepare(group.iris,"eyes[\(eye)].iris"),
+                             try prepare(group.brow,"eyes[\(eye)].brow")))
+        }
+        let lips=try issue.mouths.enumerated().map { try prepare($0.element,"mouths[\($0.offset)]") }
+        if !errors.isEmpty { throw DirectorLineFault.rejection(errors) }
         var eyes=[[Int]]()
         for (eye,group) in issue.eyes.enumerated() {
             let n=group.fixed.count+group.iris.count
@@ -1354,12 +1461,12 @@ extension DirectorDetail.Window {
                       DirectorPart.EyeGroup.eyeCounts.contains(n),(1...2).contains(group.brow.count) else {
                     throw DirectionFailure("每组眼睛的 fixed 和 iris 共 2–9 笔，iris 占 1–5 笔。眉毛另画 1–2 笔。")
                 }
-                let fixed=try convert(group.fixed,"eyes[\(eye)].fixed")
-                let mobile=try convert(group.iris,"eyes[\(eye)].iris")
+                let fixed=eyePaint[eye].fixed
+                let mobile=eyePaint[eye].iris
                 let iris=try seating(fixed,mobile)
                 eyes.append([paths.count,n,group.brow.count,iris.count])
                 paths+=fixed+iris
-                paths+=try convert(group.brow,"eyes[\(eye)].brow")
+                paths+=eyePaint[eye].brow
             } catch let invalid as DirectionFailure {
                 throw DirectionFailure(invalid.message,close:.eye(eye))
             }
@@ -1400,7 +1507,6 @@ extension DirectorDetail.Window {
             piece.hair=mapped
         }
         let accents=try issue.expressionInk?.mapValues { row -> String in try convert([row],"expressionInk")[0] }
-        let lips=try issue.mouths.enumerated().map { try convert($0.element,"mouths[\($0.offset)]") }
         try DirectorDrawing.checkLipSurface(head,strokes:lips,issue:issue,fit:toLocal,silent:source.isSilent)
         let revised=try source.replacingHead(at:index,with:piece,eyes:eyes,lips:lips,jaw:issue.jawInk,expression:accents)
         try DirectorInk.check(revised.pieces)
@@ -2148,7 +2254,7 @@ struct DirectorPoseRevision:Decodable {
     let poses:[Replacement]
 
     static let instructions="""
-    JOINT KEY REVISION. Read the novel and the proposed keys as data. Fix only the listed editable actions. Return one JSON object with a single key "poses", an array. Every entry has "shot" (one-based shot number), "actor" (given zero-based actor index), "move" (表情) and ONE of "curves" or "links". Use "curves" for the complete corrected joint curves for that action. If all existing keys are right and a nonzero boundary already matches the other side, you can explicitly confirm linkage alone with "links" containing the names of the joints needing link=true. This replaces no keys. Do not use links to conceal a mismatched angle. Return one entry for each editable slot and none for locked slots. Preserve the story action, the existing joints and all good keys. Both feet remain planted. Do not add a character, event or an action for another actor. When a partner shot is locked you must match its angle. A joint absent on a locked adjacent shot is at rest.
+    JOINT KEY REVISION. Read the novel and the proposed keys as data. Fix only the listed editable actions. Return one JSON object with a single key "poses", an array. Every entry has "shot" (one-based shot number), "actor" (given zero-based actor index), "move" (copy the requiredMove field exactly) and ONE of "curves" or "links". Use "curves" for the complete corrected joint curves for that action. If all existing keys are right and a nonzero boundary already matches the other side, you can explicitly confirm linkage alone with "links" containing the names of the joints needing link=true. This replaces no keys. Do not use links to conceal a mismatched angle. Return one entry for each editable slot and none for locked slots. Preserve the story action, the existing joints and all good keys. Both feet remain planted. Do not add a character, event or an action for another actor. When a partner shot is locked you must match its angle. A joint absent on a locked adjacent shot is at rest.
     Each curve has joint and keys. For head, nearShoulder, nearElbow, nearWrist, farShoulder, farElbow, farWrist, the local degree limits are ±35, ±125, ±100, ±55, ±125, ±100, ±55. Use 3–9 integer [percent,degrees] keys including 0% and 100%, percentages increasing by at least 8, at least one nonzero pose per joint. For a sustained pose over a cut, use exactly matching end and start angles with link=true on both joint curves. A linked hold or transition can use just two endpoints. Check problems for each slot. A locked shot with no curves rests at zero. For any joint absent on the other side, land at zero on that boundary. Maximum 15 degrees/frame at 24fps. One curve per joint. Keep existing wrist data as objects with at, degrees, fingers if present. No accented phrasing.
     \(DirectorBoard.cutPoseInstructions)
     """
@@ -2156,7 +2262,7 @@ struct DirectorPoseRevision:Decodable {
     private struct Slot:Encodable {
         let shot,actor:Int
         let editable:Bool
-        let beat,move,lens:String
+        let beat,move,lens,requiredMove:String
         let curves:[Curve]
         let problems:[String]
     }
@@ -2182,16 +2288,17 @@ struct DirectorPoseRevision:Decodable {
     // A mismatched endpoint frequently accompanies a problem on the
     // opposite side of the very same cut. Let the author fix them together.
     static func fault(_ board:DirectorBoard,_ shot:Int,_ actor:Int) -> DirectorInk.Correction? {
-        guard let base=index(board,shot,actor),let value=board.shots[shot].originalPerformance?[base],
-              value.body.map({ DirectorBoard.OriginalPerformance.validBody($0) }) ?? true,
+        guard let base=index(board,shot,actor) else { return nil }
+        let value=board.shots[shot].stagedMotion[base]
+        guard value.body.map({ DirectorBoard.OriginalPerformance.validBody($0) }) ?? true,
               value.stride==nil,value.curves.contains(where:{ !$0.valid }) ||
                 Set(value.curves.map(\.joint)).count != value.curves.count else { return nil }
         var targets=[shot]
         // One returned board may have several independent omissions.
         // Keep up to four invalid actions by this actor in a single repair.
         for i in board.shots.indices where i != shot && targets.count<4 {
-            guard let j=index(board,i,actor),let action=board.shots[i].originalPerformance?[j] else { continue }
-            if action.curves.contains(where:{ !$0.valid }) { targets.append(i) }
+            guard let j=index(board,i,actor) else { continue }
+            if board.shots[i].stagedMotion[j].curves.contains(where:{ !$0.valid }) { targets.append(i) }
         }
         return .poses(actor,targets.sorted())
     }
@@ -2199,12 +2306,27 @@ struct DirectorPoseRevision:Decodable {
     private static func index(_ board:DirectorBoard,_ shot:Int,_ actor:Int) -> Int? {
         guard board.cast.indices.contains(actor),board.shots.indices.contains(shot) else { return nil }
         let s=board.shots[shot]
-        guard s.moves.indices.contains(actor),["静候","表情"].contains(s.moves[actor]),
-              s.actorView==nil,s.handBeat==nil,s.faceBeat?.lowersHead != true,
-              s.gestureTiming==nil,s.listenerReaction==nil,!DirectorBoard.hasPerformanceContact(s),
-              let motions=s.originalPerformance,let k=motions.firstIndex(where:{ $0.actor==actor }),
+        let motions=s.stagedMotion
+        guard s.moves.indices.contains(actor),s.actorView==nil,s.handBeat==nil,s.faceBeat?.lowersHead != true,
+              s.gestureTiming==nil,s.listenerReaction==nil,
+              let k=motions.firstIndex(where:{ $0.actor==actor }),
+              motions.lastIndex(where:{ $0.actor==actor })==k,
               motions[k].travel==nil,motions[k].steps==nil,!motions[k].curves.isEmpty else { return nil }
+        if board.issuedBindings==true,s.handoff==nil {
+            if k>=(s.originalPerformance?.count ?? 0) {
+                // An independent track on a transfer keeps its actual role.
+                guard s.flight != nil || ["静候","表情"].contains(s.moves[actor]) else { return nil }
+                return k
+            }
+            if ["静候","表情"].contains(s.moves[actor]) { return k }
+        }
+        guard ["静候","表情"].contains(s.moves[actor]),!DirectorBoard.hasPerformanceContact(s),
+              k<(s.originalPerformance?.count ?? 0) else { return nil }
         return k
+    }
+
+    private static func requiredMove(_ shot:DirectorBoard.Shot,_ actor:Int) -> String {
+        shot.freePerformance?.contains(where:{ $0.actor==actor })==true ? shot.moves[actor] : "表情"
     }
 
     static func input(_ board:DirectorBoard,actor:Int,indices:[Int]) throws -> String? {
@@ -2213,12 +2335,12 @@ struct DirectorPoseRevision:Decodable {
         var slots=[Slot]()
         for (i,shot) in board.shots.enumerated() where indices.contains(where:{ abs($0-i)<=1 }) {
             guard shot.moves.indices.contains(actor) else { return nil }
-            let motion=shot.originalPerformance?.first(where:{ $0.actor==actor })
+            let motion=shot.stagedMotion.first(where:{ $0.actor==actor })
             var problems=motion?.curves.compactMap(diagnosis) ?? []
             for curve in motion?.curves ?? [] where curve.hasCutPose {
                 for (j,own) in [(i-1,curve.keys.first),(i+1,curve.keys.last)] where board.shots.indices.contains(j) {
                     guard let own,own.degrees != 0 else { continue }
-                    let mate=board.shots[j].originalPerformance?.first(where:{ $0.actor==actor })?
+                    let mate=board.shots[j].stagedMotion.first(where:{ $0.actor==actor })?
                         .curves.first(where:{ $0.joint==curve.joint })
                     let other = j<i ? mate?.keys.last : mate?.keys.first
                     if other?.degrees != own.degrees || mate?.link != true || curve.link != true {
@@ -2230,7 +2352,8 @@ struct DirectorPoseRevision:Decodable {
                 }
             }
             slots.append(.init(shot:i+1,actor:actor,editable:indices.contains(i),beat:shot.beat,
-                               move:shot.moves[actor],lens:shot.lens,curves:motion?.curves ?? [],
+                               move:shot.moves[actor],lens:shot.lens,requiredMove:requiredMove(shot,actor),
+                               curves:motion?.curves ?? [],
                                problems:problems))
         }
         let data=try JSONEncoder().encode(slots)
@@ -2242,10 +2365,11 @@ struct DirectorPoseRevision:Decodable {
         guard poses.count==indices.count,(1...4).contains(indices.count) else { return nil }
         var result=board,used=Set<Int>()
         for row in poses {
-            guard row.shot>0,row.shot<=board.shots.count,row.actor==actor,row.move=="表情" else { return nil }
+            guard row.shot>0,row.shot<=board.shots.count,row.actor==actor else { return nil }
             let i=row.shot-1
             guard indices.contains(i),used.insert(i).inserted,let k=Self.index(board,i,actor),
-                  var actions=board.shots[i].originalPerformance else { return nil }
+                  row.move==Self.requiredMove(board.shots[i],actor) else { return nil }
+            var actions=board.shots[i].stagedMotion
             let required=Set(actions[k].curves.map(\.joint))
             if let links=row.links {
                 guard row.curves==nil,!links.isEmpty,Set(links).count==links.count,
@@ -2260,7 +2384,9 @@ struct DirectorPoseRevision:Decodable {
                       curves.count<=DirectorBoard.OriginalPerformance.Joint.allCases.count else { return nil }
                 actions[k].curves=curves
             }
-            result.shots[i].originalPerformance=actions
+            let boundary=board.shots[i].originalPerformance?.count ?? 0
+            if k<boundary { result.shots[i].originalPerformance?[k].curves=actions[k].curves }
+            else { result.shots[i].freePerformance?[k-boundary].curves=actions[k].curves }
             result.shots[i].moves[actor]=row.move
         }
         return result==board ? nil : result
@@ -3012,4 +3138,147 @@ struct DirectorGripRevision:Decodable,Equatable,Sendable {
     Each arm reports the actual centre (x,y) and its inner and outer reach radii, after accounting for the palm. These and the contact offsets use stage pixels. Bounds and both local grips use your original object coordinates. validSizeSamples lists measured inclusive [min,max] bands in increments of four pixels for the existing grip positions and movement. If there is a suitable size, choose it yourself inside a band, taking the visual scale and framing into account. Preserve the submitted grip coordinates and movement in that case if they also keep the action visible. If no band works, choose two other real points on the existing paint or revise the motion from the story. Never invent another person, draw a new prop, move a foot mark or replace a contour.
     Return grips=[x0,y0,x1,y1,size] with local points inside opaque object paint, left then right, x separation at least 30 percent of local width, size the stage longest dimension 36…1440. contact must be 2–9 integer [percent,dx,dy] keys, 15…35 first, 65…85 or 100 last, separated by at least 4, dx and dy within ±120. X right, Y down. Keep the actual effort, direction and release of the planned action.
     """
+}
+
+
+/// The lens label states narrative intent. The drawing pass supplies the
+/// measurements. The model then directs the frame in the same 1920x1080
+/// coordinates, before contact, canvas and visibility constraints.
+struct DirectorCameraPlan:Codable,Equatable,Sendable {
+    struct Request:Encodable {
+        let shot:Int
+        let beat,lens:String
+        let moves:[String]
+        let frames:Int
+        let from,end:[Int]
+        let focus:Int?
+        let prop:String?
+        let timed:Bool
+        let detail:Bool
+        let focusBounds:[[Int]]
+    }
+
+    struct Take:Codable,Equatable,Sendable {
+        let shot:Int
+        var keys:[[Int]]?
+        var window:[Int]?
+    }
+    let camera:[Take]
+
+    func take(_ i:Int) -> Take? { camera.first { $0.shot==i+1 } }
+
+    static func detail(_ shot:DirectorBoard.Shot) -> Bool {
+        guard let lens=DirectorBoard.DetailLens(rawValue:shot.lens) else { return false }
+        return [.eyes,.face,.fixture,.held].contains(lens)
+    }
+
+    static func requested(_ shot:DirectorBoard.Shot) -> Bool {
+        detail(shot) ? shot.inkFrame==nil : DirectorBoard.lenses.contains(shot.lens)
+    }
+
+    static func requests(_ board:DirectorBoard,brief:String,cuts:[Range<Int>],
+                         sources:[DirectorStage.Source]) throws -> [Request] {
+        guard board.issuedBindings==true,board.inkCamera==nil,cuts.count==board.shots.count,
+              (1...3).contains(board.cast.count),sources.count==board.cast.count else { return [] }
+        var headBoxes=[Rect]()
+        for (actor,source) in sources.enumerated() {
+            guard case let .drawing(parts)=source,DirectorPartLayout.issuedOrder(parts),
+                  let head=parts.first(where:{ $0.joint=="头" }) else { return [] }
+            let box=head.art.bounds
+            guard !box.isEmpty else { return [] }
+            let y=869.0+11*Double(actor)
+            headBoxes.append(Rect(minX:box.minX,minY:y+box.minY,maxX:box.maxX,maxY:y+box.maxY))
+        }
+        var start=FilmSceneContinuity.opening(board,brief:brief)
+        var rows=[Request]()
+        for (i,s) in board.shots.enumerated() {
+            defer { start=s.end }
+            guard requested(s) else { continue }
+            guard s.end.count==headBoxes.count,start.count==s.end.count else {
+                throw DirectionFailure("镜头表和画稿人数不一致。")
+            }
+            var spans=[[Int]]()
+            for (actor,box) in headBoxes.enumerated() {
+                let x=Double(s.end[actor])*19.2
+                let side=max(abs(box.minX),abs(box.maxX))
+                spans.append([Int((x-side).rounded()),Int(box.minY.rounded()),
+                              Int((x+side).rounded()),Int(box.maxY.rounded())])
+            }
+            rows.append(.init(shot:i+1,beat:s.beat,lens:s.lens,moves:s.moves,frames:cuts[i].count,
+                from:start,end:s.end,focus:DirectorBoard.focusIndex(s,count:board.cast.count),
+                prop:s.prop,timed:s.cameraTiming != nil,detail:detail(s),focusBounds:spans))
+        }
+        return rows
+    }
+    func validate(_ board:DirectorBoard) throws {
+        let expected=board.shots.indices.filter { Self.requested(board.shots[$0]) }.map { $0+1 }
+        guard (1...24).contains(board.shots.count),camera.map(\.shot)==expected else {
+            throw DirectionFailure("请按顺序提交镜号 \(expected) 的 camera 数组，每镜一次。")
+        }
+        for take in camera {
+            let s=board.shots[take.shot-1],id="第 \(take.shot) 镜"
+            if Self.detail(s) {
+                guard take.keys==nil,let w=take.window,w.count==4,
+                      w.prefix(2).allSatisfy({ (40...94).contains($0) }),
+                      w.suffix(2).allSatisfy({ (15...85).contains($0) }) else {
+                    throw DirectionFailure(id+"特写仅给 window 四个整数，起止占比 40–94，画面内位置 x 和 y 为 15–85。")
+                }
+                continue
+            }
+            guard take.window==nil,let rows=take.keys,(1...9).contains(rows.count),
+                  rows.allSatisfy({ k in
+                    (4...5).contains(k.count) && (0...100).contains(k[0]) && (100...400).contains(k[1]) &&
+                    (0...100).contains(k[2]) && (0...100).contains(k[3]) && (k.count==4 || (0...3).contains(k[4]))
+                  }),let first=rows.first,let last=rows.last,first[0]==0,
+                  rows.count==1 || last[0]==100,zip(rows,rows.dropFirst()).allSatisfy({ $1[0]-$0[0]>=4 }) else {
+                throw DirectionFailure(id+"用 keys 数组。每行 [百分比,倍率百分比 100–400,目标横向百分比,纵向百分比]，可加第五项 0–3。静止只有第 0 行，运动由 0 到 100，间隔至少 4。")
+            }
+            if s.lens=="推进" && last[1]<=first[1] || s.lens=="拉远" && last[1]>=first[1] {
+                throw DirectionFailure(id+"的开合幅度与 \(s.lens) 相反或相同，按该镜头意图给不同的首尾倍率。")
+            }
+            if s.cameraTiming != nil && (rows.count != 2 || rows.contains(where:{ $0.count != 4 })) {
+                throw DirectionFailure(id+"已给运镜时段与缓动，请只给起幅和落幅两行，每行四项。")
+            }
+        }
+    }
+
+    static let instructions="""
+    DRAWN CAMERA PASS. You have finished drawing the cast. Direct the camera yourself using the novel and the measured shot list as data. Preserve the edit, actor marks and intent. Return exactly one JSON object {"camera":[...]} in the requested shot order. Each entry has shot (one-based) and ONE of keys or window. Choose framing, stillness and pace to serve this event. No standard drift or repetitive zoom. Use negative space and a clear point of attention. Do not repeat a move just to animate a still moment.
+
+    For detail:true issue "window":[openingFill,closingFill,screenX,screenY], four integers. Fill is the proportion of the frame taken by the requested subject, 40…94 percent. screenX/Y are its desired position on screen, 15…85 percent. The engine constrains the proposal to the actual moving paint. Omit keys.
+    For all other rows issue "keys", an array of 1…9 [time,zoom,x,y] integer arrays. Time is percentage of the shot. Use only time 0 for stillness or start at 0 and end at 100 with gaps of at least 4. Zoom percent 100…400. At 100 the full stage is visible. x,y are the desired centre in percent of the stage, 0…100 right and down. The lens stops at the canvas edge. You may add one fifth integer to a row for its outgoing interpolation, 0 linear (default), 1 accelerate, 2 decelerate, 3 ease both ends. If timed:true the previous cue already defines time and easing, use only two rows of four numbers each. Finish closer for 推进 and farther for 拉远.
+    The stage is 1920 by 1080. from/end are the actors' horizontal marks in percent. focusBounds gives approximate head bounds per actor at the end in actual pixels [left,top,right,bottom]. Feet are around y=870. For a single keep its focus visible, for group activity include all participating actors and the action throughout. Preserve full figures and contact in the wide shots. A close framing should keep the intended eyes or object in view, avoid accidental crops or a distracting background tangent.
+    """
+}
+
+extension DirectorCameraPlan.Take {
+    /// Evaluate only issued tracks. The optical centre stops at the
+    /// painted canvas edge, including on the in-between frames.
+    func sample(_ frame:Int,cut:Range<Int>,timing:DirectorBoard.CameraTiming?) throws -> CameraState {
+        let error=DirectionFailure("第 \(shot) 镜缺少可执行的镜头曲线。")
+        guard let rows=keys,let start=rows.first,cut.count>=2,cut.contains(frame) else { throw error }
+        var u=Double(frame-cut.lowerBound)/Double(cut.count-1)
+        if let timing {
+            guard let span=timing.window(cut),span.upperBound>span.lowerBound else { throw error }
+            u=timing.curve.apply(Double(frame-span.lowerBound)/Double(span.upperBound-span.lowerBound))
+        }
+        let t=u*100
+        var left=start,right=start
+        for row in rows.dropFirst() {
+            right=row
+            if Double(row[0])>=t { break }
+            left=row
+        }
+        let pivot=Double(left[0])
+        let phase=left[0]==right[0] ? 0 : (t-pivot)/Double(right[0]-left[0])
+        let easing:[Easing]=[.linear,.easeIn,.easeOut,.easeInOut]
+        let q=easing[left.count==5 ? left[4] : 0].apply(phase)
+        func read(_ i:Int) -> Double { (Double(left[i])+Double(right[i]-left[i])*q)/100 }
+        let zoom=read(1)
+        func axis(_ extent:Double,_ focus:Double) -> Double {
+            let inset=extent/(2*zoom)
+            return min(extent-inset,max(inset,extent*focus))
+        }
+        return .init(zoom:zoom,center:Vec2(axis(1920,read(2)),axis(1080,read(3))))
+    }
 }

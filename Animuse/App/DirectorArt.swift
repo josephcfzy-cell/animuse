@@ -1229,7 +1229,7 @@ enum DirectorPen {
             try emit("C",a-upper,b-upper,right)
             try emit("C",b+lower,a+lower,left)
         case "E":
-            let radius:Double=wide ? 900 : canvas == .prop ? 220 : min(480,80*zoom)
+            let radius:Double=wide ? (precise ? 1260 : 900) : canvas == .prop ? 220 : min(480,80*zoom)
             let small=precise ? 0.25 : 2.0
             guard v.count==4,(small...radius).contains(v[2]),(small...radius).contains(v[3]) else {
                 throw DirectionFailure("E 笔触需中心坐标和两个半径，半径范围 \(small)…\(Int(radius))。")
@@ -1417,12 +1417,83 @@ struct DirectorDrawing:Decodable {
 
         /// A layer is checked again after a local repair. A new eye or
         /// finger index may fall inside a previously accepted wash.
-        func checkShading(before split:Int?=nil) throws {
-            guard let initial=baseShading else { return }
+        private func fixedPigmentLimit(_ split:Int?) -> Int {
             var limit=min(paths.count,split ?? paths.count)
             for group in (eyeGroups ?? [])+(hair ?? [])+(fingers ?? []) {
                 if let first=group.first { limit=min(limit,first) }
             }
+            return limit
+        }
+
+        // Insert behind the current paint, so a bridge between local
+        // strokes cannot replace the artist's lines, cuff, fingers or
+        // highlights. Rebase all indices into the original artwork.
+        mutating func bridgeInk(_ marks:[String]) throws {
+            guard ["躯干","近臂","远臂","近腿","远腿"].contains(part),
+                  directPaths,!paths.isEmpty,inkMovement==nil,inkFailure==nil,
+                  eyeGroups==nil || eyeGroups?.isEmpty==true,(1...4).contains(marks.count),
+                  paths.count+marks.count<=DirectorDrawing.mostContours,baseShading==washes else {
+                throw DirectorInk.required
+            }
+            let old=DirectorPart("",0,0,paths.joined(separator:"\n")).art
+            let bounds=old.bounds
+            guard !bounds.isEmpty else { throw DirectorInk.required }
+            let match=DirectorDrawing.Retouch.paintCoverage(old,tolerance:0.5)
+            let ink=DirectorPart("",0,0,marks.joined(separator:"\n")).art
+            let margin=max(8,min(20,max(bounds.width,bounds.height)*0.12))
+            guard ink.shapes.count==marks.count else { throw DirectorInk.required }
+            for shape in ink.shapes {
+                let ring=LiveCloth.polygon(shape)
+                let box=Rect.bounding(points:ring)
+                guard let last=ring.last,!box.isEmpty,
+                      box.minX>=bounds.minX-margin,box.minY>=bounds.minY-margin,
+                      box.maxX<=bounds.maxX+margin,box.maxY<=bounds.maxY+margin else { throw DirectorInk.required }
+                var a=last,touches=false
+                for b in ring {
+                    let count=max(1,min(180,Int(ceil(a.distance(to:b)/2))))
+                    if (0...count).contains(where:{ match(a.lerp(b,Double($0)/Double(count))) }) {
+                        touches=true
+                        break
+                    }
+                    a=b
+                }
+                guard touches else { throw DirectorInk.required }
+            }
+            func shifted(_ group:[Int]) throws -> [Int] {
+                guard let first=group.first,paths.indices.contains(first) else { throw DirectorInk.required }
+                return [first+marks.count]+group.dropFirst()
+            }
+            cel=try cel.map(shifted)
+            fingers=try fingers?.map(shifted)
+            hair=try hair?.map(shifted)
+            baseShading=try baseShading?.map { band in
+                _=try band.indices(paths.count)
+                return .init(first:band.first+marks.count,count:band.count,wash:band.wash)
+            }
+            washes=baseShading
+            paths=marks+paths
+            try checkShading()
+        }
+
+        func mayGrade(_ slot:Int,before split:Int?) -> Bool {
+            guard directPaths,paths.indices.contains(slot),slot<fixedPigmentLimit(split),
+                  cel?.first != slot,baseShading==washes,(baseShading?.count ?? 0)<8 else { return false }
+            for band in baseShading ?? [] {
+                guard let ids=try? band.indices(paths.count),!ids.contains(slot) else { return false }
+            }
+            return true
+        }
+
+        mutating func grade(_ slot:Int,before split:Int?,wash:DirectorFinish.Wash) throws {
+            guard mayGrade(slot,before:split) else { throw DirectorInk.required }
+            baseShading=(baseShading ?? []) + [.init(first:slot,count:1,wash:wash)]
+            washes=baseShading
+            try checkShading(before:split)
+        }
+
+        func checkShading(before split:Int?=nil) throws {
+            guard let initial=baseShading else { return }
+            let limit=fixedPigmentLimit(split)
             var used=Set<Int>()
             if let slot=cel?.first { used.insert(slot) }
             for band in initial {
@@ -3098,9 +3169,14 @@ struct DirectorDrawing:Decodable {
             #if ANIMUSE_FILM_HOST
             if GLM54LiveTest.enabled { print("Online exposed layer · \(target) · path \(slot) · \(share)%") }
             #endif
-            let note="合成后，\(target) 层第 \(slot+1) 笔（下标 \(slot)）可见面积最大，占约 \(share)%。"
-            throw DirectionFailure("原画精制 · \(part.joint)可见明暗不足。"+note+grading+"按形体安排相接的亮暗面，两面各占可见区至少 8%，亮度差至少 13。也可在占比至少 30% 的连续材质用 shading 或 pigment 渐变，让两端有足够面积和明暗差。按当前画板支持的指令交稿。",redraw:.parts([target]),
-                                   close:target=="头" ? .plane(slot) : nil)
+            let shares=(exposure[target] ?? [:]).sorted {
+                $0.value==$1.value ? $0.key<$1.key : $0.value>$1.value
+            }.prefix(6).map { "\($0.key)=\(100*$0.value/max(1,seen))%" }.joined(separator:", ")
+            let note="合成后，\(target) 层第 \(slot+1) 笔（下标 \(slot)）可见面积最大，占约 \(share)%。各笔下标与可见占比 \(shares)。"
+            let correction:DirectorInk.Correction=part.inkIndex != nil && share>=30 && slot>=0 ?
+                .shade(target,slot) : .parts([target])
+            throw DirectionFailure("原画精制 · \(part.joint)可见明暗不足。"+note+grading+"按形体安排相接的亮暗面，两面各占可见区至少 8%，亮度差至少 13。也可在占比至少 30% 的连续材质用 shading 或 pigment 渐变，让两端有足够面积和明暗差。按当前画板支持的指令交稿。",redraw:correction,
+                                   close:target=="头" ? (share>=30 ? .gradient(slot) : .plane(slot)) : nil)
         }
         return seen
     }
@@ -3491,7 +3567,7 @@ struct DirectorDrawing:Decodable {
             return false
         }
         guard anchored(["头"],near:head.pivot,radius:12,also:"躯干") else {
-            throw DirectionFailure("原画精制 · 颈部在轴点附近没有与躯干相叠的连续原画。当前头轴点在 (\(Int(head.pivot.x)),\(Int(head.pivot.y)))，请在这一带让头层下缘和躯干层上缘有至少 12×10 的实际重叠。肩颈接缝不能靠饰品遮挡。",redraw:.parts(["躯干","头"]))
+            throw DirectionFailure("原画精制 · 颈部在轴点附近没有与躯干相叠的连续原画。当前头轴点在 (\(Int(head.pivot.x)),\(Int(head.pivot.y)))，请在这一带让头层下缘和躯干层上缘有至少 12×10 的实际重叠。肩颈接缝不能靠饰品遮挡。",redraw:head.inkIndex==nil ? .parts(["躯干","头"]) : .seams(["躯干"]))
         }
         var sites=0
         // A single delivery may have a gap on more than one limb. Report
@@ -3541,7 +3617,8 @@ struct DirectorDrawing:Decodable {
             }
             #endif
             let gaps=failures.map { $0.name+"的"+$0.reason }.joined(separator:"。")
-            throw DirectionFailure("原画精制 · "+gaps+"。按落地后的坐标测量。核对每层的 x、y 和 limb。每一段连线必须落在该部件连续的底色内部，即使衣服会遮住它。单独的袖片或鞋子不计入本层。",redraw:.parts(failures.map(\.name)))
+            throw DirectionFailure("原画精制 · "+gaps+"。按落地后的坐标测量。核对每层的 x、y 和 limb。每一段连线必须落在该部件连续的底色内部，即使衣服会遮住它。单独的袖片或鞋子不计入本层。",
+                                   redraw:head.inkIndex==nil ? .parts(failures.map(\.name)) : .seams(failures.map(\.name)))
         }
         if let turns,DirectorPartLayout.issuedOrder(parts) {
             try verifyBodyContact(parts,painter:support,turns:turns)
@@ -6310,12 +6387,12 @@ extension DirectorScenery {
     func showsLandmark(_ prop:String) -> Bool {
         guard let landmark,!prop.isEmpty,
               landmark==prop || (prop.count>=2 && landmark.hasSuffix(prop)),
-              let layer=pieces.first(where:{ $0.name==landmark && $0.depth == .mid }) else { return false }
+              let layer=pieces.first(where:{ $0.name==landmark && (issuedInk==true || $0.depth == .mid) }) else { return false }
         return layer.foreground != true && (layer.opacity ?? 100)>=20
     }
 
     static let productionInstructions = """
-    For original art refinement, design ONE distinct establishing composition for this location's cited beats, not a generic background. Add top-level "landmark", the exact title of one visually dominant mid piece, an identifiable story-specific place feature. Put "depth":"far", "mid" or "near" on EVERY piece. Arrange the three depths far to near; render distinct overlapping readable silhouette, material detail and smaller distant values, with all three still visible after compositing. The landmark must have several visible differently painted facets, not a flat screen-filling field. For every listed mark, draw the actual load-bearing surface behind the feet on a mid layer or a non-foreground near layer. It must be visible at x=19.2 times that mark, y=880. Do not leave the actor standing on the far layer, bare background or a foreground border. Keep the silhouette space open above it. Only a near piece may have foreground:true; keep any such piece clear of the actor's mark corridor and use real openings if needed. A near piece below the action may remain behind the actors. Follow the shot light cues and shared visual design, carrying these into native contour gradients and shadow/highlight planes. Do not manufacture text or repeated clones to satisfy layer counts. Paint the landmark with several adjoining value planes. Keep enough of each depth exposed to see the large forms after all other layers are painted.
+    For original art refinement, design ONE distinct establishing composition for this location's cited beats, not a generic background. Add top-level "landmark", the exact title of one visible piece that carries the main place feature of this story. Choose its depth yourself. Put "depth":"far", "mid" or "near" on EVERY piece. Use only the depths this composition needs, in back-to-front order. Convey space through the actual silhouettes, values, material and overlap. The landmark must have several visible differently painted facets, not a flat screen-filling field. For every listed mark, draw the actual load-bearing surface behind the feet on a mid layer or a non-foreground near layer. It must be visible at x=19.2 times that mark, y=880. Do not leave the actor standing on the far layer, bare background or a foreground border. Keep the silhouette space open above it. Only a near piece may have foreground:true; keep any such piece clear of the actor's mark corridor and use real openings if needed. A near piece below the action may remain behind the actors. Follow the shot light cues and shared visual design, carrying these into native contour gradients and shadow/highlight planes. Do not manufacture text or repeated clones to satisfy layer counts. Paint the landmark with several adjoining value planes. Check the intended occlusion of each layer after the final paint.
     """
 
     /// Each original set receives only the shots referring to it. Start,
@@ -7288,12 +7365,13 @@ extension DirectorScenery {
             throw fail("景深缺失或前景标记错误。每件必须写 depth，值为 far、mid 或 near。仅 near 可用 foreground:true",planes:true)
         }
         guard let landmark,!landmark.isEmpty,landmark.count<=48,
-              pieces.filter({ $0.name==landmark && $0.depth == .mid }).count==1 else {
-            throw fail("中景 landmark 必须指向一件确实存在且名称唯一的 mid 图层",planes:true)
+              pieces.filter({ $0.name==landmark && (issuedInk==true || $0.depth == .mid) }).count==1 else {
+            throw fail(issuedInk==true ? "landmark 必须指向一件确实存在且名称唯一的图层" :
+                "中景 landmark 必须指向一件确实存在且名称唯一的 mid 图层",planes:true)
         }
         let levels:[Piece.Depth]=[.far,.mid,.near]
         let sorted=pieces.compactMap { row in row.depth.flatMap { levels.firstIndex(of:$0) } }
-        guard Set(sorted).count==3 else {
+        guard issuedInk==true || Set(sorted).count==3 else {
             let absent=levels.indices.filter { !sorted.contains($0) }.map { levels[$0].rawValue }
             throw fail("缺少景深 "+absent.joined(separator:" / ")+"。请从后到前画出三种可见景层。",planes:true)
         }
@@ -7377,7 +7455,14 @@ extension DirectorScenery {
             // while occupying more than eight cells of actual screen area.
             // Check a near miss at the same subcell spacing used by long
             // landmarks. Recompute all depths and gradients in one exposure.
-            guard f>=18,m>=18,n>=4,s>=8,(f<24 || m<24 || n<8 || s<12) else { return coarse }
+            if issuedInk==true {
+                // Distinct layers and camera depth are author choices.
+                // Reintegrate marginal value evidence, not a quota of
+                // pixels reserved for a depth the artist did not request.
+                guard (8..<12).contains(s) else { return coarse }
+            } else {
+                guard f>=18,m>=18,n>=4,s>=8,(f<24 || m<24 || n<8 || s<12) else { return coarse }
+            }
             let integrated=try samples(absent,step:5)
             #if ANIMUSE_FILM_HOST
             if GLM54LiveTest.enabled {
@@ -7387,12 +7472,16 @@ extension DirectorScenery {
             return integrated
         }
         // Never pool visible cells from different instants. Require
-        // contrast, gradient and all three depths in the same exposure.
+        // contrast and coverage in a single exposure. The older format
+        // promised a three-plane separation and keeps that check.
+        func depthEvidence(_ far:Int,_ mid:Int,_ near:Int) -> Bool {
+            issuedInk==true || (far>=24 && mid>=24 && near>=8)
+        }
         var (far,mid,near,shadedSamples)=try exposure([])
         for absent in endpoints {
-            if far>=24,mid>=24,near>=8,shadedSamples>=12 { break }
+            if depthEvidence(far,mid,near),shadedSamples>=12 { break }
             let (a,b,c,s)=try exposure(absent)
-            if a>=24,b>=24,c>=8,s>=12 { far=a;mid=b;near=c;shadedSamples=s }
+            if depthEvidence(a,b,c),s>=12 { far=a;mid=b;near=c;shadedSamples=s }
         }
         // Report by the model's layer index, independent of the sorted
         // painter order. Visibility estimates are advice, never a ranking
@@ -7401,7 +7490,13 @@ extension DirectorScenery {
             guard let slot=plates.firstIndex(where:{ $0.name==part.name }) else { return 0 }
             return exposed[slot]
         }
-        guard far>=24,mid>=24,near>=8 else {
+        #if ANIMUSE_FILM_HOST
+        if issuedInk==true,GLM54LiveTest.enabled {
+            let choice=pieces.first(where:{ $0.name==landmark })?.depth?.rawValue ?? ""
+            print("Online directed depths · \(Set(sorted).count) planes · visible \(far)/\(mid)/\(near) · focal layer \(choice)")
+        }
+        #endif
+        guard depthEvidence(far,mid,near) else {
             throw fail("实际可见远/中/近景格数 \(far)/\(mid)/\(near)，最少各 24/24/8 格。原图层下标顺序的中心取样可见格数为 \(cells)。请按画面实际空间关系调整景深、叠放或透明度，保留主景和焦点。",planes:true)
         }
         // A long rail can fall completely between the 60 px rows,
@@ -7458,7 +7553,7 @@ extension DirectorScenery {
             // miss every crest despite passing the area test.
             let sparse=box.width>=960 && (8...180).contains(iconSamples) &&
                 (iconContours.count<3 || iconSwatches.count<2)
-            let precise=issuedInk==true && (shadedSamples<12 || !(12...180).contains(iconSamples) ||
+            let precise=issuedInk==true && (shadedSamples<12 || iconSamples<12 ||
                 iconContours.count<3 || iconSwatches.count<2)
             if (box.width>=960 && box.width>=5*box.height) || subject?.kind == .tracks || closeCall || sparse || precise {
                 #if ANIMUSE_FILM_HOST
@@ -7502,10 +7597,12 @@ extension DirectorScenery {
             print("Online landmark proof · \(Double(iconSamples)/Double(unit)) cells · \(iconContours.count) contours · \(iconSwatches.count) colours · \(shadedSamples) shaded")
         }
         #endif
-        guard (12*unit...180*unit).contains(iconSamples),iconContours.count>=3,iconSwatches.count>=2,shadedSamples>=12 || modeled else {
+        let projected=iconSamples>=12*unit && (issuedInk==true || iconSamples<=180*unit)
+        guard projected,iconContours.count>=3,iconSwatches.count>=2,shadedSamples>=12 || modeled else {
             let visible=String(format:"%.1f",Double(iconSamples)/Double(unit))
-            let feedback=issuedInk==true ? "。原图层下标顺序的中心取样可见格数 \(cells)。结合原文重选合适的中景主体或调整遮挡。保留其他层的景深分工与演员的承托面。" : ""
-            throw fail("中景标志在画面中须占 12–180 个格并露出至少三块、两种明暗原色的画面形体，保留 12 格可见渐变或在主景绘出四档分明的明暗大面。当前约 \(visible) 格、\(iconContours.count) 块、\(iconSwatches.count) 色，渐变 \(shadedSamples) 格"+feedback,planes:true)
+            let feedback=issuedInk==true ? "。原图层下标顺序的中心取样可见格数 \(cells)。结合原文重选合适的主体或调整遮挡。保留其他层的景深分工与演员的承托面。" : ""
+            let areaNote=issuedInk==true ? "主景至少在画面露出 12 格" : "中景标志在画面中须占 12–180 格"
+            throw fail(areaNote+"并露出至少三块、两种明暗原色的画面形体，保留 12 格可见渐变或在主景绘出四档分明的明暗大面。当前约 \(visible) 格、\(iconContours.count) 块、\(iconSwatches.count) 色，渐变 \(shadedSamples) 格"+feedback,planes:true)
         }
         iconSamples=(iconSamples+unit/2)/unit
         // Sample the core itself after compositing. A visible halo at
