@@ -549,6 +549,44 @@ enum PointGroupEdit {
         return result
     }
 
+    /// Read-only projection for grouped drawing instructions. The artist
+    /// supplies the patch and draws inside a local coordinate square. Use
+    /// the editor's rational curve fit, never an affine warp of its handles.
+    struct PatchProjection {
+        private let quad:Quad
+        let side:Double
+        init(corners:[Vec2],side:Double) throws {
+            guard side.isFinite,side>0 else { throw Problem.perspective }
+            quad=try Quad(corners)
+            self.side=side
+        }
+
+        func path(_ input:[PathCommand],limit:Int) throws -> [PathCommand] {
+            guard (3...128).contains(limit),input.count<=limit+2,
+                  case .move(let origin)?=input.first,case .close?=input.last else { throw Problem.selection }
+            func unit(_ p:Vec2) throws -> Vec2 {
+                guard (0...side).contains(p.x),(0...side).contains(p.y) else { throw Problem.perspective }
+                return p/side
+            }
+            var commands=[PathCommand.move(try quad.project(unit(origin)))]
+            var remaining=3*limit
+            for i in input.indices.dropFirst().dropLast() {
+                switch input[i] {
+                case .line(let p): commands.append(.line(try quad.project(unit(p))))
+                case .cubic,.quad:
+                    guard let controls=PointGroupEdit.cubic(input,i) else { throw Problem.selection }
+                    var pieces=[Piece]()
+                    try quad.fit(controls.map(unit),from:0,to:1,depth:0,budget:&remaining,into:&pieces)
+                    commands.append(contentsOf:pieces.map { $0.command })
+                default: throw Problem.selection
+                }
+                guard commands.count<=limit+1 else { throw Problem.precision }
+            }
+            commands.append(.close)
+            return commands
+        }
+    }
+
     private struct Quad {
         let a: Vec2, b: Vec2, c: Vec2
         let g: Double, h: Double

@@ -257,7 +257,7 @@ enum DirectorStage {
                 _ = try drawing.measureProduction(scene.layers,marks:marks)
                 // Always grade a fresh copy. Rebuilding a cut must never
                 // accumulate haze on the saved original or obscure a depth.
-                if var look, look.style != nil {
+                if drawing.issuedInk != true,var look, look.style != nil {
                     // The overall key can be the warm lamp. Reusing it
                     // for distant cloud rims would create a second dusk
                     // after the scene painter had already chosen night.
@@ -7661,7 +7661,7 @@ enum DirectorStage {
     private static func detailLens(_ lens:DirectorBoard.DetailLens,base:Int,index:Int,head:DirectorPart,
                                    cut:Range<Int>,location:String,set:DirectorScenery?,insertRig:Rig?=nil,reversed:Bool=false,
                                    localShot:Int?=nil,
-                                   contact:Set<Int> = [],
+                                   contact:Set<Int> = [],inkFrame:[Int]?=nil,
                                    in p:inout Project) throws -> Int? {
         guard (!lens.isInsert || insertRig != nil),(3...240).contains(cut.count),p.camera.useTrackCenter,
               p.camera.multiplane==nil,p.camera.subjectCues==nil,p.camera.smartChannels==nil else { return nil }
@@ -7750,7 +7750,8 @@ enum DirectorStage {
         let times=try drawnWalkSampleTimes(cut,in:p,shutter:true)
         guard !times.isEmpty,p.layers.count+p.bones.count<=180_000/times.count else { return nil }
         let subject=p.layers[target]
-        let body=lens.isInsert ? insertRig.map { framingMembers([$0],in:p)[0] } ?? [] : []
+        let directPlate=detail != nil && set?.issuedInk==true
+        let body=lens.isInsert && !directPlate ? insertRig.map { framingMembers([$0],in:p)[0] } ?? [] : []
         let geometry=EvaluatedFraming.Scan(p,layers:body)
         var envelope:Rect?,outer:Rect?
         var swept=[UUID:Rect]()
@@ -7783,6 +7784,10 @@ enum DirectorStage {
             envelope=envelope?.union(box) ?? box
         }
         guard let box=envelope,!box.isEmpty else { return nil }
+        if directPlate || (head.inkIndex != nil && (lens == .face || lens == .eyes)) {
+            try frameInk(box,window:inkFrame,cut:cut,in:&p)
+            return target
+        }
         let end:Double,lead:Double,drop:Double
         switch lens {
         case .hand,.button,.held,.shoes: return nil // Composed from their own evaluated artwork.
@@ -7843,6 +7848,45 @@ enum DirectorStage {
             p.camera.zoom.setKey(time:t,value:start+(finish-start)*u*u*(3-2*u),easing:easing)
         }
         return target
+    }
+
+    /// A fixed optical axis for the entire swept set of marks. Intersect
+    /// the ranges that keep the widest view on canvas and the closest view
+    /// inside the safe area. Do not add movement to an unkeyed close-up.
+    private static func frameInk(_ bounds:Rect,window:[Int]?,cut:Range<Int>,in p:inout Project) throws {
+        let fail=DirectionFailure("特写原画没有足够的取景余量。请缩小或移动选区，让整个运动过程与画布四周保持距离。")
+        let w=p.canvasWidth*0.5,h=p.canvasHeight*0.5
+        let cue=window ?? [74,74,50,50]
+        guard cue.count==4,cut.count>=2,w>0,h>0,bounds.width>0,bounds.height>0 else { throw fail }
+        let unit=max(bounds.width/p.canvasWidth,bounds.height/p.canvasHeight)
+        let margin=min(min(bounds.minX,p.canvasWidth-bounds.maxX)/w,
+                       min(bounds.minY,p.canvasHeight-bounds.maxY)/h)
+        let safe=0.97
+        guard unit.isFinite,margin.isFinite,margin>0 else { throw fail }
+        let far=max(1.0,365/max(bounds.width,bounds.height),(1-safe)/margin)
+        let near=min(64.0,safe/unit)
+        guard far<=near else { throw fail }
+        func zoom(_ n:Int) -> Double { min(near,max(far,Double(n)/100/unit)) }
+        let high=max(zoom(cue[0]),zoom(cue[1]))
+        let low=max(min(zoom(cue[0]),zoom(cue[1])),1/(margin+safe/high))
+        func axis(_ half:Double,_ a:Double,_ b:Double,_ pos:Int) throws -> Double {
+            let left=max(half/low,b-half*safe/high)
+            let right=min(2*half-half/low,a+half*safe/high)
+            guard left<=right+1e-6 else { throw fail }
+            let goal=(a+b)*0.5 + (1-Double(pos)/50)*half/high
+            return max(left,min(right,goal))
+        }
+        let x=try axis(w,bounds.minX,bounds.maxX,cue[2])
+        let y=try axis(h,bounds.minY,bounds.maxY,cue[3])
+        let start=cue[0]<cue[1] ? low : high
+        let finish=cue[0]<cue[1] ? high : low
+        for frame in cut {
+            let t=p.frameClock.seconds(frame),u=Double(frame-cut.lowerBound)/Double(cut.count-1)
+            let easing:Easing=frame==cut.upperBound-1 ? .segmentStep : .linear
+            p.camera.x.setKey(time:t,value:x,easing:easing)
+            p.camera.y.setKey(time:t,value:y,easing:easing)
+            p.camera.zoom.setKey(time:t,value:start+(finish-start)*u*u*(3-2*u),easing:easing)
+        }
     }
 
     /// Try a shallow push following the direction of the strike. Reject
@@ -11034,20 +11078,41 @@ enum DirectorStage {
             try applyEyes(parts,rig:rig,actor:actor,board:board,cuts:visible,repair:shotRepair,
                           matches:matched,walks:walks,release:release,fixtures:fixtures,
                           tracking:tracking,bows:bowCels[actor] ?? [],in:&p)
-            finishStageLap("eyes and acting")
         }
+        var inkBudget=160_000
+        let motionClock=p.frameClock
+        for (actor,source) in sources.enumerated() {
+            guard case .drawing(let parts)=source else { continue }
+            let rig=rigs[actor]
+            for part in parts {
+                guard let motion=part.inkMovement else { continue }
+                guard part.inkIndex != nil,let owner=DirectorPartLayout.freeOwner(part.joint),
+                      let slot=rig.joints[part.joint],p.layers.indices.contains(slot),
+                      p.layers[slot].tags.contains("director:detail-of:"+owner),
+                      p.layers[slot].tags.contains("director:issued-layer") else {
+                    throw DirectionFailure("角色独立笔画运动缺少原有图层或骨骼绑定。")
+                }
+                try motion.bake(&p.layers[slot],shots:cuts,clock:motionClock,budget:&inkBudget,attachment:nil)
+            }
+        }
+        finishStageLap("eyes and acting")
         let lockedCamera = FilmSceneContinuity.cameraLocks(blocking)
+        let directedInk = !sources.isEmpty && sources.allSatisfy { source in
+            if case .drawing(let parts)=source { return DirectorPartLayout.issuedOrder(parts) }
+            return false
+        }
         var inserts=[Int:UUID]()
         var portraits=Set<Int>()
         let fixed=["固定","锁定","横移","定镜","静止机位","全身入镜","全程全景","不推近","俯拍","仰拍",
                    "locked","static camera","full body","wide shot"]
         func eligible(_ i:Int) -> Bool {
-            !lockedCamera.contains(i) && !matchedShots.contains(i) &&
+            let specified=directedInk && DirectorBoard.DetailLens(rawValue:board.shots[i].lens) != nil
+            return !lockedCamera.contains(i) && !matchedShots.contains(i) &&
                 blocking[i].start==blocking[i].end && blocking[i].recalled==nil &&
                 shotRepair?.camera.contains(i) != true &&
-                !fixed.contains(where:(cameraIntent+" "+board.shots[i].beat).lowercased().contains)
+                (specified || !fixed.contains(where:(cameraIntent+" "+board.shots[i].beat).lowercased().contains))
         }
-        if rigs.count==2,board.originalLook != nil,!requestsStageFocus(brief) {
+        if rigs.count==2,board.originalLook != nil,directedInk || !requestsStageFocus(brief) {
             func single(_ i:Int) -> Int? {
                 let shot=board.shots[i]
                 guard !explicitCamera,eligible(i),shot.lens=="主角" || shot.lens=="对手",
@@ -11093,7 +11158,7 @@ enum DirectorStage {
                 // A left-facing drawing already sits on the other side
                 // of the eye line, before any shot-level reflection.
                 guard let target=try detailLens(lens,base:rigs[actor].base,index:index,head:skull,
-                        cut:cut,location:locations[i],set:nil,reversed:skull.portrait.map { $0.view == .left } ?? (actor==1),in:&p)
+                        cut:cut,location:locations[i],set:nil,reversed:skull.portrait.map { $0.view == .left } ?? (actor==1),inkFrame:shot.inkFrame,in:&p)
                 else { throw DirectionFailure("镜 \(i+1) 双人表演特写无法完整保留指定演员的眼睛或面孔，请调整站位或使用普通近景。") }
                 p.layers[target].tags.append("director:detail:\(i+1):"+lens.rawValue)
                 portraits.insert(i)
@@ -11101,7 +11166,7 @@ enum DirectorStage {
         }
         if rigs.count==1,board.originalLook != nil,case .drawing(let parts)=sources[0],
            let skull=parts.first(where:{ $0.joint=="头" }),
-           !requestsStageFocus(brief) {
+           directedInk || !requestsStageFocus(brief) {
             var ramps=[String]()
             func detail(_ i:Int) -> DirectorBoard.DetailLens? {
                 DirectorBoard.DetailLens(rawValue:board.shots[i].lens)
@@ -11173,7 +11238,7 @@ enum DirectorStage {
                     if let index=rigs[0].joints["头"],
                        let target=try detailLens(lens,base:rigs[0].base,index:index,head:skull,cut:cut,
                             location:locations[i],set:originalSets?[locations[i]],insertRig:rigs[0],
-                            localShot:locations.prefix(i+1).filter { $0==locations[i] }.count,contact:sliderFrames,in:&p) {
+                            localShot:locations.prefix(i+1).filter { $0==locations[i] }.count,contact:sliderFrames,inkFrame:shot.inkFrame,in:&p) {
                         p.layers[target].tags.append("director:detail:\(i+1):"+lens.rawValue)
                         if lens.isInsert { inserts[i]=p.layers[target].id }
                         else { portraits.insert(i) }
@@ -11221,6 +11286,9 @@ enum DirectorStage {
         _ = try drapeNotes(in:p)
         finishStageLap("continuity")
         checkpoint?("复核镜头与角色取景")
+        if directedInk,includeScenery {
+            try exposeInkLenses(board,cuts:cuts,rigs:rigs,inserts:inserts,in:&p)
+        }
         try checkFraming(board,cuts:cuts,rigs:rigs,alternates:alternates,inserts:inserts,project:p)
         try checkWalkFraming(walks,rigs:rigs,profilePlates:profilePlates,project:p)
         _ = try pairedWalkNotes(board,brief:brief,seconds:seconds,in:p)
@@ -14430,6 +14498,52 @@ enum DirectorStage {
         return .init(a:x.x,b:x.y,c:y.x,d:y.y,tx:points[0].x,ty:points[0].y)
     }
 
+    /// The board's clean set shot is an exposure instruction. Keep the
+    /// original registration and rig animation running under the cut.
+    /// A missed close-up must not pass as an ordinary establishing shot.
+    private static func exposeInkLenses(_ board:DirectorBoard,cuts:[Range<Int>],rigs:[Rig],
+                                         inserts:[Int:UUID],in p:inout Project) throws {
+        var isolated=Set<Int>()
+        for i in board.shots.indices {
+            guard let lens=DirectorBoard.DetailLens(rawValue:board.shots[i].lens) else { continue }
+            let tag="director:detail:\(i+1):"+lens.rawValue
+            guard p.layers.contains(where:{ $0.tags.contains(tag) }) else {
+                throw DirectionFailure("镜 \(i+1) 的\(lens.rawValue)未能对准模型指定的画稿，检查镜间锁定、选区和相机空间。")
+            }
+            if lens == .fixture {
+                guard let plate=p.layer(inserts[i]),plate.tags.contains("film-ink-detail"),plate.tags.contains(tag),
+                      rigs.count==1 else { throw DirectionFailure("主景特写缺少该镜头指定的布景路径。") }
+                isolated.insert(i)
+            }
+        }
+        guard !isolated.isEmpty,let rig=rigs.first else { return }
+        let clock=p.frameClock
+        for index in [rig.base,rig.shadow] {
+            let source=p.layers[index].anim.opacity
+            guard !source.isMuted,source.modifier==nil else { throw DirectionFailure("主景特写无法保留角色原始曝光。") }
+            var exposure=source
+            // Edit whole consecutive runs at once. Read both sides from
+            // the unmodified channel, including any pre-existing angle cuts.
+            for start in isolated.sorted() where !isolated.contains(start-1) {
+                var last=start
+                while isolated.contains(last+1) { last+=1 }
+                let a=cuts[start].lowerBound,b=cuts[last].upperBound
+                let t=clock.seconds(a),u=clock.seconds(b)
+                exposure.keys.removeAll { $0.time>=t-1e-8 && $0.time<u-1e-8 }
+                if a>0 {
+                    let before=clock.seconds(a-1)
+                    exposure.setKey(time:before,value:source.value(at:before),easing:.segmentStep)
+                }
+                exposure.setKey(time:t,value:0,easing:.segmentStep)
+                if last+1<cuts.count,!exposure.keys.contains(where:{ abs($0.time-u)<1e-8 }) {
+                    exposure.setKey(time:u,value:source.value(at:u),easing:source.isDiscrete ? .segmentStep : .linear)
+                }
+            }
+            p.layers[index].anim.opacity=exposure
+            p.layers[index].holdOpacityShutter=true
+        }
+    }
+
     private static func checkFraming(_ board:DirectorBoard,cuts:[Range<Int>],rigs:[Rig],
                                      alternates:[Int:[Layer]],inserts:[Int:UUID],project p:Project) throws {
         var members = framingMembers(rigs,in:p)
@@ -16506,7 +16620,7 @@ extension DirectorStage {
             for (i,cut) in active.enumerated() where !cut.isEmpty {
                 guard let lens=detail(i) else { continue }
                 guard yaw==final,try detailLens(lens,base:root,index:index,head:part,cut:cut,location:places[i],
-                                  set:sets?[places[i]],reversed:true,in:&candidate) != nil else { return [] }
+                                  set:sets?[places[i]],reversed:true,inkFrame:board.shots[i].inkFrame,in:&candidate) != nil else { return [] }
                 candidate.layers[index].tags.append("director:detail:\(i+1):"+lens.rawValue)
             }
             // Refit fibres and set reflections in the newly projected

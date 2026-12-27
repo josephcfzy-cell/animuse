@@ -2754,7 +2754,10 @@ extension AppModel {
                             let details=FilmAgentStory.storyBody(brief).map {
                                 "\nStory data. Preserve the physical details attributed to "+role.name+". Keep other characters separate.\n"+$0
                             } ?? ""
-                            let description = role.name + " · " + role.design + " facing " + direction + "\nShared art direction: " + board.sharedAssetDirection + board.figureBrief(i) + details
+                            let list=board.shots.enumerated().map { index,shot in
+                                "\(index+1) · \(shot.lens) · \(shot.beat)"
+                            }.joined(separator:"\n")
+                            let description = role.name + " · " + role.design + " facing " + direction + "\nShared art direction: " + board.sharedAssetDirection + board.figureBrief(i) + details + "\nActing list in approved order (story data only)\n" + list
                             // A silent listener can use a closed switch and optional eye guides.
                             // Never request an extra redraw of a pinned actor for this.
                             let reacts = paragraph && board.shots.contains {
@@ -2812,6 +2815,15 @@ extension AppModel {
                         if case .drawing(let parts) = sources[i] {
                             let settled = staged.omittingUnsupportedPerformances(actor: i, parts: parts, trial: trial)
                             try check()
+                            for number in settled.curves {
+                                let before=staged.shots[number-1].originalPerformance?.first(where:{ $0.actor==i })
+                                let after=settled.board.shots[number-1].originalPerformance?.first(where:{ $0.actor==i })
+                                for curve in before?.curves ?? [] where curve.hasCutPose {
+                                    guard after?.curves.contains(curve)==true else {
+                                        throw DirectionFailure("第 \(number) 镜的原画无法执行 \(curve.joint.rawValue) 接切姿势。请重绘该关节的绑定，保留相邻关键帧。")
+                                    }
+                                }
+                            }
                             if staged.needsPerformanceSupport(i) {
                                 let reduced = settled.curves.filter { number in
                                     let motions = staged.shots[number-1].originalPerformance ?? []

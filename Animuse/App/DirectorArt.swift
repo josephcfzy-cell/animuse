@@ -46,6 +46,7 @@ struct DirectorPart: Codable {
     // Old projects without this field keep their recorded wardrobe rules.
     var inkIndex:Int? = nil
     var floorInk:VectorArt? = nil
+    var inkMovement:DirectorInk.Movement? = nil
     var portrait:DirectorPortrait? = nil
     // Optional clean plate from the same drawing request. Never insert it
     // into the indexed contours used by fingers, eyes or a paired turn.
@@ -389,6 +390,7 @@ struct DirectorPart: Codable {
         var copy = Self(joint:joint,pivot:pivot,art:replacement,limb:limb,trail:trail,embrace:embrace)
         copy.inkIndex = inkIndex
         copy.floorInk = floorInk
+        copy.inkMovement = inkMovement
         copy.hiddenInk = hiddenInk
         if joint == "头",art.shapes.map(\.commands) == replacement.shapes.map(\.commands) {
             copy.frontMouths = frontMouths
@@ -419,6 +421,7 @@ struct DirectorPart: Codable {
         var part = Self(joint:joint,pivot:pivot,art:art,limb:limb,trail:trail,embrace:embrace).withFingers(fingers)
         part.inkIndex = inkIndex
         part.floorInk = floorInk
+        part.inkMovement = inkMovement
         part.hiddenInk = hiddenInk
         return part
     }
@@ -426,6 +429,7 @@ struct DirectorPart: Codable {
         var copy = Self(joint:joint,pivot:pivot,art:art,limb:limb,trail:trail,embrace:embrace)
         copy.inkIndex = inkIndex
         copy.floorInk = floorInk
+        copy.inkMovement = inkMovement
         copy.hiddenInk = hiddenInk
         return copy
     }
@@ -433,6 +437,7 @@ struct DirectorPart: Codable {
         var part = Self(joint:joint,pivot:pivot,art:art,limb:limb,trail:trail,embrace:points)
         part.inkIndex = inkIndex
         part.floorInk = floorInk
+        part.inkMovement = inkMovement
         part.hiddenInk = hiddenInk
         return part
     }
@@ -457,6 +462,7 @@ struct DirectorPart: Codable {
             .withFingers(fingers?.map { $0.mirrored })
         copy.inkIndex = inkIndex
         copy.floorInk = floorInk?.transformed(by:.scale(-1,1))
+        copy.inkMovement = inkMovement?.reflected()
         copy.hiddenInk = hiddenInk?.transformed(by:.scale(-1,1))
         copy.portrait = portrait
         if portrait?.view == .left { copy.portrait?.view = .right }
@@ -1211,6 +1217,10 @@ struct DirectorDrawing:Decodable {
     }
 
     struct Piece:Decodable {
+        // Only the checked finish operator can attach these to an actor.
+        // Deliberately excluded from wire CodingKeys.
+        var washes:[DirectorFinish.Band]? = nil
+        var inkMovement:DirectorInk.Movement? = nil
         let part:String
         var x:Int
         var y:Int
@@ -1350,6 +1360,7 @@ struct DirectorDrawing:Decodable {
     Return an object containing "pieces", a flat array of objects with keys part (string), x and y (integer joint coordinates), and paths (array of coloured paths).
     Use 4-9 base pieces in painter order with unique names from 远腿,远臂,尾,躯干,头,近腿,近臂,衣带,饰物 including 躯干 and 头.
     Design any number of additional forms within 24 total pieces. Give each independently painted attachment a part ID made from its existing base name, a literal plus sign and a number 1–24, for instance 头+1 or 躯干+2. The ID attaches your own paths to that base, it selects no image. The number does NOT determine depth. Old named attachment IDs are accepted when already present on a supplied model sheet. Never name a new layer after an object.
+    If an element has its own changing shape or position relative to the actor, put it in its own numbered layer. You can animate your numbered layers in the final ink pass. Design them at rest where they attach.
     Use a single flat pieces array, back to front in the exact painter order you want on screen. Decide which layers pass behind or cover others in this view. Overlap each attachment with its base, and use only part,x,y,paths and optional cel on the attachment. Its x,y are inside its own drawing. It shares the owner's motion and skin. Keep all joint and acting controls on base pieces and leave required facial features and contacts visible.
     If ground contact or a cast shadow is visible, paint it yourself. Only on 躯干, optionally include "ground" with keys paths (1–6 coloured closed contours) and opacity (1–100 integer percent per stroke). This separate plate follows the actor along the floor behind the body. Local floor coordinates x -240…240, y -96…96 with the floor line at 0. Match the actual stance, chosen light and view. Omit for no floor paint. No automatic shadow is added.
     Draw complete underlying forms. On a torso, leg or arm with a hidden gap, optionally draw the missing paint with "underpaint" on the body piece (1–4 extra closed path strings, same solid colours as that piece, fully behind the later artwork). These paths are separate from the indexed paths array. Omit if already complete.
@@ -2275,7 +2286,7 @@ struct DirectorDrawing:Decodable {
     private struct Pigment:Hashable {
         let r:Int,g:Int,b:Int
 
-        private init(_ r:Int,_ g:Int,_ b:Int) { self.r=r;self.g=g;self.b=b }
+        init(_ r:Int,_ g:Int,_ b:Int) { self.r=r;self.g=g;self.b=b }
 
         func blended(to other:Self,amount:Double) -> Self {
             func channel(_ x:Int,_ y:Int) -> Int { Int((Double(x)+Double(y-x)*amount).rounded()) }
@@ -2527,6 +2538,7 @@ struct DirectorDrawing:Decodable {
         let bounds:Rect
         let field:TonalField?
         var pad:CheekPad? = nil
+        var authored:DirectorScenery.ProductionContour? = nil
 
         func contains(_ p:Vec2,includeEdge:Bool = true) -> Bool {
             guard bounds.contains(p),var a=ring.last else { return false }
@@ -2711,6 +2723,41 @@ struct DirectorDrawing:Decodable {
         return proof
     }
 
+    /// Paint through the model's 2/3-stop washes in source-over order.
+    /// A transparent stroke by itself cannot establish a connected plane.
+    /// The coverage must come from this anatomical owner, not the backdrop.
+    private static func compositeInk(_ painter:[ArtProbe],through top:Int,point:Vec2) -> Pigment? {
+        let owner=painter[top].owner
+        var r=0.0,g=0.0,b=0.0,free=1.0
+        for i in stride(from:top,through:0,by:-1) {
+            let layer=painter[i]
+            guard i==top || layer.contains(point) else { continue }
+            if let wash=layer.authored {
+                let c=wash.color(point)
+                let opacity=c.a*wash.opacity
+                if opacity<=0.0001 { continue }
+                guard layer.owner==owner else { return nil }
+                let fraction=free*opacity
+                r+=c.r*fraction
+                g+=c.g*fraction
+                b+=c.b*fraction
+                free-=fraction
+            } else {
+                guard layer.owner==owner,let field=layer.field else { return nil }
+                let c=field.at(point,in:layer.bounds)
+                r+=free*Double(c.r)/255
+                g+=free*Double(c.g)/255
+                b+=free*Double(c.b)/255
+                free=0
+            }
+            if free<0.0001 {
+                func byte(_ value:Double) -> Int { Int((max(0,min(1,value))*255).rounded()) }
+                return Pigment(byte(r),byte(g),byte(b))
+            }
+        }
+        return nil
+    }
+
     private static func torsoOrHeadProof(_ part:DirectorPart,painter:[ArtProbe],scale:Int=1) throws -> Int {
         let side=24*scale,box=part.art.bounds
         var glazed=0
@@ -2737,7 +2784,11 @@ struct DirectorDrawing:Decodable {
                     continue
                 }
                 exposure[front.layer,default:[:]][front.slot,default:0]+=1
-                if let material=front.field {
+                if front.authored != nil {
+                    let c=compositeInk(painter,through:index,point:p)
+                    if c != nil { glazed+=1 }
+                    grid.append(c)
+                } else if let material=front.field {
                     grid.append(material.at(p,in:front.bounds))
                 } else if let pad=front.pad,
                           let base=painter[..<index].last(where:{ $0.contains(p) }),
@@ -3106,9 +3157,16 @@ struct DirectorDrawing:Decodable {
                 guard ring.count>=3,!b.isEmpty,ring.allSatisfy({ $0.x.isFinite && $0.y.isFinite }) else { continue }
                 segments += ring.count
                 guard segments<=36_000 else { throw DirectionFailure("角色轮廓过密，超出精制原画测量上限。请保留大色面，减少碎细节。") }
+                // Only the direct drawing protocol supplies these layers.
+                // Do not let arbitrary imported gradients count as eye colour.
+                let wash=part.inkIndex != nil && shape.paintStyle==nil && shape.styleLinks==nil &&
+                    shape.pointColors==nil && shape.liquidMode == .normal &&
+                    ((2...3).contains(shape.gradient?.stops?.count ?? 0) ||
+                     (shape.gradient==nil && shape.opacity<1))
                 painter.append(.init(slot:slot,layer:part.joint,owner:DirectorPartLayout.owners[part.joint] ?? part.joint,
                                      ring:ring,bounds:b,field:TonalField(shape),
-                                     pad:(4...DirectorPortrait.currentPaint).contains(part.portrait?.paintRevision ?? 0) ? CheekPad(shape) : nil))
+                                     pad:(4...DirectorPortrait.currentPaint).contains(part.portrait?.paintRevision ?? 0) ? CheekPad(shape) : nil,
+                                     authored:wash ? DirectorScenery.ProductionContour(shape) : nil))
             }
         }
         return painter
@@ -4989,7 +5047,25 @@ struct DirectorDrawing:Decodable {
                 throw DirectionFailure("装配没有保留原画全部图层，请检查各层的路径和轴点。")
             }
             for i in result.indices {
+                if let bands=pieces[i].washes {
+                    var art=result[i].art
+                    guard bands.count<=32,art.shapes.count==pieces[i].paths.count else {
+                        throw DirectionFailure("角色色层与底稿的路径数不一致。")
+                    }
+                    var covered=Set<Int>()
+                    for band in bands {
+                        for j in try band.indices(art.shapes.count) {
+                            guard covered.insert(j).inserted else { throw DirectionFailure("角色同一笔只能着色一次。") }
+                            try band.wash.paint(&art.shapes[j])
+                        }
+                    }
+                    result[i]=result[i].withArt(art)
+                }
                 result[i].inkIndex=i
+                if let track=pieces[i].inkMovement {
+                    guard DirectorPartLayout.freeOwner(result[i].joint) != nil else { throw DirectorInk.required }
+                    result[i].inkMovement=try track.onActor(result[i].art,dy:offset)
+                }
                 if let plate=pieces[i].ground {
                     guard result[i].joint=="躯干" else { throw DirectorInk.Ground.invalid }
                     result[i].floorInk=try plate.art()
@@ -5214,7 +5290,7 @@ struct DirectorScenery: Codable, Sendable {
         guard !numbers.isEmpty else { return "" }
         return """
 
-        For each 主景特写 (local shot numbers \(numbers)), mark exactly what should fill the frame. Add "inserts":[[localShot,firstPathIndex,count]] to the piece containing the actual drawing. A row names one or more consecutive paths in this piece, starting at zero-based firstPathIndex. Mark just the subject, not the surrounding surface. Later pieces cover earlier paint. Make sure the marked paths remain visible after ALL layers are stacked. Keep it away from actor marks with room to frame it, width 610 or less, height 318 or less, long side at least 18. Paint enough detail to hold up in close-up. Use a new row for each insert, even for a repeated subject. Do not duplicate the object.
+        For each 主景特写 (local shot numbers \(numbers)), mark exactly what should fill the frame. Add "inserts":[[localShot,firstPathIndex,count]] to the piece containing the actual drawing. A row names one or more consecutive paths in this piece, starting at zero-based firstPathIndex. Mark just the subject, not the surrounding surface. Later pieces cover earlier paint. Make sure the marked paths remain visible after ALL layers are stacked. The lens exposes the set without performers. Leave room for framing on all four sides even during movement. Width 610 or less, height 318 or less, long side at least 18. Paint enough detail to hold up in close-up. Use a new row for each insert, even for a repeated subject. Do not duplicate the object.
         """
     }
 
@@ -5661,7 +5737,7 @@ extension DirectorScenery {
         var result=layers
         for i in result.indices where result[i].tags.contains("film-design-depth:far") {
             // An interior has its own wall bounce and velvet self-shadow.
-            if result[i].tags.contains("film-design-velvet") { continue }
+            if result[i].tags.contains("film-direct-ink") || result[i].tags.contains("film-design-velvet") { continue }
             guard var art=result[i].art else { continue }
             for j in art.shapes.indices {
                 var shape=art.shapes[j]
@@ -5712,8 +5788,8 @@ extension DirectorScenery {
         }
         for i in result.indices {
             let layer=result[i]
-            guard layer.tags.contains("film-original-set"),layer.anim.opacity.value(at:0)==1,
-                  var art=layer.art else { continue }
+            guard !layer.tags.contains("film-direct-ink"),layer.tags.contains("film-original-set"),
+                  layer.anim.opacity.value(at:0)==1,var art=layer.art else { continue }
             let far=layer.tags.contains("film-design-depth:far")
             let near=layer.tags.contains("film-design-depth:near")
             let mid=layer.tags.contains("film-design-depth:mid")
@@ -5753,10 +5829,6 @@ extension DirectorScenery {
                                   toHex:mix(near ? shadow : air,far ? 42 : (near ? 32 : 20)),angleDeg:90)
                 }
                 art.shapes[j].gradient=fill
-            }
-            if layer.tags.contains("film-direct-ink") {
-                result[i].art=art
-                continue
             }
             if far {
                 var distance=0.25
@@ -5825,6 +5897,7 @@ extension DirectorScenery {
                       item.surface==nil,item.building==nil,item.cutouts?.isEmpty != false else {
                     throw DirectionFailure("运动色层请单独分层，不要把带镂空的遮片与运动路径混合。")
                 }
+                guard track.opacity==nil else { throw DirectionFailure("场景层的 opacity 填在图层本身。") }
                 do { try track.checkBinding(item.paths,shots:shots,attachment:item.attachment) }
                 catch let issue as DirectionFailure { throw DirectionFailure(issue.message,redraw:.track(i,shots)) }
             }
@@ -5880,7 +5953,7 @@ extension DirectorScenery {
         return try measureProduction(native,marks:marks)
     }
 
-    private struct ProductionContour {
+    fileprivate struct ProductionContour {
         let bounds:Rect
         let lines:[[Vec2]]
         let opacity:Double
@@ -6125,7 +6198,15 @@ extension DirectorScenery {
 
     /// Compute selected paint contribution, including internal overdraw,
     /// holes, gradients and group opacity. Probe both broad and narrow ink.
-    private static func readFocus(_ paths:Range<Int>,in index:Int,plates:[ProductionPiece]) -> (visible:Bool,obstruction:Int?) {
+    private struct Occlusion {
+        let visible:Bool
+        let obstruction:Int?
+        let stroke:Int?
+        let samples,exposed:Int
+        let covered:Rect?
+    }
+
+    private static func readFocus(_ paths:Range<Int>,in index:Int,plates:[ProductionPiece],coarse:Bool=false) -> Occlusion {
         let plane=plates[index]
         var minX=Double.infinity,minY=Double.infinity,maxX = -Double.infinity,maxY = -Double.infinity
         for contour in plane.ink[paths] {
@@ -6133,33 +6214,44 @@ extension DirectorScenery {
             minX=min(minX,b.minX); minY=min(minY,b.minY); maxX=max(maxX,b.maxX); maxY=max(maxY,b.maxY)
         }
         var blocked=[Int:Int](),sampled=0,visible=0
+        var blocks=[Int:[Int:Int]]()
+        var cover=[Vec2]()
+        func hit(_ i:Int,_ stroke:Int,_ p:Vec2) {
+            blocked[i,default:0]+=1
+            blocks[i,default:[:]][stroke,default:0]+=1
+            cover.append(p)
+        }
         func probe(_ p:Vec2) {
             guard p.x>=0,p.x<=1920,p.y>=0,p.y<=1080,
                   plane.ink[paths].contains(where:{ $0.contains(p) }) else { return }
             sampled+=1
-            guard !plane.holes.contains(where:{ $0.contains(p) }) else { return }
+            guard !plane.holes.contains(where:{ $0.contains(p) }) else { cover.append(p);return }
             var remain=1.0,contribution=0.0
+            var internalCover = -1
             for j in plane.ink.indices.reversed() where j>=paths.lowerBound && plane.ink[j].contains(p) {
                 let a=plane.ink[j].color(p).a*plane.ink[j].opacity
                 if paths.contains(j) { contribution+=a*remain }
+                else if a>0.05,internalCover<0 { internalCover=j }
                 remain*=1-a
                 if remain<0.001 { break }
             }
             contribution*=plane.opacity
-            if contribution<0.06 { blocked[index,default:0]+=1;return }
+            if contribution<0.06 { hit(index,internalCover,p);return }
             for j in plates.indices where j>index {
-                guard let hit=plates[j].hit(p) else { continue }
-                contribution*=1-hit.1.a*plates[j].opacity
-                if contribution<0.06 { blocked[j,default:0]+=1;return }
+                guard let paint=plates[j].hit(p) else { continue }
+                contribution*=1-paint.1.a*plates[j].opacity
+                if contribution<0.06 { hit(j,paint.0,p);return }
             }
             visible+=1
         }
-        for y in 0..<15 {
-            for x in 0..<15 {
-                probe(Vec2(minX+(Double(x)+0.5)*(maxX-minX)/15,minY+(Double(y)+0.5)*(maxY-minY)/15))
+        let count=coarse ? 7 : 15
+        for y in 0..<count {
+            for x in 0..<count {
+                probe(Vec2(minX+(Double(x)+0.5)*(maxX-minX)/Double(count),
+                           minY+(Double(y)+0.5)*(maxY-minY)/Double(count)))
             }
         }
-        if sampled<12 {
+        if !coarse,sampled<12 {
             for path in plane.ink[paths].prefix(24) {
                 let b=path.bounds
                 for step in 1...9 {
@@ -6177,7 +6269,86 @@ extension DirectorScenery {
         }
         let obstruction=plates.indices.max { (blocked[$0] ?? 0)<(blocked[$1] ?? 0) }
         let seen=visible>0 && visible*6>=sampled
-        return (seen,blocked.isEmpty ? nil : obstruction)
+        let blocker=blocked.isEmpty ? nil : obstruction
+        let stroke=blocker.flatMap { i in
+            blocks[i]?.keys.sorted().max { a,b in (blocks[i]?[a] ?? 0)<(blocks[i]?[b] ?? 0) }
+        }
+        return .init(visible:seen,obstruction:blocker,stroke:stroke,samples:sampled,exposed:visible,
+                     covered:cover.isEmpty ? nil : Rect.bounding(points:cover))
+    }
+
+    /// The artist receives measurements from the actual composited
+    /// drawing. In particular, an almost fully covered group can still
+    /// pass the gross visibility test. Include the neighboring strokes
+    /// on that same plane, even when they weren't selected for tracking.
+    func inkReadback() throws -> String {
+        let plates=try productionPlates(layers(),requireDepth:false)
+        let base=HexColor.parse(background)
+        var report=[String]()
+        var map=[String:Int]()
+        for (i,piece) in pieces.enumerated() {
+            guard map.updateValue(i,forKey:piece.name)==nil else { throw DirectionFailure("请为每个景层指定不同的名称。") }
+        }
+        var sampled=0,reports=0
+        for (i,layer) in plates.enumerated() {
+            try Task.checkCancellation()
+            guard let id=map[layer.name] else { continue }
+            let rows=(pieces[id].inserts ?? [])+(pieces[id].gaze ?? [])
+            var selected=Set<Int>()
+            func note(_ read:Occlusion,_ label:String) {
+                var text="Layer \(id) "+label+" exposed \(read.exposed)/\(read.samples)"
+                if let k=read.obstruction,let at=map[plates[k].name] {
+                    text+=" behind layer \(at)"
+                    if let stroke=read.stroke,stroke>=0 { text+=" path \(stroke)" }
+                }
+                if let b=read.covered {
+                    let q=[b.minX,b.minY,b.maxX,b.maxY].map { Int($0.rounded()) }
+                    text+=" covered at \(q)"
+                }
+                report.append(text)
+            }
+            for row in rows.prefix(16) where row.count>=3 {
+                let n=row.count,a=row[n-2],count=row[n-1]
+                guard layer.ink.indices.contains(a),count>0,count<=layer.ink.count-a else { continue }
+                let run=a..<(a+count)
+                selected.formUnion(run)
+                let read=Self.readFocus(run,in:i,plates:plates)
+                note(read,"shot \(row[0]) paths \(a)…\(run.upperBound-1)")
+            }
+            guard !selected.isEmpty || pieces[id].movement != nil else { continue }
+            for j in layer.ink.indices.prefix(112) where sampled<192 && reports<18 {
+                let read=Self.readFocus(j..<(j+1),in:i,plates:plates,coarse:true)
+                sampled+=1
+                guard read.samples>=5,read.exposed*4<=read.samples*3 else { continue }
+                note(read,"path \(j)")
+                reports+=1
+            }
+        }
+        var values=[String]()
+        for y in 0..<27 {
+            try Task.checkCancellation()
+            var line=""
+            for x in 0..<48 {
+                let p=Vec2(Double(40*x+20),Double(40*y+20))
+                var c=base.r*0.21+base.g*0.72+base.b*0.07
+                for plate in plates {
+                    guard let (_,pigment)=plate.hit(p) else { continue }
+                    let a=pigment.a*plate.opacity
+                    let tone=pigment.r*0.21+pigment.g*0.72+pigment.b*0.07
+                    c=c*(1-a)+tone*a
+                }
+                line+=String(max(0,min(9,Int(c*10))))
+            }
+            values.append(line)
+        }
+        #if ANIMUSE_FILM_HOST
+        if GLM54LiveTest.enabled { print("Online scene readback · \(sampled) path probes · \(reports) occlusion notes · \(Set(values.joined()).count) values") }
+        #endif
+        return """
+        Visible composite of your current set at rest, no actors. The 48 by 27 grid samples the centre of each 40 pixel cell, 0 dark to 9 light. Thin marks may not register. For focus and movement, exposed counts samples where the selected ink contributes at least 6%. Blockers refer to zero-based layer and path indices. Covered boxes give [left,top,right,bottom] in the set. Preserve deliberate occlusion. Resolve any unintended loss of story information in your drawing.
+        \(values.joined(separator:"\n"))
+        \(report.joined(separator:"\n"))
+        """
     }
 
     private func productionPlates(_ native:[Layer],requireDepth:Bool=true) throws -> [ProductionPiece] {

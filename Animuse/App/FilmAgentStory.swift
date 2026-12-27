@@ -3002,7 +3002,10 @@ enum FilmAgentStory {
             if visible {
                 if kind=="cheek" { cheekBox=sweep }
                 overlays.append(layer)
-                if kind=="tear",var drop=try fallingTear(rim:layer,eye:eye,lip:lip,blocked:occupied,base:base,
+                // Keep old projects playable. A direct drawing can expose
+                // only marks painted by the model, including transient ones.
+                if kind=="tear",!p.layers[head].tags.contains("director:issued-layer"),
+                   var drop=try fallingTear(rim:layer,eye:eye,lip:lip,blocked:occupied,base:base,
                     phrases:phrases,facing:facing,order:layer.order+1,clock:p.frameClock) {
                     drop.parentID=parent
                     DirectorStage.inheritDrawnHeadBinding(p.layers[head],into:&drop,in:p)
