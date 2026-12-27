@@ -4788,8 +4788,9 @@ struct DirectorService {
                 if polish {
                     guard document.count<=24_000,
                           let packet=try? JSONSerialization.jsonObject(with:document) as? [String:Any],
-                          Set(packet.keys)==["fixes","accents"] else {
-                        throw DirectionFailure("特写复核只交 fixes 字典与 accents 数组。保留原稿时交空字典和空数组。")
+                          Set(packet.keys).isSubset(of:["fixes","accents","foreground"]),
+                          packet["fixes"] != nil,packet["accents"] != nil else {
+                        throw DirectionFailure("特写复核只交 fixes 字典、accents 与可选 foreground 数组。保留原稿时交空字典和空数组。")
                     }
                 }
                 if let correction,let previous {
@@ -7082,7 +7083,7 @@ extension DirectorService {
                 #if ANIMUSE_GLM_LIVE
                 try await GLM54LiveTest.shared.confirmPolish(review,room:room,submitted:selected)
                 #endif
-                let change="模型特写复核 · 修订 \(review.fixes.count) 笔，追加 \(review.accents.count) 笔"
+                let change="模型特写复核 · 修订 \(review.fixes.count) 笔，底层 \(review.accents.count) 笔，前景 \(review.foreground?.count ?? 0) 笔"
                 trace.step(change)
                 await inkReport?(change)
             } catch let declined as DirectorFinish.Rejected {

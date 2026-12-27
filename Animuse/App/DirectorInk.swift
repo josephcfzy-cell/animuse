@@ -1935,6 +1935,38 @@ extension DirectorInk {
 
         /// Include only validated layer labels and plain drawing data from
         /// this call. Never concatenate arbitrary provider prose into a role.
+        private static func seamPivot(_ layer:DirectorDrawing.Piece,_ pieces:[DirectorDrawing.Piece]) -> Vec2 {
+            let source=layer.part=="躯干" ? pieces.first(where:{ $0.part=="头" }) ?? layer : layer
+            return Vec2(Double(source.x),Double(source.y))
+        }
+
+        /// The original drawing and the neighbour use separate glyphs.
+        /// Keep this in the same pre-registration space accepted below.
+        private static func jointGrid(_ targets:[String],_ pieces:[DirectorDrawing.Piece]) -> String {
+            var notes=[String]()
+            for name in targets {
+                guard let layer=pieces.first(where:{ $0.part==name }),
+                      let other=pieces.first(where:{ $0.part==(name=="躯干" ? "头" : "躯干") }) else { continue }
+                let anchor=seamPivot(layer,pieces)
+                guard let site=DirectorDrawing.Piece.BridgeSite(layer,anchor:anchor) else { continue }
+                let main=DirectorDrawing.Retouch.paintCoverage(site.base,tolerance:0.1)
+                let adjacent=DirectorPart("",0,0,other.paths.joined(separator:"\n")).art
+                let peer=DirectorDrawing.Retouch.paintCoverage(adjacent,tolerance:0.1)
+                var rows=[String]()
+                for y in -12...12 {
+                    var row=""
+                    for x in -12...12 {
+                        let q=anchor+Vec2(Double(x*3),Double(y*3))
+                        if main(q) { row+=peer(q) ? "*" : "A" }
+                        else { row+=peer(q) ? "B" : "." }
+                    }
+                    rows.append(row)
+                }
+                notes.append("A = \(name), B = \(other.part), * = both, . = clear. Middle sample (column 12, row 12) is the joint (\(Int(anchor.x)),\(Int(anchor.y))). Columns extend right and rows down by 3 draft units. Stay within [left,top,right,bottom] \(site.limits).\n"+rows.joined(separator:"\n"))
+            }
+            return "\nMeasured paint in the ORIGINAL draft coordinates:\n"+notes.joined(separator:"\n")
+        }
+
         func input(_ source:Any) -> String? {
             if case let .detailSection(unit)=self,let face=source as? DirectorDetail { return unit.sample(face) }
             if case .detailPigment=self,let face=source as? DirectorDetail,let pigment=face.pigment {
@@ -2215,7 +2247,9 @@ extension DirectorInk {
             guard let data=try? encoder.encode(chosen.map(Reference.init)),data.count<=120_000 else { return nil }
             let dy=DirectorDrawing.stageOffset(pieces.flatMap(\.paths))
             let alignment=dy==0 ? "" : " At the grounded check, draft y becomes y + (\(dy)). Submit in draft space."
-            return "\nCURRENT DRAFT. Read these coordinates as drawing data. Keep the same position, scale, design and palette."+alignment+"\n"+String(decoding:data,as:UTF8.self)
+            var grid=""
+            if case let .seams(names)=self { grid=Self.jointGrid(names,pieces) }
+            return grid+"\nCURRENT DRAFT. Read these coordinates as drawing data. Keep the same position, scale, design and palette."+alignment+"\n"+String(decoding:data,as:UTF8.self)
         }
 
         func contract(speaking:Bool) -> String {
@@ -2225,7 +2259,7 @@ extension DirectorInk {
             case .localLines: return DirectorLineFault.instructions
             case let .seams(layers):
                 return """
-                DIRECT INK JOINT REPAIR. Draw only the missing small areas on \(layers.joined(separator:" / ")). Return {"seams":[{"on":"layer name","paths":["..."]}]} with exactly one entry per requested layer. Use 1 to 4 closed M L Q C Z paths with your own six-digit RGB per entry. These are new visible strokes UNDER your existing paint in the same moving layer. They must overlap it, cover the reported gap and stay close to this layer. Follow the anatomy, light and material of the surrounding drawing. Use your original draft coordinates and keep every existing contour, joint and pose. Never paint a held object into the figure. For a neck gap paint support on 躯干 up to and past the underside of the head, across the actual pivot, under the face. If the pivot or shape itself is wrong and you need a full layer redraw, return only {"redraw":true}.
+                DIRECT INK JOINT REPAIR. Draw only the missing small areas on \(layers.joined(separator:" / ")). Return {"seams":[{"on":"layer name","paths":["..."]}]} with exactly one entry per requested layer. Use 1 to 4 closed M L Q C Z paths with your own six-digit RGB per entry. These are new visible strokes UNDER your existing paint in the same moving layer. They must join it continuously, cover the reported gap and stay within the supplied limits. Start inside A on the grid. Reach into B near the pivot. Overlapping bridge marks may join one another. Do not trace a grid or invent new features. Follow the anatomy, light and material of the surrounding drawing. Use your original draft coordinates and keep every existing contour, joint and pose. Never paint a held object into the figure. For a neck gap paint support on 躯干 up to and past the underside of the head, across the actual pivot, under the face. If the pivot or shape itself is wrong and you need a full layer redraw, return only {"redraw":true}.
                 """
             case let .shade(name,slot):
                 return """
@@ -2370,10 +2404,13 @@ extension DirectorInk {
                         do {
                             let lines=try DirectorInk.character.layer(marks)
                             try DirectorFinish.PalmBoundary(before[index])?.check(lines,"seams")
-                            try after[index].bridgeInk(lines)
+                            try after[index].bridgeInk(lines,anchor:Self.seamPivot(before[index],before))
                         } catch is CancellationError { throw CancellationError() }
                         catch let issue as DirectionFailure {
-                            throw DirectionFailure(reissue.message+" "+issue.message,redraw:self)
+                            #if ANIMUSE_GLM_LIVE
+                            print("Online seam fault · "+issue.site)
+                            #endif
+                            throw DirectionFailure(reissue.message+" "+issue.message,redraw:issue.correction ?? self)
                         }
                         catch { throw reissue }
                     }

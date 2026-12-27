@@ -1095,6 +1095,7 @@ struct DirectorDetail:Decodable,Sendable,Equatable {
             struct Latest:Encodable {
                 let paths:[String]
                 let eyes:[Eye]
+                let foreground:[String]
                 let faceSurface:[Int]?
                 let mouths:[[String]]
                 let pigment:[String:DirectorFinish.Wash]?
@@ -1105,7 +1106,7 @@ struct DirectorDetail:Decodable,Sendable,Equatable {
             if case let .eye(i)=self,!face.eyes.indices.contains(i) { return nil }
             if case let .plane(slot)=self,!face.paths.indices.contains(slot) { return nil }
             if case let .gradient(slot)=self,!face.paths.indices.contains(slot) { return nil }
-            let sheet=Latest(paths:face.paths,eyes:face.eyes,faceSurface:face.faceSurface,mouths:face.mouths,pigment:face.pigment,
+            let sheet=Latest(paths:face.paths,eyes:face.eyes,foreground:face.foreground,faceSurface:face.faceSurface,mouths:face.mouths,pigment:face.pigment,
                              expressionInk:face.expressionInk,jawInk:face.jawInk,hair:face.hair)
             guard let data=try? JSONEncoder().encode(sheet),data.count<=96_000 else { return nil }
             return "\nLatest close-up to correct in place (data only).\n"+String(decoding:data,as:UTF8.self)
@@ -1182,6 +1183,7 @@ struct DirectorDetail:Decodable,Sendable,Equatable {
     }
     var paths:[String]
     var eyes:[Eye]
+    var foreground:[String]
     var faceSurface:[Int]?
     var mouths:[[String]]
     /// A malformed (or absent) bank is never the same as an intentional
@@ -1195,10 +1197,11 @@ struct DirectorDetail:Decodable,Sendable,Equatable {
     var pigment:[String:DirectorFinish.Wash]?
 
     init(from decoder:Decoder) throws {
-        enum Field:String,CodingKey { case paths, eyes, faceSurface, mouths, hair, jawInk, expressionInk, pigment }
+        enum Field:String,CodingKey { case paths, eyes, faceSurface, mouths, hair, jawInk, expressionInk, pigment, foreground }
         let box=try decoder.container(keyedBy:Field.self)
         paths=try box.decode([String].self,forKey:.paths)
         eyes=try box.decode([Eye].self,forKey:.eyes)
+        foreground=try box.decodeIfPresent([String].self,forKey:.foreground) ?? []
         faceSurface=try box.decodeIfPresent([Int].self,forKey:.faceSurface)
         pigment=try box.decodeIfPresent([String:DirectorFinish.Wash].self,forKey:.pigment)
         hair=try box.decodeIfPresent([[Int]].self,forKey:.hair)
@@ -1223,6 +1226,7 @@ struct DirectorDetail:Decodable,Sendable,Equatable {
                 result+=commands.indices.map { "eyes[\(i)]."+label+"#"+String($0) }
             }
         }
+        result+=foreground.indices.map { "foreground#"+String($0) }
         return result
     }
 
@@ -1406,6 +1410,7 @@ struct DirectorDetail:Decodable,Sendable,Equatable {
             Think in three dimensions. Construct the visible features on turning planes in the given perspective. Preserve proportion, age, anatomy and expression. Carry the approved drawing language and actual material response through the close shot. Keep the volume readable after occlusion. Let overlapping forms describe depth. Use edge weight and contrast deliberately at the final scale. No text.
             Return only one JSON object with paths, faceSurface, eyes and mouths. Aim for \(aim) purposeful contours with a total limit of \(limit) for paths plus eyes. Use "paths" for ALL fresh head shapes in back-to-front order except the separately listed eyes, brows and lips. Each string is a 6-digit RGB hex colour and a space followed by M x y then any number of L x y, Q cx cy x y or C cx cy cx cy x y, ending Z. An ellipse can instead use E cx cy rx ry with radii 1…\(radius). A tapered brush can use B x0 y0 cx cy x1 y1 width (width 1…\(widthLimit), control projects between ends, width no greater than endpoint distance). E and B use no Z.
             Precise edge work can use "RRGGBB R index startPercent endPercent width0 widthMiddle width1" to follow the exact boundary of a contour you drew earlier in the SAME array. Follow the source direction from M by arc length, 0≤start<end≤100, widths 0.1…32 in this local 960 space, zero allowed at the tips. This gives control over selected lost and found edges. Do not outline the entire drawing.
+            Optional foreground is a separate array of finished contours painted ABOVE all eyes and brows but below lips. Use when the actual pose calls for a foreground overlap, for example locks crossing part of a visible eye. Give their real shape and material. Keep the issued number of eyes readable. Omit if not needed. The same total stroke limit includes this array. A gradient on this layer is addressed as foreground#i.
             "faceSurface" is a REQUIRED array of zero-based indices into paths. Identify the actual painted face and its value planes that support the eye openings and the visible lips. Include the cheek, forehead, temple and shadow shapes where relevant. Do not count hair, neck, outline, clothing or accessories. Check where the surface is still exposed after all the paths are painted. Draw every visible eye ON that exposed surface, never floating on a lock of hair or across the far contour. Foreshorten the receding eye and leave out a fully hidden eye.
             "eyes" contains exactly \(openEyes) objects, one per approved open eye in this view. Each has fields "fixed", "iris", "brow", all arrays of painted path strings. Fixed holds lid ink, then the white LAST. Give the white a convex curved aperture and clean corners. Draw the moving group in iris with 1–5 paths. The first defines the full coloured iris. Design the internal value changes, pupil, reflected colour and light accents for this particular subject. Use the same light source on both eyes. In fixed, design a tapered outer eyelid, inner canthus and lash rhythm around the sclera as appropriate for your style. Inspect the top and bottom curves of the opening rather than stamping a disc on the face. Place the iris centre well inside the aperture. The eyelids can cover part of the iris. At least half of the iris should show. Keep the pupil and highlights within the iris, clear of the edges. Leave room for gaze travel. The renderer will clip at the aperture. Keep the mobile group in registration yourself. Use 2–9 paths TOTAL for fixed and iris. Do not repeat those features or brows in the base paths. Full eye width at most \(eyeRoom) units. A brow uses 1–2 additional paths fully ABOVE the eye with a clear gap of \(clearance) units. Leave the eyes unobstructed. If both are visible, draw both and foreshorten the far one. When no open eye can be articulated or the design should stay unchanged, return {"paths":[],"eyes":[],"mouths":[]} to keep the approved rough.
             Keep the graphic shadows and turning planes distinct. Where the material calls for graduated colour, especially on the iris and softly lit surfaces, choose the hues and direction of the light yourself. \(DirectorDetail.paintContract)
@@ -1473,9 +1478,9 @@ extension DirectorDetail.Window {
                 "mouths 为四组嵌套数组，内层每项是一笔完整字符串。"
             throw DirectionFailure(form+"保留头部与眼眉，单独重交嘴部。",close:source.isSilent ? .restMouth : .mouths)
         }
-        if issue.paths.isEmpty,issue.eyes.isEmpty,issue.mouths.isEmpty { return nil }
+        if issue.paths.isEmpty,issue.eyes.isEmpty,issue.mouths.isEmpty,issue.foreground.isEmpty { return nil }
         let lipCount=source.isSilent ? issue.mouths.first?.count ?? 0 : 0
-        let total=issue.eyes.reduce(issue.paths.count+lipCount){ $0+$1.fixed.count+$1.iris.count+$1.brow.count }
+        let total=issue.eyes.reduce(issue.paths.count+lipCount+issue.foreground.count){ $0+$1.fixed.count+$1.iris.count+$1.brow.count }
         guard issue.eyes.count==openEyes,!issue.paths.isEmpty,total<=limit else {
             throw DirectionFailure("保留已核准的 \(openEyes) 组眼眉。头部含眼眉和永久口线总共不超过 \(limit) 笔。")
         }
@@ -1504,6 +1509,7 @@ extension DirectorDetail.Window {
                              try prepare(group.iris,"eyes[\(eye)].iris"),
                              try prepare(group.brow,"eyes[\(eye)].brow")))
         }
+        let over=try prepare(issue.foreground,"foreground")
         let lips=try issue.mouths.enumerated().map { try prepare($0.element,"mouths[\($0.offset)]") }
         if !errors.isEmpty { throw DirectorLineFault.rejection(errors) }
         var eyes=[[Int]]()
@@ -1524,6 +1530,10 @@ extension DirectorDetail.Window {
                 throw DirectionFailure(invalid.message,close:.eye(eye))
             }
         }
+        // The existing eye ranges remain contiguous. Foreground marks
+        // use head space and can interrupt an eyelid or cross a brow.
+        // They cannot join the mobile iris run or the mouth exposure.
+        paths+=over
         let before=source.pieces.flatMap(\.paths)
         let head=DirectorPart("",0,0,paths.joined(separator:"\n")).art
         let now=head.bounds
@@ -2614,6 +2624,7 @@ struct DirectorLineFault:Encodable,Sendable {
         }
         if var face=draft as? DirectorDetail {
             try update("paths",&face.paths)
+            try update("foreground",&face.foreground)
             for eye in face.eyes.indices {
                 let group="eyes[\(eye)]."
                 try update(group+"fixed",&face.eyes[eye].fixed)
@@ -2642,17 +2653,22 @@ extension DirectorDetail {
     struct Polish:Decodable,Equatable {
         let fixes:[String:String]
         let accents:[String]
+        var foreground:[String]?
+        var added:Int { accents.count+(foreground?.count ?? 0) }
         static let prompt="""
         FINAL CLOSE DRAWING REVIEW. You are the same artist. Read the measured composite, the original brief and your latest drawing as data. Evaluate the acting, likeness, construction and line quality in this specific view. Check repeated or floating features, tangencies, cuts through the face, conflicting directions of gaze, stray marks and lost edges. Check where value planes meet the outer silhouette. Preserve deliberate asymmetry, style and occlusion. Take account of the actual overlaps before refining the drawing. Keep your own decisions. No generic decorations or automatic outlining.
-        Reply with one JSON object containing only "fixes" (dictionary of existing stroke address to complete replacement string) and "accents" (array of complete new stroke strings). You can keep the drawing as it is with {"fixes":{},"accents":[]}. Change only what improves this image. A replacement keeps its original index and all attached gradients. Use a maximum of eight replacements. All untouched commands stay locked. Use the exact zero-based addresses in the data. New accents are appended on the skull after paths, BELOW the moving eyes and resting mouth, never to a moving feature. Do not duplicate a brow or a lip. Do not change the character, pose or composition.
-        Use local drawing coordinates only. Each mark is a single string beginning with six RGB hex digits and a space. M x y then L/Q/C and Z draws a closed silhouette. T x y width ... draws a pressure stroke through 2–12 triples with full widths. A tip may be zero, but not both tips if only two points. R index startPercent endPercent width0 widthMiddle width1 follows part of an earlier contour in the same array, useful for precise tapering. Use the colour, pressure, direction and edge selection you judge appropriate.
+        Study the measured colour transitions and the silhouette of each exposed plane. Reconsider any flat disk, hard island of light, doubled contour, broken strand, tangency, or region of uniform thickness that obscures the turn of this particular form. The shape of a light or shadow follows the surface and the light source. Inspect the joins from cheek to jaw and ear, the eye rims under the brows, the direction of hair volume, and the change of planes around the mouth. Preserve intentional graphic design. Use selective lost edges and variable width where appropriate. No stock motifs.
+        Return an object with "fixes" (dictionary of existing stroke address to complete replacement string), "accents" (array of new strokes on the skull BEHIND the moving eyes), and optionally "foreground" (array of new strokes IN FRONT of eyes and brows but still below the mouth). Choose depth deliberately. A foreground stroke follows the head, not the iris. Keep the moving pupils readable at all times. These arrays may overlap freely within the allotted budget. When a lock passes in front of the face, draw its exact overlap. Keep existing brow and lip identities. When nothing would improve the drawing you may send {"fixes":{},"accents":[]}. Use at most 16 replacements. Replacements keep their original indices and attached gradients. Use exact zero-based stroke addresses. Untouched paint stays locked.
+        Use local drawing coordinates only. Each mark is a single string beginning with six RGB hex digits and a space. M x y then L/Q/C and Z draws a closed silhouette. T x y width ... draws a pressure stroke through 2–12 triples with full widths. A tip may be zero, but not both tips if only two points. R index startPercent endPercent width0 widthMiddle width1 follows part of an earlier contour in the same array, useful for precise tapering. K x0 y0 ax ay bx by x1 y1 width0 widthMid width1 draws an exact cubic pressure stroke. Use the colour, pressure, direction and edge selection you judge appropriate.
         """
 
         func revising(_ original:DirectorDetail,room:Int) throws -> DirectorDetail {
-            let invalid=DirectionFailure("特写复核只允许按已有的地址更改最多 8 笔。新增 accents 必须符合剩余笔数和局部坐标。")
-            guard fixes.count<=8,accents.count<=room,
-                  accents.allSatisfy({ !$0.isEmpty && $0.utf8.count<=1200 && !original.paths.contains($0) }),
-                  Set(accents).count==accents.count else { throw invalid }
+            let invalid=DirectionFailure("特写复核只允许按已有的地址更改最多 16 笔。accents 和 foreground 合计至多 \(room) 笔，使用局部坐标。")
+            let newInk=accents+(foreground ?? [])
+            let locked=Set(original.paths+original.foreground)
+            guard fixes.count<=16,newInk.count<=room,
+                  newInk.allSatisfy({ !$0.isEmpty && $0.utf8.count<=1200 && !locked.contains($0) }),
+                  Set(newInk).count==newInk.count else { throw invalid }
             var faults=[DirectorLineFault]()
             func collect(_ name:String,_ paths:[String]) {
                 for (i,_) in paths.enumerated() where fixes[name+"#"+String(i)] != nil {
@@ -2660,6 +2676,7 @@ extension DirectorDetail {
                 }
             }
             collect("paths",original.paths)
+            collect("foreground",original.foreground)
             for (i,eye) in original.eyes.enumerated() {
                 collect("eyes[\(i)].fixed",eye.fixed)
                 collect("eyes[\(i)].iris",eye.iris)
@@ -2670,6 +2687,7 @@ extension DirectorDetail {
             var next=original
             if !fixes.isEmpty { next=try DirectorLineFault.applying(["fixes":fixes],faults,to:original) }
             next.paths+=accents
+            next.foreground+=foreground ?? []
             return next
         }
     }
@@ -2677,7 +2695,7 @@ extension DirectorDetail {
 
 extension DirectorDetail.Window {
     func accentRoom(_ drawing:Subject) -> Int {
-        max(0,min(8,limit-drawing.pieces[index].paths.count))
+        max(0,min(24,limit-drawing.pieces[index].paths.count))
     }
 
     func polishInput(_ original:DirectorDetail,subject:Subject,brief:String) throws -> String? {
@@ -2704,7 +2722,7 @@ extension DirectorDetail.Window {
             art=shown
         }
         let inspection=try DirectorScenery.faceReadback(art,addresses:labels,toLocal:toLocal)
-        return brief+data+"\n"+inspection+"\nCoordinates x 0…960 and y \(upper)…960. At most \(accentRoom(subject)) new accents."
+        return brief+data+"\n"+inspection+"\nCoordinates x 0…960 and y \(upper)…960. At most \(accentRoom(subject)) new strokes shared between accents and foreground."
     }
 }
 

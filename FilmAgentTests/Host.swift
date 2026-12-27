@@ -390,6 +390,9 @@ actor GLM54LiveTest {
                 guard let paths=value["paths"] as? [String],let mouths=value["mouths"] as? [[String]],
                       var eyes=value["eyes"] as? [[String:Any]] else { throw bad }
                 value["paths"]=try applying(paths,"paths")
+                if let foreground=value["foreground"] as? [String] {
+                    value["foreground"]=try applying(foreground,"foreground")
+                }
                 value["mouths"]=try mouths.enumerated().map { i,lines in try applying(lines,"mouths[\(i)]") }
                 for i in eyes.indices {
                     for field in ["fixed","iris","brow"] {
@@ -473,7 +476,7 @@ actor GLM54LiveTest {
     private var studyBytes=[Data]()
     private var polishBytes:Data?
     func confirmPolish(_ change:DirectorDetail.Polish,room:Int,submitted:DirectorDetail) throws {
-        guard let bytes=polishBytes,var old=approvedDetail,change.accents.count<=room,
+        guard let bytes=polishBytes,var old=approvedDetail,change.accents.count+(change.foreground?.count ?? 0)<=room,
               try JSONDecoder().decode(DirectorDetail.Polish.self,from:bytes)==change else {
             throw FilmRequestError.failed
         }
@@ -490,6 +493,7 @@ actor GLM54LiveTest {
             }
         }
         try amend("paths",&old.paths)
+        try amend("foreground",&old.foreground)
         for j in old.eyes.indices {
             try amend("eyes[\(j)].fixed",&old.eyes[j].fixed)
             try amend("eyes[\(j)].iris",&old.eyes[j].iris)
@@ -497,8 +501,9 @@ actor GLM54LiveTest {
         }
         for j in old.mouths.indices { try amend("mouths[\(j)]",&old.mouths[j]) }
         old.paths+=change.accents
+        old.foreground+=change.foreground ?? []
         guard claimed==Set(change.fixes.keys),old==submitted else { throw FilmRequestError.failed }
-        print("Online polish match · \(claimed.count) revisions · \(change.accents.count) new marks · all other commands locked")
+        print("Online polish match · \(claimed.count) revisions · \(change.accents.count) back · \(change.foreground?.count ?? 0) front · all other commands locked")
         polishBytes=nil
         approvedDetail=old
     }
@@ -527,7 +532,7 @@ actor GLM54LiveTest {
               area.source.pieces[area.index].part=="头",
               base.ground.map({ $0?.placed(base.registration) })==final.ground,
               base.backing.map({ rows in rows.map{ base.registration?.path($0) ?? $0 } })==final.backing,
-              final.rows[area.index].count==issue.eyes.reduce(issue.paths.count+lipCount,{ $0+$1.fixed.count+$1.iris.count+$1.brow.count }) else {
+              final.rows[area.index].count==issue.eyes.reduce(issue.paths.count+lipCount+issue.foreground.count,{ $0+$1.fixed.count+$1.iris.count+$1.brow.count }) else {
             print("Online close drawing · registration mismatch")
             throw FilmRequestError.failed
         }
@@ -545,6 +550,7 @@ actor GLM54LiveTest {
                 expected+=try DirectorInk.character.layer(part,magnification:area.toLocal.scale).map(area.toStage.path)
             }
         }
+        expected+=try DirectorInk.character.layer(issue.foreground,magnification:area.toLocal.scale).map(area.toStage.path)
         if still {
             guard lips.count<=1,base.mouths.isEmpty,final.mouths.isEmpty else { throw FilmRequestError.failed }
             expected+=lips.first ?? []
@@ -563,6 +569,7 @@ actor GLM54LiveTest {
             addresses+=eye.iris.indices.map { "eyes[\(i)].iris#\($0)" }
             addresses+=eye.brow.indices.map { "eyes[\(i)].brow#\($0)" }
         }
+        addresses+=issue.foreground.indices.map { "foreground#\($0)" }
         let paint=issue.pigment ?? [:],bands=final.washes[area.index] ?? []
         guard bands.count==paint.count,addresses.count+lipCount==final.rows[area.index].count,
               Set(bands.map(\.first)).count==bands.count else { throw FilmRequestError.failed }
@@ -573,6 +580,7 @@ actor GLM54LiveTest {
                 throw FilmRequestError.failed
             }
         }
+        print("Online foreground ink · \(issue.foreground.count) verified marks ahead of \(groups.count) moving eyes")
         print("Online close paint · \(issue.eyes.map{ $0.fixed.count+$0.iris.count }) contours · \(issue.eyes.map{ $0.iris.count }) mobile · \(bands.count) issued gradients")
         approvedDetail=nil
         accepted[.character,default:[]].append(final)

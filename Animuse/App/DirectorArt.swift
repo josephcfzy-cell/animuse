@@ -1453,39 +1453,87 @@ struct DirectorDrawing:Decodable {
         // Insert behind the current paint, so a bridge between local
         // strokes cannot replace the artist's lines, cuff, fingers or
         // highlights. Rebase all indices into the original artwork.
-        mutating func bridgeInk(_ marks:[String]) throws {
+        /// Eligible extents come from actual art and its own axis. A gap
+        /// below a high pivot can exceed a constant expansion of the coat.
+        struct BridgeSite {
+            let base:VectorArt
+            let box:Rect
+
+            init?(_ piece:DirectorDrawing.Piece,anchor:Vec2?) {
+                let art=DirectorPart("",0,0,piece.paths.joined(separator:"\n")).art
+                let bounds=DirectorInk.paintBox(art.shapes)
+                guard !bounds.isEmpty else { return nil }
+                let margin=max(8,min(20,max(bounds.width,bounds.height)*0.12))
+                var limit=Rect(minX:bounds.minX-margin,minY:bounds.minY-margin,
+                               maxX:bounds.maxX+margin,maxY:bounds.maxY+margin)
+                if let anchor {
+                    let reach=min(54,max(20,bounds.height*0.38))
+                    let x=max(bounds.minX-reach,min(bounds.maxX+reach,anchor.x))
+                    let y=max(bounds.minY-reach,min(bounds.maxY+reach,anchor.y))
+                    limit=limit.union(Rect(minX:x-8,minY:y-8,maxX:x+8,maxY:y+8))
+                }
+                base=art
+                box=limit
+            }
+
+            var limits:[Int] {
+                [Int(ceil(box.minX)),Int(ceil(box.minY)),Int(floor(box.maxX)),Int(floor(box.maxY))]
+            }
+        }
+
+        mutating func bridgeInk(_ marks:[String],anchor:Vec2?) throws {
             guard ["躯干","近臂","远臂","近腿","远腿"].contains(part),
                   directPaths,!paths.isEmpty,inkMovement==nil,inkFailure==nil,
                   eyeGroups==nil || eyeGroups?.isEmpty==true,(1...4).contains(marks.count),
-                  paths.count+marks.count<=DirectorDrawing.mostContours,baseShading==washes else {
-                throw DirectorInk.required
+                  paths.count+marks.count<=DirectorDrawing.mostContours,baseShading==washes,
+                  let site=BridgeSite(self,anchor:anchor) else {
+                throw DirectionFailure(part+" 无法插入底层补笔，需重交该层的原始路径和绑定。",redraw:.parts([part]))
             }
-            let old=DirectorPart("",0,0,paths.joined(separator:"\n")).art
-            let bounds=old.bounds
-            guard !bounds.isEmpty else { throw DirectorInk.required }
-            let match=DirectorDrawing.Retouch.paintCoverage(old,tolerance:0.5)
             let ink=DirectorPart("",0,0,marks.joined(separator:"\n")).art
-            let margin=max(8,min(20,max(bounds.width,bounds.height)*0.12))
-            guard ink.shapes.count==marks.count else { throw DirectorInk.required }
-            for shape in ink.shapes {
-                let ring=LiveCloth.polygon(shape)
+            guard ink.shapes.count==marks.count else {
+                throw DirectionFailure(part+" 共有 \(marks.count) 笔接缝，只有 \(ink.shapes.count) 笔能组成有效闭合面。")
+            }
+            // An accent may touch another bridge mark. Prove a continuous
+            // route to existing paint in either order, preserving all ink.
+            let rings=ink.shapes.map { LiveCloth.polygon($0) }
+            let limit=site.box
+            for (i,ring) in rings.enumerated() {
                 let box=Rect.bounding(points:ring)
-                guard let last=ring.last,!box.isEmpty,
-                      box.minX>=bounds.minX-margin,box.minY>=bounds.minY-margin,
-                      box.maxX<=bounds.maxX+margin,box.maxY<=bounds.maxY+margin else { throw DirectorInk.required }
-                var a=last,touches=false
+                guard !box.isEmpty,box.minX>=limit.minX,box.minY>=limit.minY,
+                      box.maxX<=limit.maxX,box.maxY<=limit.maxY else {
+                    let extent=[box.minX,box.minY,box.maxX,box.maxY].map { Int($0.rounded()) }
+                    throw DirectionFailure(part+" 接缝第 \(i+1) 笔边界 \(extent)，允许的原稿范围 \(site.limits)。")
+                }
+            }
+            func intersects(_ ring:[Vec2],_ filled:(Vec2)->Bool) -> Bool {
+                guard var a=ring.last else { return false }
                 for b in ring {
-                    let count=max(1,min(180,Int(ceil(a.distance(to:b)/2))))
-                    if (0...count).contains(where:{ match(a.lerp(b,Double($0)/Double(count))) }) {
-                        touches=true
-                        break
-                    }
+                    let count=max(1,min(180,Int(ceil(a.distance(to:b)))))
+                    if (0...count).contains(where:{ filled(a.lerp(b,Double($0)/Double(count))) }) { return true }
                     a=b
                 }
-                guard touches else { throw DirectorInk.required }
+                return false
+            }
+            var joined=site.base
+            var missing=Array(rings.indices)
+            let contains=ink.shapes.map { DirectorDrawing.Retouch.paintCoverage(.init(shapes:[$0]),tolerance:0.5) }
+            while !missing.isEmpty {
+                try Task.checkCancellation()
+                let matches=DirectorDrawing.Retouch.paintCoverage(joined,tolerance:0.5)
+                guard let slot=missing.firstIndex(where:{ i in
+                    intersects(rings[i],matches) || joined.shapes.contains(where:{ shape in
+                        LiveCloth.polygon(shape).contains(where:contains[i])
+                    })
+                }) else {
+                    let addresses=missing.map { String($0+1) }.joined(separator:"、")
+                    throw DirectionFailure(part+" 的第 "+addresses+" 笔与原有色面断开。请在实测色面内落笔并连接到关节，不能只画一个浮点。")
+                }
+                joined.shapes.append(ink.shapes[missing.remove(at:slot)])
             }
             func shifted(_ group:[Int]) throws -> [Int] {
-                guard let first=group.first,paths.indices.contains(first) else { throw DirectorInk.required }
+                guard let first=group.first,paths.indices.contains(first) else {
+                    throw DirectionFailure(part+" 现有色组笔号越界，须重新提交该层。",redraw:.parts([part]))
+                }
                 return [first+marks.count]+group.dropFirst()
             }
             cel=try cel.map(shifted)
@@ -7285,6 +7333,32 @@ extension DirectorScenery {
             guard !b.isEmpty else { notes.append(addresses[i]+" fully masked");continue }
             let box=[b.minX*fit.scale+fit.dx,b.minY*fit.scale+fit.dy,b.maxX*fit.scale+fit.dx,b.maxY*fit.scale+fit.dy]
             guard box.allSatisfy({ $0.isFinite && abs($0)<1_000_000 }) else { throw DirectorInk.required }
+            // Report isolated areas and jumps in light at the actual
+            // contour. No model-independent "skin" palette is assumed.
+            // Fine accents retain their exact address, even below grid size.
+            var edges=[Double](),under=[Int:Int]()
+            let line=LiveCloth.polygon(art.shapes[i])
+            let epsilon=1.5/fit.scale
+            if let origin=line.last,line.count>=3 {
+                var previous=origin
+                let stride=max(1,line.count/24)
+                for (k,q) in line.enumerated() {
+                    defer { previous=q }
+                    let axis=q-previous
+                    guard k%stride==0,axis.length>1e-6 else { continue }
+                    let normal=Vec2(-axis.y,axis.x)*(epsilon/axis.length)
+                    let center=q.lerp(previous,0.5)
+                    let a=center-normal,b=center+normal
+                    let left=owner(a),right=owner(b)
+                    guard (left==i) != (right==i) else { continue }
+                    let inside=left==i ? a : b,outside=left==i ? b : a
+                    guard let beside=(left==i ? right : left),beside<i else { continue }
+                    let x=item.color(inside),y=marks[beside].color(outside)
+                    let delta=0.2126*(x.r-y.r)+0.7152*(x.g-y.g)+0.0722*(x.b-y.b)
+                    edges.append(delta)
+                    under[beside,default:0]+=1
+                }
+            }
             var count=0,visible=0,over=[Int:Int](),weak=0
             for y in 0..<8 {
                 for x in 0..<8 {
@@ -7308,6 +7382,20 @@ extension DirectorScenery {
                 }
                 if visible>=3,weak*2>=visible { text+=" faint";near+=1 }
             }
+            if edges.count>=3 {
+                let value=Int((edges.reduce(0,+)/Double(edges.count)*255).rounded())
+                text+=" edge ΔY \(value)"
+                if let base=under.keys.sorted().max(by:{ under[$0,default:0]<under[$1,default:0] }),
+                   (under[base] ?? 0)*5>=edges.count*4 {
+                    text+=" mainly against "+addresses[base]
+                }
+                // Radial spread relative to the fitted ellipse describes
+                // geometry only. It never selects a replacement stroke.
+                if box[2]-box[0]>=45,box[3]-box[1]>=45,line.count>=8 {
+                    let distances=line.map { q in hypot(2*(q.x-b.center.x)/b.width,2*(q.y-b.center.y)/b.height) }
+                    if distances.allSatisfy({ (0.90...1.10).contains($0) }) { text+=" oval contour" }
+                }
+            }
             notes.append(text)
         }
         #if ANIMUSE_FILM_HOST
@@ -7317,6 +7405,7 @@ extension DirectorScenery {
         Visible head and resting mouth on the local 960 square. Grid cells are 24 units, y down. Dot is empty. Values range from 0 dark to 9 light. A small accent may lie between cell centres.
         \(rows.joined(separator:"\n"))
         Per address [left,top,right,bottom] after clipping, visible/inside probes in an independent 8 by 8 sample of that shape. Under identifies a covering stroke. Faint means little colour difference from the underlying paint. Both can be intentional.
+        Edge ΔY is the signed mean brightness jump in 0…255 units from visible neighbouring paint into that contour. Positive means brighter. An oval or an isolated value can be intentional. Judge whether each prominent shape belongs to the chosen surface and whether it is attached to the form in this view.
         \(notes.joined(separator:"\n"))
         """
     }
