@@ -1722,6 +1722,9 @@ struct DirectorDrawing:Decodable {
     }
     var pieces:[Piece]
 
+    static let mobileInstruction="""
+    Keep the actual pivot on painted material. A numbered part overlaps its owner and has movement with keys [shot,percent,dx,dy,degrees,scalePercent]. Use 2–8 integer rows per animated shot in increasing order from 0 to 100 percent, travel up to ±160, scale 25–200. For bending you can give pivot [fixedX,fixedY,freeX,freeY] in actor space. Optional opacity inside movement is a list of 0–100 strengths, one per key. For a separate flexible 衣带 or 尾 use trail instead of movement. Supply points as 2–3 pairs of absolute x,y after the root flattened into one array, and keys [shot,percent,delta1,delta2] plus delta3 for three segments. Each local angle is an integer from -90 to 90 degrees relative to the resting bend. Supply actual changes on the approved shots, starting at 0 and ending at 100, and preserve earlier holds. Never repeat the moving paint on the stationary layer.
+    """
     static let eyeInstruction = """
     For visible open eyes on a speaking OR silent actor, add "eyeGroups" on the 头 piece. One row per visible eye, one or two rows. Each row is [first,E,B,P]. Draw that complete eye in E consecutive paths (1–9), immediately followed by B brow paths (1–2) above it. first is the zero-based path index on 头. P counts the final 1–5 moving eye paths (iris first, then any internal colour planes, pupil or reflections you paint), or 0 with no movable pupil. The immediately preceding contour is their eye white. Keep the iris centre well inside the white. Lids may occlude an edge of the iris. Groups must be disjoint from hair and each other. Match eye height and placement across views. Omit for rear views or no exposed eyes. Two exposed eyes ALWAYS use two eyeGroups even when mouths are requested. A speaking profile with ONE eye can instead use faceInk.
     """
@@ -1738,7 +1741,7 @@ struct DirectorDrawing:Decodable {
     Design any number of additional forms within 24 total pieces. Give each independently painted attachment a part ID made from its existing base name, a literal plus sign and a number 1–24, for instance 头+1 or 躯干+2. The ID attaches your own paths to that base, it selects no image. The number does NOT determine depth. Old named attachment IDs are accepted when already present on a supplied model sheet. Never name a new layer after an object.
     If an element has its own changing shape or position relative to the actor, put it in its own numbered layer. Draw the layer at rest overlapping its owner. You can animate up to four such layers right here, or in the final ink pass. For a visible change that contributes to the performance, including a fleeting mark on the face, draw that change separately. You decide the marks, the strokes that share one timing and when each is visible.
     Optional movement on a numbered layer only. Use keys with six integers per row [shot,percent,dx,dy,degrees,scalePercent], shot 1-based from the supplied beat list, 2–8 ordered rows per affected shot from 0 to 100 percent. dx,dy relative to your drawing within ±160, clockwise degrees, scale 25–200 (100 unchanged). Optional pivot [x,y] or [fixedX,fixedY,freeX,freeY] in actor space. For exposure changes add opacity inside movement, one 0–100 integer per key. The first opacity holds before your first key. The last pose holds through unlisted shots. Never move the base head or torso this way. No run. Omit movement when the layer should stay still.
-    Use a single flat pieces array, back to front in the exact painter order you want on screen. Decide which layers pass behind or cover others in this view. Overlap each attachment with its base, and use only part,x,y,paths and optional cel on the attachment. Its x,y are inside its own drawing. It shares the owner's motion and skin. Keep all joint and acting controls on base pieces and leave required facial features and contacts visible.
+    Use a single flat pieces array, back to front in the exact painter order you want on screen. Decide which layers pass behind or cover others in this view. Overlap each attachment with its base, and use part,x,y,paths and optional cel and movement on the attachment. For a movingInk commitment supply its keys in this pass. Its x,y are inside its own drawing. It shares the owner's motion and skin. Keep all joint and acting controls on base pieces and leave required facial features and contacts visible.
     If ground contact or a cast shadow is visible, paint it yourself. Only on 躯干, optionally include "ground" with keys paths (1–6 coloured closed contours) and opacity (one integer percent 1–100 shared by all paths, OR an array of integer percentages 1–100 in the exact order of paths). This separate plate follows the actor along the floor behind the body. Local floor coordinates x -240…240, y -96…96 with the floor line at 0. Match the actual stance, chosen light and view. Omit for no floor paint. No automatic shadow is added.
     Draw complete underlying forms. On a torso, leg or arm with a hidden gap, optionally draw the missing paint with "underpaint" on the body piece (1–4 extra closed path strings, same solid colours as that piece, fully behind the later artwork). These paths are separate from the indexed paths array. Omit if already complete.
     Use ASCII JSON punctuation. Write each path on a single line in one quoted string. Separate paths and pieces with commas.
@@ -3833,7 +3836,7 @@ struct DirectorDrawing:Decodable {
                 let sample=proof[failure]
                 let why=sample.eye<3 ? "眼形仅 \(sample.eye)/36 格可见，至少需要 3 格" :
                     "可动瞳孔仅 \(sample.iris ?? 0)/36 格可见，至少需要 2 格"
-                throw DirectionFailure("原画精制 · 标记的眼睛或可动瞳孔在最终画稿中不可见。第 \(failure+1) 组 \(why)。请检查眼白和瞳孔对比、发丝遮挡、眼下底色及路径顺序，只标记实际露出的眼睛。",redraw:.parts(["头"]),close:.eye(failure))
+                throw DirectionFailure("原画精制 · 标记的眼睛或可动瞳孔在最终画稿中不可见。第 \(failure+1) 组 \(why)。\(sample.cause)请检查眼白和瞳孔对比、发丝遮挡、眼下底色及路径顺序，只标记实际露出的眼睛。",redraw:.parts(["头"]),close:.eye(failure))
             }
         }
         let support=try loadedPaint(parts,painter:painter)
@@ -5071,28 +5074,70 @@ struct DirectorDrawing:Decodable {
         eyeSamples(contour,in:box,painter:painter,matching:pigment).count
     }
 
-    // Measure the actual composite twice, with and without the marked
-    // group. In particular an authored glaze on skin, white or iris is
-    // not an unpainted hole. Opaque cover and other owners still count.
-    private static func eyeSamples(_ contour:Range<Int>,in box:Rect,painter:[ArtProbe],
-                                   matching pigment:Pigment? = nil) -> [(point:Vec2,paint:Pigment)] {
-        guard !box.isEmpty else { return [] }
+    // Measure the composite with and without this group. A glaze on
+    // top of the lid may leave its contrast intact. A completely opaque
+    // cover must never count, even when it belongs to the same head.
+    private struct EyeRead {
         var seen=[(point:Vec2,paint:Pigment)]()
+        var covered=[String:Int]()
+        var faint=0
+        var unsupported=0
+        var through=0
+        var hit=0
+        var note:String {
+            let layers=covered.keys.sorted { a,b in
+                let x=covered[a] ?? 0,y=covered[b] ?? 0
+                return x==y ? a<b : x>y
+            }.prefix(5)
+            let report=layers.map { $0+" "+String(covered[$0] ?? 0)+" 格" }.joined(separator:"、")
+            return "原始命中 \(hit) 格，差值小于 14 有 \(faint) 格，缺少同层承托 \(unsupported) 格。" +
+                (report.isEmpty ? "" : "上方覆盖层及从零开始的笔号 "+report+"。请检查其遮挡范围。")
+        }
+    }
+
+    private static func readEye(_ contour:Range<Int>,in box:Rect,painter:[ArtProbe],
+                                matching pigment:Pigment?=nil,composite:Bool) -> EyeRead {
+        var report=EyeRead()
+        guard !box.isEmpty else { return report }
         for y in 0..<6 {
             for x in 0..<6 {
                 let p=Vec2(box.minX+box.width*(Double(x)+0.5)/6,box.minY+box.height*(Double(y)+0.5)/6)
-                guard let top=painter.lastIndex(where:{ $0.contains(p,includeEdge:false) }),
-                      painter[top].layer=="头",contour.contains(painter[top].slot),
+                guard let top=painter.lastIndex(where:{ $0.contains(p,includeEdge:false) }) else { continue }
+                let face=painter[top],onTop=face.layer=="头" && contour.contains(face.slot)
+                if !onTop {
+                    guard composite,painter[..<top].contains(where:{
+                        $0.layer=="头" && contour.contains($0.slot) && $0.contains(p,includeEdge:false)
+                    }) else { continue }
+                }
+                report.hit+=1
+                func blocked() {
+                    if !onTop { report.covered[face.layer+"#"+String(face.slot),default:0]+=1 }
+                    else { report.unsupported+=1 }
+                }
+                guard face.owner=="头",
                       let active=compositeInk(painter,through:top,point:p,includeEdge:false),
-                      let below=painter[..<top].lastIndex(where:{
+                      let below=painter[...top].lastIndex(where:{
                           ($0.layer != "头" || !contour.contains($0.slot)) && $0.contains(p,includeEdge:false)
                       }),painter[below].owner=="头",
-                      let substrate=compositeInk(painter,through:below,point:p,excludingHead:contour,includeEdge:false),
-                      pigment==nil || active==pigment,active.distance(substrate)>=14 else { continue }
-                seen.append((p,active))
+                      let substrate=compositeInk(painter,through:below,point:p,excludingHead:contour,includeEdge:false) else {
+                    blocked()
+                    continue
+                }
+                guard active.distance(substrate)>=14 else {
+                    if onTop { report.faint+=1 } else { blocked() }
+                    continue
+                }
+                if let pigment,active != pigment { continue }
+                if !onTop { report.through+=1 }
+                report.seen.append((p,active))
             }
         }
-        return seen
+        return report
+    }
+
+    private static func eyeSamples(_ contour:Range<Int>,in box:Rect,painter:[ArtProbe],
+                                   matching pigment:Pigment? = nil) -> [(point:Vec2,paint:Pigment)] {
+        readEye(contour,in:box,painter:painter,matching:pigment,composite:false).seen
     }
 
     /// The first moving fill is the iris. No inference from skin, brow,
@@ -5388,6 +5433,7 @@ struct DirectorDrawing:Decodable {
         let eye:Int
         let iris:Int?
         var visible:Bool { eye>=3 && (iris.map { $0>=2 } ?? true) }
+        var cause=""
     }
 
     private static func eyeExposure(_ head:DirectorPart,painter:[ArtProbe]) -> [EyeExposure] {
@@ -5397,12 +5443,17 @@ struct DirectorDrawing:Decodable {
                 return EyeExposure(eye:0,iris:nil)
             }
             let end=group.first+group.eye
-            let seen=visibleEyePaint(group.first..<end,in:eye,painter:painter)
-            var irisSeen:Int?
+            let direct=head.inkIndex != nil
+            let socket=readEye(group.first..<end,in:eye,painter:painter,composite:direct)
+            let seen=socket.seen.count
+            var irisSeen:Int?,cause=seen<3 ? socket.note : "",through=socket.through
             if group.pupil>0 {
                 let moving=(end-group.pupil)..<end
                 let iris=VectorArt(shapes:Array(head.art.shapes[moving])).bounds
-                irisSeen=visibleEyePaint(moving,in:iris,painter:painter)
+                let result=readEye(moving,in:iris,painter:painter,composite:direct)
+                irisSeen=result.seen.count
+                if result.seen.count<2,seen>=3 { cause=result.note }
+                through+=result.through
             }
             #if ANIMUSE_FILM_HOST
             if GLM54LiveTest.enabled,head.inkIndex != nil {
@@ -5412,7 +5463,12 @@ struct DirectorDrawing:Decodable {
                 print("Online eye exposure · \(group.first) · \(seen)/36 eye · \(irisSeen ?? -1)/36 iris · \(washes) washes")
             }
             #endif
-            return EyeExposure(eye:seen,iris:irisSeen)
+            #if ANIMUSE_GLM_LIVE
+            if direct,through>0 || !cause.isEmpty {
+                print("Online eye composite · \(through) samples through glaze · "+cause)
+            }
+            #endif
+            return EyeExposure(eye:seen,iris:irisSeen,cause:cause)
         }
     }
 
@@ -6201,15 +6257,35 @@ struct DirectorDrawing:Decodable {
 struct DirectorScenery: Codable, Sendable {
     struct Piece: Codable, Sendable {
         enum Depth: String, Codable, Hashable, Sendable { case far, mid, near }
-        struct Light: Codable, Sendable {
-            let path: Int
-            let to: String
+        struct Light: Codable, Sendable, Equatable {
+            var path: Int
+            var to: String
             let angle: Int
             enum Field: String, Codable, Sendable {
                 case glow, vertical, pool, glass, reflection, mountain, terrace, district
                 case burnished, dial, skyMirror, lantern, beacon, towers, auditorium, pendant, sconces, inlay, stationBeam
             }
             var field: Field? = nil
+            // Paint the base cel to its intended colours even when no
+            // subsequent ink pass is commissioned. All stops and their
+            // positions belong to the original drawing.
+            var axis:[Int]? = nil
+            var radial:[Int]? = nil
+            var ramp:[DirectorFinish.Wash.ColourKey]? = nil
+
+            func pigment() throws -> DirectorFinish.Wash? {
+                guard axis != nil || radial != nil || ramp != nil else { return nil }
+                guard field==nil,(axis==nil && radial==nil) || angle==0 else {
+                    throw DirectionFailure("lights 用 axis 或 radial 时 angle 写 0。不能使用内置 field。")
+                }
+                var shade=DirectorFinish.Wash()
+                shade.angle=(axis==nil && radial==nil) ? angle : nil
+                shade.axis=axis
+                shade.radial=radial
+                shade.ramp=ramp
+                shade.to=to
+                return shade
+            }
         }
         let name: String
         var paths: [String]
@@ -6495,7 +6571,9 @@ struct DirectorScenery: Codable, Sendable {
                 guard let path = retainedIndices[light.path], (0...360).contains(light.angle),
                       light.to.range(of: #"^[A-Fa-f0-9]{6}$"#, options: .regularExpression) != nil,
                       seen.insert(path).inserted else { return nil }
-                return .init(path: path, to: light.to, angle: light.angle, field: light.field)
+                var remapped=light
+                remapped.path=path
+                return remapped
             }
             let lightsKept = Array(validLights.prefix(8))
             lights += originalLights.count - lightsKept.count
@@ -6617,7 +6695,15 @@ struct DirectorScenery: Codable, Sendable {
                     throw invalid("\(which)的 lights 需要 0 起算的有效 path、0–360 的 angle 和 6 位十六进制颜色的 to")
                 }
                 let source=shapes[light.path].fillHex
-                if light.field == .burnished {
+                if issuedInk==true,light.field != nil {
+                    throw invalid("\(which)请在实际笔画上指定色阶。")
+                }
+                if let pigment=try light.pigment() {
+                    do { try pigment.paint(&shapes[light.path],scene:true) }
+                    catch let error as DirectionFailure {
+                        throw invalid("\(which) lights 的 path \(light.path) · "+error.message)
+                    }
+                } else if light.field == .burnished {
                     // Alternate a broad reflected environment and a narrow
                     // hot edge across a turned metal surface. The key can
                     // change sides without mirroring the clock hands.
@@ -8111,19 +8197,39 @@ extension DirectorScenery {
         func owner(_ p:Vec2) -> Int? {
             reverse.first { marks[$0].opacity>0 && marks[$0].contains(p) }
         }
-        var rows=[String]()
+        // Accumulate the visible part of each stroke over a clear cel.
+        // A faint highlight must not claim the whole cheek underneath it.
+        var rows=[String](),grid=[[SurfaceSample]]()
         for y in 0..<40 {
             try Task.checkCancellation()
-            var line=""
+            var line="",samples=[SurfaceSample]()
             for x in 0..<40 {
                 let p=Vec2((Double(x*24+12)-fit.dx)/fit.scale,(Double(y*24+12)-fit.dy)/fit.scale)
-                guard let j=owner(p) else { line+=".";continue }
-                let c=marks[j].color(p)
-                let v=c.r*0.21+c.g*0.72+c.b*0.07
-                line+=String(min(9,max(0,Int(v*10))))
+                var rgb=SIMD3<Double>.zero,free=1.0,dominant=0.0,at=""
+                for j in reverse {
+                    let mark=marks[j]
+                    guard mark.opacity>0,mark.contains(p) else { continue }
+                    let c=mark.color(p)
+                    let share=free*max(0,min(1,mark.opacity*c.a))
+                    if share>dominant { dominant=share;at=addresses[j] }
+                    rgb+=SIMD3(c.r,c.g,c.b)*share
+                    free-=share
+                    if free<=0 { break }
+                }
+                if at.isEmpty || 1-free<=0 {
+                    line+="."
+                    samples.append(.init(address:"",rgb:.zero))
+                } else {
+                    rgb/=1-free
+                    let v=rgb.x*0.21+rgb.y*0.72+rgb.z*0.07
+                    line+=String(min(9,max(0,Int(v*10))))
+                    samples.append(.init(address:at,rgb:rgb))
+                }
             }
             rows.append(line)
+            grid.append(samples)
         }
+        let areas=try coverageMap(grid,cell:24,scope:"painted head")
         var dim=0,near=0,notes=[String]()
         for (i,item) in marks.enumerated() {
             try Task.checkCancellation()
@@ -8205,6 +8311,7 @@ extension DirectorScenery {
         let text="""
         Visible head and resting mouth on the local 960 square. Grid cells are 24 units, y down. Dot is empty. Values range from 0 dark to 9 light. A small accent may lie between cell centres.
         \(rows.joined(separator:"\n"))
+        \(areas.joined(separator:"\n"))
         \(views.rows.joined(separator:"\n"))
         \(construction.joined(separator:"\n"))
         Per address [left,top,right,bottom] after clipping, visible/inside probes in an independent 8 by 8 sample of that shape. Under identifies a covering stroke. Faint means little colour difference from the underlying paint. Both can be intentional.
@@ -8223,19 +8330,20 @@ extension DirectorScenery {
     /// Give the artist visible areas after masks, occluders and glaze.
     /// Measure broad unmodulated regions separately from stroke counts.
     /// The input is the sampled composite, never an existing background.
-    private static func coverageMap(_ grid:[[SurfaceSample]]) throws -> [String] {
+    private static func coverageMap(_ grid:[[SurfaceSample]],cell:Int=40,scope:String="screen") throws -> [String] {
         guard let width=grid.first?.count,width>0,!grid.isEmpty,
               grid.allSatisfy({ $0.count==width }) else { return [] }
-        let total=width*grid.count
         var area=[String:Int]()
         for row in grid {
-            for point in row { area[point.address,default:0]+=1 }
+            for point in row where !point.address.isEmpty { area[point.address,default:0]+=1 }
         }
+        let total=area.values.reduce(0,+)
+        guard total>0,cell>0 else { return [] }
         let sorted=area.keys.sorted {
             let a=area[$0,default:0],b=area[$1,default:0]
             return a==b ? $0<$1 : a>b
         }
-        var output=["Dominant visible paint by sampled area, in original layer and path indices. A translucent overlap is attributed to the strongest contributing plate."]
+        var output=["Dominant visible paint, sampled share of the \(scope) using the original addresses. A translucent overlap is attributed to the strongest contributing plate."]
         let portions=sorted.prefix(12).compactMap { name -> String? in
             let percent=100*area[name,default:0]/total
             return percent<1 ? nil : name+" \(percent)%"
@@ -8255,7 +8363,7 @@ extension DirectorScenery {
                     let sample=grid[end][x]
                     lo[x]=low(lo[x],sample.rgb)
                     hi[x]=high(hi[x],sample.rgb)
-                    same[x]=sample.address==grid[top][x].address && similar(hi[x],lo[x])
+                    same[x] = !sample.address.isEmpty && sample.address==grid[top][x].address && similar(hi[x],lo[x])
                 }
                 if end==top { continue }
                 for x in 0..<width where same[x] {
@@ -8270,7 +8378,7 @@ extension DirectorScenery {
                     }
                     let n=(right-x)*(end-top+1)
                     if right-x>=3,n*50>=total,n>(best[key]?.cells ?? 0) {
-                        best[key]=(n,[x*40,top*40,right*40,(end+1)*40])
+                        best[key]=(n,[x*cell,top*cell,right*cell,(end+1)*cell])
                     }
                 }
             }
@@ -8281,15 +8389,58 @@ extension DirectorScenery {
         }
         for key in regions.prefix(5) {
             guard let entry=best[key] else { continue }
-            output.append(key+" nearly uniform over \(entry.box) (up to 12/255 channel variation, \(100*entry.cells/total)% of the screen).")
+            output.append(key+" nearly uniform over \(entry.box) (up to 12/255 channel variation, \(100*entry.cells/total)% of the \(scope)).")
         }
         #if ANIMUSE_FILM_HOST
         if GLM54LiveTest.enabled {
             let largest=best.values.map(\.cells).max() ?? 0
-            print("Online colour spans · \(area.count) dominant surfaces · \(regions.count) broad fields · largest \(100*largest/total)%")
+            print("Online colour spans · \(area.count) dominant surfaces · \(regions.count) broad fields · largest \(100*largest/total)% · \(scope)")
         }
         #endif
         return output
+    }
+
+    /// Report the two intersections of opposite edges, in stage
+    /// coordinates. Parallel sides and multiple perspectives are valid.
+    /// No common horizon or camera model is imposed on the drawing.
+    private func convergence() throws -> String {
+        func cross(_ a:Vec2,_ b:Vec2) -> Double { a.x*b.y-a.y*b.x }
+        func pair(_ p:Vec2) -> String { "\(Int(p.x.rounded())),\(Int(p.y.rounded()))" }
+        func meeting(_ a:Vec2,_ b:Vec2,_ c:Vec2,_ d:Vec2) -> String {
+            let x=b-a,y=d-c
+            let det=cross(x,y)
+            if abs(det)<0.0001*x.length*y.length { return "parallel" }
+            let p=a+x*(cross(c-a,y)/det)
+            return abs(p.x)<100000 && abs(p.y)<100000 ? pair(p) : "distant"
+        }
+        var choices=[(area:Double,layer:Int,slot:Int,text:String)]()
+        for (i,plate) in pieces.enumerated() {
+            try Task.checkCancellation()
+            let art=DirectorPart("",0,0,plate.paths.joined(separator:"\n")).art
+            guard art.shapes.count==plate.paths.count else { continue }
+            for (k,shape) in art.shapes.enumerated() {
+                let cmds=shape.commands
+                guard cmds.count==5,case let .move(a)=cmds[0],case let .line(b)=cmds[1],
+                      case let .line(c)=cmds[2],case let .line(d)=cmds[3],case .close=cmds[4] else { continue }
+                let area=abs(cross(c-a,d-b))*0.5
+                guard area>=1600,abs(cross(b-a,d-c))>1 || abs(cross(c-b,a-d))>1,
+                      (try? PointGroupEdit.PatchProjection(corners:[a,b,c,d],side:960)) != nil else { continue }
+                let message="\(i)#\(k) \(pair(a)) \(pair(b)) \(pair(c)) \(pair(d)) → \(meeting(a,b,c,d)) / \(meeting(b,c,d,a))"
+                choices.append((area,i,k,message))
+            }
+        }
+        guard !choices.isEmpty else { return "" }
+        let selected=choices.sorted { a,b in
+            if a.area != b.area { return a.area>b.area }
+            return a.layer==b.layer ? a.slot<b.slot : a.layer<b.layer
+        }.prefix(12)
+        #if ANIMUSE_GLM_LIVE
+        if GLM54LiveTest.enabled { print("Online set projections · \(selected.count) measured planes · \(choices.count) eligible") }
+        #endif
+        return """
+
+        Your actual perspective planes, including any hidden edges. Layer#path, four vertices in paint order, then the intersection of the 1st and 3rd edges / that of the 2nd and 4th. "parallel" includes very small angle differences. For planes meant to recede together, compare the directions first. Check conflicting convergence against your composition and revise the offending edges in edits. Leave deliberately different local orientations alone. A run can use quad:[pathIndex] on the same layer to follow that exact surface.
+        """+"\n"+selected.map(\.text).joined(separator:"\n")
     }
 
     /// The artist receives measurements from the actual composited
@@ -8371,6 +8522,8 @@ extension DirectorScenery {
             values.append(line)
         }
         report+=try Self.coverageMap(grid)
+        let planes=try convergence()
+        if !planes.isEmpty { report.append(planes) }
         #if ANIMUSE_FILM_HOST
         if GLM54LiveTest.enabled { print("Online scene readback · \(sampled) path probes · \(reports) occlusion notes · \(Set(values.joined()).count) values") }
         #endif
@@ -8977,7 +9130,9 @@ extension DirectorScenery.Piece {
                 held=sheet.held
             } else { paths=try ink.layer(raw) }
             lights=try box.decodeIfPresent([Light].self,forKey:.lights)?.map {
-                Light(path:$0.path,to:$0.to.hasPrefix("#") ? String($0.to.dropFirst()) : $0.to,angle:$0.angle,field:$0.field)
+                var item=$0
+                if item.to.hasPrefix("#") { item.to=String(item.to.dropFirst()) }
+                return item
             }
             depth=try box.decodeIfPresent(Depth.self,forKey:.depth)
             opacity=try box.decodeIfPresent(Int.self,forKey:.opacity)

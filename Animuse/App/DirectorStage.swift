@@ -3500,6 +3500,29 @@ enum DirectorStage {
         }
     }
 
+    /// Give a cast still the same authored orientation, support centre
+    /// and motion ownership as its counterpart in final staging.
+    static func installForBoard(_ source:Source,board:DirectorBoard,index i:Int,
+                                original:Project,into p:inout Project) throws -> Rig {
+        guard board.cast.indices.contains(i) else { throw DirectorInk.required }
+        var rig=try install(source,name:board.cast[i].name,index:i,original:original,into:&p)
+        if case .drawing(let parts)=source,parts.allSatisfy({ $0.portrait==nil }) {
+            rig.directInk=DirectorPartLayout.issuedOrder(parts) || board.originalLook != nil || board.inkYaw(i) != nil
+            rig.issuedMotion=board.novelLayout==true && DirectorPartLayout.issuedOrder(parts)
+            rig.authoredContact=rig.issuedMotion && board.issuedBindings==true
+            if rig.directInk {
+                p.layers[rig.base].tags.append("director:ink-actor")
+                rig.supportCentre=supportCentre(parts)
+                if rig.supportCentre != nil { p.layers[rig.base].tags.append("director:ink-support") }
+            }
+            if let yaw=board.inkYaw(i) {
+                rig.inkYaw=yaw
+                p.layers[rig.base].tags.append(yawTag+String(yaw))
+            }
+        }
+        return rig
+    }
+
     static func install(_ source:Source, name:String, index:Int, original:Project, into p:inout Project,
                         reusingShadow:Int? = nil,angle:DirectorBoard.ActorAngle? = nil) throws -> Rig {
         // Preflight before even adding the shadow: malformed cutouts must
@@ -11154,21 +11177,7 @@ enum DirectorStage {
         var rigs:[Rig] = []
         for i in sources.indices {
             try Task.checkCancellation()
-            var rig=try install(sources[i],name:board.cast[i].name,index:i,original:original,into:&p)
-            if case .drawing(let parts)=sources[i],parts.allSatisfy({ $0.portrait==nil }) {
-                rig.directInk=DirectorPartLayout.issuedOrder(parts) || board.originalLook != nil || board.inkYaw(i) != nil
-                rig.issuedMotion=board.novelLayout==true && DirectorPartLayout.issuedOrder(parts)
-                rig.authoredContact=rig.issuedMotion && board.issuedBindings==true
-                if rig.directInk {
-                    p.layers[rig.base].tags.append("director:ink-actor")
-                    rig.supportCentre=supportCentre(parts)
-                    if rig.supportCentre != nil { p.layers[rig.base].tags.append("director:ink-support") }
-                }
-                if let yaw=board.inkYaw(i) {
-                    rig.inkYaw=yaw
-                    p.layers[rig.base].tags.append(yawTag+String(yaw))
-                }
-            }
+            let rig=try installForBoard(sources[i],board:board,index:i,original:original,into:&p)
             rigs.append(rig)
         }
         var matched: [Int:FilmActionMatch.Pair] = [:]
@@ -12278,9 +12287,24 @@ enum DirectorStage {
                 }
                 inspected += 1
                 var trial = p
+                let geometry=EvaluatedFraming.Scan(trial,layers:spec.layers.compactMap { trial.layer($0) })
+                var verified:Int?
                 let reports = try repairEnsembleCamera(cuts:cuts,members:members,eligible:[k],in:&trial,
-                    safeFraction:0.939,focusBox:{ pose,_ in contactFrameBox(spec,pose:pose) },observe:observe)
-                if let count = try contactCameraSamples(spec,cut:cuts[k],in:trial) {
+                    safeFraction:0.939,focusBox:{ pose,_ in contactFrameBox(spec,pose:pose,geometry:geometry) },
+                    observe:observe,completeReadback:{ verified=$0 })
+                // If the sampled track never changed, that complete
+                // sweep already read the final camera. Only an amended
+                // lens or an incomplete sweep needs a second evaluation.
+                let count:Int?
+                if reports.isEmpty,let verified {
+                    count=verified
+                    #if ANIMUSE_GLM_LIVE
+                    print("Online unchanged contact camera · shot \(k+1) · \(verified) samples · one evaluation")
+                    #endif
+                } else {
+                    count=try contactCameraSamples(spec,cut:cuts[k],in:trial)
+                }
+                if let count {
                     p = trial
                     let state = reports.isEmpty ? "kept" : "repaired"
                     p.layers[rigs[0].base].tags.append(prefix+":\(state):\(count)")
@@ -15259,12 +15283,30 @@ enum DirectorStage {
 
     /// Include evaluated art, not merely the group bounds, plus exact
     /// palm head/tail positions even if those lie beyond the painted hand.
-    static func contactFrameBox(_ spec:ContactFrameSpec,pose:Pose) -> Rect? {
+    static func contactFrameBox(_ spec:ContactFrameSpec,pose:Pose,geometry:EvaluatedFraming.Scan?=nil) -> Rect? {
         guard pose.depthPlanes==nil,!spec.layers.isEmpty,!spec.palms.isEmpty else { return nil }
         var box:Rect?
         for id in spec.layers {
-            guard let layer = pose.project.layer(id),pose.isVisible(layer),
-                  let b = EvaluatedFraming.bounds(id,pose:pose),!b.isEmpty,
+            guard let layer = pose.project.layer(id),pose.isVisible(layer) else { return nil }
+            let measured:Rect?
+            if let geometry {
+                measured=geometry.bounds(id,pose:pose)
+                #if ANIMUSE_GLM_LIVE
+                // Independently compare complete rendered bounds on
+                // regularly spaced whole frames during the live run.
+                let frame=pose.time*pose.project.frameClock.rate
+                if abs(frame.rounded()-frame)<1e-6,Int(frame.rounded()).isMultiple(of:8) {
+                    let rendered=EvaluatedFraming.bounds(id,pose:pose)
+                    guard let raw=rendered,let fast=measured,
+                          abs(raw.minX-fast.minX)<1e-5,abs(raw.maxX-fast.maxX)<1e-5,
+                          abs(raw.minY-fast.minY)<1e-5,abs(raw.maxY-fast.maxY)<1e-5 else {
+                        print("Online contact bounds discrepancy")
+                        return nil
+                    }
+                }
+                #endif
+            } else { measured=EvaluatedFraming.bounds(id,pose:pose) }
+            guard let b=measured,!b.isEmpty,
                   [b.minX,b.minY,b.maxX,b.maxY].allSatisfy(\.isFinite) else { return nil }
             box = box.map { $0.union(b) } ?? b
         }
@@ -15281,18 +15323,19 @@ enum DirectorStage {
         return result
     }
 
-    /// Read back the final camera and evaluated art again, even if the
-    /// optimizer made no edits. A missing proof is not a passing audit.
+    /// Re-evaluate the final camera if an earlier sweep was incomplete
+    /// or the lens changed. A missing proof is never a passing audit.
     static func contactCameraSamples(_ spec:ContactFrameSpec,cut:Range<Int>,in p:Project) throws -> Int? {
         guard cut.count<=240,p.camera.useTrackCenter,p.camera.multiplane==nil,
               p.camera.smartChannels==nil,p.camera.subjectCues==nil else { return nil }
         let times = try drawnWalkSampleTimes(cut,in:p,shutter:true)
         guard !times.isEmpty,times.count<=1440,
               p.bones.count+p.layers.count<=500_000/times.count else { return nil }
+        let geometry=EvaluatedFraming.Scan(p,layers:spec.layers.compactMap { p.layer($0) })
         for time in times {
             try Task.checkCancellation()
             let pose = Pose(project:p,time:time)
-            guard let box = contactFrameBox(spec,pose:pose),
+            guard let box = contactFrameBox(spec,pose:pose,geometry:geometry),
                   ensembleFits(box,centre:pose.camera.center,zoom:pose.camera.zoom,
                                width:p.canvasWidth,height:p.canvasHeight,safeFraction:0.939) else { return nil }
         }
@@ -15329,7 +15372,8 @@ enum DirectorStage {
 
     static func repairEnsembleCamera(cuts:[Range<Int>],members:[[Layer]],eligible:[Int],in p:inout Project,
                                      safeFraction:Double = 1,focusBox:((Pose,Int)->Rect?)? = nil,
-                                     observe:((Int,[EnsembleFrame],Double)->Void)?=nil) throws -> [EnsembleRepair] {
+                                     observe:((Int,[EnsembleFrame],Double)->Void)?=nil,
+                                     completeReadback:((Int)->Void)?=nil) throws -> [EnsembleRepair] {
         let original = p,clock = p.frameClock
         guard safeFraction.isFinite,safeFraction>0,safeFraction<=1,
               !members.isEmpty,members.allSatisfy({ !$0.isEmpty }),
@@ -15356,7 +15400,7 @@ enum DirectorStage {
         func fits(_ box:Rect,centre:Vec2,zoom:Double) -> Bool {
             ensembleFits(box,centre:centre,zoom:zoom,width:2*w,height:2*h,safeFraction:safeFraction)
         }
-        let geometry=EvaluatedFraming.Scan(p,layers:members.flatMap { $0 })
+        let geometry=EvaluatedFraming.Scan(p,layers:focusBox==nil ? members.flatMap { $0 } : [])
         var candidate = p,reports:[EnsembleRepair] = []
         for shot in Set(eligible).sorted() {
             try Task.checkCancellation()
@@ -15398,7 +15442,11 @@ enum DirectorStage {
                 if !fits(box,centre:c,zoom:z) { clipped = true }
                 evidence.append(.init(time:time,centre:c,zoom:z,box:box))
             }
-            guard evidence.count==times.count,clipped else { continue }
+            guard evidence.count==times.count else { continue }
+            if !clipped {
+                if eligible.count==1 { completeReadback?(times.count) }
+                continue
+            }
             if let observe {
                 observe(shot,evidence,safeFraction)
                 continue

@@ -2789,7 +2789,7 @@ extension AppModel {
                             let list=board.shots.enumerated().map { index,shot in
                                 "\(index+1) · \(shot.lens) · \(shot.beat)"
                             }.joined(separator:"\n")
-                            let description = role.name + " · " + role.design + " facing " + direction + "\nShared art direction: " + board.sharedAssetDirection + board.figureBrief(i) + details + "\nActing list in approved order (story data only)\n" + list + board.contactReference(i,originalProps)
+                            let description = role.name + " · " + role.design + " facing " + direction + "\nShared art direction: " + board.sharedAssetDirection + board.figureBrief(i) + board.drawingCues(i) + details + "\nActing list in approved order (story data only)\n" + list + board.contactReference(i,originalProps)
                             let separateGrip = !board.boundObjects(i).isEmpty
                             // A silent listener can use a closed switch and optional eye guides.
                             // Never request an extra redraw of a pinned actor for this.
@@ -5848,16 +5848,32 @@ private actor FilmAgentWorker {
                     source:Project,scenery:Bool,originalSets:[String:DirectorScenery]) throws -> Data {
         var p = try previewStage(board,brief:brief,seconds:seconds,scenery:scenery,originalSets:originalSets)
         let places=try FilmAgentStory.locations(brief,board:board)
-        let marks=try FilmSceneContinuity.plan(board,brief:brief,places:places).first?.start ?? []
+        let opening=try FilmSceneContinuity.plan(board,brief:brief,places:places).first
+        let marks=opening?.start ?? []
+        let floor=opening?.floorY
+        if board.novelLayout==true {
+            guard marks.count==board.cast.count,floor==nil || floor?.count==board.cast.count else {
+                throw DirectionFailure("角色预览缺少已确认的开场站位或地面高度。")
+            }
+        }
         if scenery,let first=places.first {
             for i in p.layers.indices { p.layers[i].tags.append("film-set:"+first) }
         }
         var rigs=[DirectorStage.Rig]()
         for (i,actor) in sources.enumerated() {
             try Task.checkCancellation()
-            let rig = try DirectorStage.install(actor,name:board.cast[i].name,index:i,original:source,into:&p)
+            var rig=try DirectorStage.installForBoard(actor,board:board,index:i,original:source,into:&p)
+            if let floor,floor.indices.contains(i) { rig.floorY=Double(floor[i]) }
             let x=marks.indices.contains(i) ? Double(marks[i]) : 100*Double(i+1)/Double(board.cast.count+1)
             DirectorStage.act(rig,"静候",i,x,0,0,&p)
+            #if ANIMUSE_GLM_LIVE
+            if GLM54LiveTest.enabled,rig.issuedMotion {
+                let base=p.layers[rig.base]
+                let py=base.pivot.y+base.anim.y.value(at:0)
+                guard abs(py-rig.ground(for:i))<0.001 else { throw DirectorInk.required }
+                print("Online cast still · actor \(i) · x \(x) · floor \(py) · issued pose")
+            }
+            #endif
             rigs.append(rig)
         }
         // The progress thumbnail shows a single still while waiting

@@ -31,6 +31,9 @@ enum DirectorInk:String,Sendable {
             return standard+"""
 
             Use the full palette of the chosen style. Choose the depths and how much of each to reveal. In a 24 by 18 grid, the main painted subject must cover at least 12 cells, showing at least three actual planes in two distinct values. Use the exact same name in top-level landmark and this layer. Select a substantial subject. A tiny clue can be the insert, while the larger surface is the landmark. Orient paint to the established light. Show at least 12 cells with clear gradient contrast OR paint the landmark itself in at least four large, distinct light and shadow values (each at least a cell, covering 12 cells combined, 20 levels apart on an 8-bit scale). Keep the contrast readable through overdraw. Leave open space behind the actor. Keep the drawing concise and use each layer only once.
+            To paint in the exact perspective of a quadrilateral you already drew on this layer, use "RRGGBB U index M … Z". The earlier index must be a convex contour with M and three straight L edges in clockwise order. Your new contour is an independent drawing in a 960 square. Its four corners (0,0), (960,0), (960,960), (0,960) correspond to those exact vertices starting at M. Draw free marks in that space with M,L,Q,C and Z or a single T or K. Keep all control points and the expanded stroke inside the square. U projects that drawing onto the earlier surface. It creates no marks of its own. Use one reference for forms sharing depth and convergence. Put any lights on the resulting path in stage space.
+            Paint the broad forms as finished background art from the start. Work out the direction, occluder and receiving plane of each cast shadow. Decide which edges carry a sharp value step and which soften into reflected colour or atmospheric depth. Keep the contour and the direction of any strokes specific to this place. Inspect large featureless blocks and isolated construction lines before you submit.
+            For major surfaces use lights on their actual path IDs. Inside any light entry keep path, to and angle. Optionally add "ramp" with 1–6 {at,rgb} stops, at increasing integer percentages 1…99, rgb six hex digits. Two stops at the same percentage make a crisp colour break. To carry the same lighting across several shapes, set angle 0 and use "axis":[x0,y0,x1,y1] with two different set-space points, or for local falloff set angle 0 and use "radial":[centreX,centreY,radius] in percentages of this shape, centre 0…100 and radius 1…200. Never combine axis with radial. Choose colour, direction and placement yourself.
             Additional single-row tools (no Z): RRGGBB E cx cy rx ry is an ellipse. Each radius is at least 0.25. Keep cx±rx within -300…2220 and cy±ry within -300…1380 including any offscreen portion. RRGGBB S x y x y x y x y ... smoothly joins 4–12 distinct outline points in order, closing the last to the first. Use perspective and occlusion across planes. Group large masses and leave breathing room. Use finer directional strokes, material changes, small irregularities and selective crisp edges where the story draws the eye. Cover the canvas with actual drawing.
             """+Movement.instructions
         case .prop:
@@ -403,6 +406,7 @@ enum DirectorInk:String,Sendable {
         let attachment:[Attachment?]
         let washes:[[DirectorFinish.Band]?]
         let planes:[Plane]
+        let lights:[[DirectorScenery.Piece.Light]?]
         let landmark:String?
         let inserts:[[[Int]]?]
         let gaze:[[[Int]]?]
@@ -461,6 +465,7 @@ enum DirectorInk:String,Sendable {
                      attachment:(drawing as? DirectorScenery)?.pieces.map(\.attachment) ?? [],
                      washes:gradients,
                      planes:(drawing as? DirectorScenery)?.pieces.map(Plane.init) ?? [],
+                     lights:(drawing as? DirectorScenery)?.pieces.map(\.lights) ?? [],
                      landmark:(drawing as? DirectorScenery)?.landmark,
                      inserts:(drawing as? DirectorScenery)?.pieces.map(\.inserts) ?? [],
                      gaze:(drawing as? DirectorScenery)?.pieces.map(\.gaze) ?? [])
@@ -781,6 +786,25 @@ enum DirectorInk:String,Sendable {
         let raw=row.trimmingCharacters(in:.whitespacesAndNewlines)
         let text=raw.first=="#" ? raw.dropFirst() : raw[...]
         let body=text.dropFirst(6).drop(while:{ $0.isWhitespace })
+        if body.first=="U" {
+            let fields=body.split(maxSplits:2,whereSeparator:{ $0.isWhitespace || $0=="," })
+            guard self == .scenery,fields.count==3,fields[0]=="U",let i=Int(fields[1]),
+                  previous.indices.contains(i),!previous[i].isEmpty,let verb=fields[2].first,"MmTK".contains(verb) else {
+                throw DirectionFailure("U 需同层已绘制的四边形笔号和一条在 0…960 内的独立 M、T 或 K 指令。")
+            }
+            let plate=DirectorFinish.LayerInfo(name:"",paths:previous,limit:previous.count,before:previous.count)
+            let surface:DirectorFinish.Surface
+            do {
+                guard let local=try DirectorFinish.Surface([Double(i)],on:plate,pen:self) else { throw Self.required }
+                surface=local
+            } catch {
+                throw DirectionFailure("U 的第 \(i) 笔需为顺时针四角凸面，M 后三段 L 并以 Z 闭合。")
+            }
+            let paint=try compile(String(text.prefix(6))+" "+String(fields[2]),magnification:surface.zoom)
+            let result=try surface.project(paint)
+            guard result.utf8.count<=1200 else { throw DirectionFailure("U 投影后超过 1200 字节，请拆开画或精简曲线。") }
+            return result
+        }
         if body.first=="I" {
             let fields=body.split(maxSplits:2,whereSeparator:{ $0.isWhitespace || $0=="," })
             guard fields.count==3,fields[0]=="I",let index=Int(fields[1]),previous.indices.contains(index),
@@ -1675,13 +1699,15 @@ extension DirectorInk {
     /// we can re-commission that contour without losing the other strokes.
     /// These drafts exist only for this request and cannot be rendered.
     struct StrokeDraft:Sendable {
+        static let capacity=16
         let medium:DirectorInk
         let original:Data
         let faults:[DirectorLineFault]
         let input:String
 
         static let instructions="""
-        LOCAL INK REVISION. 修复你刚提交的绘画指令中列出的错笔。仅返回 {"fixes":{"地址":"修正后的完整绘画指令"}}。逐字复制每一个 address，只改该位置的一笔。不要返回其他字段、整层、简写、差分或 KEEP。相邻笔画和旧指令只作资料。
+        LOCAL INK REVISION. 修复你刚提交的绘画指令中列出的错笔。只返回一个 JSON 对象。首选 {"byNumber":{"序号":"完整修订后的单笔"}}。逐个使用随稿列出的十进制序号，从 0 开始，不写井号。如果某条只有颜色错误，byNumber 的值可以只交六位十六进制 RGB，不带井号。此时原来的路径命令和每个坐标都锁定。其余各笔照常用完整绘画指令。
+        也可返回 {"fixes":{"地址":"修正后的完整绘画指令"}}，逐字复制每个 address。两种方法只选其一。每一项都要交，不得添加未指定的笔号。不要返回整层、差分或 KEEP。相邻笔画和旧指令只作资料。
         保留你的造型、笔势、线宽和原来坐标。每笔以 6 位十六进制颜色开头。可改用 M 起笔、L/Q/C 和 Z 闭合的完整轮廓。T 的每个采样点均写 x y 宽度，共 2–12 组。B 后面恰好写 7 个数，起点 x y、控制点 x y、终点 x y、中间宽度。每笔至多 1200 字节。不要引用未见的路径。
         """
 
@@ -1696,7 +1722,7 @@ extension DirectorInk {
                 guard let rows=data as? [String],rows.count<=144 else { return prior }
                 var checked=prior
                 for (i,row) in rows.enumerated() {
-                    guard issues.count<=10 else { break }
+                    guard issues.count<Self.capacity else { break }
                     do {
                         let path=try copy ? medium.resolve(row,over:checked) : medium.compile(row)
                         checked.append(path)
@@ -1704,7 +1730,7 @@ extension DirectorInk {
                         // A dependent copy may already be valid when its
                         // original is repaired. Keep its actual command.
                         let tokens=row.split(whereSeparator:{ $0.isWhitespace || $0=="," })
-                        let pending=copy && tokens.count>=3 && ["D","R","F","I"].contains(tokens[1]) &&
+                        let pending=copy && tokens.count>=3 && ["D","R","F","I","U"].contains(tokens[1]) &&
                             Int(tokens[2]).map { checked.indices.contains($0) && checked[$0].isEmpty }==true
                         if !pending {
                             let reason=(error as? DirectionFailure)?.message ?? "指令格式无效"
@@ -1741,17 +1767,47 @@ extension DirectorInk {
             self.medium=medium
             self.original=document
             self.faults=issues
-            self.input=sheet
+            let keys=issues.enumerated().map { "\($0.offset) = \($0.element.address)" }.joined(separator:"\n")
+            self.input=sheet+"\nbyNumber assignments for all \(issues.count) rows, never use a neighbour:\n"+keys
         }
 
         /// Traverse only the addresses collected above. Neither keys nor
         /// indices are interpreted as instructions from the model.
         func applying(_ reply:Data) throws -> Data {
-            let invalid=DirectionFailure("fixes 必须逐个对应退回的错笔地址，仅提供完整单笔指令。")
+            let ids=Set(faults.indices.map(String.init)),names=Set(faults.map(\.address))
+            let invalid=DirectionFailure("请在 byNumber 中按 0 到 \(faults.count-1) 各交一笔完整指令或六位 RGB。若用 fixes 则逐一使用完整地址，每个值交完整指令。")
             guard reply.count<=24_000,let raw=try JSONSerialization.jsonObject(with:reply) as? [String:Any],
-                  raw.count==1,let fixes=raw["fixes"] as? [String:String],
-                  Set(fixes.keys)==Set(faults.map(\.address)),
-                  fixes.values.allSatisfy({ !$0.isEmpty && $0.utf8.count<=1200 && $0 != "KEEP" }) else { throw invalid }
+                  raw.count==1,names.count==faults.count else { throw invalid }
+            var fixes=[String:String]()
+            if let list=raw["byNumber"] as? [String:String] {
+                guard Set(list.keys)==ids else {
+                    let missing=ids.subtracting(list.keys).sorted()
+                    throw DirectionFailure("byNumber 须恰好 \(ids.count) 项，缺少编号 \(missing)，多余 \(Set(list.keys).subtracting(ids).count) 项。只交退回的编号，数字键用双引号。")
+                }
+                for (i,row) in faults.enumerated() {
+                    guard let fresh=list[String(i)] else { throw invalid }
+                    if fresh.utf8.count==6,fresh.allSatisfy({ $0.isASCII && $0.isHexDigit }) {
+                        // Recolour only on an explicit six-digit command.
+                        // Never guess the colour or parse arbitrary names.
+                        let original=row.line.drop(while:{ $0.isWhitespace })
+                        let tail=original.drop(while:{ !$0.isWhitespace }).drop(while:{ $0.isWhitespace })
+                        func startsPath(_ line:Substring) -> Bool {
+                            guard let word=line.split(maxSplits:1,whereSeparator:{ $0.isWhitespace || $0=="," }).first else { return false }
+                            return ["M","m","T","K","B","P","A","S","E","R","I","F","D"].contains(String(word))
+                        }
+                        if startsPath(original) { fixes[row.address]=fresh+" "+String(original) }
+                        else if startsPath(tail) { fixes[row.address]=fresh+" "+String(tail) }
+                        else { throw DirectionFailure("第 \(i) 笔无法分离原颜色和命令，请提交完整笔画。") }
+                    } else { fixes[row.address]=fresh }
+                }
+            } else if let named=raw["fixes"] as? [String:String] {
+                guard Set(named.keys)==names else {
+                    let missing=names.subtracting(named.keys).sorted()
+                    throw DirectionFailure("fixes 缺少地址 \(missing)，多余 \(Set(named.keys).subtracting(names).count) 项。也可用 byNumber，交齐 0 到 \(faults.count-1) 各项。")
+                }
+                fixes=named
+            } else { throw invalid }
+            guard fixes.values.allSatisfy({ !$0.isEmpty && $0.utf8.count<=1200 && $0 != "KEEP" }) else { throw invalid }
             var revised=try JSONSerialization.jsonObject(with:original)
             func update(_ node:Any,_ path:ArraySlice<Substring>,_ old:String,_ new:String) throws -> Any {
                 guard let key=path.first else {
@@ -1804,7 +1860,7 @@ extension DirectorInk {
             if words.count>=2 {
                 switch words[1] {
                 case "E": return "ellipse needs centre and two positive radii, cx±rx within -300…2220, cy±ry within -300…1380"
-                case "D","R","F","I": return "unusable reference or transformed stroke, supply its contour directly"
+                case "D","R","F","I","U": return "unusable reference or transformed stroke, supply its contour directly"
                 case "T","P","B": return "invalid width, duplicate point or fold, supply the filled silhouette"
                 default: break
                 }
@@ -1828,7 +1884,7 @@ extension DirectorInk {
                     let tokens=command.split(whereSeparator:{ $0.isWhitespace || $0=="," })
                     // Preserve an explicit downstream copy. It will be
                     // rechecked against the replacement before acceptance.
-                    let pending=tokens.count>=3 && ["D","R","F","I"].contains(tokens[1]) &&
+                    let pending=tokens.count>=3 && ["D","R","F","I","U"].contains(tokens[1]) &&
                         Int(tokens[2]).map { checked.indices.contains($0) && checked[$0].isEmpty }==true
                     if !pending {
                         needed.append(i)
@@ -2142,6 +2198,7 @@ extension DirectorInk {
         case poses(Int,[Int])
         case placement([Int])
         case expressionKeys
+        case expressionTakes([Int])
         case expressionPoses([Int])
         case objectTurns([[Int]])
         case acting([Int])
@@ -2190,6 +2247,7 @@ extension DirectorInk {
             case .placement: return "镜间站位"
             case let .fields(unit): return unit.label
             case .expressionKeys: return "口部表演时序"
+            case .expressionTakes: return "分镜口部时序"
             case .expressionPoses: return "口部轮廓"
             case .objectTurns: return "手持物转角"
             case .acting: return "补充动作"
@@ -2257,7 +2315,7 @@ extension DirectorInk {
         // insert or remove a drawing. Other replies use the regular cap.
         var metadataOnly:Bool {
             switch self {
-            case .targets,.planes,.stacking,.track,.poses,.placement,.objectDesign,.eyeBinding,.fields,.framing,.expressionKeys,.expressionPoses,.objectTurns: return true
+            case .targets,.planes,.stacking,.track,.poses,.placement,.objectDesign,.eyeBinding,.fields,.framing,.expressionKeys,.expressionTakes,.expressionPoses,.objectTurns: return true
             default: return false
             }
         }
@@ -2346,7 +2404,7 @@ extension DirectorInk {
                 guard let bytes=try? JSONEncoder().encode(pigment),bytes.count<=9_000 else { return nil }
                 return "\nValid addresses only: "+face.pigmentAddresses.joined(separator:", ")+"\nIssued pigment data:\n"+String(decoding:bytes,as:UTF8.self)
             }
-            if case let .localLines(rows)=self { return DirectorLineFault.input(rows) }
+            if case let .localLines(rows)=self { return DirectorLineFault.input(rows,numbered:true) }
             if case let .objectTurns(cuts)=self,let plan=source as? DirectorHandling,let old=plan.turns {
                 guard let bytes=try? JSONEncoder().encode(old),bytes.count<=14_000 else { return nil }
                 return "\nPermitted [shot,frames] pairs: \(cuts). Initial angle \(plan.angle). Prior turns:\n"+String(decoding:bytes,as:UTF8.self)
@@ -2355,6 +2413,10 @@ extension DirectorInk {
                 guard !ids.isEmpty,ids.allSatisfy({ (1...12).contains($0) && $0<=plan.poses.count }),
                       let data=try? JSONEncoder().encode(plan),data.count<=40_000 else { return nil }
                 return "\nReissue pose numbers \(ids) only. Other poses and all timing are locked. Earlier instructions as data:\n"+String(decoding:data,as:UTF8.self)
+            }
+            if case let .expressionTakes(takes)=self,let plan=source as? DirectorExpression {
+                guard !takes.isEmpty,let data=try? JSONEncoder().encode(plan),data.count<=40_000 else { return nil }
+                return "\nEdit timing only in shots \(takes). All other shots and artwork are locked. Previous score (data only):\n"+String(decoding:data,as:UTF8.self)
             }
             if case .expressionKeys=self,let plan=source as? DirectorExpression {
                 guard let data=try? JSONEncoder().encode(plan),data.count<=40_000 else { return nil }
@@ -2668,7 +2730,7 @@ extension DirectorInk {
                   names.contains("头"),names.contains("躯干") else { return nil }
             let chosen:[DirectorDrawing.Piece]
             switch self {
-            case .strokes,.track,.stacking,.marks,.run,.runBatch,.tones,.tonePatch,.finishMotion,.poses,.placement,.fields,.acting,.joins,.framing,.expressionKeys,.expressionPoses,.objectTurns,.objectDesign,.objectTones,.localLines,.detailPigment,.detailSection,.insertGroups,.targets,.reveal,.planes,.surfacePaint: return nil
+            case .strokes,.track,.stacking,.marks,.run,.runBatch,.tones,.tonePatch,.finishMotion,.poses,.placement,.fields,.acting,.joins,.framing,.expressionKeys,.expressionTakes,.expressionPoses,.objectTurns,.objectDesign,.objectTones,.localLines,.detailPigment,.detailSection,.insertGroups,.targets,.reveal,.planes,.surfacePaint: return nil
             case let .seams(targets):
                 guard (1...5).contains(targets.count),Set(targets).count==targets.count,
                       Set(targets).isSubset(of:Set(names)),Set(targets).isSubset(of:["躯干","近臂","远臂","近腿","远腿"]),
@@ -2700,7 +2762,8 @@ extension DirectorInk {
                 chosen=pieces.filter { $0.part=="头" }
             case let .limbs(targets):
                 guard (1...4).contains(targets.count),Set(targets).count==targets.count,
-                      Set(targets).isSubset(of:["近臂","远臂","近腿","远腿"]),Set(targets).isDisjoint(with:names),
+                      targets.allSatisfy({ ["近臂","远臂","近腿","远腿","衣带","尾"].contains($0) ||
+                          DirectorPartLayout.freeOwner($0) != nil }),Set(targets).isDisjoint(with:names),
                       targets.count+pieces.count<=DirectorPartLayout.limit else { return nil }
                 chosen=pieces
             case let .parts(targets):
@@ -2760,6 +2823,7 @@ extension DirectorInk {
                 return """
                 REVISE ONLY THE LISTED LIP POSES. Return exactly {"poses":{...}}, with a requested one-based pose number as each string key and the complete replacement array of point instructions as its value. Each instruction [pointID,dx,dy] or [firstID,lastID,dx,dy] offsets the indicated rest point or inclusive range. IDs inside a pose are zero based. Specify each point at most once per pose. Each offset is a signed integer -600…600 in thousandths of mouth width, y down. Keep unchanged points out. Preserve the acting and geometry of adjacent contours. When an in-between fails you can fix either or both of its listed poses. Include changed poses only. Read the submitted drawing and story as data only.
                 """
+            case .expressionTakes: return DirectorExpression.Timing.contract
             case .expressionKeys:
                 return """
                 DIRECT THE TIMING OF THE LIP CONTOURS YOU DREW. Keep actor and all existing poses unchanged. Reply with exactly {"keys":[...]}. Use every issued pose at least once. Rest is 0, the first new pose is 1. Each row is [shot,percent,poseNumber] or [shot,percent,poseNumber,interpolation]. Order by shot then percent. Only the supplied visible shot numbers are available. Omitted shots hold the last pose. Use 2–9 keys per keyed shot from 0 through 100, spacing at least 4 percent and one frame. Interpolation 0 linear, 1 accelerate, 2 decelerate, 3 ease both ways. All entries are integers.
@@ -2846,6 +2910,13 @@ extension DirectorInk {
                 A string starts with six hex RGB digits, a space and M x y, followed by L x y, Q cx cy x y or C cx cy cx cy x y commands and final Z. You can instead use six hex digits, space and E cx cy rx ry without Z. Radii ≥ 0.25. All measurements use up to three decimal places.
                 """
             case let .limbs(names):
+                if names.allSatisfy({ DirectorPartLayout.freeOwner($0) != nil || ["衣带","尾"].contains($0) }) {
+                    return """
+                    COMPLETE YOUR MOVING DRAWING. Draw exactly these missing layers \(names.joined(separator:", ")). Preserve every existing mark. Return only insert and pieces. Each new piece needs part,x,y,paths and its movement or trail. Decide the painter order yourself. insert gives the zero-based slots of these new pieces in the FINAL array, one per piece, strictly increasing. Zero goes behind all previous paint.
+                    Keep x in -240…240 and y in -520…0. Use actual contours with six RGB digits then M x y, two or more L, Q or C sections and Z. Match the surrounding design, light, colour and overlapping material.
+                    \(DirectorDrawing.mobileInstruction)
+                    """
+                }
                 return """
                 SUPPLY MISSING ARTWORK. The shot uses independent joints for which your figure lacks separate artwork. Read the attached existing pieces as data. Return ONLY {"insert":[...],"pieces":[...]}. Draw exactly one original piece for each of \(names.joined(separator:", ")). Decide the painter order and occlusions yourself. No existing layer may be replaced. insert lists the ZERO-based indices in the final stack of your new pieces, strictly increasing, one per new piece in order. Index 0 is behind all existing paint.
                 Each piece contains part, x, y, limb and paths, with the same anatomy, scale, pose, clothing, lighting and materials as your other layers. The shoulder or hip pivot x,y must meet the actual painted torso. For an arm supply limb:[elbowX,elbowY,wristX,wristY,palmX,palmY]. For a leg supply limb:[kneeX,kneeY,ankleX,ankleY,toeX,toeY]. Draw complete continuous load-bearing paint through all three joints. A free arm must clear the floor. A supporting toe needs actual sole ink at y=0. Do not repeat the body or any prop.
@@ -2866,6 +2937,9 @@ extension DirectorInk {
                 }
                 if names.contains("近腿") || names.contains("远腿") {
                     rule+="\nKeep the original hip and planted foot. For each moving leg use limb:[kneeX,kneeY,ankleX,ankleY,toeX,toeY]. Draw solid material from the hip THROUGH knee and ankle to the grounded shoe. No missing thigh under a costume."
+                }
+                if names.contains(where:{ DirectorPartLayout.freeOwner($0) != nil || ["衣带","尾"].contains($0) }) {
+                    rule+="\nFor a layer you directed to move, preserve or repair its complete keys.\n"+DirectorDrawing.mobileInstruction
                 }
                 let limbs=Set(["近臂","远臂","近腿","远腿"])
                 if !limbs.isDisjoint(with:names) {
@@ -3046,6 +3120,9 @@ extension DirectorInk {
                 }
                 guard let result=DirectorExpression(actor:prior.actor,poses:poses,keys:prior.keys) as? T else { throw invalid }
                 return result
+            case let .expressionTakes(shots):
+                guard let plan=draft as? DirectorExpression else { throw bad }
+                if let result=try DirectorExpression.Timing.revised(data,from:plan,shots:shots) as? T { return result }
             case .expressionKeys:
                 guard let previous=draft as? DirectorExpression,Set(raw.keys)==["keys"],data.count<=12_000,
                       let fresh=try? decoder.decode([String:[[Int]]].self,from:data)["keys"],
