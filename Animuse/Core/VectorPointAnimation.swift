@@ -4689,6 +4689,7 @@ enum LiveCloth {
     static let paused = "director:cloth-baked"
     static let anatomy = "director:body:"
     static let floorTag = "director:cloth-floor:"
+    static let floorSource = "director:cloth-floor-source:"
     static let role = "director:cloth-part:"
     static let historyWindow = 0.35 // seconds of transform history for the live ripple
 
@@ -5048,7 +5049,14 @@ enum LiveCloth {
               root.tags.contains("director:drawn-rig"),pose.isVisible(layer),
               let world = stage(layer,pose),pose.boneWorld[id] != nil,
               let floorText = layer.tags.first(where:{ $0.hasPrefix(floorTag) }),
-              let ground = Double(floorText.dropFirst(floorTag.count)),ground.isFinite else { return authored }
+              let archivedFloor = Double(floorText.dropFirst(floorTag.count)),archivedFloor.isFinite else { return authored }
+        var ground=archivedFloor
+        if let source=layer.tags.first(where:{ $0.hasPrefix(floorSource) }),
+           let anchor=UUID(uuidString:String(source.dropFirst(floorSource.count))),
+           let track=pose.layerAt(anchor)?.anim.y {
+            let height=track.value(at:pose.time)
+            if height.isFinite { ground=height }
+        }
         let m = world*pose.skinMatrix(forBone:id)
         guard layer.bindInverse(slot:0) == nil,!layer.hasPointRig,!layer.hasCurvers,
               !layer.hasSmartShapes,layer.pinOverlayCount == nil else { return authored }

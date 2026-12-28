@@ -23,7 +23,7 @@ enum DirectorInk:String,Sendable {
         To reuse a shape YOU ALREADY DREW in this same paths array, issue "RRGGBB D index" (zero-based earlier path number only). Optionally append dx dy to translate in pixels, or dx dy scalePercent degrees pivotX pivotY to scale and rotate around that point before translating. Never use D for a first stroke or outside the current layer.
         For a line that must follow a contour you already drew in the SAME paths array, you may use "RRGGBB R index startPercent endPercent startWidth middleWidth endWidth". Index is zero-based. The brush follows that earlier boundary in drawing order from M, along the requested part of its arc length. 0≤start<end≤100. Widths 0.1…32, either or both tips may be zero. Omit middleWidth for simple interpolation with at least one nonzero end. Use this only when the precise edge is important to the drawing.
         \(Self.joinedFillContract)
-        For a flowing ink stroke with a precise cubic centre, give "RRGGBB K x0 y0 ax ay bx by x1 y1 startWidth middleWidth endWidth" without Z. Use all eleven numbers. The two handles set the tangents. Full widths are 0.1–32. First or last width can be 0 for a tapered tip. Keep the centre smooth and the brush narrower than the bend. Let the contour, its turning points and your light source determine the line weight.
+        For a flowing ink stroke with a precise cubic centre, give "RRGGBB K x0 y0 ax ay bx by x1 y1 startWidth middleWidth endWidth" without Z. Use all eleven numbers for a cubic. For a quadratic with ONE handle instead, use nine numbers, "RRGGBB K x0 y0 cx cy x1 y1 startWidth middleWidth endWidth". The handles set the tangents. Full widths are 0.1–32. First or last width can be 0 for a tapered tip. Keep the centre smooth and the brush narrower than the bend. Let the contour, its turning points and your light source determine the line weight.
         Prefer closed M L Q C contours for filled shapes. Inside such paths, standard SVG H/V axes, S/T smooth continuations and lowercase relative segments are also valid. Always close a contour with Z. A paths row may also be a pressure line "RRGGBB T x y w x y w x y w ..." without Z. Supply 2–12 ordered knots, each with position and FULL width 0.1–32, optionally 0 for a sharp first or last tip. Space the knots apart and avoid reversals. The pen smooths both edges through them. Use to vary thick and thin in one stroke. All line edges must stay inside the canvas. You can use up to three decimal places in paths for delicate strokes. Keep all anchors, bindings, indices and animation keys integral.
         """
         switch self {
@@ -838,7 +838,7 @@ enum DirectorInk:String,Sendable {
         let words=[color]+source.split(whereSeparator:{ $0.isWhitespace || $0=="," })
         guard words.count>=2 else { throw DirectionFailure("六位 RGB 后缺少绘画指令和坐标。") }
         if words[1]=="T" { return try pressure(words,limit:zoom*32) }
-        if words[1]=="K" { return try Self.cubicInk(words,limit:zoom*32) }
+        if words[1]=="K" { return try Self.bezierInk(words,limit:zoom*32) }
         guard ["B","P","A","S","E"].contains(words[1]) else {
             throw DirectionFailure("每笔需要位于颜色后的标准轮廓指令。单个形状可改画成 M 起笔、Z 闭合的曲线。")
         }
@@ -855,17 +855,25 @@ enum DirectorInk:String,Sendable {
         return x
     }
 
-    /// Sweep a variable-radius nib along the submitted cubic. Subdivide
+    /// Sweep a variable-radius nib along the submitted Bézier. Subdivide
     /// both rails together so their endpoints are the two sides of the
     /// same cross section. The centre and the three widths are immutable.
-    private static func cubicInk(_ words:[Substring],limit:Double) throws -> String {
-        let v=words.dropFirst(2).compactMap(brushNumber)
-        guard words.count==13,v.count==11 else {
-            throw DirectionFailure("K 收到 \(words.count-2) 项，\(v.count) 个有效数字。需要 8 个坐标和起、中、收三处的全宽，共 11 项。")
+    private static func bezierInk(_ words:[Substring],limit:Double) throws -> String {
+        let values=words.dropFirst(2).compactMap(brushNumber)
+        guard (values.count==9 || values.count==11),words.count==values.count+2 else {
+            throw DirectionFailure("K 收到 \(words.count-2) 项，\(values.count) 个有效数字。二次曲线用 6 个坐标，三次用 8 个。最后都要有起、中、收三处的全宽，共 9 或 11 项。")
         }
-        guard v.prefix(8).allSatisfy({ abs($0)<=3000 }) else {
-            throw DirectionFailure("K 的四对坐标超界，绝对值上限 3000。")
+        guard values.dropLast(3).allSatisfy({ abs($0)<=3000 }) else {
+            throw DirectionFailure("K 的坐标超界，绝对值上限 3000。")
         }
+        let v:[Double]
+        if values.count==9 {
+            // Exact degree elevation. The authored position, velocity,
+            // curvature and pressure at every parameter are unchanged.
+            let start=Vec2(values[0],values[1]),handle=Vec2(values[2],values[3]),end=Vec2(values[4],values[5])
+            let left=start.lerp(handle,2.0/3),right=end.lerp(handle,2.0/3)
+            v=[start.x,start.y,left.x,left.y,right.x,right.y,end.x,end.y,values[6],values[7],values[8]]
+        } else { v=values }
         for i in 8...10 where v[i]>limit || !(v[i]>=0.1 || (i != 9 && v[i]==0)) {
             let knot=["起","中","收"][i-8]
             throw DirectionFailure("K 的\(knot)笔宽度 \(v[i]) 超出 0.1…\(coordinate(limit))，仅起收可为 0。")
@@ -1796,12 +1804,12 @@ extension DirectorInk {
     /// Only the named production fields can be reissued. This keeps a
     /// correction to a hand or an eye from reauthoring other shots.
     enum Revision:Sendable {
-        case views, angles([Int]), palette, owner(Int), optics(Int), joints(Int), exchange(Int), floor(Int), links(Int), palmAngles(Int), stepClock(Int), entrance(Int), duration(Int)
+        case views, angles([Int]), palette, owner(Int), optics(Int), joints(Int), exchange(Int), floor(Int), links(Int), palmAngles(Int), heights(Int), stepClock(Int), entrance(Int), duration(Int)
 
         var index:Int? {
             switch self {
             case .views,.angles,.palette: return nil
-            case let .owner(i),let .optics(i),let .joints(i),let .exchange(i),let .floor(i),let .links(i),let .palmAngles(i),let .stepClock(i),let .entrance(i),let .duration(i): return i
+            case let .owner(i),let .optics(i),let .joints(i),let .exchange(i),let .floor(i),let .links(i),let .palmAngles(i),let .heights(i),let .stepClock(i),let .entrance(i),let .duration(i): return i
             }
         }
 
@@ -1814,6 +1822,7 @@ extension DirectorInk {
             case .floor: return ["floorInk"]
             case .links: return ["linkKeys"]
             case .palmAngles: return ["palmAngles"]
+            case .heights: return ["floorY"]
             case .stepClock: return ["footwork"]
             case .entrance: return ["inkStart"]
             case .duration: return ["weight"]
@@ -1832,6 +1841,7 @@ extension DirectorInk {
             case .floor: return "地面接触与身体曲线"
             case .links: return "各手的接触曲线"
             case .palmAngles: return "双方的掌向"
+            case .heights: return "各演员的落地纵坐标"
             case .stepClock: return "动作支撑时钟"
             case .entrance: return "起始站位"
             case .duration: return "镜头时长权重"
@@ -1863,6 +1873,8 @@ extension DirectorInk {
                 rule+="\nReturn exactly shot \(i+1) and set. The ONLY key of set is floorInk. Inside that ONE nested object give forward (integer), bend (two integers), palms (four integers), poses (rows of eleven integers), and air ONLY for an airborne approach. The hands field is commissioned later, once the arms have been drawn. Do not return commands as siblings of floorInk."
             case .links:
                 rule+=DirectorContactWeights.contract
+            case .heights:
+                rule+=DirectorBoard.floorContract+" Return only floorY inside set, preserving every horizontal coordinate."
             case .palmAngles:
                 rule+=DirectorBoard.palmAngleContract+" Return only palmAngles inside set. Keep the existing paths and motion keys unchanged."
             case .stepClock:
@@ -1960,6 +1972,7 @@ extension DirectorInk {
             let footwork:[DirectorFootwork]?
             let palmPath:[[Int]]?
             let palmAngles:[Int]?
+            let floorY:[Int]?
         }
 
         func applying(_ data:Data,raw:[String:Any],to source:DirectorBoard) throws -> DirectorBoard {
@@ -2025,6 +2038,7 @@ extension DirectorInk {
                     }
                 }
                 if patch["inkStart"] != nil { s.inkStart=edit.inkStart }
+                if patch["floorY"] != nil { s.floorY=edit.floorY }
             if patch["weight"] != nil {
                 guard let n=edit.weight,(1...8).contains(n),board.lockedShotFrames==nil else { throw bad }
                 s.weight=n
@@ -2077,7 +2091,7 @@ extension DirectorInk {
         case targets([Int],[Int])
         case reveal(Int,Int,Int,Range<Int>,[Int],[Int])
         case planes
-        case surfacePaint([Int])
+        case surfacePaint([DirectorScenery.FootProbe])
         case parts([String])
         case limbs([String])
         case eyeBinding(Int)
@@ -2129,11 +2143,15 @@ extension DirectorInk {
             return false
         }
 
+        var addressedLines:Bool {
+            if case .localLines=self { return true }
+            return false
+        }
+
         var localDrawing:Bool {
             if case .detailPigment=self { return true }
             if case .detailSection=self { return true }
-            if case .localLines=self { return true }
-            return false
+            return addressedLines
         }
 
         var actingOnly:Bool {
@@ -2442,7 +2460,8 @@ extension DirectorInk {
                 let targets=scene.repairLayers.map { i in
                     "\(i) (up to \(min(10,40-scene.pieces[i].paths.count)) strokes)"
                 }
-                return "\nUncovered screen x coordinates \(points). Choose one of these layers: "+targets.joined(separator:", ")+". Inspect existing values, edges and occlusion before painting."+data
+                let pins=points.map(\.label).joined(separator:" ")
+                return "\nUncovered stage coordinates in pixels \(pins). Choose one of these layers: "+targets.joined(separator:", ")+". Inspect existing values, edges and occlusion before painting."+data
             }
             if case .planes=self {
                 guard let scene=source as? DirectorScenery,scene.issuedInk==true else { return nil }
@@ -2634,7 +2653,7 @@ extension DirectorInk {
                 """
             case .marks:
                 return """
-                LOCAL FINISH REDRAW. You are the artist of the supplied drawing. Each requested mark failed validation for the stated reason. Where local960 is true use x and y in 0…960 on that local panel. Otherwise use the original painting coordinates. Return ONE object with a single key "fixes", an array. For each listed mark exactly once, copy its zero-based "run" and "row" numbers and draw a corrected "stroke" string. Keep the numbers even if you change order. A replacement must differ from the rejected string. Each element has exactly those THREE keys, no extra fields. Do not return the whole pass, surrounding marks or movement. Keep intended placement, weight, colour and style. Match the current drawing's coordinate system.
+                LOCAL FINISH REDRAW. You are the artist of the supplied drawing. Each requested mark failed validation for the stated reason. For a clip error, the first reason includes the existing mask contour shared by this run. It stays locked. Ensure each corrected stroke has a single visible intersection with the actual filled shape, not just its bounds. Where local960 is true use x and y in 0…960 on that local panel. Otherwise use the original painting coordinates. Return ONE object with a single key "fixes", an array. For each listed mark exactly once, copy its zero-based "run" and "row" numbers and draw a corrected "stroke" string. Keep the numbers even if you change order. A replacement must differ from the rejected string. Each element has exactly those THREE keys, no extra fields. Do not return the whole pass, surrounding marks or movement. Keep intended placement, weight, colour and style. Match the current drawing's coordinate system.
                 Use a complete filled contour with six RGB hex digits, space, M x y, at least two L x y, Q cx cy x y or C cx cy cx cy x y segments then Z. Or use six RGB digits followed by T x y width x y width for two distinct points. One width per point, each 0.25 to 32. A cubic K requires exactly 11 numbers, four x y pairs then start, middle, end widths. Coordinates use at most three decimals. No comments.
                 """
             case .track:
@@ -2654,7 +2673,7 @@ extension DirectorInk {
             case .surfacePaint:
                 return """
                 LOCAL SURFACE PAINT. You are the artist. The actual painting is missing visible support under the cast at the reported screen coordinates. Inspect the planes you drew. Design the surface entirely from the setting, perspective, materials and light of the story. Keep the existing layers. Continue their edges and values in depth across the space. No floating patches, shoe symbols or registration marks. Do not paint over the subject. Consider what later layers will hide.
-                Return ONLY {"layer":n,"paths":[...]} with one allowed zero-based layer and 1–10 new closed contours appended in painter order. Use absolute drawing coordinates on the 1920 by 1080 canvas. Each string begins with six RGB digits then M x y followed by L, Q or C curves, closed by Z. Keep it clearly visible at ALL reported x positions at y 846, 876 or 906. You choose the shape. No other changes.
+                Return ONLY {"layer":n,"paths":[...]} with one allowed zero-based layer and 1–10 new closed contours appended in painter order. Use absolute drawing coordinates on the 1920 by 1080 canvas. Each string begins with six RGB digits then M x y followed by L, Q or C curves, closed by Z. Keep it clearly visible at ALL reported stage positions, respecting both x and y. You choose the shape. No other changes.
                 """
             case .planes:
                 return """

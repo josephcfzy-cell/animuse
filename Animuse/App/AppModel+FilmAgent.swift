@@ -2558,7 +2558,7 @@ extension AppModel {
                         let places = try FilmAgentStory.locations(brief,board:board)
                         let focus = DirectorStage.foregroundFocusLocations(brief,board:board,places:places)
                         let requestedLayers = try DirectorStage.focusRequirements(brief,board:board,places:places)
-                        let productionMarks=board.originalLook==nil ? [:] : try DirectorScenery.productionMarks(board:board,places:places,brief:brief)
+                        let registration=board.originalLook==nil ? nil : try DirectorScenery.registration(board:board,places:places,brief:brief)
                         if isEpisode {
                             progress?.locationDraftVersion=1
                             lockedSets = try FilmEpisodeSetArchive.reuse(authored:authoredLocations,places:places,
@@ -2591,14 +2591,15 @@ extension AppModel {
                                 try await persistDraft()
                                 continue
                             }
-                            let marks=productionMarks[name]
+                            let marks=registration?.marks[name]
+                            let ground=registration?.feet[name] ?? []
                             let localShots=places.filter { $0==name }.count
                             if let existing = originalSets[name] {
                                 if let marks {
                                     do {
                                         try existing.checkSetCues(shots:localShots)
                                         try existing.checkSurfaceCues(board,places:places,location:name)
-                                        _ = try existing.productionEvidence(marks:marks,requiresFocusForeground:needsForeground,focus:required)
+                                        _ = try existing.productionEvidence(marks:marks,requiresFocusForeground:needsForeground,focus:required,ground:ground)
                                         continue
                                     } catch is CancellationError { throw CancellationError() }
                                     catch {
@@ -2625,18 +2626,18 @@ extension AppModel {
                                 let depth = needsForeground ? DirectorScenery.focusInstructions : ""
                                 let design = marks == nil ? "" : "\n"+DirectorScenery.productionInstructions
                                 set = try await client.ask(DirectorScenery.self,system:DirectorScenery.instructions+depth+design,
-                                    input:DirectorScenery.input(name:name,brief:brief,board:board,focus:required,places:places,marks:marks ?? []),
+                                    input:DirectorScenery.input(name:name,brief:brief,board:board,focus:required,places:places,marks:marks ?? [],ground:ground),
                                     finishInk:marks != nil) {
                                         try $0.checkSetCues(shots:localShots,fresh:board.novelLayout==true)
                                         try $0.checkSurfaceCues(board,places:places,location:name)
                                         if let marks {
-                                            _ = try $0.productionEvidence(marks:marks,requiresFocusForeground:needsForeground,focus:required)
+                                            _ = try $0.productionEvidence(marks:marks,requiresFocusForeground:needsForeground,focus:required,ground:ground)
                                         } else {
                                             _ = try $0.layers(requiresFocusForeground:needsForeground,focus:required)
                                         }
                                     }
                                 if let marks {
-                                    let proof=try set.productionEvidence(marks:marks,requiresFocusForeground:needsForeground,focus:required)
+                                    let proof=try set.productionEvidence(marks:marks,requiresFocusForeground:needsForeground,focus:required,ground:ground)
                                     filmAgent.steps.append("精制布景 · "+name+" · 远/中/近景有效格 \(proof.far)/\(proof.mid)/\(proof.near) · \(proof.markCount) 个站位")
                                 } else { filmAgent.steps.append("原创布景 · " + name) }
                             }
@@ -2971,6 +2972,23 @@ extension AppModel {
                         (shot.originalPerformance ?? []).contains { $0.body != nil && $0.travel==nil }
                     }
                     let clock=voicePlan.paced(staged).cuts(seconds)
+                    if staged.issuedEmbraces,staged.shots.contains(where:{ $0.linkKeys != nil && $0.inkEmbrace==nil }) {
+                        let places=try FilmAgentStory.locations(brief,board:staged)
+                        let marks=try FilmSceneContinuity.plan(staged,brief:brief,places:places)
+                        let drawings=sources.compactMap { source -> [DirectorPart]? in
+                            guard case let .drawing(parts)=source,DirectorPartLayout.issuedOrder(parts) else { return nil }
+                            return parts
+                        }
+                        guard drawings.count==2,clock.count==staged.shots.count else { throw DirectorInk.required }
+                        for i in staged.shots.indices where staged.shots[i].linkKeys != nil && staged.shots[i].inkEmbrace==nil {
+                            try check()
+                            update("按双方原画确定手掌落点",0.37)
+                            staged=try await client.directEmbrace(staged,index:i,parts:drawings,stage:marks[i],cut:clock[i],brief:brief)
+                            try check()
+                            try await checkpointDirection()
+                            filmAgent.steps.append("模型指定镜 \(i+1) 的四手落点、朝向和腕部轨迹")
+                        }
+                    }
                     if staged.issuedWalking==true,staged.shots.contains(where:{ $0.moves.contains(where:staged.walkRegistration) }) {
                         let places=try FilmAgentStory.locations(brief,board:staged)
                         let marks=try FilmSceneContinuity.plan(staged,brief:brief,places:places)

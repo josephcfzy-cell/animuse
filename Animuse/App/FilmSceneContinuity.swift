@@ -9,6 +9,7 @@ enum FilmSceneContinuity {
         let recalled: Int?
         let matchCamera: Bool
         let limited: Bool
+        var floorY:[Int]? = nil
     }
     private struct Exit {
         let index: Int
@@ -82,6 +83,7 @@ enum FilmSceneContinuity {
     /// authored start. A same-location cut retains the previous end.
     private static func issued(_ board:DirectorBoard,places:[String]) throws -> [Staging] {
         var result=[Staging]()
+        var grounds=[String:[Int]]()
         for (i,shot) in board.shots.enumerated() {
             try Task.checkCancellation()
             let count=board.cast.count
@@ -121,7 +123,21 @@ enum FilmSceneContinuity {
                     throw board.placementIssue(message,at:i)
                 }
             }
-            result.append(.init(start:start,end:shot.end,recalled:nil,matchCamera:false,limited:false))
+            if board.issuedFloors {
+                let field=DirectorInk.Correction.fields(.heights(i))
+                if let previous=grounds[places[i]] {
+                    if let ys=shot.floorY,ys != previous {
+                        throw DirectionFailure("第 \(i+1) 镜沿用此地已提交的脚底纵坐标 \(previous)。请仅用 null 撤回冲突的 floorY 或重复原值。",redraw:field)
+                    }
+                } else {
+                    guard let ys=shot.floorY,ys.count==count,ys.allSatisfy({ (520...1079).contains($0) }) else {
+                        throw DirectionFailure("第 \(i+1) 镜首次出现此地。请为 floorY 按出场顺序指定 \(count) 个 520–1079 整数。单位为像素，从画布上缘向下计算。",redraw:field)
+                    }
+                    grounds[places[i]]=ys
+                }
+            }
+            result.append(.init(start:start,end:shot.end,recalled:nil,matchCamera:false,limited:false,
+                                floorY:grounds[places[i]]))
         }
         return result
     }

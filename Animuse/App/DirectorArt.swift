@@ -6233,7 +6233,7 @@ struct DirectorScenery: Codable, Sendable {
     static let instructions = """
     Draw one ORIGINAL production background for the supplied story and location. Return strict JSON only.
     Return an object with background (six hex digits) and pieces (an ordered array of objects with name and paths). Paths is a nonempty list of coloured path strings.
-    Use 3-12 named editable depth layers in painter order (far to near), 2-20 closed colored contours per layer, 12-100 total. Canvas 1920x1080, y down, when foot marks are supplied support them near y=880, otherwise use the floor in the shot. Compose the space and light from the story and approved direction. Keep moving actors, their carried props and captions out of the set. Preserve the stage marks, readable silhouettes and intended occlusion. For directional shading on an existing contour, optional piece field "lights":[{"path":0,"to":"334455","angle":90}] adds a native gradient to the zero-based contour. Use at most eight per piece, distinct path indices, 0–360 degrees. Optional "foreground":true on at most two pieces places that actual paint in front of actors. Never cover the face or main action. If depth and foot marks are given, frames and apertures may span the shot, leaving a genuine opening for the actor. Otherwise keep foreground low or along an edge. For an actual opening in a foreground piece, optional "cutouts" lists 1–4 closed contours inside that piece in the same path format. These subtract alpha. For translucent material, optional piece "opacity" is an integer from 10 to 100 percent. Apply it to the whole piece so overlapping paths share one translucent sheet. Omit it for opaque art. All other pieces are behind actors. Each path: six hex digits (no #), space, M x y followed by L x y, Q cx cy x y or C cx cy cx cy x y, finish Z. Absolute coordinates, coordinate bounds x -300...2220 y -300...1380. No SVG markup or external resources. The background color fills the whole stage.
+    Use 3-12 named editable depth layers in painter order (far to near), 2-20 closed colored contours per layer, 12-100 total. Canvas 1920x1080, y down, support the supplied feet at their exact coordinates, otherwise use the floor in the shot. Compose the space and light from the story and approved direction. Keep moving actors, their carried props and captions out of the set. Preserve the stage marks, readable silhouettes and intended occlusion. For directional shading on an existing contour, optional piece field "lights":[{"path":0,"to":"334455","angle":90}] adds a native gradient to the zero-based contour. Use at most eight per piece, distinct path indices, 0–360 degrees. Optional "foreground":true on at most two pieces places that actual paint in front of actors. Never cover the face or main action. If depth and foot marks are given, frames and apertures may span the shot, leaving a genuine opening for the actor. Otherwise keep foreground low or along an edge. For an actual opening in a foreground piece, optional "cutouts" lists 1–4 closed contours inside that piece in the same path format. These subtract alpha. For translucent material, optional piece "opacity" is an integer from 10 to 100 percent. Apply it to the whole piece so overlapping paths share one translucent sheet. Omit it for opaque art. All other pieces are behind actors. Each path: six hex digits (no #), space, M x y followed by L x y, Q cx cy x y or C cx cy cx cy x y, finish Z. Absolute coordinates, coordinate bounds x -300...2220 y -300...1380. No SVG markup or external resources. The background color fills the whole stage.
     """
     struct FocusLayers: Sendable {
         var foreground = Set<String>()
@@ -6270,7 +6270,7 @@ struct DirectorScenery: Codable, Sendable {
     }
 
     static func input(name:String,brief:String,board:DirectorBoard,focus:FocusLayers = .init(),
-                      places:[String]? = nil,marks:[Int] = []) -> String {
+                      places:[String]? = nil,marks:[Int] = [],ground:[FootProbe] = []) -> String {
         let local = places.flatMap { values in
             values.count==board.shots.count ? board.shots.indices.filter({ values[$0]==name }) : nil
         } ?? Array(board.shots.indices)
@@ -6287,7 +6287,12 @@ struct DirectorScenery: Codable, Sendable {
                 beats.append("镜 \(i+1): \(shot.beat)\(framing)\(release) · light \(light)\(staging)")
             }
         }
-        let floor=marks.isEmpty ? "" : "\nActor foot marks on this set (% stage width; floor y≈880): "+marks.map { String($0) }.joined(separator:", ")
+        let floor:String
+        if !ground.isEmpty {
+            floor="\nYour stage foot positions [x,y], both in pixels. Paint continuous visible support through these positions, including the actual travel midpoints. "+ground.map(\.label).joined(separator:" ")
+        } else {
+            floor=marks.isEmpty ? "" : "\nActor foot marks on this set (% stage width, x multiplied by 19.2, floor y≈880) "+marks.map { String($0) }.joined(separator:", ")
+        }
         let original=FilmAgentStory.storyBody(FilmAgentStory.routingBrief(brief)).map { FilmAgentStory.shotBeatAlignment(FilmAgentStory.storyBeats($0)) } ?? []
         let aligned=original.count==board.shots.count ? local.compactMap { original[$0] } : []
         // Associate each source line with its actual local exposure.
@@ -6738,20 +6743,56 @@ extension DirectorScenery {
     }
 
     static let productionInstructions = """
-    For original art refinement, design ONE distinct establishing composition for this location's cited beats, not a generic background. Add top-level "landmark", the exact title of one visible piece that carries the main place feature of this story. Choose its depth yourself. Put "depth":"far", "mid" or "near" on EVERY piece. Use only the depths this composition needs, in back-to-front order. Convey space through the actual silhouettes, values, material and overlap. The landmark must have several visible differently painted facets, not a flat screen-filling field. For every listed mark, draw the actual load-bearing surface behind the feet on a mid layer or a non-foreground near layer. It must be visible at x=19.2 times that mark, y=880. Do not leave the actor standing on the far layer, bare background or a foreground border. Keep the silhouette space open above it. Only a near piece may have foreground:true; keep any such piece clear of the actor's mark corridor and use real openings if needed. A near piece below the action may remain behind the actors. Follow the shot light cues and shared visual design, carrying these into native contour gradients and shadow/highlight planes. Do not manufacture text or repeated clones to satisfy layer counts. Paint the landmark with several adjoining value planes. Check the intended occlusion of each layer after the final paint.
+    For original art refinement, design ONE distinct establishing composition for this location's cited beats, not a generic background. Add top-level "landmark", the exact title of one visible piece that carries the main place feature of this story. Choose its depth yourself. Put "depth":"far", "mid" or "near" on EVERY piece. Use only the depths this composition needs, in back-to-front order. Convey space through the actual silhouettes, values, material and overlap. The landmark must have several visible differently painted facets, not a flat screen-filling field. For every listed mark, draw the actual load-bearing surface behind the feet on a mid layer or a non-foreground near layer. It must be visible at every requested position, including along the travel. Do not leave the actor standing on the far layer, bare background or a foreground border. Keep the silhouette space open above it. Only a near piece may have foreground:true; keep any such piece clear of the actor's mark corridor and use real openings if needed. A near piece below the action may remain behind the actors. Follow the shot light cues and shared visual design, carrying these into native contour gradients and shadow/highlight planes. Do not manufacture text or repeated clones to satisfy layer counts. Paint the landmark with several adjoining value planes. Check the intended occlusion of each layer after the final paint.
     """
 
-    /// Each original set receives only the shots referring to it. Start,
-    /// midpoint and end probe authored blocking instead of assuming centre.
-    static func productionMarks(board:DirectorBoard,places:[String],brief:String) throws -> [String:[Int]] {
-        let staging=try FilmSceneContinuity.plan(board,brief:brief,places:places)
+    // Tenths preserve both the 19.2 px stage unit and the exact
+    // midpoint of an odd span without rounding it to an actor mark.
+    struct FootProbe:Hashable,Sendable {
+        let tenths:Int
+        let y:Int?
+        var x:Double { Double(tenths)/10 }
+        var label:String {
+            if let y { return "[\(x),\(y)]" }
+            return "x=\(x) (y 846 / 876 / 906)"
+        }
+    }
+    struct Registration {
+        var marks=[String:[Int]]()
+        var feet=[String:[FootProbe]]()
+    }
+    static func registration(board:DirectorBoard,places:[String],brief:String,
+                             using plan:[FilmSceneContinuity.Staging]?=nil) throws -> Registration {
+        let staging=try plan ?? FilmSceneContinuity.plan(board,brief:brief,places:places)
+        guard staging.count==places.count else { throw DirectionFailure("场地和镜头站位不对应。") }
         var values=[String:Set<Int>]()
+        var feet=[String:Set<FootProbe>]()
         for i in places.indices {
-            for (a,b) in zip(staging[i].start,staging[i].end) {
-                values[places[i],default:[]].formUnion([a,(a+b)/2,b])
+            let row=staging[i],name=places[i]
+            for (j,pair) in zip(row.start,row.end).enumerated() {
+                let (a,b)=pair
+                guard (0...100).contains(a),(0...100).contains(b) else {
+                    throw DirectionFailure("第 \(i+1) 镜落点不在舞台范围内。")
+                }
+                values[name,default:[]].formUnion([a,(a+b)/2,b])
+                if board.issuedFloors {
+                    guard let ys=row.floorY,ys.indices.contains(j) else {
+                        throw DirectionFailure("第 \(i+1) 镜未给出演员 \(j) 的落地纵坐标。")
+                    }
+                    for x in [a*192,(a+b)*96,b*192] {
+                        feet[name,default:[]].insert(.init(tenths:x,y:ys[j]))
+                    }
+                }
             }
         }
-        return values.mapValues { $0.sorted() }
+        let sorted=feet.mapValues { set in set.sorted {
+            $0.tenths==$1.tenths ? ($0.y ?? 0)<($1.y ?? 0) : $0.tenths<$1.tenths
+        } }
+        return Registration(marks:values.mapValues { $0.sorted() },feet:sorted)
+    }
+
+    static func productionMarks(board:DirectorBoard,places:[String],brief:String) throws -> [String:[Int]] {
+        try registration(board:board,places:places,brief:brief).marks
     }
 
     static func aerialPerspective(_ layers:[Layer],look:DirectorBoard.OriginalLook) -> [Layer] {
@@ -6987,9 +7028,9 @@ extension DirectorScenery {
     }
 
     func productionEvidence(marks:[Int],requiresFocusForeground:Bool = false,
-                            focus:FocusLayers = .init()) throws -> ProductionEvidence {
+                            focus:FocusLayers = .init(),ground:[FootProbe] = []) throws -> ProductionEvidence {
         let native=try layers(requiresFocusForeground:requiresFocusForeground,focus:focus)
-        return try measureProduction(native,marks:marks)
+        return try measureProduction(native,marks:marks,ground:ground)
     }
 
     // Character readback and scenery visibility must grade the same
@@ -7486,6 +7527,99 @@ extension DirectorScenery {
         return ["Boundary samples on your photographed or moving layers. Weak means the largest RGB change was under 18/255 across the painted edge. Minimum value and point use canvas coordinates. Keep intended lost edges. Check whether important forms or connections accidentally vanish. The decision and any edit are yours."]+ranked.prefix(12).map(\.label)
     }
 
+    /// Inspect visible paint relative to the author's *earlier* supporting
+    /// surfaces. Including the stroke being inspected in its own mask hides
+    /// exactly the overhang we need to report. No palette, face diagram or
+    /// expected feature coordinates are used.
+    private static func planeEdges(_ marks:[ProductionContour],labels:[String],face:Rect,
+                                   planes:Set<Int>,fit:DirectorInk.Registration,
+                                   owner:(Vec2)->Int?,point:(Vec2)->String) throws -> (rows:[String],check:[String]) {
+        var notes=[String](),check=[String]()
+        let ordered=planes.sorted(),span=face.width*face.height
+        guard span>0 else { return ([],[]) }
+        for i in marks.indices where labels[i].hasPrefix("paths#") || labels[i].hasPrefix("foreground#") {
+            try Task.checkCancellation()
+            let item=marks[i],flat=marks[i].lines.flatMap { $0 }
+            let b=Rect.bounding(points:flat)
+            guard b.width>=face.width*0.12,b.height>=face.height*0.085,
+                  b.width*b.height>=0.019*span else { continue }
+            let oval=flat.count>=10 && flat.allSatisfy { p in
+                let d=hypot(2*(p.x-b.center.x)/b.width,2*(p.y-b.center.y)/b.height)
+                return (0.94...1.06).contains(d)
+            }
+            let support=ordered.filter { $0<i && marks[$0].opacity>0 }
+            guard !support.isEmpty || (planes.contains(i) && oval) else { continue }
+            var seen=0,inside=0,exposed=[Vec2]()
+            var areas=[Int:Int]()
+            for y in 0..<24 {
+                for x in 0..<24 {
+                    let p=Vec2(b.minX+b.width*(Double(x)+0.5)/24,b.minY+b.height*(Double(y)+0.5)/24)
+                    guard item.contains(p),owner(p)==i else { continue }
+                    seen+=1
+                    if let j=support.reversed().first(where:{ marks[$0].contains(p) }) {
+                        inside+=1
+                        areas[j,default:0]+=1
+                    } else { exposed.append(p) }
+                }
+            }
+            // A new plane can legitimately define the silhouette. Ask for
+            // a decision only on a broad geometric oval or on a significant
+            // visible protrusion from a mostly supported patch.
+            guard seen>=36 else { continue }
+            let mass=Double(seen)*b.width*b.height/(576*span)
+            let broad=oval && mass>=0.027 && (planes.contains(i) || inside*4>=seen*3)
+            let patch=mass>=0.012 && inside*3>=seen*2 && exposed.count>=3 &&
+                (planes.contains(i) || oval || (inside*5>=seen*4 && item.end != nil))
+            guard broad || patch else { continue }
+            var line=labels[i]+(oval ? " near-elliptical" : " colour plane")
+            if !support.isEmpty {
+                let chart=support.compactMap { k in areas[k].map { labels[k]+" \($0)" } }
+                line+=". \(inside)/\(seen) visible samples land on earlier declared planes ("+chart.joined(separator:", ")+")."
+            }
+            if patch {
+                // Sample the exposed side only. Show the artist an actual
+                // outside point and its nearest point on the supporting ink.
+                var depth=0.0,location=Vec2.zero,edge=Vec2.zero
+                for j in stride(from:0,to:exposed.count,by:max(1,exposed.count/48)) {
+                    let p=exposed[j]
+                    var distance=Double.infinity,nearest=p
+                    for k in support {
+                        for path in marks[k].lines {
+                            guard var a=path.last else { continue }
+                            for b in path {
+                                defer { a=b }
+                                let v=b-a
+                                guard v.dot(v)>1e-12 else { continue }
+                                let u=max(0,min(1,(p-a).dot(v)/v.dot(v)))
+                                let q=a+v*u,d=q.distance(to:p)
+                                if d<distance { nearest=q;distance=d }
+                            }
+                        }
+                    }
+                    if distance.isFinite,distance>depth { depth=distance;location=p;edge=nearest }
+                }
+                let reach=depth*fit.scale
+                guard broad || (reach.isFinite && reach>=3.0) else { continue }
+                if reach.isFinite,reach>0,reach<1_000_000 {
+                    line+=" Outside at "+point(location)+", nearest supporting edge "+point(edge)+", measured gap \(Int(reach.rounded())) local units."
+                }
+            }
+            if oval { line+=" Check the exposed arc and turn of the surface, including its tangent at the join." }
+            notes.append(line)
+            check.append(labels[i])
+            if check.count>=6 { break }
+        }
+        #if ANIMUSE_FILM_HOST
+        if GLM54LiveTest.enabled {
+            print("Online plane support · \(planes.count) declared · \(check.count) to review · \(check.joined(separator:","))")
+        }
+        #endif
+        if !notes.isEmpty {
+            notes.insert("Visible geometric planes. Earlier support excludes the inspected stroke itself. Judge whether a shape should define the outer contour or stay within it. A light, blush or cast shadow belonging to a surface should follow its turn. Keep real overhangs. A round construction contour may need a more articulated silhouette in this pose.",at:0)
+        }
+        return (notes,check)
+    }
+
     /// Inspect the *submitted* contour and the visible stack. Return
     /// addresses and coordinates to the artist. These signals never
     /// delete paint or guess what a prop, hair lock or scar should be.
@@ -7605,6 +7739,9 @@ extension DirectorScenery {
             print("Online contour probes · \(notes.count-transverse) covered source arcs · \(transverse) internal bands · \(check.count) addressed decisions")
         }
         #endif
+        let spread=try planeEdges(marks,labels:labels,face:face,planes:planes,fit:fit,owner:owner,point:point)
+        notes+=spread.rows
+        for name in spread.check { flag(name) }
         if !positions.isEmpty {
             notes.append("Local positions on your original face planes for F and R. After each address, x,y at 0,10,…,90 percent of the path length from M. * means the stroke was not visible on either side of this point in the composite. The coordinates are rounded. Choose any fractional percentages. If editing a source, its positions will change.")
             notes+=positions
@@ -8188,11 +8325,12 @@ extension DirectorScenery {
     /// subtractive masks and layer opacity. Measure their visible contribution
     /// after painting, so labels, control-point bounds and hidden copies
     /// alone cannot qualify a scene.
-    func measureProduction(_ native:[Layer],marks:[Int]) throws -> ProductionEvidence {
+    func measureProduction(_ native:[Layer],marks:[Int],ground:[FootProbe] = []) throws -> ProductionEvidence {
         func fail(_ why:String,planes:Bool=false) -> DirectionFailure {
             DirectionFailure("精制原画未通过本机景层核验（"+why+"），不以默认布景替代。",redraw:planes && issuedInk==true ? .planes : nil)
         }
-        guard !marks.isEmpty,marks.count<=77,marks.allSatisfy({ (12...88).contains($0) }) else {
+        guard !marks.isEmpty,marks.count<=77,marks.allSatisfy({ (12...88).contains($0) }),
+              ground.count<=216,ground.allSatisfy({ (2304...16896).contains($0.tenths) && (520...1079).contains($0.y ?? -1) }) else {
             throw fail("演员站位须在画宽的 12% 至 88% 之间")
         }
         guard pieces.allSatisfy({ $0.depth != nil && ($0.foreground != true || $0.depth == .near) }) else {
@@ -8518,38 +8656,40 @@ extension DirectorScenery {
                 throw fail("主灯玻璃被遮住，给灯身留出可见空间，移开屋檐或遮挡物")
             }
         }
-        let orderedMarks=Set(marks).sorted()
-        var unpainted=[Int](),occluded=false
-        for x in orderedMarks {
+        let probes=ground.isEmpty ? Set(marks).sorted().map { FootProbe(tenths:$0*192,y:nil) } : ground
+        var unpainted=[FootProbe](),occluded=false
+        for probe in probes {
             try Task.checkCancellation()
-            let mark=Double(x)*19.2
-            let ys=[846.0,876.0,906.0]
-            let ground=ys.contains { y in
+            let mark=probe.x
+            let ys=probe.y.map { [Double($0)] } ?? [846.0,876.0,906.0]
+            let supported=ys.contains { y in
                 evaluate(Vec2(mark,y)).contains { readable($0) && !plates[$0.plate].foreground && plates[$0.plate].depth != .far }
             }
-            if !ground {
-                unpainted.append(Int(mark.rounded()))
+            if !supported {
+                unpainted.append(probe)
                 if plates.contains(where:{ p in ys.contains(where:{ p.hit(Vec2(mark,$0)) != nil }) }) {
                     occluded=true
                 }
             }
         }
         if !unpainted.isEmpty {
-            let note="人物站位下缺少可见承托面。画幅 x 为 \(unpainted)，y 在 846、876 或 906 处需要实际可见的笔迹，与下层区分，且不能被前景挡住。"
+            let coordinates=unpainted.map(\.label).joined(separator:" ")
+            let note="人物站位下缺少可见承托面。\(coordinates) 处需要实际可见的笔迹，与下层区分，且不能被前景挡住。"
             if issuedInk==true,!repairLayers.isEmpty {
                 throw DirectionFailure(note,redraw:.surfacePaint(unpainted))
             }
             throw fail(note,planes:occluded)
         }
-        for x in orderedMarks {
+        for probe in probes {
             try Task.checkCancellation()
-            let mark=Double(x)*19.2
+            let mark=probe.x
+            let top=probe.y.map { Double($0-520) } ?? 310.0
             // Broad hollow plates have visible paint on both sides of the
             // actor. Probe the entire corridor, accounting for actual holes
             // and group opacity. Keep the original checks on legacy sets.
             if issuedInk==true,plates.contains(where:{ $0.foreground }) {
-                for sample in 0..<25 {
-                    let y=310.0+Double(sample)*20.0
+                for sample in 0..<(probe.y == nil ? 25 : 26) {
+                    let y=top+Double(sample)*20.0
                     var covered=0.0
                     for column in -4...4 {
                         let point=Vec2(mark+Double(column)*15,y)
@@ -8558,22 +8698,23 @@ extension DirectorScenery {
                         }
                         covered+=amount
                         if amount>=0.28 && abs(column)<=1 {
-                            throw fail("近景遮住人物站位 \(x)% 的表演中心，请在可见色层留出实际开口。",planes:true)
+                            throw fail("近景遮住人物站位 \(probe.label) 的表演中心，请在可见色层留出实际开口。",planes:true)
                         }
                     }
-                    if covered>2.7 { throw fail("近景在人物 \(x)% 站位遮挡过多，请保留通透的表演区域。",planes:true) }
+                    if covered>2.7 { throw fail("近景在人物 \(probe.label) 站位遮挡过多，请保留通透的表演区域。",planes:true) }
                 }
                 continue
             }
             for dx in [-42.0,0.0,42.0] {
-                for y in [310.0,430.0,550.0,670.0,790.0] {
+                for offset in [0.0,120.0,240.0,360.0,480.0] {
+                    let y=top+offset
                     guard !evaluate(Vec2(mark+dx,y)).contains(where:{ plates[$0.plate].foreground && $0.weight>=0.28 }) else {
-                        throw fail("实际近景在人物 \(x)% 站位遮住表演区域；移到边缘、低处或开出真实透明孔")
+                        throw fail("实际近景在人物 \(probe.label) 站位遮住表演区域；移到边缘、低处或开出真实透明孔")
                     }
                 }
             }
         }
-        return .init(far:far,mid:mid,near:near,landmark:iconSamples,markCount:Set(marks).count)
+        return .init(far:far,mid:mid,near:near,landmark:iconSamples,markCount:probes.count)
     }
 }
 
@@ -9107,6 +9248,10 @@ struct DirectorPropDrawing: Codable, Sendable {
 
     static func commission(name:String,board:DirectorBoard) -> String {
         var pen=board.caseAction(for:name) ? lidInstructions : instructions
+        if !board.caseAction(for:name),board.requiresSharedGrips(name) || board.requiresGrasp(name) {
+            pen=pen.replacingOccurrences(of:"with the silhouette centered at (0,0)",
+                with:"using one shared local coordinate space for the silhouette and grip coordinates. Your contact determines placement")
+        }
         if !board.caseAction(for:name),board.originalLook != nil { pen+="\n"+originalArtInstructions }
         if board.requiresSharedGrips(name) { pen+="\n"+sharedInstructions }
         if board.requiresGrasp(name) {
@@ -9307,10 +9452,22 @@ struct DirectorPropDrawing: Codable, Sendable {
         guard art.shapes.count==contours.count,!b.isEmpty else {
             throw bad("收到 \(contours.count) 条轮廓，只能读取 \(art.shapes.count) 条或没有实际面积。")
         }
-        guard b.width>=24,b.height>=12,abs(b.center.x)<=60,abs(b.center.y)<=60 else {
-            func n(_ x:Double) -> Double { (x*10).rounded()/10 }
-            let size="外框 \(n(b.width))×\(n(b.height))，中心 [\(n(b.center.x)),\(n(b.center.y))]。"
-            throw bad(size+"宽至少 24，高至少 12，中心每轴在 ±60 以内。保持形状、方向和相对位置，画稿及其握点使用同一局部坐标。")
+        func n(_ x:Double) -> Double { (x*10).rounded()/10 }
+        let size="外框 \(n(b.width))×\(n(b.height))，中心 [\(n(b.center.x)),\(n(b.center.y))]。"
+        guard b.width>=24,b.height>=12 else { throw bad(size+"宽至少 24，高至少 12。") }
+        // A valid painted grip already supplies the registration. Never
+        // translate the drawn paths or the grip to meet an origin guess.
+        if abs(b.center.x)>60 || abs(b.center.y)>60 {
+            if grips != nil,!operates,grasp==nil {
+                _=try sharedBinding(art)
+            } else if grasp != nil,!operates {
+                _=try palmBinding(art)
+            } else {
+                throw bad(size+"无独立握点的物件中心每轴须在 ±60 以内。")
+            }
+            #if ANIMUSE_GLM_LIVE
+            print("Online grip registration · \(n(b.center.x)),\(n(b.center.y)) · verified on original paint")
+            #endif
         }
         return art
     }

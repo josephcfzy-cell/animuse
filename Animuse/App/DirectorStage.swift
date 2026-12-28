@@ -143,6 +143,11 @@ enum DirectorStage {
         var drawnTrails:[String:Trail] = [:]
         var embraceMarks:[Vec2] = []
         var inkYaw:Int? = nil
+        var floorY:Double? = nil
+        func ground(for actor:Int) -> Double {
+            // Older projects predate the per-set ground instruction.
+            floorY ?? (869.0+Double(actor)*11)
+        }
         var directInk=false
         var issuedMotion=false
         var authoredContact=false
@@ -240,6 +245,7 @@ enum DirectorStage {
 
     static func stageLocations(_ locations:[String],cuts:[Range<Int>],cinematic:Bool = false,in p:inout Project,
                                originalSets:[String:DirectorScenery]? = nil,productionMarks:[String:[Int]]? = nil,
+                               ground:[String:[DirectorScenery.FootProbe]] = [:],
                                look:DirectorBoard.OriginalLook? = nil,wind:Wind? = nil) throws {
         guard locations.count == cuts.count, !locations.isEmpty,
               let originalSets, Set(originalSets.keys) == Set(locations) else {
@@ -256,7 +262,7 @@ enum DirectorStage {
             scene.layers = try drawing.layers()
             if let productionMarks {
                 let marks = productionMarks[name] ?? []
-                _ = try drawing.measureProduction(scene.layers,marks:marks)
+                _ = try drawing.measureProduction(scene.layers,marks:marks,ground:ground[name] ?? [])
                 // Always grade a fresh copy. Rebuilding a cut must never
                 // accumulate haze on the saved original or obscure a depth.
                 if drawing.issuedInk != true,var look, look.style != nil {
@@ -270,7 +276,7 @@ enum DirectorStage {
                     }
                     let graded = DirectorScenery.lightSet(scene.layers,look:look,marks:marks,night:drawing.nightAir != nil)
                     do {
-                        _ = try drawing.measureProduction(graded,marks:marks)
+                        _ = try drawing.measureProduction(graded,marks:marks,ground:ground[name] ?? [])
                         scene.layers = graded
                     } catch is DirectionFailure {
                         // Keep the verified source if contrast falls below the production gate.
@@ -4011,6 +4017,75 @@ enum DirectorStage {
         return times.sorted()
     }
 
+    private struct StrideReach {
+        let hip,ankle,toe:Vec2
+        let upper,lower:Double
+    }
+
+    /// Report the limiting samples on the complete authored clock. A
+    /// first impossible frame often hides a much larger miss later in
+    /// that stride. This reads the actual toe pitch and both leg annuli,
+    /// without changing a single placement, load or exposure.
+    private static func walkReadback(_ score:DirectorFootwork.Score,legs:[StrideReach],
+                                     times:[Double],first:Double,travel:Double,
+                                     sx:Double,sy:Double,depth:Double,limit:Double) throws -> String {
+        guard let rows=score.source.walk,!rows.isEmpty,legs.count==2,
+              abs(sx)>0,sy>0,abs(travel)>1,score.duration>0 else { return "" }
+        struct Finding {
+            let t,miss:Double
+            let label:String
+        }
+        let speed=travel/sx,sign=speed>0 ? 1.0 : -1.0
+        var peaks=[Int:Finding](),count=0
+        func num(_ value:Double) -> String { DirectorInk.coordinate((value*10).rounded()/10) }
+        for time in times {
+            try Task.checkCancellation()
+            let t=time-first
+            guard t>1e-8,t<score.duration-1e-8 else { continue }
+            let q=score.progression(t),load=score.load(t)
+            var lo = -limit,hi=limit,minX=0.0,maxX=1.0
+            var feet=[Double](),gaps=[Double](),lost=false
+            for (i,leg) in legs.enumerated() {
+                let foot=score.foot(i,time:t,distance:abs(travel))
+                let offset=(leg.toe-leg.ankle).rotated(by:sign*foot.pitch)
+                let clearance=foot.height+depth*load
+                let atZero=leg.toe-offset+Vec2(sign*foot.station/abs(sx),-clearance/sy)
+                let ankle=atZero-Vec2(speed*q,0)
+                feet.append(foot.station/abs(travel))
+                gaps.append(abs(ankle.x-leg.hip.x))
+                if let allowed=drawnReachInterval(hip:leg.hip,ankle:ankle,upper:leg.upper,lower:leg.lower) {
+                    lo=max(lo,allowed.lowerBound)
+                    hi=min(hi,allowed.upperBound)
+                } else { lost=true }
+                // Necessary horizontal progress, allowing the full pelvis
+                // tolerance. It is a bound, not an IK solution or a key.
+                let dy=max(0,atZero.y-leg.hip.y-limit)
+                let radius=leg.upper+leg.lower-1e-5
+                let half=sqrt(max(0,(radius-dy)*(radius+dy)))/abs(speed)
+                let center=(atZero.x-leg.hip.x)/speed
+                minX=max(minX,center-half)
+                maxX=min(maxX,center+half)
+                if dy>radius { minX=1;maxX=0 }
+            }
+            guard lost || lo>hi else { continue }
+            count+=1
+            let miss=max(lo-hi,max(minX-q,q-maxX)*abs(speed))
+            let active=rows.firstIndex { score.seconds($0[3])>=t } ?? rows.count-1
+            if let old=peaks[active],old.miss>=miss { continue }
+            let values=[100*t/score.duration,100*q,100*feet[0],100*feet[1],100*load,gaps[0],gaps[1]]
+            let range=minX>maxX ? "空" : num(100*minX)+"…"+num(100*maxX)
+            let text="步\(active+1) ["+values.map(num).joined(separator:",")+"] "+range
+            peaks[active]=Finding(t:t,miss:miss,label:text)
+        }
+        guard !peaks.isEmpty else { return "" }
+        let worst=peaks.values.sorted { $0.miss==$1.miss ? $0.t<$1.t : $0.miss>$1.miss }.prefix(10)
+        let samples=worst.sorted { $0.t<$1.t }.map(\.label).joined(separator:"\n")
+        #if ANIMUSE_GLM_LIVE
+        print("Online stride measurement · \(count)/\(times.count) samples outside reach · \(peaks.count) steps")
+        #endif
+        return "\n整段有 \(count) 处超限。各步最差采样为 [时刻%,身体进度%,近脚进度%,远脚进度%,下沉%,近腿横距,远腿横距]，末项为当前脚位与下沉量下身体进度的必要范围，空表示仅改进度无解。请复查整段步幅、支撑脚和身体曲线，留屈膝余量。\n"+samples
+    }
+
     private enum DrawnWalkAttempt: Equatable {
         case installed, invalid, inkTooLow, measured(String)
         var feedback:String? {
@@ -4173,6 +4248,13 @@ enum DirectorStage {
             let at=(time-first)/(last-first)
             return "时刻"+number(100*at)+"% 第"+number((time-first)*24+1)+"帧 "+(leg==0 ? "近腿" : "远腿")
         }
+        func reachReport() throws -> String {
+            guard let walking else { return "" }
+            let links=legs.map { StrideReach(hip:$0.hip,ankle:$0.ankle,toe:$0.toe,
+                                             upper:$0.upper.length,lower:$0.lower.length) }
+            return try walkReadback(walking,legs:links,times:times,first:first,travel:travel,
+                                    sx:sx,sy:sy,depth:depth,limit:limit)
+        }
         let forward=direction*(sx<0 ? -1.0 : 1.0)
         var priorAngles = [[0.0,0,0],[0.0,0,0]]
         var previousProgress = 0.0
@@ -4288,12 +4370,12 @@ enum DirectorStage {
                     guard let interval = drawnReachInterval(hip:leg.hip,ankle:ankle,
                         upper:leg.upper.length,lower:leg.lower.length) else {
                         if !measure { return .invalid }
-                        return .measured(stamp(time,i)+" 髋踝横距"+number(gap)+"，两段腿总长"+number(reach)+"。使身体进度更接近脚的落点。")
+                        return .measured(stamp(time,i)+" 髋踝横距"+number(gap)+"，两段腿总长"+number(reach)+"。使身体进度更接近脚的落点。"+(try reachReport()))
                     }
                     lo = max(lo,interval.lowerBound); hi = min(hi,interval.upperBound)
                     if lo>hi,measure {
                         let range=number(interval.lowerBound)+" 至 "+number(interval.upperBound)
-                        return .measured(stamp(time,i)+" 髋踝横距"+number(gap)+"，可行髋部下移 "+range+"，与共同限位相差"+number(lo-hi)+"。缩短支撑跨度，调整身体进度或下沉。")
+                        return .measured(stamp(time,i)+" 髋踝横距"+number(gap)+"，可行髋部下移 "+range+"，与共同限位相差"+number(lo-hi)+"。缩短支撑跨度，调整身体进度或下沉。"+(try reachReport()))
                     }
                 }
                 guard lo<=hi else { return .invalid }
@@ -6593,19 +6675,21 @@ enum DirectorStage {
     static func embraceRoutes(shoulder:Vec2,restWrist:Vec2,contact:Vec2,palm:Double,
                                    upper:Double,lower:Double,restYaw:Double,preferredYaw:Double,
                                    bend:Double,straight:Bool,core:Rect,amounts:[Double],
+                                   exact:DirectorEmbrace.Hand?=nil,
                                    accepts:([Double],Double,Double)->Bool = { _,_,_ in true })
         -> [(wrist:Vec2,yaw:Double,bend:Double)] {
         guard !amounts.isEmpty else { return [] }
         var routes:[(wrist:Vec2,yaw:Double,bend:Double)] = []
-        for offset in [0.0,-30,30,-60,60] {
-            let yaw = preferredYaw+offset*Angle.deg2rad
+        let headings=exact.map { [$0.yaw] } ?? [0.0,-30,30,-60,60].map { preferredYaw+$0*Angle.deg2rad }
+        let sides=exact.map { [$0.side] } ?? (straight ? [bend,-bend] : [bend])
+        for yaw in headings {
             guard let target = embraceWrist(shoulder:shoulder,contact:contact,palm:palm,
                                              yaw:yaw,upper:upper,lower:lower) else { continue }
-            for side in straight ? [bend,-bend] : [bend] {
+            for side in sides {
                 var rotations:[Double] = []
                 var valid = true
                 for amount in amounts {
-                    let wrist = restWrist.lerp(target,amount)
+                    let wrist=DirectorEmbrace.Hand.wrist(restWrist,target,amount,exact?.via ?? .zero)
                     let heading = restYaw+Angle.difference(yaw,restYaw)*amount
                     let d = wrist.distance(to:shoulder)
                     guard d.isFinite,d>abs(upper-lower)+1e-6,d<=upper+lower+1e-9 else {
@@ -6766,24 +6850,40 @@ enum DirectorStage {
         func same(_ a:AffineTransform,_ b:AffineTransform) -> Bool {
             zip(a.array,b.array).allSatisfy { abs($0-$1)<1e-6 }
         }
+        let issued=weights?.hands
+        guard issued==nil || issued?.count==4 else { return false }
         var torsos:[Torso] = []
-        for rig in rigs {
+        for (actor,rig) in rigs.enumerated() {
             guard let i = rig.joints["躯干"],p.layers.indices.contains(i) else { return false }
             let layer = p.layers[i]
-            guard DirectorPart.validEmbrace(rig.embraceMarks,in:layer.bounds),
-                  layer.bindingMode == .rigid,layer.boundBoneIDs.count==1,
+            let anchors:[Vec2]
+            if let issued {
+                guard let paint=layer.art else { return false }
+                let other=2*(1-actor)
+                anchors=[issued[other].point,issued[other+1].point]
+                let contains=DirectorDrawing.Retouch.paintCoverage(paint,tolerance:0.05)
+                guard anchors.allSatisfy(contains) else { return false }
+            } else {
+                anchors=rig.embraceMarks
+                guard DirectorPart.validEmbrace(anchors,in:layer.bounds) else { return false }
+            }
+            guard layer.bindingMode == .rigid,layer.boundBoneIDs.count==1,
                   let id = layer.boundBoneIDs.first,let bone = p.bone(id),
                   bone.tags.contains("director:drawn-root"),
                   let placement = rest.layerTransform[layer.id],unit(placement),
                   rest.boneWorld[id] != nil,rest.boneRest[id] != nil,
                   same(rest.skinMatrix(forBone:id),.identity) else { return false }
             let corners = [Vec2(layer.bounds.minX,layer.bounds.minY),Vec2(layer.bounds.maxX,layer.bounds.maxY)]
-            torsos.append(.init(layer:layer,bone:id,marks:rig.embraceMarks,placement:placement,
-                                world:rig.embraceMarks.map { placement.apply($0) },
+            torsos.append(.init(layer:layer,bone:id,marks:anchors,placement:placement,
+                                world:anchors.map { placement.apply($0) },
                                 bounds:Rect.bounding(points:corners.map { placement.apply($0) })))
         }
         // Avoid forcing the rigid torso envelopes into each other.
-        guard torsos[0].bounds.maxX<=torsos[1].bounds.minX+1e-6 else { return false }
+        let envelopes=torsos.map { issued==nil ? $0.bounds : embraceTorsoCore($0.bounds) }
+        guard envelopes[0].maxX<=envelopes[1].minX+1e-6 else {
+            if issued != nil { throw DirectionFailure("拥抱时两具躯干的刚性核心重叠。") }
+            return false
+        }
         // Routing, dense IK, silhouette checks and verification must
         // evaluate the very same track for each individual hand.
         let samplesByArm=(0..<4).map { channel in
@@ -6817,8 +6917,12 @@ enum DirectorStage {
                 let shoulder = rest.restHead(a),wrist = rest.restHead(d)
                 guard rest.restTail(a).distance(to:rest.restHead(b))<1e-7,
                       rest.restTail(b).distance(to:wrist)<1e-7 else { return false }
-                let goalYaw = actor==0 ? 0.0 : Double.pi
-                let bend = abs(b.restAngle)>1e-6 ? (b.restAngle>0 ? -1.0 : 1.0) : (actor==0 ? 1.0 : -1.0)
+                let cue=issued?[actor*2+slot]
+                let goalYaw=cue?.yaw ?? (actor==0 ? 0.0 : Double.pi)
+                let bend=abs(b.restAngle)>1e-5 ? (b.restAngle>0 ? -1.0 : 1.0) : (cue?.side ?? (actor==0 ? 1.0 : -1.0))
+                guard cue==nil || cue?.side==bend else {
+                    throw DirectionFailure("角色 \(actor) \(label) 的肘侧与实际屈肘方向不一致。")
+                }
                 let amounts=samplesByArm[actor*2+slot]
                 let core = embraceTorsoCore(torsos[1-actor].bounds)
                 let localCore = Rect.bounding(points:[m.inverted.apply(Vec2(core.minX,core.minY)),
@@ -6827,7 +6931,7 @@ enum DirectorStage {
                 let routes = embraceRoutes(shoulder:shoulder,restWrist:wrist,
                     contact:m.inverted.apply(torsos[1-actor].world[slot]),palm:d.length,
                     upper:a.length,lower:b.length,restYaw:yaw,preferredYaw:goalYaw,
-                    bend:bend,straight:abs(b.restAngle)<1e-5,core:localCore,amounts:amounts,
+                    bend:bend,straight:abs(b.restAngle)<1e-5,core:localCore,amounts:amounts,exact:cue,
                     accepts:{ values,amount,_ in
                         // Use neutral authored keys at both ends. Check
                         // every candidate's local rotation limits before
@@ -6839,7 +6943,10 @@ enum DirectorStage {
                             return abs((bone.constraints?.clamp(degrees) ?? degrees)-degrees)<1e-6
                         }
                     })
-                guard !routes.isEmpty else { return false }
+                guard !routes.isEmpty else {
+                    if cue != nil { throw DirectionFailure("角色 \(actor) \(label) 指定的腕弧、掌向或肘侧在实际原画上不可达。") }
+                    return false
+                }
                 var options:[Arm] = [],samples:[[EmbraceArmProxy]] = []
                 for route in routes {
                     options.append(.init(indices:chain,layer:layer,placement:m,upper:a,lower:b,palm:d,
@@ -6847,7 +6954,7 @@ enum DirectorStage {
                                   goalYaw:route.yaw,bend:route.bend))
                     let radius = EmbraceArmProxy.radius(upper:a.length,lower:b.length)
                     samples.append(amounts.map { amount in
-                        let w = wrist.lerp(route.wrist,amount)
+                        let w=DirectorEmbrace.Hand.wrist(wrist,route.wrist,amount,cue?.via ?? .zero)
                         let elbow:Vec2
                         if amount==0 { elbow = rest.restHead(b) }
                         else {
@@ -6861,7 +6968,7 @@ enum DirectorStage {
                 armOptions.append(options);proxies.append(samples)
             }
         }
-        guard let choice = try bestEmbraceCombination(proxies,optimize:optimizeArms) else { return false }
+        guard let choice = try bestEmbraceCombination(proxies,optimize:optimizeArms && issued==nil) else { return false }
         let arms = choice.indices.enumerated().map { armOptions[$0.offset][$0.element] }
         guard arms.count==4,Set(arms.flatMap(\.indices)).count==12 else { return false }
         var candidate = p
@@ -6874,7 +6981,7 @@ enum DirectorStage {
             var points:[Vec2] = [],angles:[Double] = []
             for (i,arm) in arms.enumerated() {
                 let amount=samplesByArm[i][tick]
-                let wrist = arm.wrist.lerp(arm.target,amount)
+                let wrist=DirectorEmbrace.Hand.wrist(arm.wrist,arm.target,amount,issued?[i].via ?? .zero)
                 let yaw = arm.restYaw+Angle.difference(arm.goalYaw,arm.restYaw)*amount
                 let values:[Double]
                 if amount==0 { values = [0,0,0] }
@@ -6929,9 +7036,13 @@ enum DirectorStage {
                       torsoPenetration(elbow,wrist,in:core)<=1e-6 else { return false }
                 if samplesByArm[j][i]==1 {
                     let target = torsos[1-j/2].world[j%2],camera = pose.camera
-                    guard hand.distance(to:target)<1e-5,camera.zoom.isFinite,camera.zoom>0,
-                          abs(hand.x-camera.center.x)*camera.zoom<0.47*p.canvasWidth,
-                          abs(hand.y-camera.center.y)*camera.zoom<0.47*p.canvasHeight else { return false }
+                    guard hand.distance(to:target)<1e-5,camera.zoom.isFinite,camera.zoom>0 else { return false }
+                    // A newly issued frame is still subject to the final
+                    // contact-framing review after the arms are installed.
+                    if issued==nil {
+                        guard abs(hand.x-camera.center.x)*camera.zoom<0.47*p.canvasWidth,
+                              abs(hand.y-camera.center.y)*camera.zoom<0.47*p.canvasHeight else { return false }
+                    }
                 }
             }
             for a in evaluated.indices {
@@ -9134,7 +9245,7 @@ enum DirectorStage {
         let planted = bending ? PlantedBow(rig,in:p,degrees:bow,facing:facing,reflection:reflection,
                                             phase:projection?.phase ?? u,projection:projection) : nil
         let lean = (evade ? -10*pulse : strike ? 11*hit : 0)+3*crouch+bow
-        let ground = 869.0 + Double(actor)*11
+        let ground = rig.ground(for:actor)
         let pivot = p.layers[rig.base].pivot
         let bob = run ? -7*abs(cycle) : 0
         let px = x*19.2 + facing*(strike ? 92*hit : 0)
@@ -10030,7 +10141,7 @@ enum DirectorStage {
             let bend=abs(b.restAngle)>1e-6 ? (b.restAngle>0 ? -1.0 : 1.0) : 1
             guard rest.restHead(foot).y>hip.y,rest.restTail(a).distance(to:rest.restHead(b))<1e-7,
                   rest.restTail(b).distance(to:rest.restHead(foot))<1e-7,
-                  abs(toe.y-(869+Double(performance.actor)*11))<=12 else { throw fault("\(label)足尖距地面超过 12 或髋膝踝链断开。",revisable:false) }
+                  abs(toe.y-rig.ground(for:performance.actor))<=12 else { throw fault("\(label)足尖距地面超过 12 或髋膝踝链断开。",revisable:false) }
             legs.append(.init(chain:chain,layer:i,hip:hip,ankle:ankle,toe:toe,floor:ink.canvas.bounds.maxY,bend:bend))
         }
         guard Set(legs.flatMap(\.chain)).count==6 else { throw fault("近腿与远腿共享骨骼。",revisable:false) }
@@ -10175,7 +10286,7 @@ enum DirectorStage {
             for label in ["近臂","远臂"] {
                 guard let index=rig.joints[label],let ink=VectorPointPose(layer:candidate.layers[index],pose:pose),
                       !ink.canvas.bounds.isEmpty,ink.canvas.bounds.maxY.isFinite,
-                      ink.canvas.bounds.maxY<=869+Double(performance.actor)*11+2 else { throw fault("\(label)没有有效画幅或已穿过地面。",t) }
+                      ink.canvas.bounds.maxY<=rig.ground(for:performance.actor)+2 else { throw fault("\(label)没有有效画幅或已穿过地面。",t) }
             }
         }
         guard meaningful || !steps.isEmpty else { throw fault("身体曲线没有有效位移。") }
@@ -10833,7 +10944,7 @@ enum DirectorStage {
             }
             // Non-weight-bearing arms must stay above the actor's existing
             // support plane. This is a contour/ground check, not self-collision.
-            let floor=869.0+Double(performance.actor)*11
+            let floor=rig.ground(for:performance.actor)
             for i in armLayers {
                 guard let ink=VectorPointPose(layer:candidate.layers[i],pose:after),
                       !ink.canvas.bounds.isEmpty,ink.canvas.bounds.maxY.isFinite,
@@ -10941,9 +11052,11 @@ enum DirectorStage {
         let wind=Wind(board,places:locations,cuts:cuts,clock:p.frameClock)
         if includeScenery {
             checkpoint?("布置场景")
-            let stageMarks:[String:[Int]]?=board.originalLook==nil ? nil : try DirectorScenery.productionMarks(board:board,places:locations,brief:brief)
+            let registration=board.originalLook==nil ? nil :
+                try DirectorScenery.registration(board:board,places:locations,brief:brief,using:blocking)
             try stageLocations(locations,cuts:cuts,
-                               cinematic:FilmAgentStory.cinematicSet(brief),in:&p,originalSets:originalSets,productionMarks:stageMarks,look:board.originalLook,wind:wind)
+                               cinematic:FilmAgentStory.cinematicSet(brief),in:&p,originalSets:originalSets,
+                               productionMarks:registration?.marks,ground:registration?.feet ?? [:],look:board.originalLook,wind:wind)
         }
         if let originalProps {
             guard Set(originalProps.keys) == Set(board.shots.compactMap(\.prop)) else {
@@ -11079,6 +11192,7 @@ enum DirectorStage {
             try Task.checkCancellation()
             checkpoint?("镜 \(k+1)/\(board.shots.count) · \(cuts[k].count) 帧")
             let cut = cuts[k], move = blocking[k], from = move.start, end = move.end
+            for actor in rigs.indices { rigs[actor].floorY=move.floorY.map { Double($0[actor]) } }
             let passage = walked[k] ?? [:]
             let exchange = walkExchanges.first { $0.incoming == k || $0.incoming == k+1 }
             if passage.count == 2 {
@@ -11645,7 +11759,13 @@ enum DirectorStage {
                 } else { p.layers[rigs[i].base].tags.append("director:ballistic-leap:\(k+1):unavailable") }
             }
             if shot.moves.contains("拥抱") {
-                let weights=try board.issuedContacts==true ? DirectorContactWeights(shot.linkKeys,channels:4) : nil
+                var weights=try board.issuedContacts==true ? DirectorContactWeights(shot.linkKeys,channels:4) : nil
+                if board.issuedEmbraces {
+                    guard let plan=shot.inkEmbrace,weights != nil else {
+                        throw DirectionFailure("镜 \(k+1) 缺少模型指定的四手落点、掌向与屈肘方向。")
+                    }
+                    weights?.hands=try plan.checked(k+1)
+                }
                 guard from==end,possessions.isEmpty,move.recalled==nil,matched[k]==nil,passage.isEmpty,
                       rigs.count==2,sources.allSatisfy({ source in
                           if case .drawing = source { return true }; return false
@@ -15253,6 +15373,7 @@ enum DirectorStage {
                         throw DirectionFailure("镜 \(shot+1) 的角度切换只能跟随该演员手中的一件道具。")
                     }
                     let stage = blocking[shot]
+                    rig.floorY=stage.floorY.map { Double($0[actor]) }
                     let walking = turning && board.shots[shot].moves[actor] == "前行"
                     let run = walks.first { $0.actor == actor && $0.shots.upperBound == shot }
                     let travel = run.map { $0.direction * $0.distance } ?? Double(stage.end[actor]-stage.start[actor])*19.2
@@ -15307,7 +15428,7 @@ enum DirectorStage {
                             for shutter in attempts {
                                 var planted = p
                                 guard try matchTurnFeet(from:primaryRig,to:rig,cut:cut,shutter:shutter,
-                                                        stationaryFloor:stationary ? 869+Double(actor)*11 : nil,in:&planted)
+                                                        stationaryFloor:stationary ? rig.ground(for:actor) : nil,in:&planted)
                                 else { continue }
                                 try syncDetails(rig,in:&planted)
                                 let times: [Double]? = shutter ? try turnExposureSamples(span,in:planted).map(\.time) +
@@ -17485,11 +17606,14 @@ extension DirectorStage {
         local.layers = members.map { p.layers[$0] }
         let bones = Set(local.layers.flatMap { $0.boundBoneIDs })
         local.bones = p.bones.filter { bones.contains($0.id) }
-        let floor = 869.0+Double(actor)*11
         let invalid = DirectionFailure("服饰随动缺少原画骨骼或舞台变换。")
         for span in spans {
             for frame in span {
                 try Task.checkCancellation()
+                // A drape bake spans multiple locations. Use the floor
+                // actually registered at this frame, not the last cut's.
+                let floor=rig.floorY == nil ? rig.ground(for:actor) :
+                    p.layers[rig.shadow].anim.y.value(at:clock.seconds(frame))
                 let pose = Pose.unprojected(project:local,time:clock.seconds(frame))
                 func rigid(_ layer:Layer) throws -> AffineTransform {
                     guard let world = pose.layerTransform[layer.id],let id = layer.boundBoneIDs.first,
@@ -17506,12 +17630,18 @@ extension DirectorStage {
                 }
             }
         }
+        // Keep the number as a fallback for archived files and detached
+        // layers. Live edits can follow every cut via the same stage track.
+        let firstFloor=rig.floorY == nil ? rig.ground(for:actor) :
+            p.layers[rig.shadow].anim.y.value(at:clock.seconds(spans.first?.lowerBound ?? 0))
+        let anchor=rig.floorY == nil ? nil : p.layers[rig.shadow].id.uuidString
         for panel in panels {
             try panel.track.validate(for:panel.art)
             p.layers[panel.index].pointAnimation = panel.track
             p.layers[panel.index].bounds = panel.box
             p.layers[panel.index].tags += [LiveCloth.enabled,LiveCloth.role+panel.label,
-                                           LiveCloth.floorTag+String(Int(floor))]
+                                           LiveCloth.floorTag+String(firstFloor)]
+            if let anchor { p.layers[panel.index].tags.append(LiveCloth.floorSource+anchor) }
             if panel.label=="后发",hairStep>1 {
                 p.layers[panel.index].tags.append(Drape.spacingTag+String(hairStep))
             }
