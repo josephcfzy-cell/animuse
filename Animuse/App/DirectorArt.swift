@@ -284,6 +284,11 @@ struct DirectorPart: Codable {
             return (nil,"眼眉索引需对应实际绘制的可见眼睛。",nil)
         }
         var occupied=Set<Int>(),boxes=[Rect](),groups=[EyeGroup]()
+        // Both lid masks are installed after checking the registration of
+        // the entire pair. A defect in the second group can therefore leave
+        // even a valid first iris temporarily unmasked. Report structure
+        // before travel so the artist gets the actual defective address.
+        var movementFault:(String,Int)?
         for lock in hair ?? [] {
             guard let range=lock.slots(in:art) else { return (nil,"头发索引越界，请核对路径起点和条数。",nil) }
             occupied.formUnion(range)
@@ -312,11 +317,15 @@ struct DirectorPart: Codable {
             boxes.append(eye)
             let ink=VectorArt(shapes:Array(art.shapes[range].prefix(group.eye)))
             let moving=DirectorDrawing.Speaking.PupilTravel(art:ink,count:group.pupil) != nil
-            if strict,!moving,group.pupil>0 {
+            if strict,!moving,group.pupil>0,movementFault==nil {
                 let start=group.first+group.eye-group.pupil
                 let aperture=DirectorInk.paintBox([art.shapes[start-1]])
                 let iris=DirectorInk.paintBox([art.shapes[start]])
-                return (nil,"第 \(i+1) 组瞳孔无法安全移动。眼白 \(value(aperture.width))×\(value(aperture.height))，虹膜 \(value(iris.width))×\(value(iris.height))。眼白紧接在虹膜之前，让虹膜中心落在眼白内部，虹膜至少露出四成，高光靠近虹膜。",i)
+                let dx=value(iris.center.x-aperture.center.x),dy=value(iris.center.y-aperture.center.y)
+                let clipped=DirectorDrawing.Speaking.PupilTravel(art:ink,count:group.pupil,allowClip:true) != nil
+                let hint=clipped ? "单独试裁可以移动，整组遮罩未能安装。请检查眼白轮廓的重合点与虹膜边缘。" :
+                    "眼白紧接在虹膜之前，让虹膜中心落在眼白内部，虹膜至少露出四成，高光靠近虹膜。"
+                movementFault=("第 \(i+1) 组瞳孔无法安全移动。眼白 \(value(aperture.width))×\(value(aperture.height))，虹膜 \(value(iris.width))×\(value(iris.height))，相对眼白中心偏移 (\(dx),\(dy))。"+hint,i)
             }
             groups.append(.init(first:group.first,eye:group.eye,brow:group.brow,pupil:moving ? group.pupil : 0,inkBounds:group.inkBounds))
         }
@@ -325,7 +334,10 @@ struct DirectorPart: Codable {
         }
         let skull=VectorArt(shapes:art.shapes.indices.filter { !occupied.contains($0) }.map { art.shapes[$0] }).bounds
         guard !skull.isEmpty else { return (nil,"头部底稿缺少面积。",nil) }
-        for (i,group) in groups.enumerated() {
+        for (i,verified) in groups.enumerated() {
+            // An oversized iris that needs masking must not enlarge the
+            // socket before the mask has even had a chance to be installed.
+            let group=requested[i].inkBounds==true ? requested[i] : verified
             guard let (eye,brow)=group.boxes(in:art) else { return (nil,"眼眉路径索引无效。",i) }
             let box=eye.union(brow)
             guard skull.contains(Vec2(box.minX,box.minY)),skull.contains(Vec2(box.maxX,box.maxY)) else {
@@ -347,6 +359,7 @@ struct DirectorPart: Codable {
                 return (nil,"双眼高度分别为 \(value(a.height))、\(value(b.height))，眼心高差 \(value(abs(a.center.y-b.center.y)))。高差不超过较高一眼高度的 65%，高度比在 0.4–2.5 内。",nil)
             }
         }
+        if let (message,owner)=movementFault { return (nil,message,owner) }
         return (groups,nil,nil)
     }
 
@@ -1730,6 +1743,7 @@ struct DirectorDrawing:Decodable {
     Draw complete underlying forms. On a torso, leg or arm with a hidden gap, optionally draw the missing paint with "underpaint" on the body piece (1–4 extra closed path strings, same solid colours as that piece, fully behind the later artwork). These paths are separate from the indexed paths array. Omit if already complete.
     Use ASCII JSON punctuation. Write each path on a single line in one quoted string. Separate paths and pieces with commas.
     For base pieces: Use x,y as the rotation pivot at the attachment joint, inside the bounds of that piece's own contours. Do not put the pivot on a different piece or outside the artwork. ALL path coordinates absolute world units: horizontal -240..240 centered at 0, top -520, feet y=0, y grows down. Overlap joints. For each arm or leg you can accurately articulate, include a piece-level "limb":[hingeX,hingeY,tipX,tipY] (elbow/wrist or knee/ankle), integers inside that part's own bounds. Draw a nearly extended bind pose with both segments at least 8 units long and no backward fold. For a biped that crouches or walks, prefer explicitly articulated near and far legs with six limb integers (knee, ankle, toe), aligned ground contacts and naturally bent knee direction. Do not invent landmarks on unsupported anatomy. For an independently articulated hand or foot, optionally append two integers endX,endY to limb (six integers total), the palm or toe endpoint inside the same piece. Its segment must be at least 8 units long, not fold backwards, and the two hinge transitions must be distinct. A right-angle ankle is allowed. Use four integers if unsure; never invent a hand or foot. Omit the field when the anatomy is uncertain or the piece is not an arm/leg. Do not invent joints. For an embrace-ready character, include six limb integers on BOTH arms and optionally a torso-only "embrace":[upperX,upperY,lowerX,lowerY] with two actual contact landmarks on the facing-side upper and lower torso inside its contours, separated vertically by at least 12 units. Omit if uncertain. Draw 14-48 layered solid contours for simple actors, up to 96 for complex layered designs, rich rim lights, eyes, silhouette, joints and shadows. Each standard path string: 6 hex digits, space, then M x y followed by L x y, Q cx cy x y or C cx cy cx cy x y, finish Z. Separate numbers with spaces. No other markup.
+    Plan the whole figure on this 520-unit board before committing ink. Use your design's proportions to locate the head, jaw, line of action, shoulders, ribcage, pelvis and loaded foot. Check their relative scale in projection. Where human, connect jaw to shoulder through the visible turn of the neck and collar. Let the contour change direction as underlying structure and fabric tension change, including at the wrist. Preserve deliberate shape exaggeration and perspective.
     Match the approved art direction and anatomy. Construct the visible surfaces and distinctive silhouette from the design, maintaining perspective, material and the intended focus. Give moving parts enough clearance to read through the shot.
     For cel-shaded art only, optionally add one "cel":[pathIndex,angle,edge,depth] to a piece for its largest hair, coat or fabric fill. Example [0,120,65,20] shades path 0 towards bottom left. Index is zero-based, angle 0–359 degrees clockwise from right, shadow starts at 40–85 percent, darkens 8–32 percent. Use a consistent light direction. Omit for flat art, ink lines, eyes, skin, small accents or already shaded areas.
     \(DirectorPen.instructions)
@@ -7236,7 +7250,7 @@ extension DirectorScenery {
     /// the new strokes. Visibility is measured through foreground shapes,
     /// the cutout masks, group opacity and per-stop alpha. This is a vector
     /// readback at rest. It does not rate the artist or require any subject.
-    func inspectFinish(_ edition:DirectorFinish.Edition) throws -> DirectorFinish.Exposure? {
+    func inspectFinish(_ edition:DirectorFinish.Edition,issued:DirectorFinish) throws -> DirectorFinish.Exposure? {
         guard edition.canvas.ink == .scenery,pieces.allSatisfy({ $0.depth != nil }) else { return nil }
         let planes=try productionPlates(layers())
         let base=HexColor.parse(background)
@@ -7292,7 +7306,29 @@ extension DirectorScenery {
             }
             return peak
         }
+        guard issued.runs.count==edition.ranges.count else { throw DirectorInk.required }
         var report=DirectorFinish.Exposure()
+        var evidence=[DirectorFinish.Exposure.Sample]()
+        var gridBudget=860
+        func area(_ contour:ProductionContour,_ plane:Int,_ slot:Int) throws -> Int {
+            let b=contour.bounds
+            let x=max(0,b.minX),y=max(0,b.minY)
+            let w=min(1920,b.maxX)-x,h=min(1080,b.maxY)-y
+            guard w>0,h>0,w*h>=124_416,gridBudget>0 else { return 0 }
+            var inside=0,visible=0
+            for row in 0..<6 {
+                try Task.checkCancellation()
+                for col in 0..<12 {
+                    let q=Vec2(x+w*(0.5+Double(col))/12,y+h*(0.5+Double(row))/6)
+                    guard contour.contains(q) else { continue }
+                    inside+=1
+                    if difference(q,plane,slot)>=10 { visible+=1 }
+                }
+            }
+            gridBudget-=72
+            guard inside>=60 else { return 0 }
+            return Int((100*w*h*Double(visible)/(72*1920*1080)).rounded())
+        }
         for (i,layer) in planes.enumerated() {
             guard let rows=edition.additions[layer.name],!rows.isEmpty,
                   let plate=edition.canvas.layers.first(where:{ $0.name==layer.name }) else { continue }
@@ -7300,11 +7336,17 @@ extension DirectorScenery {
             for j in plate.before..<layer.ink.count {
                 try Task.checkCancellation()
                 let d=impact(layer.ink[j],i,j)
+                guard let owner=edition.ranges.indices.first(where:{
+                    issued.runs[$0].on==layer.name && edition.ranges[$0].contains(j)
+                }) else { throw DirectorInk.required }
+                let broad=try area(layer.ink[j],i,j)
+                evidence.append(.init(run:owner,at:j-edition.ranges[owner].lowerBound,peak:d,area:broad))
                 report.total+=1
                 if d>=10 { report.visible+=1 }
                 if d>=24 { report.strong+=1 }
             }
         }
+        try report.inspect(evidence,issued:issued,canvas:edition.canvas)
         #if ANIMUSE_FILM_HOST
         if GLM54LiveTest.enabled {
             print("Online contrast readback · \(report.total) strokes · \(report.visible) visible · \(report.strong) pronounced")
@@ -8419,6 +8461,70 @@ extension DirectorScenery {
         return shifts
     }
 
+    /// Report what a NEW opaque mark could contribute after the
+    /// existing paint stack. Never choose its layer, geometry or value.
+    struct SupportReport:Sendable {
+        let points:[FootProbe]
+        let layers:[Int]
+        let evidence:String
+    }
+    private func supportReport(_ probes:[FootProbe],plates:[ProductionPiece]) throws -> SupportReport {
+        let eligible=Set(repairLayers)
+        var common=eligible
+        let lookup=plates.map { item in pieces.firstIndex { $0.name==item.name } ?? -1 }
+        guard !lookup.contains(-1) else { throw DirectorInk.required }
+        let base=HexColor.parse(background)
+        var notes=[String](),bytes=0
+        func rgb(_ v:HexColor.RGBA) -> String {
+            let n=[v.r,v.g,v.b].map { Int((min(1,max(0,$0))*255).rounded()) }
+            return String(format:"%02X%02X%02X",n[0],n[1],n[2])
+        }
+        for probe in probes {
+            try Task.checkCancellation()
+            var possible=Set<Int>()
+            for y in probe.y.map({ [$0] }) ?? [846,876,906] {
+                let q=Vec2(probe.x,Double(y))
+                let hits=plates.map { $0.hit(q) }
+                var light=base,below=[HexColor.RGBA]()
+                for (i,plate) in plates.enumerated() {
+                    below.append(light)
+                    if let (_,ink)=hits[i] {
+                        let a=plate.opacity*ink.a
+                        light = .init(r:light.r+(ink.r-light.r)*a,g:light.g+(ink.g-light.g)*a,
+                                      b:light.b+(ink.b-light.b)*a,a:1)
+                    }
+                }
+                var front=1.0,rows=[String](),blockers=[String]()
+                for i in plates.indices.reversed() {
+                    let id=lookup[i],weight=front*plates[i].opacity
+                    if eligible.contains(id),weight>=0.20 {
+                        possible.insert(id)
+                        // The comparison is to all underlying planes,
+                        // excluding the plate that would receive this mark.
+                        let step=Int(ceil(0.045*255/weight+0.5))
+                        let prior=hits[i].map { rgb($0.1) } ?? "-"
+                        rows.append("\(id) \(rgb(below[i])) \(step) \(Int((100*weight).rounded()))% \(prior)")
+                    }
+                    if let (path,tint)=hits[i] {
+                        let a=plates[i].opacity*tint.a
+                        if a>0.01 { blockers.append("\(id)#\(path)@\(Int((a*100).rounded()))%") }
+                        front*=1-a
+                    }
+                }
+                if bytes<6800 {
+                    let line="(\(probe.x),\(y)) stack \(blockers.prefix(5).joined(separator:",")) options [\(rows.joined(separator:" / "))]"
+                    notes.append(line)
+                    bytes+=line.utf8.count
+                }
+            }
+            common.formIntersection(possible)
+        }
+        #if ANIMUSE_GLM_LIVE
+        if GLM54LiveTest.enabled { print("Online support exposure · \(probes.count) sites · \(common.sorted()) reachable layers") }
+        #endif
+        return SupportReport(points:probes,layers:common.sorted(),evidence:notes.joined(separator:"\n"))
+    }
+
     /// Takes the actual vectors returned by layers(), including its hidden
     /// subtractive masks and layer opacity. Measure their visible contribution
     /// after painting, so labels, control-point bounds and hidden copies
@@ -8774,7 +8880,15 @@ extension DirectorScenery {
             let coordinates=unpainted.map(\.label).joined(separator:" ")
             let note="人物站位下缺少可见承托面。\(coordinates) 处需要实际可见的笔迹，与下层区分，且不能被前景挡住。"
             if issuedInk==true,!repairLayers.isEmpty {
-                throw DirectionFailure(note,redraw:.surfacePaint(unpainted))
+                let report=try supportReport(unpainted,plates:plates)
+                guard !report.layers.isEmpty else {
+                    // Appending paint below an opaque occluder cannot
+                    // work, even after repeated calls. Request a revision
+                    // to the model's plane choices first.
+                    let clue=String(report.evidence.prefix(800))
+                    throw DirectionFailure(note+"暂无单层能露出所有站位。请核对遮挡层、前景标记与透明度。以下为层号#笔号@不透明度，从前往后。\n"+clue,redraw:.planes)
+                }
+                throw DirectionFailure(note,redraw:.surfacePaint(report))
             }
             throw fail(note,planes:occluded)
         }
@@ -9172,16 +9286,18 @@ struct DirectorPropDrawing: Codable, Sendable {
         let firstCenter:Vec2?
         let needsPlacement:Bool
         let palmAngles:[Int]?
-        init(_ keys:[[Int]]?,palms:Bool=false,exposure:Exposure?=nil,palmAngles:[Int]?=nil,segments:Int=1) throws {
+        init(_ keys:[[Int]]?,palms:Bool=false,exposure:Exposure?=nil,palmAngles:[Int]?=nil,segments:Int=1,meeting:[Int]?=nil) throws {
             if let pair=palmAngles {
                 guard pair.count==2,pair.allSatisfy({ (-180...180).contains($0) }) else {
                     throw DirectionFailure("两手接触需要两项有效掌向。")
                 }
             }
             self.palmAngles=palmAngles
+            guard meeting==nil || (palms && exposure==nil) else { throw DirectorInk.required }
             needsPlacement=exposure?.awaitingCenter==true
-            if let pair=exposure?.center {
+            if let pair=meeting ?? exposure?.center {
                 guard pair.count==2,(0...1920).contains(pair[0]),(0...1080).contains(pair[1]) else {
+                    if palms { throw DirectionFailure("双方第一次接触的 center 需要 1920×1080 舞台内的两个整数坐标。") }
                     throw DirectionFailure("exposure.center 需要 1920×1080 舞台内的两个整数坐标。")
                 }
                 firstCenter=Vec2(Double(pair[0]),Double(pair[1]))

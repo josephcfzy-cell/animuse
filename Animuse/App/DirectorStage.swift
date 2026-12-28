@@ -11890,7 +11890,15 @@ enum DirectorStage {
                 }
             }
             if shot.moves.contains("握手") {
-                let palms=try shot.palmPath.map { try DirectorPropDrawing.Support($0,palms:true,palmAngles:shot.palmAngles) }
+                let palms:DirectorPropDrawing.Support?
+                if board.issuedMeetings {
+                    guard let record=shot.inkMeeting else {
+                        throw DirectionFailure("镜 \(k+1) 未提交双方确认的掌心接触位置。")
+                    }
+                    palms=try record.support(shot,index:k)
+                } else {
+                    palms=try shot.palmPath.map { try DirectorPropDrawing.Support($0,palms:true,palmAngles:shot.palmAngles) }
+                }
                 guard from == end,possessions.isEmpty,rigs.count == 2,sources.allSatisfy({ source in
                     if case .drawing = source { return true }; return false
                 }),try lockDrawnHandshake(rigs,cut:cut,in:&p,handshakeBeat:shot.handshakeBeat,support:palms) else {

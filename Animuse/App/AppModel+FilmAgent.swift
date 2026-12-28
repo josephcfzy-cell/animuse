@@ -2768,9 +2768,11 @@ extension AppModel {
                                 return shot.forwardCatch || DirectorBoard.isSprint(move) || move=="扑跃" ||
                                     (move=="受击" && shot.duel?.fallAndRise==true)
                             }
+                            let partner=try DirectorMeeting.Partner.notes(board,actor:i,sources:sources)
                             let specification = DirectorDrawing.instructions + (board.issuedWalking != true && board.walkingDrawing(i) ? DirectorBoard.walkArtInstruction(brief) : "") +
                                 board.turnArtHint(i) + DirectorBoard.hingeArtInstruction + board.performanceArtInstruction(i) + (needArm ? DirectorDrawing.timedArmInstruction : "") + board.palmBrief(i)
                             var refined=board.originalLook == nil ? "" : DirectorDrawing.originalQualityInstructions
+                            refined+=try DirectorMeeting.Partner.contract(partner)
                             if !refined.isEmpty,board.shots.contains(where:{ $0.faceBeat?.actor==i }) {
                                 refined += "\nThis actor carries a close facial performance. Where visible, reserve separate contours for brow, eye white and moving iris with clearance inside the white. Use eyeGroups on 头 for both visible eyes even with a mouth bank. Only a one-eye speaking profile may use faceInk and pupilInk. Keep the rest pose relaxed and the brow clear of the eye. Never invent eyes on a concealed face."
                             }
@@ -2815,6 +2817,7 @@ extension AppModel {
                                         }
                                         try board.requireDuelArt(parts)
                                         if trial.pairedWalk { try DirectorBoard.requirePairLegs(parts) }
+                                        try DirectorMeeting.Partner.check(partner,parts:parts)
                                         if board.needsContactPalm(i) { try DirectorStage.requireHandshakeArm(true,in:parts) }
                                         else { try DirectorDrawing.requireArm(needArm,in:parts) }
                                     },
@@ -2844,6 +2847,7 @@ extension AppModel {
                                         }
                                         try board.requireDuelArt(parts)
                                         if trial.pairedWalk { try DirectorBoard.requirePairLegs(parts) }
+                                        try DirectorMeeting.Partner.check(partner,parts:parts)
                                         if board.needsContactPalm(i) { try DirectorStage.requireHandshakeArm(true,in:parts) }
                                         else { try DirectorDrawing.requireArm(needArm,in:parts) }
                                     },
@@ -2987,7 +2991,8 @@ extension AppModel {
                         (shot.originalPerformance ?? []).contains { $0.body != nil && $0.travel==nil }
                     }
                     let clock=voicePlan.paced(staged).cuts(seconds)
-                    if staged.issuedEmbraces,staged.shots.contains(where:{ $0.linkKeys != nil && $0.inkEmbrace==nil }) {
+                    let pendingMeetings=staged.issuedMeetings && staged.shots.contains { $0.palmPath != nil && $0.inkMeeting==nil }
+                    if staged.issuedEmbraces,pendingMeetings || staged.shots.contains(where:{ $0.linkKeys != nil && $0.inkEmbrace==nil }) {
                         let places=try FilmAgentStory.locations(brief,board:staged)
                         let marks=try FilmSceneContinuity.plan(staged,brief:brief,places:places)
                         let drawings=sources.compactMap { source -> [DirectorPart]? in
@@ -2995,6 +3000,16 @@ extension AppModel {
                             return parts
                         }
                         guard drawings.count==2,clock.count==staged.shots.count else { throw DirectorInk.required }
+                        if pendingMeetings {
+                            for i in staged.shots.indices where staged.shots[i].palmPath != nil && staged.shots[i].inkMeeting==nil {
+                                try check()
+                                update("按双方臂长确定接触位置",0.37)
+                                staged=try await client.directMeeting(staged,index:i,parts:drawings,stage:marks[i],brief:brief)
+                                try check()
+                                try await checkpointDirection()
+                                filmAgent.steps.append("模型指定镜 \(i+1) 双掌初次接触位置，并确认掌向和位移")
+                            }
+                        }
                         for i in staged.shots.indices where staged.shots[i].linkKeys != nil && staged.shots[i].inkEmbrace==nil {
                             try check()
                             update("按双方原画确定手掌落点",0.37)
