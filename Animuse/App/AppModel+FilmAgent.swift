@@ -3446,7 +3446,10 @@ extension AppModel {
                         voiceScript.board.inkHandling?[name]?.wrap=issue
                         film=next
                         restaged=true
-                        let count=issue.paths.count
+                        let count=issue.paths.count+(issue.under?.count ?? 0)
+                        if let edits=issue.replace,!edits.isEmpty {
+                            filmAgent.steps.append("模型替换 \(edits.count) 笔掌部旧稿，保留其他原画及绑定")
+                        }
                         filmAgent.steps.append(count==0 ? "模型保留原持握画稿" : "模型按实测握点补画 \(count) 笔手部细节")
                     }
                 }

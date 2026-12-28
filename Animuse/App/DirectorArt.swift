@@ -440,8 +440,56 @@ struct DirectorPart: Codable {
     /// never a candidate for hand, foot, contact or reach solvers.
     struct Trail: Codable {
         let chain:Limb
-        let flex:Int
-        var mirrored:Self { Self(chain:chain.mirrored,flex:flex) }
+        // Archived flexible rigs carry flex alone. Issued artwork
+        // carries explicit local rotation deltas, including their timing.
+        let flex:Int?
+        let keys:[[Int]]?
+        var tag:String { flex.map { "director:trail:flex:"+String($0) } ?? "director:trail:keys" }
+        var mirrored:Self {
+            let reflected=keys?.map { row in
+                Array(row.prefix(2))+row.dropFirst(2).map { 0 &- $0 }
+            }
+            return Self(chain:chain.mirrored,flex:flex,keys:reflected)
+        }
+
+        static var invalid:DirectionFailure {
+            .init("trail 只用于单独的衣带或尾层。points 填 2–3 个实际转折和末端的绝对坐标对。keys 按镜号、时间依次填 [镜号,百分比,各段局部转角…]。每个有动作的镜头填 2–12 行且含 0 和 100，角度为 ±90 内的整数。未动的镜头可略过。不填 flex、limb 和 embrace。")
+        }
+        static func check(_ rows:[[Int]],count:Int,shots:Int) throws {
+            guard (2...3).contains(count),(2...192).contains(rows.count) else { throw invalid }
+            var shot=0,percent=100,n=0
+            for row in rows {
+                guard row.count==count+2,row[0]>0,row[0]<=shots,row[0]>=shot,
+                      (0...100).contains(row[1]),row.dropFirst(2).allSatisfy({ (-90...90).contains($0) }) else { throw invalid }
+                if row[0] != shot {
+                    guard percent==100,row[1]==0 else { throw invalid }
+                    shot=row[0]
+                    n=0
+                } else if row[1]<=percent { throw invalid }
+                n+=1
+                guard n<=12 else { throw invalid }
+                percent=row[1]
+            }
+            guard percent==100 else { throw invalid }
+        }
+        func inspect(from origin:Vec2,shots:Int) throws {
+            if let flex {
+                guard keys==nil,(1...100).contains(flex) else { throw Self.invalid }
+                return
+            }
+            guard let keys else { throw Self.invalid }
+            try Self.check(keys,count:chain.end==nil ? 2 : 3,shots:shots)
+            let a=chain.hinge-origin,b=chain.tip-chain.hinge
+            var turns=[Angle.difference(b.angle,a.angle)*Angle.rad2deg]
+            if let last=chain.end { turns.append(Angle.difference((last-chain.tip).angle,b.angle)*Angle.rad2deg) }
+            // Linear interpolation of consecutive local angles remains
+            // in this same interval. Reject a fold, do not clamp the pose.
+            for (i,row) in keys.enumerated() {
+                for (j,rest) in turns.enumerated() where abs(rest+Double(row[j+3]))>135 {
+                    throw DirectionFailure("trail.keys 第 \(i+1) 行第 \(j+2) 段连同原画弯角 \(Int(rest.rounded()))° 超过 ±135°，会使关节反折。请改该段局部转角。")
+                }
+            }
+        }
     }
     let trail:Trail?
     var skinChain:Limb? { limb ?? trail?.chain }
@@ -1314,17 +1362,27 @@ struct DirectorDrawing:Decodable {
         // Optional elbow/knee, wrist/ankle, and palm/toe endpoint in absolute art coordinates.
         var limb:[Int]?
         var embrace:[Int]? = nil
-        struct Trail:Decodable {
+        struct Trail:Decodable,Sendable {
             let points:[Int]
-            // 60 is the instruction's own example; a trail that names no
-            // stiffness has that one.
-            let flex:Int
-            private enum CodingKeys:String, CodingKey { case points, flex }
-            init(points:[Int], flex:Int) { self.points = points; self.flex = flex }
+            let flex:Int?
+            let keys:[[Int]]?
+            private enum CodingKeys:String, CodingKey { case points, flex, keys }
+            init(points:[Int],flex:Int?,keys:[[Int]]?=nil) {
+                self.points=points; self.flex=flex; self.keys=keys
+            }
             init(from decoder: Decoder) throws {
-                let box = try decoder.container(keyedBy: CodingKeys.self)
-                points = box.whole(.points) ?? []
-                flex = (try? box.decode(Int.self, forKey: .flex)) ?? 60
+                let box=try decoder.container(keyedBy:CodingKeys.self)
+                points=box.whole(.points) ?? []
+                if decoder.userInfo[DirectorInk.key] is DirectorInk || box.contains(.keys) {
+                    guard [4,6].contains(points.count),!box.contains(.flex),
+                          let angles=try? box.decode([[Int]].self,forKey:.keys) else { throw DirectorPart.Trail.invalid }
+                    try DirectorPart.Trail.check(angles,count:points.count/2,shots:1440)
+                    keys=angles
+                    flex=nil
+                } else {
+                    keys=nil
+                    flex=(try? box.decode(Int.self,forKey:.flex)) ?? 60
+                }
             }
         }
         var trail:Trail? = nil
@@ -1384,6 +1442,13 @@ struct DirectorDrawing:Decodable {
                         }
                         if !shade.isEmpty { baseShading=shade;washes=shade }
                     }
+                    if box.contains(.trail),try !box.decodeNil(forKey:.trail) {
+                        attachment="trail"
+                        guard ["尾","衣带"].contains(part),(!box.contains(.limb) || (try? box.decodeNil(forKey:.limb))==true),
+                              (!box.contains(.embrace) || (try? box.decodeNil(forKey:.embrace))==true),
+                              let strip=try? box.decode(Trail.self,forKey:.trail) else { throw DirectorPart.Trail.invalid }
+                        trail=strip
+                    }
                     if acting.contains(.movement),try !acting.decodeNil(forKey:.movement) {
                         attachment="movement"
                         guard DirectorPartLayout.freeOwner(part) != nil else {
@@ -1440,8 +1505,10 @@ struct DirectorDrawing:Decodable {
             }
             declaresFingers = box.contains(.fingers) && (try? box.decodeNil(forKey:.fingers)) == false
             fingers = try? box.decode([[Int]].self,forKey:.fingers)
-            if let trail = try? box.decode(Trail.self, forKey: .trail) { self.trail = trail }
-            else { trail = box.whole(.trail).map { Trail(points: $0, flex: 60) } }
+            if !directPaths {
+                if let trail = try? box.decode(Trail.self, forKey: .trail) { self.trail = trail }
+                else { trail = box.whole(.trail).map { Trail(points: $0, flex: 60) } }
+            }
         }
 
         /// A layer is checked again after a local repair. A new eye or
@@ -1669,7 +1736,7 @@ struct DirectorDrawing:Decodable {
     \(hairInstruction)
     \(eyeInstruction)
     \(fingerInstruction)
-    On a separate 衣带 (loose scarf/ribbon) or 尾 (tail) only, optionally add "trail":{"points":[bendX,bendY,tipX,tipY],"flex":60}. Use 4 integers for two segments or 6 for three (bend1, bend2, tip), root at x,y. Same bounds, length and no-fold rules as limb. flex is integer 1 (stiff) to 100 (loose). Never combine trail with limb or embrace. Omit if uncertain.
+    If you want a flexible strip on a separate 衣带 or 尾 layer, supply trail with points and keys. The pivot x,y is its root. points = 4 or 6 integers, the absolute x,y pairs at the end of each successive segment. Keep them inside this layer, same length and no-fold rules as limb. keys = rows [shot,percent,rootDegrees,secondDegrees] plus thirdDegrees for three segments. Use signed integer rotations from rest about each local joint, ±90°, including rest bends stay within ±135°. List 2–12 rows from 0 to 100 in time order for each moving shot, shot numbers start at 1. Unlisted shots hold the drawn pose. Omit flex, limb and embrace on that layer. No automatic sway.
     """
     /// Only requested for a speaking lead, in the very same drawing request.
     /// A planner may supply vector artwork, never the line/voice or permission.
@@ -2497,7 +2564,7 @@ struct DirectorDrawing:Decodable {
             adjusted.paths=piece.paths.map { moved($0,by:dy) }
             adjusted.limb=moved(piece.limb,by:dy)
             adjusted.embrace=moved(piece.embrace,by:dy)
-            adjusted.trail=piece.trail.map { Piece.Trail(points:moved($0.points,by:dy) ?? [],flex:$0.flex) }
+            adjusted.trail=piece.trail.map { Piece.Trail(points:moved($0.points,by:dy) ?? [],flex:$0.flex,keys:$0.keys) }
             return adjusted
         }
     }
@@ -6035,10 +6102,23 @@ struct DirectorDrawing:Decodable {
             if let coordinates = p.limb ?? p.trail?.points {
                 let strip = p.trail != nil
                 let allowed = strip
-                    ? ["尾", "衣带"].contains(p.part) && (1...100).contains(p.trail?.flex ?? 0)
+                    ? ["尾", "衣带"].contains(p.part) && (p.trail?.keys != nil || (1...100).contains(p.trail?.flex ?? 0))
                     : ["近臂", "远臂", "近腿", "远腿"].contains(p.part)
                 if let chain = allowed ? Self.chain(coordinates, from: part.pivot, in: bounds) : nil {
-                    if let trail = p.trail { part = part.withTrail(.init(chain: chain, flex: trail.flex)) }
+                    if let trail=p.trail {
+                        let binding=DirectorPart.Trail(chain:chain,flex:trail.flex,keys:trail.keys)
+                        if trail.keys != nil {
+                            let placed=[chain.hinge,chain.tip]+[chain.end].compactMap { $0 }
+                            guard placed.count*2==coordinates.count,placed.enumerated().allSatisfy({ i,point in
+                                point==Vec2(Double(coordinates[2*i]),Double(coordinates[2*i+1]))
+                            }) else {
+                                throw DirectionFailure("\(p.part) 的 points 有坐标超出轮廓范围，或末段折返。请把各点放在自身笔画内，保留全部段数。",redraw:.parts([p.part]))
+                            }
+                            do { try binding.inspect(from:part.pivot,shots:1440) }
+                            catch let issue as DirectionFailure { throw DirectionFailure(issue.message,redraw:.parts([p.part])) }
+                        }
+                        part=part.withTrail(binding)
+                    }
                     else {
                         part = part.withLimb(chain)
                         if part.art.shapes.count == p.paths.count {
@@ -6046,7 +6126,10 @@ struct DirectorDrawing:Decodable {
                         }
                     }
                 }
-                // A strip that cannot bend stays rigid. So does a limb the
+                if p.trail?.keys != nil,part.trail==nil {
+                    throw DirectionFailure("\(p.part) 的 points 无法绑定。各段长度至少 8，两个相邻方向夹角不超过 90°，轴点和所有端点位于该层轮廓范围内。",redraw:.parts([p.part]))
+                }
+                // A legacy strip that cannot bend stays rigid. So does a limb the
                 // model got wrong: on 2026-12-18 an actor was refused twice in
                 // a row for a toe drawn ten units past the foot. The storyboard
                 // is settled against the finished artwork afterwards, so a

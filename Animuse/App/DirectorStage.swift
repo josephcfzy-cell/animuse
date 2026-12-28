@@ -138,7 +138,7 @@ enum DirectorStage {
         var drawnLimbs:[String:[Int]] = [:]
         struct Trail {
             let bones:[Int]
-            let flex:Int
+            let flex:Int?
         }
         var drawnTrails:[String:Trail] = [:]
         var embraceMarks:[Vec2] = []
@@ -656,8 +656,9 @@ enum DirectorStage {
         for part in parts {
             if let trail = part.trail {
                 guard ["衣带","尾"].contains(part.joint), part.limb == nil, part.embrace == nil,
-                      (1...100).contains(trail.flex), trail.chain.valid(from:part.pivot,in:part.art.bounds)
+                      (part.inkIndex==nil || trail.keys != nil),trail.chain.valid(from:part.pivot,in:part.art.bounds)
                 else { throw DirectionFailure("原画衣带或尾的柔性骨链无效。") }
+                try trail.inspect(from:part.pivot,shots:1440)
             }
         }
         var names = Set(p.bones.map(\.name))
@@ -686,7 +687,7 @@ enum DirectorStage {
                 let upper = limb.hinge-part.pivot, lower = limb.tip-limb.hinge
                 let isArm = part.joint.hasSuffix("臂")
                 var tags = [tag,"director:actor:\(index)","director:part:"+part.joint]
-                if let trail = part.trail { tags.append("director:trail:flex:"+String(trail.flex)) }
+                if let trail = part.trail { tags.append(trail.tag) }
                 let firstName = strip ? " · 根段" : (isArm ? " · 上臂" : " · 大腿")
                 let secondName = strip ? (limb.end == nil ? " · 末段" : " · 中段") : (isArm ? " · 前臂" : " · 小腿")
                 let a = Bone(name:unique(part.joint+firstName),
@@ -838,6 +839,37 @@ enum DirectorStage {
         return notes
     }
 
+    // Bake the artist's relative angles directly to the original bones.
+    // Preserve exact fractional times even on a short cut. At a cut
+    // boundary the previous pose persists through its final exposure.
+    private static func applyStrip(_ strip:DirectorPart.Trail,origin:Vec2,bones:[Int],
+                                   cuts:[Range<Int>],in p:inout Project) throws {
+        try strip.inspect(from:origin,shots:cuts.count)
+        guard let rows=strip.keys,bones.count==(strip.chain.end==nil ? 2 : 3),Set(bones).count==bones.count else {
+            throw DirectorPart.Trail.invalid
+        }
+        let byShot=Dictionary(grouping:rows,by:{ $0[0] })
+        let clock=p.frameClock
+        for (j,i) in bones.enumerated() {
+            guard p.bones.indices.contains(i),p.bones[i].tags.contains(strip.tag) else { throw DirectorPart.Trail.invalid }
+            var track=Track(defaultValue:0)
+            for (k,cut) in cuts.enumerated() {
+                guard cut.count>=2 else { throw DirectorPart.Trail.invalid }
+                let start=clock.seconds(cut.lowerBound),end=clock.seconds(cut.upperBound-1)
+                if let group=byShot[k+1] {
+                    for row in group {
+                        let t=row[1]==100 ? end : start+(end-start)*Double(row[1])/100
+                        track.setKey(time:t,value:Double(row[j+2]),easing:row[1]==100 ? .segmentStep : .linear)
+                    }
+                } else {
+                    track.setKey(time:start,value:0,easing:.segmentStep)
+                    track.setKey(time:end,value:0,easing:.segmentStep)
+                }
+            }
+            p.bones[i].anim.rotation=track
+        }
+    }
+
     /// A drawing hint alone is not a receipt. Read back the exact actor,
     /// artwork, chain, editable normalized palette and generated channels.
     static func trailNotes(_ parts:[DirectorPart],root:Layer,index:Int,in p:Project) throws -> [String] {
@@ -877,7 +909,7 @@ enum DirectorStage {
                       bone.tags.contains("director:actor:"+String(index)),
                       bone.tags.contains("director:part:"+part.joint),
                       bone.tags.contains("director:trail:"+segment),
-                      bone.tags.contains("director:trail:flex:"+String(trail.flex)) else { throw bad }
+                      bone.tags.contains(trail.tag) else { throw bad }
                 angle += bone.restAngle*Angle.deg2rad
                 localHead = Vec2(bone.length,0)
                 head = head+localHead.rotated(by:angle)
@@ -888,7 +920,8 @@ enum DirectorStage {
                       channel.keys.map(\.time) == times,channel.keys.allSatisfy({ $0.value.isFinite }) else { throw bad }
                 parent = id
             }
-            notes.append("\(root.name) · \(part.joint) · \(count) 段柔性骨链 · 柔度 \(trail.flex) · 每段 \(times.count) 个旋转键")
+            let source=trail.flex.map { "柔度 \($0)" } ?? "逐段指定"
+            notes.append("\(root.name) · \(part.joint) · \(count) 段柔性骨链 · \(source) · 每段 \(times.count) 个旋转键")
         }
         return notes
     }
@@ -6730,8 +6763,8 @@ enum DirectorStage {
                     }
                     let sol = IK.solve(root:shoulder,l1:upper,l2:lower,target:wrist,bend:side)
                     let elbow = shoulder+Vec2(cos(sol.a),sin(sol.a))*upper
-                    if torsoPenetration(shoulder,elbow,in:core)>1e-6 ||
-                       torsoPenetration(elbow,wrist,in:core)>1e-6 {
+                    if (exact?.depth ?? 0)==0,
+                       torsoPenetration(shoulder,elbow,in:core)>1e-6 || torsoPenetration(elbow,wrist,in:core)>1e-6 {
                         valid = false; break
                     }
                     let values = [sol.a,sol.b-sol.a,heading-sol.b]
@@ -6951,6 +6984,12 @@ enum DirectorStage {
                 guard rest.restTail(a).distance(to:rest.restHead(b))<1e-7,
                       rest.restTail(b).distance(to:wrist)<1e-7 else { return false }
                 let cue=issued?[actor*2+slot]
+                if let cue,cue.depth != 0 {
+                    let other=torsos[1-actor].layer
+                    guard layer.parentID != other.parentID,(layer.order-other.order)*cue.depth>0 else {
+                        throw DirectionFailure("指定的手臂前后层次与实际的躯干绘制顺序不一致。")
+                    }
+                }
                 let goalYaw=cue?.yaw ?? (actor==0 ? 0.0 : Double.pi)
                 let bend=abs(b.restAngle)>1e-5 ? (b.restAngle>0 ? -1.0 : 1.0) : (cue?.side ?? (actor==0 ? 1.0 : -1.0))
                 guard cue==nil || cue?.side==bend else {
@@ -7064,9 +7103,11 @@ enum DirectorStage {
                 evaluated.append(.init(shoulder:shoulder,elbow:elbow,wrist:wrist,
                     radius:EmbraceArmProxy.radius(upper:arm.upper.length,lower:arm.lower.length)))
                 guard hand.distance(to:expected[i][j])<1e-5,
-                      !pose.inactiveBoneIDs.contains(arm.upper.id),!pose.inactiveBoneIDs.contains(arm.lower.id),
-                      torsoPenetration(shoulder,elbow,in:core)<=1e-6,
-                      torsoPenetration(elbow,wrist,in:core)<=1e-6 else { return false }
+                      !pose.inactiveBoneIDs.contains(arm.upper.id),!pose.inactiveBoneIDs.contains(arm.lower.id) else { return false }
+                if (issued?[j].depth ?? 0)==0 {
+                    guard torsoPenetration(shoulder,elbow,in:core)<=1e-6,
+                          torsoPenetration(elbow,wrist,in:core)<=1e-6 else { return false }
+                }
                 if samplesByArm[j][i]==1 {
                     let target = torsos[1-j/2].world[j%2],camera = pose.camera
                     guard hand.distance(to:target)<1e-5,camera.zoom.isFinite,camera.zoom>0 else { return false }
@@ -7629,7 +7670,8 @@ enum DirectorStage {
             let angles = cut.map { rotation.value(at:clock.seconds($0)) }
             for trail in rig.drawnTrails.values {
                 try Task.checkCancellation()
-                let offsets = duelFabric(angles,segments:trail.bones.count,flex:trail.flex)
+                guard !rig.issuedMotion,let flex=trail.flex else { continue }
+                let offsets = duelFabric(angles,segments:trail.bones.count,flex:flex)
                 guard offsets.count == cut.count else { continue }
                 for (j,index) in trail.bones.enumerated() {
                     let original = p.bones[index].anim.rotation
@@ -9345,7 +9387,7 @@ enum DirectorStage {
                 }
                 if let greeting { rotation=side*greeting.nod }
                 if action == "摇头" { p.layers[i].anim.x.setKey(time:t,value:shake*0.8,easing:.linear) }
-            case "尾","飘带","衣带": rotation = neutral ? 0 : (label == "尾" ? 19 : 10)*sin(t*5+u)+13*hit
+            case "尾","飘带","衣带": rotation = (neutral || rig.issuedMotion) ? 0 : (label == "尾" ? 19 : 10)*sin(t*5+u)+13*hit
             case "近臂": rotation = (exchangeSide ?? side)*(waving ? 9*pulse-wave : run ? -21*armSwing : strike ? -89*hit : leap ? -41*hit : 9*pulse-wave)
             case "远臂": rotation = side*(run ? 20*armSwing : leap ? -25*hit : strike ? -12*hit : 15*pulse)
             case "近腿": rotation = run ? stride : leap ? -30*hit : 0
@@ -9368,7 +9410,8 @@ enum DirectorStage {
                 // only relative deltas on descendants: summing the rotations
                 // recovers each target, without doubling the root on the layer.
                 // No previous frame or simulated state is needed at a cut.
-                let gain = Double(trail.flex)/100
+                guard !rig.issuedMotion,let flex=trail.flex else { continue }
+                let gain = Double(flex)/100
                 let amplitude = neutral ? 0 : (label == "尾" ? 19.0 : 10.0)
                 let impact = strike || leap || evade ? 13*hit : 0
                 let driver = t*5+u
@@ -12107,6 +12150,7 @@ enum DirectorStage {
             try applyHandling(issue,layer:prop.layer,arm:arm,cuts:cuts,in:&p)
             if let wrap=issue.wrap {
                 guard measurements.mayOverlap,measurements.reference.actor==first.holder,
+                      (wrap.replace ?? []).isEmpty || board.boundObjects(first.holder)==[name],
                       case let .drawing(parts)=sources[first.holder],let palm=DirectorGripInk.Socket(parts),
                       let arm else { throw DirectorInk.required }
                 try addGripInk(wrap,object:name,arm:arm,palm:palm,in:&p)
@@ -12306,6 +12350,10 @@ enum DirectorStage {
             guard case .drawing(let parts)=source else { continue }
             let rig=rigs[actor]
             for part in parts {
+                if let strip=part.trail,strip.keys != nil {
+                    guard let segments=rig.drawnTrails[part.joint]?.bones else { throw DirectorPart.Trail.invalid }
+                    try applyStrip(strip,origin:part.pivot,bones:segments,cuts:cuts,in:&p)
+                }
                 guard let motion=part.inkMovement else { continue }
                 guard part.inkIndex != nil,let owner=DirectorPartLayout.freeOwner(part.joint),
                       let slot=rig.joints[part.joint],p.layers.indices.contains(slot),
@@ -14789,7 +14837,8 @@ enum DirectorStage {
     static func addGripInk(_ wrap:DirectorGripInk,object:String,arm:Layer,
                            palm:DirectorGripInk.Socket,in p:inout Project) throws {
         let tag=DirectorGripInk.tag+object
-        let art=try palm.compile(wrap)
+        let painting=try palm.compile(wrap)
+        let art=painting.fore
         guard let parent=arm.parentID,let owner=p.layers.firstIndex(where:{ $0.id==parent }),
               p.layers[owner].childIDs.contains(arm.id),arm.tags.contains("director:issued-layer"),
               let hand=arm.boundBoneIDs.last,arm.boundBoneIDs.count==3,
@@ -14803,20 +14852,38 @@ enum DirectorStage {
         if wrap.objectOver==true { p.layers[slot].installMaskStack([]) }
         if art.shapes.isEmpty { return }
         let last=p.layers.lazy.filter { $0.parentID==parent }.map(\.order).max() ?? arm.order
-        guard last<p.layers[owner].order+49 else { throw DirectorInk.required }
+        let additional=painting.back.shapes.isEmpty ? 1 : 2
+        guard last+additional<=p.layers[owner].order+49 else { throw DirectorInk.required }
+        if !painting.retiring.isEmpty {
+            guard let row=p.layers.firstIndex(where:{ $0.id==arm.id }),let base=arm.art,
+                  base.shapes.map(\.commands)==palm.arm.shapes.map(\.commands),
+                  painting.retiring.allSatisfy({ base.shapes[$0].opacity>0.01 }) else {
+                throw DirectionFailure("手掌原画笔号或图层已变动，请重新读取手部画板。")
+            }
+            p.layers[row].art=try painting.remaining(base)
+        }
         // Keep the actor's own stacking order, including a hand that
         // the artist put behind the head, a sleeve or the torso.
         guard let position=p.layers[owner].childIDs.firstIndex(of:arm.id) else { throw DirectorInk.required }
         for i in p.layers.indices where p.layers[i].parentID==parent && p.layers[i].order>arm.order {
-            p.layers[i].order+=1
+            p.layers[i].order+=additional
         }
-        var front=vector(p.layers[owner].name+" · 持握近景 "+object,art.shapes,arm.order+1)
-        front.parentID=parent
-        front.pivot=arm.pivot
-        front.anim=arm.anim
-        front.boundBoneIDs=[hand]
-        front.tags=[tag]
-        p.layers[owner].childIDs.insert(front.id,at:position+1)
+        func plate(_ painting:VectorArt,_ number:Int,_ suffix:String,_ label:String) -> Layer {
+            var next=vector(p.layers[owner].name+suffix+object,painting.shapes,arm.order+number)
+            next.parentID=parent
+            next.pivot=arm.pivot
+            next.anim=arm.anim
+            next.boundBoneIDs=[hand]
+            next.tags=[label]
+            return next
+        }
+        if !painting.back.shapes.isEmpty {
+            let rear=plate(painting.back,1," · 持握底稿 ",DirectorGripInk.rearTag+object)
+            p.layers[owner].childIDs.insert(rear.id,at:position+1)
+            p.layers.append(rear)
+        }
+        let front=plate(art,additional," · 持握近景 ",tag)
+        p.layers[owner].childIDs.insert(front.id,at:position+additional)
         if wrap.split {
             p.layers[slot].installMaskStack([MaskStencil(source:front.id,inverted:true,excludeStrokes:true)])
         }

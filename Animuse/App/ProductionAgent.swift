@@ -419,6 +419,14 @@ struct DirectorBoard: Codable, Equatable {
     func inspectInk(_ actor:Int,parts:[DirectorPart],pieces:[DirectorDrawing.Piece],tracking:Bool) throws -> DirectorDrawing.OriginalArtQuality? {
         var quality:DirectorDrawing.OriginalArtQuality?
         for part in parts {
+            if let strip=part.trail {
+                do {
+                    guard strip.keys != nil else { throw DirectorPart.Trail.invalid }
+                    try strip.inspect(from:part.pivot,shots:shots.count)
+                } catch let issue as DirectionFailure {
+                    throw DirectionFailure("\(part.joint) 共 \(shots.count) 镜。"+issue.message,redraw:.parts([part.joint]))
+                }
+            }
             if let movement=part.inkMovement {
                 do { try movement.check(part.art.shapes.count,shots:shots.count) }
                 catch let error as DirectionFailure {
@@ -5214,6 +5222,16 @@ struct DirectorService {
         #if ANIMUSE_GLM_LIVE
         var receipts=[Data]()
         #endif
+        func rejectedPass(_ note:String) -> DirectorFinish.Rejected {
+            var result=DirectorFinish.Rejected(note:note)
+            if finishing,let offer=previous as? DirectorFinish,offer.independent==true {
+                result.candidate=offer
+                #if ANIMUSE_GLM_LIVE
+                result.receipts=receipts
+                #endif
+            }
+            return result
+        }
         for attempt in 1...(attempts+(layoutRepair ? 24 : (acting || finishing || drawing ? 1 : 0))) {
             guard attempt<=attempts else { break }
             try Task.checkCancellation()
@@ -5315,7 +5333,7 @@ struct DirectorService {
                             print("Online optional pass unavailable · \(diagnostic.code) · retaining verified live source")
                         }
                         #endif
-                        throw DirectorFinish.Rejected(note:diagnostic.message)
+                        throw rejectedPass(diagnostic.message)
                     }
                 }
                 throw DirectionFailure(diagnostic.message)
@@ -5411,7 +5429,7 @@ struct DirectorService {
                           let root=try JSONSerialization.jsonObject(with:document) as? [String:Any],
                           Set(root.keys).isSubset(of:names(DirectorGripInk.CodingKeys.self)),
                           root["paths"] != nil,root["split"] != nil else {
-                        throw DirectionFailure("局部只接受 paths、split 和可选 objectOver 或 extend。不能替换角色、道具和持物关系。")
+                        throw DirectionFailure("局部只接受 paths、split 和可选 objectOver、extend、replace、under。不能替换角色、道具和持物关系。")
                     }
                 }
                 if eyePass {
@@ -5488,6 +5506,9 @@ struct DirectorService {
                     }
                     if case let .poses(actor,indices)=correction,let first=previous as? DirectorBoard,let next=value as? DirectorBoard {
                         try await GLM54LiveTest.shared.checkPoseRevision(document,first,next,actor:actor,indices:indices)
+                    }
+                    if case let .runBatch(issues,_)=correction,let first=previous as? DirectorFinish,let next=value as? DirectorFinish {
+                        try await GLM54LiveTest.shared.checkRevisionBatch(document,prior:first,final:next,issues:issues)
                     }
                     receipts.append(document)
                     #endif
@@ -5822,7 +5843,7 @@ struct DirectorService {
                     }
                 }
                 if attempt == attempts {
-                    if finishing || gestures || detail { throw DirectorFinish.Rejected(note:reason) }
+                    if finishing || gestures || detail { throw rejectedPass(reason) }
                     throw DirectionFailure(reason)
                 }
                 if drawing,decoded,gradeCredit==0,attempt==paintLimit,
@@ -5861,8 +5882,8 @@ struct DirectorService {
                     }
                     if !canClose && !canPaint {
                         if finishing {
-                            guard action?.localFinish==true else { throw DirectorFinish.Rejected(note:reason) }
-                        } else if detail { throw DirectorFinish.Rejected(note:reason) }
+                            guard action?.localFinish==true else { throw rejectedPass(reason) }
+                        } else if detail { throw rejectedPass(reason) }
                         else { throw DirectionFailure(reason) }
                     }
                 }
@@ -5955,7 +5976,7 @@ struct DirectorService {
                     reference=""
                 }
                 guard attempt<standardAttempts else {
-                    if finishing || detail || acting || expression { throw DirectorFinish.Rejected(note:reason) }
+                    if finishing || detail || acting || expression { throw rejectedPass(reason) }
                     throw DirectionFailure(reason)
                 }
                 if ink != nil || finishing,error is DecodingError || reason.contains("JSON") {
@@ -7728,7 +7749,13 @@ struct DirectorShotRepair: Codable, Sendable {
 }
 
 extension DirectorFinish {
-    struct Rejected:Error { let note:String }
+    struct Rejected:Error {
+        let note:String
+        var candidate:DirectorFinish? = nil
+        #if ANIMUSE_GLM_LIVE
+        var receipts:[Data]=[]
+        #endif
+    }
 }
 
 extension DirectorService {
@@ -7778,6 +7805,28 @@ extension DirectorService {
             // exact approved drawing. Check cancellation and authorization again.
             try Task.checkCancellation()
             try await authorize?()
+            if let proposal=rejected.candidate,let partial=try proposal.independentGroups(on:canvas) {
+                do {
+                    let edition=try partial.ink.compile(on:canvas)
+                    let combined=try edition.applying(to:base)
+                    try await validate(combined)
+                    try Task.checkCancellation()
+                    #if ANIMUSE_GLM_LIVE
+                    guard let last=rejected.receipts.last else { throw FilmRequestError.failed }
+                    try await GLM54LiveTest.shared.confirmPass(last,extra:partial.ink,receipts:rejected.receipts,removed:partial.removed)
+                    let output=try canvas.ink.proof(combined)
+                    try await GLM54LiveTest.shared.checkAddition(canvas,base:proof,final:output)
+                    #endif
+                    let note=label+" · 模型允许各组独立使用，保留 \(partial.ink.runs.count) 组共 \(edition.count) 笔，\(partial.removed.count) 组未通过 · "+rejected.note
+                    trace.step(note)
+                    await inkReport?(note)
+                    return combined
+                } catch is DirectionFailure {
+                    // Even a single failed composite gate vetoes the subset.
+                    try Task.checkCancellation()
+                    try await authorize?()
+                }
+            }
             try await validate(base)
             let message=label+"未通过，保留已验收的模型初稿 · "+rejected.note
             trace.step(message,failed:true)

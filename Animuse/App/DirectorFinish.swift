@@ -33,6 +33,9 @@ struct DirectorFinish:Decodable,Sendable,Equatable {
         var local:Bool?
     }
     var runs:[Run]
+    // Authorship includes the decision whether the groups stand alone.
+    // Absent or false means the sheet must be accepted as a whole.
+    var independent:Bool?
     var edits:[Edit]?
     var changes:[Change]?
     var tones:[Tone]?
@@ -242,6 +245,7 @@ struct DirectorFinish:Decodable,Sendable,Equatable {
             \(motion)
             \(localAction)
             JSON only: one object with "runs", an array. Each run has "on" (one exact layer name from the draft) and "paths" (a non-empty array of new strings). Use up to 32 runs, combined allowance \(allowance) extra paths. Aim for about \(target) purposeful strokes where the eye goes. Use the exact drawing coordinates. Layer "before" is the zero-based insertion point in the old paths array. "limit" is the total permitted on that layer INCLUDING the originals. A full layer cannot receive new ink. Never repeat the original drawing.
+            Decide whether every group is independently useful. Only if the other groups still work without any faulty group, declare "independent":true at the top level. This permits retaining fully validated groups when local repairs cannot finish. Omit for an inseparable design. Existing edits, tones and movement are always a unit.
             Each string starts with six RGB hex digits and one space. Supply only the new mark. Use up to three decimal places. Choose among:
             • M x y followed by L x y, Q cx cy x y or C cx cy cx cy x y and final Z for a filled contour.
             • K x0 y0 ax ay bx by x1 y1 w0 wm w1 for an exact cubic ink stroke with two control points. Use 11 numbers for this cubic, or 9 for a quadratic with one control point, K x0 y0 cx cy x1 y1 w0 wm w1. The final three are full widths at the start, midpoint and end (0.1–32, either tip can taper to 0). Do not put K inside brush.
@@ -661,36 +665,35 @@ struct DirectorFinish:Decodable,Sendable,Equatable {
     private func needed(on canvas:Canvas,at active:Int) -> DirectorInk.Correction? {
         guard runs.reduce(0,{ $0+$1.paths.count })<=320 else { return nil }
         var marks=[Mark](),bytes=0
-        scan: for i in active..<runs.count {
-            let r=runs[i]
-            // Interpolation pairs need matching topology. A native brush
-            // has its own centre-line contract. Neither can be edited as
-            // independent contours.
-            guard r.toward==nil,r.at==nil,r.brush==nil,
-                  let plate=canvas.layers.first(where:{ $0.name==r.on }) else { continue }
-            let window:Surface?
-            do { window=try Surface(r.quad,on:plate,pen:canvas.ink) }
-            catch { continue }
-            var local=[String]()
-            for (j,raw) in r.paths.enumerated() {
-                guard raw.utf8.count<=1200 else { break }
-                do {
-                    if let window {
-                        let command=raw.split(whereSeparator:{ $0.isWhitespace || $0=="," })
-                        guard command.count>1,command[1] != "R",command[1] != "F" else {
-                            throw DirectionFailure("局部画板用 0–960 的独立坐标绘制。不能引用画板外的边缘。")
-                        }
-                        local.append(try canvas.ink.resolve(raw,over:local,magnification:window.zoom))
-                    } else { _=try Self.draw(raw,on:plate,pen:canvas.ink) }
-                } catch let failure as DirectionFailure {
-                    // Preserve D indices without supplying substitute ink.
-                    local.append("")
-                    let cause=String(failure.message.prefix(128))
-                    bytes+=cause.utf8.count+raw.utf8.count
-                    if marks.count==32 || bytes>28_000 { break scan }
-                    marks.append(.init(run:i,row:j,stroke:raw,cause:cause))
-                } catch { return nil }
-            }
+        let i=active
+        let r=runs[i]
+        // Interpolation pairs need matching topology. A native brush
+        // has its own centre-line contract. Neither can be edited as
+        // independent contours.
+        guard r.toward==nil,r.at==nil,r.brush==nil,
+              let plate=canvas.layers.first(where:{ $0.name==r.on }) else { return nil }
+        let window:Surface?
+        do { window=try Surface(r.quad,on:plate,pen:canvas.ink) }
+        catch { return nil }
+        var local=[String]()
+        scan: for (j,raw) in r.paths.enumerated() {
+            guard raw.utf8.count<=1200 else { break }
+            do {
+                if let window {
+                    let command=raw.split(whereSeparator:{ $0.isWhitespace || $0=="," })
+                    guard command.count>1,command[1] != "R",command[1] != "F" else {
+                        throw DirectionFailure("局部画板用 0–960 的独立坐标绘制。不能引用画板外的边缘。")
+                    }
+                    local.append(try canvas.ink.resolve(raw,over:local,magnification:window.zoom))
+                } else { _=try Self.draw(raw,on:plate,pen:canvas.ink) }
+            } catch let failure as DirectionFailure {
+                // Preserve D indices without supplying substitute ink.
+                local.append("")
+                let cause=String(failure.message.prefix(128))
+                bytes+=cause.utf8.count+raw.utf8.count
+                if marks.count==32 || bytes>28_000 { break scan }
+                marks.append(.init(run:i,row:j,stroke:raw,cause:cause))
+            } catch { return nil }
         }
         guard marks.first?.run==active else { return nil }
         #if ANIMUSE_FILM_HOST
@@ -769,7 +772,30 @@ struct DirectorFinish:Decodable,Sendable,Equatable {
         }
     }
 
-    private func compileRuns(on canvas:Canvas,active:inout Int?) throws -> Edition {
+    struct RunFault:Sendable {
+        let run:Int
+        let why:String
+    }
+
+    // Only a complete decoded sheet can grant this permission. Capture
+    // failed group indices from the exact same transactional compiler.
+    // Keep edits, tones, clips and movement intact, then fully recheck.
+    func independentGroups(on canvas:Canvas) throws -> (ink:Self,removed:[Int])? {
+        guard independent==true,runs.count>1 else { return nil }
+        var active:Int?,failed=[Int]()
+        do {
+            _=try compileRuns(on:revising(canvas),active:&active,record:{ failed=$0 })
+            return nil
+        } catch is DirectionFailure {
+            guard !failed.isEmpty,failed.count<runs.count else { return nil }
+            let bad=Set(failed)
+            var result=self
+            result.runs=runs.enumerated().compactMap { bad.contains($0.offset) ? nil : $0.element }
+            return (result,failed)
+        }
+    }
+
+    private func compileRuns(on canvas:Canvas,active:inout Int?,record:(([Int])->Void)?=nil) throws -> Edition {
         guard (1...32).contains(runs.count) else {
             throw DirectionFailure("精描需要 runs 数组，每组指定 on 和 paths，共 1–32 组。")
         }
@@ -795,174 +821,217 @@ struct DirectorFinish:Decodable,Sendable,Equatable {
         }
         var count=0,clipCount=0
         var ranges=[Range<Int>]()
+        // The source planes are immutable. A failed run must consume
+        // neither paint nor budget. Collect independent errors together
+        // and revalidate the assembled sheet before it can enter a project.
+        var problems=[(Int,DirectionFailure)]()
         for (i,run) in runs.enumerated() {
             try Task.checkCancellation()
             active=i
-            let address="精描第 \(i+1) 组"
-            guard let plate=canvas.layers.first(where:{ $0.name==run.on }) else {
-                throw DirectionFailure(address+"的 on 必须与底稿中的某个图层名完全相同。")
-            }
-            let surface=try Surface(run.quad,on:plate,pen:pen)
-            let copies=run.offsets ?? []
-            guard (1...112).contains(run.paths.count),copies.count<=16,
-                  copies.allSatisfy({ $0.count==2 && $0.allSatisfy { $0.isFinite && abs($0)<=2500 } }),
-                  !copies.contains([0,0]),Set(copies).count==copies.count else {
-                throw DirectionFailure(address+"需要至少一笔路径，offsets 最多 16 个不同的 [dx,dy]，不含原点。")
-            }
-            guard (run.toward==nil)==(run.at==nil),
-                  (run.toward?.count ?? run.paths.count)==run.paths.count,(run.at?.count ?? 0)<=14 else {
-                throw DirectionFailure(address+"的 toward 与 paths 笔数要一致，同时给出 at 比例。")
-            }
-            if let wash=run.wash {
-                var probe=VectorShape(fillHex:"#000000",commands:[])
-                try wash.paint(&probe,scene:pen == .scenery,probe:true)
-            }
-            let brush=try run.brush?.paint(run,using:pen)
-            let groups=run.at.map { $0.count+2 } ?? 1
-            let n=brush?.rows.count ?? (run.paths.count*(copies.count+1)*groups)
-            let room=min(canvas.allowance-count,plate.limit-plate.paths.count-(additions[plate.name]?.count ?? 0))
-            guard n<=room else {
-                throw DirectionFailure(address+"计划添加 \(n) 笔，本层还可添加 \(room) 笔。请精简，保留重点。")
-            }
-            let start=plate.before+(additions[plate.name]?.count ?? 0)
-            ranges.append(start..<(start+n))
-            var stencil:VectorShape?
-            if let slot=run.clip {
-                clipCount+=n
-                guard plate.paths.indices.contains(slot),slot<plate.before,clipCount<=128,
-                      let surface=DirectorPart("",0,0,plate.paths[slot]).art.shapes.first else {
-                    throw DirectionFailure(address+"的 clip 只能引用同层 before 之前的一个原始路径下标，整张画最多 128 笔蒙版内的笔画。")
+            let priorPaint=additions,priorBands=bands,priorLinks=attached
+            let priorRanges=ranges,priorClip=clipCount,priorCount=count
+            do {
+                let address="精描第 \(i+1) 组"
+                guard let plate=canvas.layers.first(where:{ $0.name==run.on }) else {
+                    throw DirectionFailure(address+"的 on 必须与底稿中的某个图层名完全相同。")
                 }
-                if let move=plate.movement,move.run != nil,let follow=run.follow {
-                    let part=try move.indices(plate.paths.count)
-                    guard follow==part.contains(slot) else {
-                        throw DirectionFailure(address+"的 follow 必须与 clip 引用的色面一起运动或静止。")
-                    }
+                let surface=try Surface(run.quad,on:plate,pen:pen)
+                let copies=run.offsets ?? []
+                guard (1...112).contains(run.paths.count),copies.count<=16,
+                      copies.allSatisfy({ $0.count==2 && $0.allSatisfy { $0.isFinite && abs($0)<=2500 } }),
+                      !copies.contains([0,0]),Set(copies).count==copies.count else {
+                    throw DirectionFailure(address+"需要至少一笔路径，offsets 最多 16 个不同的 [dx,dy]，不含原点。")
                 }
-                stencil=surface
-            }
-            if let move=plate.movement {
-                if move.run != nil,run.follow==nil {
-                    throw DirectionFailure(address+"所在图层有局部运动，需用 follow 指定新笔画跟随运动（true）或保持静止（false）。")
+                guard (run.toward==nil)==(run.at==nil),
+                      (run.toward?.count ?? run.paths.count)==run.paths.count,(run.at?.count ?? 0)<=14 else {
+                    throw DirectionFailure(address+"的 toward 与 paths 笔数要一致，同时给出 at 比例。")
                 }
-                if move.run==nil,run.follow==false { throw DirectionFailure(address+"所在图层整体运动。静止笔画请画在别的图层。") }
-                if run.follow != false {
-                    let start=plate.paths.count+(additions[plate.name]?.count ?? 0)
-                    attached[plate.name,default:[]]+=Array(start..<(start+n))
+                if let wash=run.wash {
+                    var probe=VectorShape(fillHex:"#000000",commands:[])
+                    try wash.paint(&probe,scene:pen == .scenery,probe:true)
                 }
-            } else if run.follow==true { throw DirectionFailure(address+"底稿没有运动，不能指定 follow 为 true。") }
-            if let brush {
+                let brush=try run.brush?.paint(run,using:pen)
+                let groups=run.at.map { $0.count+2 } ?? 1
+                let n=brush?.rows.count ?? (run.paths.count*(copies.count+1)*groups)
+                let room=min(canvas.allowance-count,plate.limit-plate.paths.count-(additions[plate.name]?.count ?? 0))
+                guard n<=room else {
+                    throw DirectionFailure(address+"计划添加 \(n) 笔，本层还可添加 \(room) 笔。请精简，保留重点。")
+                }
                 let start=plate.before+(additions[plate.name]?.count ?? 0)
-                guard (bands[plate.name]?.count ?? 0)+brush.bands.count<=32 else {
-                    throw DirectionFailure(address+"的笔刷色阶过多，每层最多 32 组。")
-                }
-                for band in brush.bands {
-                    let placed=Band(first:start+band.first,count:band.count,wash:band.wash)
-                    bands[plate.name,default:[]].append(placed)
-                }
-                // Sweep the nib before projection so pressure, width,
-                // angle and dry strands all follow the authored plane.
-                var paths=try surface.map { q in try brush.rows.map(q.project) } ?? brush.rows
-                if let stencil {
-                    for k in paths.indices {
-                        do { paths[k]=try pen.stencil(paths[k],inside:stencil) }
-                        catch is CancellationError { throw CancellationError() }
-                        catch let error as DirectionFailure {
-                            throw DirectionFailure(address+" brush 第 \(k+1) 个笔段。"+error.message)
+                ranges.append(start..<(start+n))
+                var stencil:VectorShape?
+                if let slot=run.clip {
+                    clipCount+=n
+                    guard plate.paths.indices.contains(slot),slot<plate.before,clipCount<=128,
+                          let surface=DirectorPart("",0,0,plate.paths[slot]).art.shapes.first else {
+                        throw DirectionFailure(address+"的 clip 只能引用同层 before 之前的一个原始路径下标，整张画最多 128 笔蒙版内的笔画。")
+                    }
+                    if let move=plate.movement,move.run != nil,let follow=run.follow {
+                        let part=try move.indices(plate.paths.count)
+                        guard follow==part.contains(slot) else {
+                            throw DirectionFailure(address+"的 follow 必须与 clip 引用的色面一起运动或静止。")
                         }
                     }
+                    stencil=surface
                 }
-                try plate.hand?.check(paths,address)
-                for row in paths { try checkCanvas(row,run:i) }
-                additions[plate.name,default:[]]+=paths
-                count+=n
-                continue
-            }
-            var marks=[String]()
-            for (j,raw) in run.paths.enumerated() {
-                guard raw.utf8.count<=1200 else { throw DirectorInk.required }
-                let words=raw.split(whereSeparator:{ $0.isWhitespace || $0=="," })
-                do {
-                    if let surface {
-                        guard words.count>1,words[1] != "R",words[1] != "F" else {
-                            throw DirectionFailure("quad 内用局部坐标直接绘制，不能用 R 或 F 引用画布上的原始边缘。")
-                        }
-                        marks.append(try pen.resolve(raw,over:marks,magnification:surface.zoom))
-                    } else { marks.append(try Self.draw(raw,on:plate,pen:pen)) }
-                } catch let failure as DirectionFailure {
-                    #if ANIMUSE_FILM_HOST
-                    if GLM54LiveTest.enabled {
-                        let op=words.count>1 && ["T","K","M","E","R","F","I","D","S","B","P","A","m"].contains(words[1]) ? String(words[1]) : "?"
-                        let flags=["点宽度","重合","折返","双尖","曲线柄","越界","组 x y","路径","压力","超过"].filter { failure.message.contains($0) }
-                        if !flags.isEmpty { print("Online finish issue · "+flags.joined(separator:"/")) }
-                        print("Online finish error · run \(i+1) · row \(j+1) · \(op) · \(max(0,words.count-2)) arguments")
+                if let move=plate.movement {
+                    if move.run != nil,run.follow==nil {
+                        throw DirectionFailure(address+"所在图层有局部运动，需用 follow 指定新笔画跟随运动（true）或保持静止（false）。")
                     }
-                    #endif
-                    throw DirectionFailure(address+"第 \(j+1) 笔。"+failure.message,redraw:needed(on:canvas,at:i))
-                }
-            }
-            if let last=run.toward,let p=run.at {
-                let target:[String]
-                if let surface { target=try pen.layer(last,magnification:surface.zoom) }
-                else { target=try last.map(pen.compile) }
-                marks=try Self.inBetween(marks,target,at:p)
-            }
-            if let wash=run.wash {
-                let start=plate.before+(additions[plate.name]?.count ?? 0)
-                bands[plate.name,default:[]].append(.init(first:start,count:n,wash:wash))
-            }
-            var faults=[Mark]()
-            for shift in [[0.0,0.0]]+copies {
-                for (j,mark) in marks.enumerated() {
-                    var row:String
-                    if shift==[0,0] { row=mark }
-                    else {
-                        var words=mark.split(separator:" ").map(String.init)
-                        var xy=0
-                        for k in words.indices.dropFirst() {
-                            guard let value=Double(words[k]) else { continue }
-                            words[k]=DirectorInk.coordinate(value+shift[xy])
-                            xy=1-xy
-                        }
-                        row=words.joined(separator:" ")
+                    if move.run==nil,run.follow==false { throw DirectionFailure(address+"所在图层整体运动。静止笔画请画在别的图层。") }
+                    if run.follow != false {
+                        let start=plate.paths.count+(additions[plate.name]?.count ?? 0)
+                        attached[plate.name,default:[]]+=Array(start..<(start+n))
                     }
-                    if let surface { row=try surface.project(row) }
-                    guard pen.coordinates(row,withinCanvas:pen != .character) != nil else {
-                        throw DirectionFailure(address+"第 \(j+1) 笔或其副本超出画布。请核对所有控制点。")
+                } else if run.follow==true { throw DirectionFailure(address+"底稿没有运动，不能指定 follow 为 true。") }
+                if let brush {
+                    let start=plate.before+(additions[plate.name]?.count ?? 0)
+                    guard (bands[plate.name]?.count ?? 0)+brush.bands.count<=32 else {
+                        throw DirectionFailure(address+"的笔刷色阶过多，每层最多 32 组。")
                     }
-                    let placed:String
+                    for band in brush.bands {
+                        let placed=Band(first:start+band.first,count:band.count,wash:band.wash)
+                        bands[plate.name,default:[]].append(placed)
+                    }
+                    // Sweep the nib before projection so pressure, width,
+                    // angle and dry strands all follow the authored plane.
+                    var paths=try surface.map { q in try brush.rows.map(q.project) } ?? brush.rows
                     if let stencil {
-                        do { placed=try pen.stencil(row,inside:stencil) }
-                        catch is CancellationError { throw CancellationError() }
-                        catch let error as DirectionFailure {
-                            let problem=address+"第 \(j+1) 笔。"+error.message
-                            // Only independent strokes can be resubmitted
-                            // without also changing a brush, endpoint pair
-                            // or copy. Keep the full run for a wrong mask.
-                            guard copies.isEmpty,surface==nil,run.toward==nil,
-                                  let slot=run.clip,plate.paths.indices.contains(slot),
-                                  run.paths.indices.contains(j),faults.count<12 else {
-                                throw DirectionFailure(problem)
+                        for k in paths.indices {
+                            do { paths[k]=try pen.stencil(paths[k],inside:stencil) }
+                            catch is CancellationError { throw CancellationError() }
+                            catch let error as DirectionFailure {
+                                throw DirectionFailure(address+" brush 第 \(k+1) 个笔段。"+error.message)
                             }
-                            let mask=faults.isEmpty ? " 只读蒙版 "+plate.paths[slot] : ""
-                            faults.append(.init(run:i,row:j,stroke:run.paths[j],cause:error.message+mask))
-                            continue
                         }
-                    } else { placed=row }
-                    try plate.hand?.check([placed],address+"原笔序号 \(j+1)")
-                    try checkCanvas(placed,run:i)
-                    additions[plate.name,default:[]].append(placed)
+                    }
+                    try plate.hand?.check(paths,address)
+                    for row in paths { try checkCanvas(row,run:i) }
+                    additions[plate.name,default:[]]+=paths
+                    count+=n
+                    continue
                 }
+                var marks=[String]()
+                for (j,raw) in run.paths.enumerated() {
+                    guard raw.utf8.count<=1200 else { throw DirectorInk.required }
+                    let words=raw.split(whereSeparator:{ $0.isWhitespace || $0=="," })
+                    do {
+                        if let surface {
+                            guard words.count>1,words[1] != "R",words[1] != "F" else {
+                                throw DirectionFailure("quad 内用局部坐标直接绘制，不能用 R 或 F 引用画布上的原始边缘。")
+                            }
+                            marks.append(try pen.resolve(raw,over:marks,magnification:surface.zoom))
+                        } else { marks.append(try Self.draw(raw,on:plate,pen:pen)) }
+                    } catch let failure as DirectionFailure {
+                        #if ANIMUSE_FILM_HOST
+                        if GLM54LiveTest.enabled {
+                            let op=words.count>1 && ["T","K","M","E","R","F","I","D","S","B","P","A","m"].contains(words[1]) ? String(words[1]) : "?"
+                            let flags=["点宽度","重合","折返","双尖","曲线柄","越界","组 x y","路径","压力","超过"].filter { failure.message.contains($0) }
+                            if !flags.isEmpty { print("Online finish issue · "+flags.joined(separator:"/")) }
+                            print("Online finish error · run \(i+1) · row \(j+1) · \(op) · \(max(0,words.count-2)) arguments")
+                        }
+                        #endif
+                        throw DirectionFailure(address+"第 \(j+1) 笔。"+failure.message,redraw:needed(on:canvas,at:i))
+                    }
+                }
+                if let last=run.toward,let p=run.at {
+                    let target:[String]
+                    if let surface { target=try pen.layer(last,magnification:surface.zoom) }
+                    else { target=try last.map(pen.compile) }
+                    marks=try Self.inBetween(marks,target,at:p)
+                }
+                if let wash=run.wash {
+                    let start=plate.before+(additions[plate.name]?.count ?? 0)
+                    bands[plate.name,default:[]].append(.init(first:start,count:n,wash:wash))
+                }
+                var faults=[Mark]()
+                for shift in [[0.0,0.0]]+copies {
+                    for (j,mark) in marks.enumerated() {
+                        var row:String
+                        if shift==[0,0] { row=mark }
+                        else {
+                            var words=mark.split(separator:" ").map(String.init)
+                            var xy=0
+                            for k in words.indices.dropFirst() {
+                                guard let value=Double(words[k]) else { continue }
+                                words[k]=DirectorInk.coordinate(value+shift[xy])
+                                xy=1-xy
+                            }
+                            row=words.joined(separator:" ")
+                        }
+                        if let surface { row=try surface.project(row) }
+                        guard pen.coordinates(row,withinCanvas:pen != .character) != nil else {
+                            throw DirectionFailure(address+"第 \(j+1) 笔或其副本超出画布。请核对所有控制点。")
+                        }
+                        let placed:String
+                        if let stencil {
+                            do { placed=try pen.stencil(row,inside:stencil) }
+                            catch is CancellationError { throw CancellationError() }
+                            catch let error as DirectionFailure {
+                                let problem=address+"第 \(j+1) 笔。"+error.message
+                                // Only independent strokes can be resubmitted
+                                // without also changing a brush, endpoint pair
+                                // or copy. Keep the full run for a wrong mask.
+                                guard copies.isEmpty,surface==nil,run.toward==nil,
+                                      let slot=run.clip,plate.paths.indices.contains(slot),
+                                      run.paths.indices.contains(j),faults.count<12 else {
+                                    throw DirectionFailure(problem)
+                                }
+                                let mask=faults.isEmpty ? " 只读蒙版 "+plate.paths[slot] : ""
+                                faults.append(.init(run:i,row:j,stroke:run.paths[j],cause:error.message+mask))
+                                continue
+                            }
+                        } else { placed=row }
+                        try plate.hand?.check([placed],address+"原笔序号 \(j+1)")
+                        try checkCanvas(placed,run:i)
+                        additions[plate.name,default:[]].append(placed)
+                    }
+                }
+                if let fault=faults.first {
+                    let single=faults.count*2<=run.paths.count
+                    let why=String((fault.cause ?? "").prefix(188))
+                    #if ANIMUSE_GLM_LIVE
+                    print("Online mask feedback · \(faults.count)/\(run.paths.count) strokes · \(single ? "indexed" : "run") · "+String(why.prefix(48)))
+                    #endif
+                    throw DirectionFailure(address+"有 \(faults.count) 笔裁切失败。"+why,redraw:single ? .marks(faults) : nil)
+                }
+                count+=n
+            } catch let failure as DirectionFailure {
+                additions=priorPaint
+                bands=priorBands
+                attached=priorLinks
+                ranges=priorRanges
+                count=priorCount
+                clipCount=priorClip
+                problems.append((i,failure))
             }
-            if let fault=faults.first {
-                let single=faults.count*2<=run.paths.count
-                let why=String((fault.cause ?? "").prefix(188))
-                #if ANIMUSE_GLM_LIVE
-                print("Online mask feedback · \(faults.count)/\(run.paths.count) strokes · \(single ? "indexed" : "run") · "+String(why.prefix(48)))
-                #endif
-                throw DirectionFailure(address+"有 \(faults.count) 笔裁切失败。"+why,redraw:single ? .marks(faults) : nil)
+        }
+        if let first=problems.first {
+            active=first.0
+            record?(problems.map { $0.0 })
+            if problems.count==1 { throw first.1 }
+            var marks=[Mark]()
+            for (_,issue) in problems {
+                guard case let .marks(rows)?=issue.correction else { marks.removeAll();break }
+                marks+=rows
             }
-            count+=n
+            if !marks.isEmpty,marks.count<=32,marks.reduce(0,{ $0+$1.stroke.utf8.count })<=24_000 {
+                throw DirectionFailure("精描有 \(marks.count) 笔需要局部修正。"+first.1.message,redraw:.marks(marks))
+            }
+            var faults=[RunFault](),bytes=0
+            for (i,issue) in problems {
+                guard let encoded=try? JSONEncoder().encode(runs[i]) else { break }
+                if faults.count>=12 || bytes+encoded.count>44_000 { break }
+                faults.append(.init(run:i,why:String(issue.message.prefix(240))))
+                bytes+=encoded.count
+            }
+            guard faults.count>1 else { throw first.1 }
+            #if ANIMUSE_GLM_LIVE
+            if GLM54LiveTest.enabled {
+                print("Online finish fault batch · \(faults.map(\.run)) · \(runs.count-problems.count) sound groups · \(problems.count-faults.count) deferred")
+            }
+            #endif
+            throw DirectionFailure("精描存在 \(problems.count) 组独立问题。本次仅修订列出的 \(faults.count) 组，其他图层、笔画与运动保持不变。",redraw:.runBatch(faults,canvas.layers.map(\.name)))
         }
         active=nil
         guard count>0 else { throw DirectorInk.required }
@@ -1210,8 +1279,21 @@ struct DirectorGestures:Codable,Equatable {
                     }
                     guard !row.curves.isEmpty || row.body != nil,action.valid,
                           !row.curves.contains(where:{ $0.directsFingers || $0.phrasing == .accented }) else {
-                        let issues=row.curves.compactMap(DirectorPoseRevision.diagnosis)
-                        let report=issues.isEmpty ? "每个关节只能有一组曲线，不用手指通道或 accented。" : issues.joined(separator:"。")
+                        var issues=row.curves.compactMap(DirectorPoseRevision.diagnosis)
+                        if row.curves.isEmpty && row.body==nil { issues.append("此动作无关节关键帧，也没有重心动作") }
+                        if let dupe=Dictionary(grouping:row.curves,by:{ $0.joint }).filter({ $0.value.count>1 }).keys.map(\.rawValue).sorted().first {
+                            issues.append("\(dupe) 重复。相同关节只能写一条曲线")
+                        }
+                        if row.curves.contains(where:{ $0.directsFingers || $0.phrasing == .accented }) {
+                            issues.append("这一轮只提交关节角度，不接受手指通道或 accented")
+                        }
+                        if row.steps != nil,row.curves.contains(where:\.hasCutPose) {
+                            issues.append("有脚步的动作，关节角度首尾均需为零")
+                        }
+                        let report=issues.isEmpty ? "请核对重心和脚步的时间、范围与回位。" : issues.joined(separator:"。")
+                        #if ANIMUSE_GLM_LIVE
+                        if GLM54LiveTest.enabled { print("Online curve constraint · shot \(row.shot) · actor \(row.actor) · \(report)") }
+                        #endif
                         throw DirectionFailure("关节曲线。"+report)
                     }
                     if let channels=slot.joints {
@@ -2886,9 +2968,12 @@ struct DirectorPoseRevision:Decodable {
         let keys=curve.keys,limit=curve.joint.limit
         var why=[String]()
         if keys.first?.at != 0 || keys.last?.at != 100 { why.append("include 0% and 100%") }
-        if keys.count>9 || keys.count < ((curve.link==true && curve.hasCutPose) ? 2 : 3) { why.append("check key count") }
+        let minimum=curve.link==true && curve.hasCutPose ? 2 : 3
+        if keys.count>9 || keys.count<minimum { why.append("\(keys.count) keys, need \(minimum)…9") }
         if keys.contains(where:{ !(0...100).contains($0.at) }) { why.append("time outside 0…100") }
-        else if zip(keys,keys.dropFirst()).contains(where:{ $1.at-$0.at<8 }) { why.append("time gap below 8%") }
+        else if let (a,b)=zip(keys,keys.dropFirst()).first(where:{ $1.at-$0.at<8 }) {
+            why.append("gap \(a.at)% to \(b.at)% needs at least 8 percentage points")
+        }
         if keys.contains(where:{ !(-limit...limit).contains($0.degrees) }) { why.append("angle outside ±"+String(limit)) }
         if curve.hasCutPose && curve.link != true { why.append("boundary must match neighbor and link must be true") }
         if curve.phrasing == .accented { why.append("supply all accent keys, omit phrasing") }
@@ -5060,11 +5145,12 @@ struct DirectorEmbrace:Codable,Equatable,Sendable {
     struct Hand:Sendable {
         private let x,y,dx,dy:Double
         let yaw,side:Double
+        let depth:Int
         var point:Vec2 { Vec2(x,y) }
         var via:Vec2 { Vec2(dx,dy) }
 
         init(_ row:[Int]) throws {
-            guard (row.count==4 || row.count==6),(-240...240).contains(row[0]),
+            guard [4,6,7].contains(row.count),(-240...240).contains(row[0]),
                   (-520...0).contains(row[1]),(-180...180).contains(row[2]),
                   row[3]==1 || row[3] == -1,row.dropFirst(4).allSatisfy({ (-240...240).contains($0) }) else {
                 throw DirectionFailure("拥抱各手提交 [x,y,angle,side]，可再给两个腕部弧线偏移。x 在 ±240 内，y 在 −520…0，掌向 −180…180，肘侧为 1 或 −1。")
@@ -5072,8 +5158,10 @@ struct DirectorEmbrace:Codable,Equatable,Sendable {
             x=Double(row[0]);y=Double(row[1])
             yaw=Double(row[2])*Angle.deg2rad
             side=Double(row[3])
-            dx=row.count==6 ? Double(row[4]) : 0
-            dy=row.count==6 ? Double(row[5]) : 0
+            depth=row.count==7 ? row[6] : 0
+            guard (-1...1).contains(depth) else { throw DirectionFailure("投影层次 depth 只用 −1、0 或 1。") }
+            dx=row.count>=6 ? Double(row[4]) : 0
+            dy=row.count>=6 ? Double(row[5]) : 0
         }
         static func wrist(_ start:Vec2,_ end:Vec2,_ amount:Double,_ via:Vec2) -> Vec2 {
             start.lerp(end,amount)+via*(4*amount*(1-amount))
@@ -5083,7 +5171,14 @@ struct DirectorEmbrace:Codable,Equatable,Sendable {
         guard shot==expected,hands.count==4 else {
             throw DirectionFailure("请给镜号 \(expected) 的 hands，按角色 0 近臂、远臂和角色 1 近臂、远臂顺序交四行。")
         }
-        return try hands.map(Hand.init)
+        let commands=try hands.map(Hand.init)
+        for (i,hand) in commands.enumerated() where hand.depth != 0 {
+            let order=i<2 ? -1 : 1
+            guard hand.depth==order else {
+                throw DirectionFailure("第 \(i+1) 行指定的前后层次与当前演员叠放顺序冲突。侧面避让用 0，允许投影重叠时只能填写 \(order)。")
+            }
+        }
+        return commands
     }
 
     struct Sheet:Encodable {
@@ -5100,6 +5195,63 @@ struct DirectorEmbrace:Codable,Equatable,Sendable {
             let shoulder,elbow,wrist,palm:[Double]
             let lengths:[Double]
             let elbowSide:Int
+            var projectedDepth:Int { owner<target ? -1 : 1 }
+
+            // Intersect the artist's actual coloured horizontal runs
+            // with the open reach annulus of the three linked segments.
+            // These are measurements. No pose is installed from them.
+            func sections(_ figure:Figure) throws -> [[Int]] {
+                let low=max(0,abs(lengths[0]-lengths[1])-lengths[2],lengths[2]-lengths[0]-lengths[1])
+                let high=lengths.reduce(0,+)
+                var result=[[Int]]()
+                for line in figure.torsoSections {
+                    try Task.checkCancellation()
+                    let y=line[0],a=max(-240,line[1]),b=min(240,line[2])
+                    guard (-520...0).contains(y),a<=b else { continue }
+                    let dy=Double(y)-shoulder[1]
+                    var start:Int?
+                    for x in a...(b+1) {
+                        let dx=Double(x)-shoulder[0],d=hypot(dx,dy)
+                        if x<=b,d>low+1e-5,d<high-1e-5 {
+                            if start==nil { start=x }
+                        } else if let first=start {
+                            result.append([y,first,x-1])
+                            start=nil
+                        }
+                    }
+                }
+                return result
+            }
+
+            // Return intervals, never a replacement key, when a chosen
+            // contact is on paint but the specified wrist is out of reach.
+            func headings(_ hand:Hand,values:[Double],core:Rect) throws -> [[Int]] {
+                let a=Vec2(shoulder[0],shoulder[1]),w=Vec2(wrist[0],wrist[1])
+                var intervals=[[Int]]()
+                let fractions=Array(Set(values)).sorted()
+                for angle in -180...180 {
+                    if angle % 12==0 { try Task.checkCancellation() }
+                    let yaw=Double(angle)*Angle.deg2rad
+                    let target=hand.point-Vec2(cos(yaw),sin(yaw))*lengths[2]
+                    let d=target.distance(to:a)
+                    guard d>abs(lengths[0]-lengths[1])+1e-5,d<lengths[0]+lengths[1]-1e-5 else { continue }
+                    let ok=fractions.allSatisfy { fraction in
+                        let v=Hand.wrist(w,target,fraction,hand.via)
+                        let distance=v.distance(to:a)
+                        guard distance>abs(lengths[0]-lengths[1])+1e-6,distance<=lengths[0]+lengths[1]+1e-9 else { return false }
+                        if hand.depth != 0 { return true }
+                        let solution=IK.solve(root:a,l1:lengths[0],l2:lengths[1],target:v,bend:hand.side)
+                        let hinge=a+Vec2(cos(solution.a),sin(solution.a))*lengths[0]
+                        return DirectorStage.torsoPenetration(a,hinge,in:core)<=1e-6 &&
+                            DirectorStage.torsoPenetration(hinge,v,in:core)<=1e-6
+                    }
+                    guard ok else { continue }
+                    if let previous=intervals.last,previous[1]+1==angle {
+                        intervals[intervals.count-1][1]=angle
+                    } else { intervals.append([angle,angle]) }
+                }
+                return intervals
+            }
         }
         let shot:Int
         let event:String
@@ -5162,15 +5314,23 @@ struct DirectorEmbrace:Codable,Equatable,Sendable {
         }
 
         static let instructions="""
-        Direct the four arms on the actual drawings. Return ONLY one JSON object with shot (the supplied integer) and hands (four integer arrays in the supplied order). No time keys, text or edits to the originals. Each hand row is [x,y,angle,side] or [x,y,angle,side,dx,dy].
-        Every hand is ALREADY measured in its TARGET's local coordinates. Choose x,y on the target's painted torso. Its torsoSections are measured horizontal intervals [y,xMin,xMax], not a list of joints. Optional proposed marks are references. Place each hand independently according to the action. Respect the target identity. Core is the interior box [minX,minY,maxX,maxY] the upper and lower arm must stay outside. Only the palm may cross it.
-        Angle is the wrist-to-palm direction in degrees clockwise from screen right, -180 to 180. The full-contact wrist is [x,y] minus the palm length along this direction. Its distance from shoulder must be strictly between the difference and sum of the first two lengths. Preserve elbowSide when nonzero. For a straight arm choose 1 if the elbow is clockwise from the shoulder-to-wrist direction, -1 otherwise. The wrist follows the straight reach unless you specify dx,dy (-240…240 each) as its deviation at half reach, easing back onto both ends. The existing linkKeys control each hand's fraction of reach. Keep the whole reach within length and outside the partner's core. Respect the silhouette and natural joint angles.
+        Direct the four arms on the actual drawings. Return ONLY one JSON object with shot (the supplied integer) and hands (four integer arrays in the supplied order). No time keys, text or edits to the originals. Each hand row is [x,y,angle,side] or [x,y,angle,side,dx,dy,depth]. For a straight wrist route use dx=dy=0. The six values without depth are also valid.
+        Every hand is ALREADY measured in its TARGET's local coordinates. Choose x,y on the target's painted torso. Its torsoSections are measured horizontal intervals [y,xMin,xMax], not a list of joints. Optional proposed marks are references. Place each hand independently according to the action. Respect the target identity. The reach table for each hand lists the intervals of coloured torso which its own bones can reach for some palm direction. Core is the interior box [minX,minY,maxX,maxY]. With depth omitted or 0 keep the upper and lower arm outside the opposite core. If the story calls for wrapping across the other figure in projection, specify depth explicitly using this arm's projectedDepth. -1 passes behind the other actor, 1 in front. These are the actual available layer orders. Even when deliberately overlapping, the palm endpoint must still land on the other actor's paint.
+        Angle is the wrist-to-palm direction in degrees clockwise from screen right, -180 to 180. The full-contact wrist is [x,y] minus the palm length along this direction. Its distance from shoulder must be strictly between the difference and sum of the first two lengths. Preserve elbowSide when nonzero. For a straight arm choose 1 if the elbow is clockwise from the shoulder-to-wrist direction, -1 otherwise. The wrist follows the straight reach unless you specify dx,dy (-240…240 each) as its deviation at half reach, easing back onto both ends. The existing linkKeys control each hand's fraction of reach. Keep the whole reach within length. Distinguish projection overlap from a side contact. Respect the silhouette and natural joint angles.
         """
 
         func input(_ brief:String) throws -> String {
             let encoder=JSONEncoder()
             encoder.outputFormatting=[.sortedKeys,.withoutEscapingSlashes]
-            return DirectorBoard.storyField(brief)+"\nMeasured bodies and reach\n"+String(decoding:try encoder.encode(self),as:UTF8.self)
+            var ranges=""
+            for (i,hand) in hands.enumerated() {
+                let segments=try hand.sections(figures[hand.target])
+                ranges+="\nHand row \(i+1), projectedDepth \(hand.projectedDepth), reachable paint [y,xMin,xMax] \(segments)"
+                #if ANIMUSE_GLM_LIVE
+                print("Online palm reach · hand \(i+1) · \(segments.count) measured intervals · order \(hand.projectedDepth)")
+                #endif
+            }
+            return DirectorBoard.storyField(brief)+"\nMeasured bodies and reach\n"+String(decoding:try encoder.encode(self),as:UTF8.self)+ranges
         }
 
         func check(_ issue:DirectorEmbrace,parts:[[DirectorPart]],cut:Range<Int>) throws {
@@ -5196,17 +5356,27 @@ struct DirectorEmbrace:Codable,Equatable,Sendable {
                 let a=at(item.shoulder),w=at(item.wrist),lengths=item.lengths
                 let target=hand.point-Vec2(cos(hand.yaw),sin(hand.yaw))*lengths[2]
                 let d=a.distance(to:target),low=abs(lengths[0]-lengths[1]),high=lengths[0]+lengths[1]
-                if d<=low+1e-5 || d>=high-1e-5 {
-                    let angle=(hand.point-a).angle*Angle.rad2deg
-                    problems.append(name+" 肩腕距 \(DirectorInk.coordinate(d))，应在 \(DirectorInk.coordinate(low))…\(DirectorInk.coordinate(high)) 内。肩到掌的方位角 \(Int(angle.rounded()))°，请调整落点或掌向。")
-                    continue
-                }
                 let core=DirectorStage.embraceTorsoCore(body.art.bounds)
                 let values=times.map { weights.amount($0,channel:i) }
+                func report(_ reason:String) throws -> String {
+                    let bands=try item.headings(hand,values:values,core:core)
+                    #if ANIMUSE_GLM_LIVE
+                    print("Online wrist feasibility · row \(i+1) · \(bands.count) ranges · depth \(hand.depth) · \(values.count) samples")
+                    #endif
+                    if !bands.isEmpty {
+                        return name+reason+" 固定该落点、腕弧与叠放关系时，整段通过几何检查的掌向区间为 \(bands.prefix(8))°。"
+                    }
+                    let order=hand.depth==0 ? " 若确需在前后层叠过对方躯干，请明确指定 depth \(item.projectedDepth)。" : ""
+                    return name+reason+" 以该落点和腕弧尝试所有整数掌向均不可达。请改动落点或腕弧。"+order
+                }
+                if d<=low+1e-5 || d>=high-1e-5 {
+                    problems.append(try report(" 肩腕距 \(DirectorInk.coordinate(d))，应在 \(DirectorInk.coordinate(low))…\(DirectorInk.coordinate(high)) 内。"))
+                    continue
+                }
                 let routes=DirectorStage.embraceRoutes(shoulder:a,restWrist:w,contact:hand.point,palm:lengths[2],
                     upper:lengths[0],lower:lengths[1],restYaw:(at(item.palm)-w).angle,preferredYaw:hand.yaw,
                     bend:hand.side,straight:false,core:core,amounts:values,exact:hand)
-                if routes.isEmpty { problems.append(name+" 腕部过渡超过臂长或前臂穿过躯干核心，请核对落点、掌向和腕部弧线。") }
+                if routes.isEmpty { problems.append(try report(" 过渡时肩腕距越界，或手臂穿过未授权交叠的躯干。")) }
             }
             if !problems.isEmpty { throw DirectionFailure(problems.joined(separator:"\n")) }
         }
@@ -5371,17 +5541,42 @@ struct DirectorFloorInk:Codable,Equatable,Sendable {
 /// Inputs are measured only on this production's own rig after rehearsal.
 /// No finger shapes, colours, joints or occlusion are generated by the rig.
 struct DirectorGripInk:Codable,Equatable,Sendable {
-    enum CodingKeys:String,CodingKey,CaseIterable { case paths,split,objectOver,extend }
+    enum CodingKeys:String,CodingKey,CaseIterable { case paths,split,objectOver,extend,replace,under }
     let paths:[String]
     let split:Bool
     var objectOver:Bool? = nil
     // Opt-in for a newly drawn silhouette connected to the old one.
     // The submitted vectors are never clipped or inflated by the engine.
     var extend:Bool? = nil
+    var replace:[Int]? = nil
+    var under:[String]? = nil
     static let tag="director:grip-ink:"
+    static let rearTag="director:grip-behind:"
+
+    struct LocalMark:Encodable,Sendable {
+        let id:Int
+        let pigment:String
+        let outline:[[Int]]
+    }
+    struct Painting {
+        let fore,back:VectorArt
+        let retiring:Set<Int>
+        var fresh:VectorArt { VectorArt(shapes:back.shapes+fore.shapes) }
+        func remaining(_ art:VectorArt) throws -> VectorArt {
+            var result=art
+            // Keep point addresses and skin weights identical. Only
+            // explicitly retired marks cease contributing coverage.
+            for i in retiring {
+                guard result.shapes.indices.contains(i) else { throw DirectorInk.required }
+                result.shapes[i].opacity=0
+            }
+            return result
+        }
+    }
 
     struct Socket {
         let wrist,palm:Vec2
+        let protected:Set<Int>
         let arm:VectorArt
         let fit:DirectorInk.Registration
 
@@ -5394,6 +5589,7 @@ struct DirectorGripInk:Codable,Equatable,Sendable {
             let unit=span*3.2/960
             fit = .init(scale:unit,dx:center.x-480*unit,dy:center.y-480*unit)
             arm=hand.art
+            protected=Set((hand.fingers ?? []).flatMap { Array($0.slots(in:hand.art) ?? 0..<0) })
             wrist=limb.tip
             palm=end
         }
@@ -5404,6 +5600,33 @@ struct DirectorGripInk:Codable,Equatable,Sendable {
 
         /// Probe actual painted boundaries, never off-contour handles.
         /// Five independently bound digits have their own span checks.
+        // Report only static marks wholly contained in the artist's
+        // local hand board and extending beyond the wrist. A sleeve,
+        // animated finger or partly cropped contour stays locked.
+        func distal() throws -> [LocalMark] {
+            let axis=palm-wrist,denominator=axis.dot(axis)
+            let inverse=map.inverted
+            var rows=[LocalMark]()
+            for (i,shape) in arm.shapes.enumerated() where !protected.contains(i) && shape.opacity>0.01 {
+                try Task.checkCancellation()
+                let points=LiveCloth.polygon(shape)
+                guard points.count>=3,denominator>0 else { continue }
+                var along = -Double.infinity
+                let owned=points.allSatisfy { pt in
+                    let q=inverse.apply(pt)
+                    let t=(pt-wrist).dot(axis)/denominator
+                    along=max(along,t)
+                    return q.x>=0 && q.x<=960 && q.y>=0 && q.y<=960 && t>=(-0.4)
+                }
+                guard owned,along>0.2 else { continue }
+                let n=min(24,points.count)
+                let ring=(0..<n).map { local(points[$0*points.count/n]) }
+                rows.append(.init(id:i,pigment:shape.fillHex,outline:ring))
+                if rows.count==24 { break }
+            }
+            return rows
+        }
+
         func outsideHand(_ part:DirectorPart) throws -> (path:Int,at:Vec2)? {
             guard let limb=part.limb,limb.end != nil else { return nil }
             let digits=Set((part.fingers ?? []).flatMap { Array($0.slots(in:part.art) ?? 0..<0) })
@@ -5485,15 +5708,28 @@ struct DirectorGripInk:Codable,Equatable,Sendable {
             }
         }
 
-        func compile(_ issue:DirectorGripInk) throws -> VectorArt {
+        func compile(_ issue:DirectorGripInk) throws -> Painting {
+            let removing=issue.replace ?? [],rear=issue.under ?? []
+            let replacement = !removing.isEmpty || !rear.isEmpty
+            let all=issue.paths+rear
             guard !issue.split || issue.objectOver != true,
                   issue.extend != true || issue.split,
-                  issue.paths.count<=28,issue.paths.reduce(0,{ $0+$1.utf8.count })<=14_000,
+                  !replacement || (issue.split && !rear.isEmpty),
+                  removing.count<=16,Set(removing).count==removing.count,
+                  all.count<=28,all.reduce(0,{ $0+$1.utf8.count })<=14_000,
                   !issue.split || !issue.paths.isEmpty else {
-                throw DirectionFailure("手部局部作画最多 28 笔，分层遮挡时前景须有真实笔画。extend 要求 split 为 true 且不能选 objectOver。")
+                throw DirectionFailure("手部局部作画前后共最多 28 笔。换笔请用 replace 指明最多 16 条旧笔号，同时提交 under 底层和 paths 前景。分层和扩展均要求 split 为 true，不可同时选 objectOver。")
             }
             let pen=DirectorInk.character
-            let rows=try pen.layer(issue.paths,magnification:1/fit.scale)
+            if !removing.isEmpty {
+                let slots=Set(try distal().map(\.id))
+                guard Set(removing).isSubset(of:slots) else {
+                    throw DirectionFailure("replace 只能选择本次 replaceable 中的静态手部笔号。")
+                }
+            }
+            let nearRows=try pen.layer(issue.paths,magnification:1/fit.scale)
+            let farRows=rear.isEmpty ? [] : try pen.layer(rear,magnification:1/fit.scale)
+            let rows=nearRows+farRows
             let tolerance=max(0.75,min(4,palm.distance(to:wrist)*0.15))
             let covers=DirectorDrawing.Retouch.paintCoverage(arm,tolerance:tolerance)
             var shapes=[VectorShape]()
@@ -5505,7 +5741,7 @@ struct DirectorGripInk:Codable,Equatable,Sendable {
                 }
                 let points=LiveCloth.polygon(shape)
                 guard var previous=points.last else { throw DirectorInk.required }
-                if issue.extend==true {
+                if issue.extend==true || replacement {
                     shapes.append(shape)
                     continue
                 }
@@ -5521,9 +5757,29 @@ struct DirectorGripInk:Codable,Equatable,Sendable {
                 }
                 shapes.append(shape)
             }
-            let extra=VectorArt(shapes:shapes)
-            if issue.extend==true { try checkConnection(extra,to:arm) }
-            return extra
+            let paint=Painting(fore:VectorArt(shapes:Array(shapes.prefix(nearRows.count))),
+                               back:VectorArt(shapes:Array(shapes.dropFirst(nearRows.count))),retiring:Set(removing))
+            if replacement || issue.extend==true { try check(paint,over:arm) }
+            return paint
+        }
+
+        func check(_ paint:Painting,over base:VectorArt) throws {
+            let retained=try paint.remaining(base)
+            let extra=paint.fresh
+            try checkConnection(extra,to:retained)
+            if !paint.retiring.isEmpty || !paint.back.shapes.isEmpty {
+                let field=VectorArt(shapes:retained.shapes+extra.shapes)
+                let covers=DirectorDrawing.Retouch.paintCoverage(field,tolerance:fit.scale*1.5)
+                guard covers(wrist),covers(palm) else {
+                    throw DirectionFailure("替换后的手部必须保留手腕 \(local(wrist)) 和掌端 \(local(palm)) 两个实色连接点。保留需要的旧笔或重画 under。")
+                }
+                if !paint.retiring.isEmpty {
+                    let layer=DirectorDrawing.Retouch.paintCoverage(extra,tolerance:0)
+                    guard layer(palm) else {
+                        throw DirectionFailure("换掉原手部后，请在 under 或 paths 的新实色中画出原握点 \(local(palm))。")
+                    }
+                }
+            }
         }
     }
 
@@ -5676,6 +5932,7 @@ struct DirectorGripInk:Codable,Equatable,Sendable {
         let socket:Socket
         let armOver:Bool
         let views:[Exposure]
+        let replaceable:[LocalMark]
         private let samples:[ExposureCheck]
         private let poses:[VectorArt]
 
@@ -5717,6 +5974,10 @@ struct DirectorGripInk:Codable,Equatable,Sendable {
             armID=arm.id
             socket=place
             armOver=issue.armOver
+            let unique=board.boundObjects(m.reference.actor)==[name]
+            let ready=arm.art?.shapes.map(\.commands)==place.arm.shapes.map(\.commands) &&
+                posed.allSatisfy { $0.shapes.count==place.arm.shapes.count }
+            replaceable=(unique && ready) ? try place.distal() : []
             views=data
             samples=footprints
             poses=posed
@@ -5728,18 +5989,26 @@ struct DirectorGripInk:Codable,Equatable,Sendable {
                 let wrist,palm:[Int]
                 let armOver:Bool
                 let samples:[Exposure]
+                let replaceable:[LocalMark]
             }
             let request=Request(object:name,wrist:socket.local(socket.wrist),palm:socket.local(socket.palm),
-                                armOver:armOver,samples:views)
+                                armOver:armOver,samples:views,replaceable:replaceable)
+            #if ANIMUSE_GLM_LIVE
+            print("Online local palm survey · \(replaceable.count) static paths · \(views.count) views")
+            #endif
             let encoder=JSONEncoder()
             encoder.outputFormatting=[.sortedKeys,.withoutEscapingSlashes]
             return DirectorBoard.storyField(brief)+"\nMeasured exposure data:\n"+String(decoding:try encoder.encode(request),as:UTF8.self)
         }
 
         func validate(_ issue:DirectorGripInk) throws {
-            let art=try socket.compile(issue)
-            if issue.extend==true {
-                for base in poses { try socket.checkConnection(art,to:base) }
+            let paint=try socket.compile(issue)
+            guard paint.retiring.isSubset(of:Set(replaceable.map(\.id))) else {
+                throw DirectionFailure("换笔只能指定实际可重画的静态手部，不能移除袖子、关节或独立运动的手指。")
+            }
+            let art=paint.fore
+            if issue.extend==true || !paint.back.shapes.isEmpty {
+                for base in poses { try socket.check(paint,over:base) }
             }
             if !issue.split {
                 if armOver,issue.objectOver != true,
@@ -5772,8 +6041,9 @@ struct DirectorGripInk:Codable,Equatable,Sendable {
     Act as the original key artist for this contact. You own every mark and depth choice. Compare your drawing of the hand with the object at the actual rehearsed exposures. Decide what the hand does and which finger planes, if any, should pass over the object. Work out the gesture, weight, separations, joint arcs, edge hierarchy and reflected colour from these paintings and the story. Draw only the necessary hand surfaces, accents and tapered creases. No second hand, object, background or lettering. Read the outer contour as well as the colours. Where a finger turns around an edge, choose where it disappears and reappears. A dot or a disc does not describe a joint. Distinguish contact shadows, nail and skin only when visible in this view. If a missing part would extend beyond the old silhouette, set extend:true with split:true. Each new shape must overlap the existing solid hand or be connected to it by your other solid shapes, including across the measured poses. Otherwise keep all marks inside the coloured hand. The new art is rigidly attached to the palm, shared by the exposures.
     Each hand and prop grid is a separate unoccluded painting in the SAME palm coordinates. Each has its own pigment key. Dot means empty. Read rows from top down. Cell (column i, row j), zero based, is centred at (15+30*i,15+30*j). x right, y down. wrist and palm use these same enlarged coordinates, independent of screen rotation. Each edges row gives [y,leftmostPaint,rightmostPaint] measured more finely around the occupied grid cells at that y. There may be gaps inside that span. Compare silhouettes before drawing the new boundary. The object contact is palm. Check for overlap and keep the object readable as it turns.
     Each exposure gives percentOutsideHand, the actual fraction of object ink that would survive a full hand matte. Check all closeUp exposures. Zero with armOver true hides the entire subject. In this case draw your foreground finger surfaces and use split true, or explicitly choose objectOver true to put the object over the hand. objectOver is optional, only with split false. Never return a concealed close-up subject.
-    Reply only with JSON containing paths, split and optionally objectOver or extend. paths is an ordered array of up to 28 filled contours, back to front. Each string starts with six RGB hex digits, a space, then M x y, at least two L x y or Q cx cy x y or C ax ay bx by x y segments and Z. For a tapered line use RRGGBB K x0 y0 ax ay bx by x1 y1 startWidth middleWidth endWidth, or K x0 y0 cx cy x1 y1 startWidth middleWidth endWidth for a quadratic. No Z. Keep coordinates and controls in 0…960. Use your existing palette where appropriate.
-    split true puts JUST the new painted shapes in front of the object, exposing the object over the rest of the hand. Draw solid skin patches there, with details on those patches. split false without objectOver retains your previous armOver depth decision and adds only surface details to the hand. You may deliberately keep the current image with paths empty and split false. No engine-drawn marks will be added.
+    Reply only with JSON containing paths, split and optionally objectOver, extend, replace or under. paths is an ordered array of filled contours, back to front. At most 28 strokes total across paths and under.
+    To redraw a coarse hand, use split true. You may add "under", the actual hand painting BEHIND the object, and draw only the nearer surfaces in "paths". The two arrays each have their own zero-based stroke addresses. To retire old coarse contours also include "replace" with up to 16 integer IDs from replaceable. Each ID refers to one complete original hand path, measured in this same enlarged space, with pigment and a sampled outline. A replaced path becomes invisible for this actor across shots. Preserve the wrist connection and cover the real palm contact with new paint. Both planes must connect to retained ink in each view. Redraw the masses behind the grasp in under before describing the nearer overlapping strokes. Avoid redundant digits, repeated circular ends, and the same knuckle drawn twice. New surfaces may extend the old silhouette. Use neither field if unnecessary. Each string starts with six RGB hex digits, a space, then M x y, at least two L x y or Q cx cy x y or C ax ay bx by x y segments and Z. For a tapered line use RRGGBB K x0 y0 ax ay bx by x1 y1 startWidth middleWidth endWidth, or K x0 y0 cx cy x1 y1 startWidth middleWidth endWidth for a quadratic. No Z. Keep coordinates and controls in 0…960. Use your existing palette where appropriate.
+    split true puts JUST the strokes in paths in front of the object, exposing the object over the rest of the hand. Draw solid skin patches there, with details on those patches. split false without objectOver retains your previous armOver depth decision and adds only surface details to the hand. You may deliberately keep the current image with paths empty and split false. No engine-drawn marks will be added.
     """
 }
 

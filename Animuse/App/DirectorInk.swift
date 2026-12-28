@@ -248,7 +248,7 @@ enum DirectorInk:String,Sendable {
             return words.joined(separator:" ")
         }
 
-        private func anchors(_ input:[Int],from:Int=0,limit:Int?=nil) -> [Int] {
+        func anchors(_ input:[Int],from:Int=0,limit:Int?=nil) -> [Int] {
             var result=input
             for i in input.indices where i>=from && i<(limit ?? input.count) {
                 guard (-9999...9999).contains(input[i]) else { continue }
@@ -291,7 +291,7 @@ enum DirectorInk:String,Sendable {
             out.inkMovement=part.inkMovement.map(actorTrack)
             out.limb=part.limb.map { anchors($0) }
             out.embrace=part.embrace.map { anchors($0) }
-            out.trail=part.trail.map { .init(points:anchors($0.points),flex:$0.flex) }
+            out.trail=part.trail.map { .init(points:anchors($0.points),flex:$0.flex,keys:$0.keys) }
             out.hair=part.hair?.map { anchors($0,from:2,limit:6) }
             out.fingers=part.fingers?.map { anchors($0,from:2,limit:6) }
             return out
@@ -385,6 +385,7 @@ enum DirectorInk:String,Sendable {
         let medium:DirectorInk
         let partNames:[String]
         let contacts:[[Int]?]
+        let trails:[DirectorDrawing.Piece.Trail?]
         let ground:[Ground?]
         let cel:[[Int]?]
         let rows:[[String]]
@@ -448,7 +449,7 @@ enum DirectorInk:String,Sendable {
         if let prop=drawing as? DirectorPropDrawing { gradients=[prop.washes] }
         else if let set=drawing as? DirectorScenery { gradients=set.pieces.map(\.washes) }
         else { gradients=parts.map(\.washes) }
-        return Proof(medium:self,partNames:parts.map(\.part),contacts:parts.map(\.embrace),ground:parts.map(\.ground),cel:parts.map(\.cel),rows:rows,mouths:cels,
+        return Proof(medium:self,partNames:parts.map(\.part),contacts:parts.map(\.embrace),trails:parts.map(\.trail),ground:parts.map(\.ground),cel:parts.map(\.cel),rows:rows,mouths:cels,
                      eyeGroups:parts.first(where:{ $0.part=="头" })?.eyeGroups,
                      faceMap:parts.first(where:{ $0.part=="头" })?.faceMap,backing:parts.map { $0.underpaint ?? [] },
                      registration:Registration(parts),
@@ -2127,6 +2128,7 @@ extension DirectorInk {
         case detailPigment
         case detailSection(DirectorDetail.Section)
         case run(Int,[String],blocked:DirectorFinish.Obstruction?=nil)
+        case runBatch([DirectorFinish.RunFault],[String])
         case stacking
         case targets([Int],[Int])
         case reveal(Int,Int,Int,Range<Int>,[Int],[Int])
@@ -2149,6 +2151,7 @@ extension DirectorInk {
             case .seams: return "结构补笔"
             case .strokes: return "布景错笔"
             case .marks: return "精描错笔"
+            case let .runBatch(faults,_): return "精描 \(faults.count) 组"
             case .tones: return "底色色阶"
             case .tonePatch: return "单个底稿色面"
             case .finishMotion: return "精描运动"
@@ -2215,7 +2218,7 @@ extension DirectorInk {
 
         var localFinish:Bool {
             switch self {
-            case .marks,.run,.tones,.tonePatch,.finishMotion: return true
+            case .marks,.run,.runBatch,.tones,.tonePatch,.finishMotion: return true
             default: return false
             }
         }
@@ -2331,12 +2334,27 @@ extension DirectorInk {
             }
             if case let .acting(rows)=self,let source=source as? DirectorGestures {
                 guard (1...6).contains(rows.count),rows.allSatisfy(source.actions.indices.contains),
-                      let all=try? JSONEncoder().encode(source),all.count<=72_000 else { return nil }
-                let labels=rows.map { i in
-                    let row=source.actions[i]
-                    return "(shot \(row.shot), actor \(row.actor))"
-                }.joined(separator:", ")
-                return "\nEarlier actions as data. Repair ONLY \(labels) in this order.\n"+String(decoding:all,as:UTF8.self)
+                      Set(rows).count==rows.count else { return nil }
+                let editable=rows.map { source.actions[$0] }
+                let patch=DirectorGestures(actions:editable)
+                guard let bytes=try? JSONEncoder().encode(patch),bytes.count<=48_000 else { return nil }
+                // An invalid action can share a boundary with a valid
+                // one. Include only the locked endpoint, not its curves.
+                var pins=[String]()
+                for i in source.actions.indices where !rows.contains(i) {
+                    let fixed=source.actions[i]
+                    for action in editable where action.actor==fixed.actor && abs(fixed.shot-action.shot)==1 {
+                        let left=fixed.shot<action.shot
+                        for curve in fixed.curves {
+                            let key=left ? curve.keys.last : curve.keys.first
+                            guard let key,key.degrees != 0 else { continue }
+                            let time=left ? 0 : 100
+                            pins.append("shot \(action.shot) actor \(action.actor) \(curve.joint.rawValue) at \(time)% = \(key.degrees)°, link true")
+                        }
+                    }
+                }
+                let ids=editable.map { "(shot \($0.shot), actor \($0.actor))" }.joined(separator:", ")
+                return "\nOnly \(rows.count) editable pairs \(ids). Locked boundary constraints: \(pins). Return only these affected actions with corrections. Previous editable data:\n"+String(decoding:bytes,as:UTF8.self)
             }
             if case let .fields(unit)=self,let board=source as? DirectorBoard { return unit.input(board) }
             if case let .placement(indices)=self,let board=source as? DirectorBoard {
@@ -2415,6 +2433,25 @@ extension DirectorInk {
                 guard let paint=source as? DirectorFinish,let tones=paint.tones,
                       let bytes=try? JSONEncoder().encode(tones),bytes.count<=12_000 else { return nil }
                 return "\nPrevious tones only. Data:\n"+String(decoding:bytes,as:UTF8.self)
+            }
+            if case let .runBatch(faults,layers)=self {
+                guard let paint=source as? DirectorFinish,(2...12).contains(faults.count) else { return nil }
+                struct Group:Encodable {
+                    let run:Int
+                    let reason:String
+                    let keepLayer:Bool
+                    let paint:DirectorFinish.Run
+                }
+                var items=[Group]()
+                for failure in faults {
+                    guard paint.runs.indices.contains(failure.run) else { return nil }
+                    let current=paint.runs[failure.run]
+                    items.append(.init(run:failure.run,reason:failure.why,keepLayer:layers.contains(current.on),paint:current))
+                }
+                let encoder=JSONEncoder()
+                encoder.outputFormatting=[.sortedKeys,.withoutEscapingSlashes]
+                guard let data=try? encoder.encode(items),data.count<=62_000 else { return nil }
+                return "\nReturn exactly \(items.count) revisions with run numbers \(items.map(\.run)). The following data names every editable group, its problem and its original paint.\n"+String(decoding:data,as:UTF8.self)
             }
             if case let .run(i,layers,blocked)=self {
                 guard let paint=source as? DirectorFinish,paint.runs.indices.contains(i) else { return nil }
@@ -2585,7 +2622,7 @@ extension DirectorInk {
                   names.contains("头"),names.contains("躯干") else { return nil }
             let chosen:[DirectorDrawing.Piece]
             switch self {
-            case .strokes,.track,.stacking,.marks,.run,.tones,.tonePatch,.finishMotion,.poses,.placement,.fields,.acting,.framing,.expressionKeys,.expressionPoses,.objectTurns,.objectDesign,.objectTones,.localLines,.detailPigment,.detailSection,.targets,.reveal,.planes,.surfacePaint: return nil
+            case .strokes,.track,.stacking,.marks,.run,.runBatch,.tones,.tonePatch,.finishMotion,.poses,.placement,.fields,.acting,.framing,.expressionKeys,.expressionPoses,.objectTurns,.objectDesign,.objectTones,.localLines,.detailPigment,.detailSection,.targets,.reveal,.planes,.surfacePaint: return nil
             case let .seams(targets):
                 guard (1...5).contains(targets.count),Set(targets).count==targets.count,
                       Set(targets).isSubset(of:Set(names)),Set(targets).isSubset(of:["躯干","近臂","远臂","近腿","远腿"]),
@@ -2687,7 +2724,7 @@ extension DirectorInk {
                 """
             case .acting:
                 return DirectorGestures.Commission.instructions+"""
-                \nLOCAL ACTING REVISION. Return only {"actions":[...]} with the specified shot/actor pairs in the requested order. Give complete corrected curves and keep the other issued body or step keys on those actions unless they also failed. Read all other actions for continuity. Leave every unlisted action out of this reply. Its existing keys are locked. An empty reply is not a correction.
+                \nLOCAL ACTING REVISION. Return only {"actions":[...]} with the specified shot/actor pairs in the requested order. Give complete corrected curves and keep the other issued body or step keys on those actions unless they also failed. Respect any locked boundary constraints. Leave every unlisted action out of this reply. Its existing keys are locked. An empty reply is not a correction.
                 """
             case .placement:
                 return """
@@ -2708,6 +2745,11 @@ extension DirectorInk {
             case .tones:
                 return """
                 LOCAL FINISH REDRAW. Your new marks are locked. Return ONLY an object {"tones":[...]} with corrected gradients on the EXISTING drawing. Keep your other correct ranges. At most 16 ranges. Each has "on" (original layer name), "first" (0-based path index), "count" (positive path count), "wash" with "to" (six RGB hex digits) and "angle" (0…360) OR "radial" ([cx,cy,radius] with centre 0…100 and radius 1…200). Both ends fully opaque. Do not cover lights or the row specified by the first number of cel. Use only unlocked layers. Each range must end BEFORE the layer's "before" index and not overlap any other range. If no change to the old surfaces is needed return {"tones":[]}.
+                """
+            case .runBatch:
+                return """
+                LOCAL FINISH REDRAW. Return {"revisions":[...]} only. Each entry contains "run" (the supplied zero-based integer) and "set" (only fields YOU want to change on that run). Keep the on name if keepLayer is true. Omitted fields stay locked. Use null to remove an optional field, e.g. brush or offsets. To change strokes, set paths to the complete corrected array of strings for that run. If the drawing works better without a faulty group, you may instead submit {"run":N,"omit":true}. Use every listed run number once. Keep at least one painted group. Leave all approved groups alone.
+                Each T mark after the colour has x y width for EACH point, 6 numbers for two points or 9 for three. Endpoint widths may taper to zero. For a cubic use K with 8 coordinates and 3 widths. A brush accepts only 1–4 T strokes, 2–8 points each. Omit offsets, toward and at with a brush. Keep every mark and copy inside the canvas. Use follow only where that plate already moves.
                 """
             case .run:
                 return """
@@ -2972,21 +3014,48 @@ extension DirectorInk {
                 guard rows != plan.camera,let next=DirectorCameraPlan(camera:rows) as? T else { throw wrong }
                 return next
             case let .acting(rows):
-                let invalid=DirectionFailure("仅在 actions 中依次提交列出的镜号和演员，保留两项编号，并重交各自完整曲线。",redraw:self)
-                guard let source=draft as? DirectorGestures,data.count<=48_000,Set(raw.keys)==["actions"],
-                      let entries=raw["actions"] as? [[String:Any]],entries.count==rows.count,
-                      entries.allSatisfy({ entry in
-                          let names=Set(entry.keys)
-                          return names.isSuperset(of:["shot","actor","curves"]) &&
-                              names.isSubset(of:["shot","actor","curves","body","steps","allowPelvisFit","bend"])
-                      }),
-                      let fix=try? decoder.decode(DirectorGestures.self,from:data) else { throw invalid }
-                var revised=source.actions
-                for (i,proposal) in zip(rows,fix.actions) {
-                    guard revised.indices.contains(i),revised[i].shot==proposal.shot,revised[i].actor==proposal.actor else { throw invalid }
-                    revised[i]=proposal
+                guard let source=draft as? DirectorGestures,rows.allSatisfy(source.actions.indices.contains) else { throw bad }
+                func retry(_ why:String,_ n:Int=0) -> DirectionFailure {
+                    #if ANIMUSE_GLM_LIVE
+                    if GLM54LiveTest.enabled { print("Online action revision fault · \(why) · \(n) · \(rows.count) editable") }
+                    #endif
+                    return DirectionFailure("补充动作修订 · "+why+"。只给指定的 \(rows.count) 组动作，每组保留 shot 和 actor 编号并完整填写 curves 数组。",redraw:self)
                 }
-                guard revised != source.actions,let result=DirectorGestures(actions:revised) as? T else { throw invalid }
+                guard data.count<=48_000,Set(raw.keys)==["actions"],
+                      let entries=raw["actions"] as? [[String:Any]],!entries.isEmpty,entries.count<=source.actions.count else {
+                    throw retry("只接受非空的 actions 数组，每个镜号和演员组合仅交一次")
+                }
+                for (j,entry) in entries.enumerated() {
+                    let names=Set(entry.keys)
+                    guard names.isSuperset(of:["shot","actor","curves"]),
+                          names.isSubset(of:["shot","actor","curves","body","steps","allowPelvisFit","bend"]) else {
+                        throw retry("第 \(j+1) 项字段不符。只需 shot、actor、curves，另可保留 body、steps、allowPelvisFit、bend")
+                    }
+                }
+                let fix:DirectorGestures
+                do { fix=try decoder.decode(DirectorGestures.self,from:data) }
+                catch let error as DecodingError {
+                    let context:DecodingError.Context
+                    switch error {
+                    case let .dataCorrupted(c),let .keyNotFound(_,c),let .typeMismatch(_,c),let .valueNotFound(_,c): context=c
+                    @unknown default: throw retry("动作数据不能解析")
+                    }
+                    let site=context.codingPath.compactMap { key -> String? in
+                        if let n=key.intValue { return "[\(n)]" }
+                        return ["actions","actor","shot","curves","joint","keys","link","phrasing","body","steps","bend"].contains(key.stringValue) ? "."+key.stringValue : nil
+                    }.joined()
+                    throw retry("解析失败 \(site)，数组编号从零开始。joint 使用声明的关节名，keys 为整数关键帧数组，phrasing 用 precise 或 fluid")
+                }
+                var revised=source.actions,seen=Set<Int>()
+                for (j,proposal) in fix.actions.enumerated() {
+                    guard let i=revised.firstIndex(where:{ $0.shot==proposal.shot && $0.actor==proposal.actor }),
+                          seen.insert(i).inserted else { throw retry("第 \(j+1) 项重复或另改了镜号和演员") }
+                    if rows.contains(i) { revised[i]=proposal }
+                    else if proposal != source.actions[i] { throw retry("第 \(j+1) 项越过可修改范围，请删除所有已通过的动作") }
+                }
+                let missing=rows.filter { !seen.contains($0) }
+                if let i=missing.first { throw retry("缺少第 \(source.actions[i].shot) 镜演员 \(source.actions[i].actor)",missing.count) }
+                guard revised != source.actions,let result=DirectorGestures(actions:revised) as? T else { throw retry("送回的关键帧与上次完全相同，请按上一轮给出的限制修正") }
                 return result
             case let .fields(unit):
                 guard let board=draft as? DirectorBoard else { throw bad }
@@ -3084,6 +3153,48 @@ extension DirectorInk {
                 }
                 paint.tones=items
                 if let result=paint as? T { return result }
+            case let .runBatch(faults,layers):
+                guard var paint=draft as? DirectorFinish,data.count<=72_000,Set(raw.keys)==["revisions"],
+                      let list=raw["revisions"] as? [[String:Any]],list.count==faults.count else {
+                    throw DirectionFailure("请只给 revisions 数组，逐一修改全部 \(faults.count) 个指定精描组。",redraw:self)
+                }
+                var open=Set(faults.map(\.run)),omit=Set<Int>()
+                let fields=Set(DirectorFinish.Run.CodingKeys.allCases.map(\.stringValue))
+                for row in list {
+                    guard let i=row["run"] as? Int,open.remove(i) != nil,paint.runs.indices.contains(i) else {
+                        throw DirectionFailure("revisions 须逐个使用原始 run 编号且不能重复。",redraw:self)
+                    }
+                    let bytes=try JSONSerialization.data(withJSONObject:row)
+                    if Set(row.keys)==["run","omit"],let take=try? decoder.decode(Withdrawal.self,from:bytes),take.run==i,take.omit {
+                        omit.insert(i)
+                        continue
+                    }
+                    let old=paint.runs[i]
+                    guard Set(row.keys)==["run","set"],let change=row["set"] as? [String:Any],
+                          !change.isEmpty,Set(change.keys).isSubset(of:fields),
+                          var wire=try JSONSerialization.jsonObject(with:JSONEncoder().encode(old)) as? [String:Any] else {
+                        throw DirectionFailure("run \(i) 的 set 只给修改的字段，删除可选字段请写 null。",redraw:self)
+                    }
+                    for (key,value) in change {
+                        if value is NSNull { wire.removeValue(forKey:key) }
+                        else { wire[key]=value }
+                    }
+                    let update=try JSONSerialization.data(withJSONObject:wire)
+                    guard let fresh=try? decoder.decode(DirectorFinish.Run.self,from:update),
+                          fresh != old,layers.contains(fresh.on),!layers.contains(old.on) || fresh.on==old.on,
+                          fresh.paths==old.paths || (1...max(24,old.paths.count)).contains(fresh.paths.count) else {
+                        throw DirectionFailure("run \(i) 未修改或字段无效。保留已登记的 on，若改 paths 请交完整非空数组。",redraw:self)
+                    }
+                    paint.runs[i]=fresh
+                }
+                // Apply omissions after all edits. Never shift the address
+                // of a later edit, or grant it access to an accepted group.
+                guard open.isEmpty,omit.count<paint.runs.count else {
+                    throw DirectionFailure("核对全部编号，至少保留一组有效精描。",redraw:self)
+                }
+                for i in omit.sorted(by:>) { paint.runs.remove(at:i) }
+                guard let result=paint as? T else { throw bad }
+                return result
             case let .run(i,layers,_):
                 let invalid=DirectionFailure("请仅重画所列精描组。run 用原来的整数下标，paint 提供完整的 on、paths 和必要的运动绑定。",redraw:self)
                 guard var paint=draft as? DirectorFinish,paint.runs.indices.contains(i),
