@@ -1412,6 +1412,20 @@ struct DirectorDrawing:Decodable {
         // A commission may keep the other parts while a damaged path list
         // is redrawn. No object with an outstanding issue can be staged.
         private(set) var inkFailure:String?
+        // A malformed motion payload is the last element decoded
+        // after its art. A repair may only clear this precise failure.
+        private(set) var pendingMotion=false
+        mutating func registerMovement(_ motion:DirectorInk.Movement) throws {
+            guard directPaths,!paths.isEmpty,DirectorPartLayout.freeOwner(part) != nil,
+                  inkFailure==nil || pendingMotion,motion.mount==nil,motion.joins==nil,
+                  motion.displacementUnit==nil,motion.run==nil else {
+                throw DirectionFailure("只有带编号的独立层可交 movement，省略 mount、joins、run 和 displacementUnit。")
+            }
+            try motion.check(paths.count,shots:1440)
+            inkMovement=motion
+            pendingMotion=false
+            inkFailure=nil
+        }
         var underpaint:[String]? = nil
         var ground:DirectorInk.Ground? = nil
         var portrait:DirectorPortrait? = nil
@@ -1480,7 +1494,10 @@ struct DirectorDrawing:Decodable {
                                 if let i=key.intValue { return "[\(i)]" }
                                 return ["keys","opacity","pivot","linear","run","pins"].contains(key.stringValue) ? key.stringValue : nil
                             }.joined() ?? ""
-                            throw DirectionFailure("movement 格式不符 "+path+"。请提交含 keys 的对象，关键帧按镜头和时间排列。")
+                            #if ANIMUSE_GLM_LIVE
+                            print("Online movement schema · \(path) · expected integer arrays")
+                            #endif
+                            throw DirectionFailure("movement 格式不符 "+path+"。每条 keys 只用整数。按镜头和时间排列。opacity 是另列的一维整数数组。pivot 是两个或四个整数。")
                         }
                         guard track.mount==nil,track.joins==nil else { throw DirectionFailure("movement.mount 仅用于场景图层。") }
                         guard track.displacementUnit==nil else {
@@ -1492,6 +1509,7 @@ struct DirectorDrawing:Decodable {
                 } catch let issue as DirectionFailure {
                     guard decoder.userInfo[DirectorInk.allowRedraw] as? Bool==true else { throw issue }
                     let site=compiled.count==rows.count ? attachment : "paths[\(compiled.count)]"
+                    pendingMotion=site=="movement" && DirectorPartLayout.freeOwner(part) != nil
                     inkFailure=site+" · "+issue.message
                     // These rows only guide a new request. The unresolved
                     // sheet is barred from validation, animation and save.
@@ -1740,7 +1758,7 @@ struct DirectorDrawing:Decodable {
     Use 4-9 base pieces in painter order with unique names from 远腿,远臂,尾,躯干,头,近腿,近臂,衣带,饰物 including 躯干 and 头.
     Design any number of additional forms within 24 total pieces. Give each independently painted attachment a part ID made from its existing base name, a literal plus sign and a number 1–24, for instance 头+1 or 躯干+2. The ID attaches your own paths to that base, it selects no image. The number does NOT determine depth. Old named attachment IDs are accepted when already present on a supplied model sheet. Never name a new layer after an object.
     If an element has its own changing shape or position relative to the actor, put it in its own numbered layer. Draw the layer at rest overlapping its owner. You can animate up to four such layers right here, or in the final ink pass. For a visible change that contributes to the performance, including a fleeting mark on the face, draw that change separately. You decide the marks, the strokes that share one timing and when each is visible.
-    Optional movement on a numbered layer only. Use keys with six integers per row [shot,percent,dx,dy,degrees,scalePercent], shot 1-based from the supplied beat list, 2–8 ordered rows per affected shot from 0 to 100 percent. dx,dy relative to your drawing within ±160, clockwise degrees, scale 25–200 (100 unchanged). Optional pivot [x,y] or [fixedX,fixedY,freeX,freeY] in actor space. For exposure changes add opacity inside movement, one 0–100 integer per key. The first opacity holds before your first key. The last pose holds through unlisted shots. Never move the base head or torso this way. No run. Omit movement when the layer should stay still.
+    On a numbered layer with a movingInk commitment, movement is required. Otherwise include it only on numbered layers you move. Use a JSON object with a keys array, six integers per row [shot,percent,dx,dy,degrees,scalePercent], shot 1-based from the supplied beat list, 2–8 ordered rows per affected shot from 0 to 100 percent. dx,dy relative to your drawing within ±160, clockwise degrees, scale 25–200 (100 unchanged). Optional pivot [x,y] or [fixedX,fixedY,freeX,freeY] in actor space. For exposure changes add opacity inside movement, one 0–100 integer per key. The first opacity holds before your first key. The last pose holds through unlisted shots. Never move the base head or torso this way. No run. Omit movement when the layer should stay still.
     Use a single flat pieces array, back to front in the exact painter order you want on screen. Decide which layers pass behind or cover others in this view. Overlap each attachment with its base, and use part,x,y,paths and optional cel and movement on the attachment. For a movingInk commitment supply its keys in this pass. Its x,y are inside its own drawing. It shares the owner's motion and skin. Keep all joint and acting controls on base pieces and leave required facial features and contacts visible.
     If ground contact or a cast shadow is visible, paint it yourself. Only on 躯干, optionally include "ground" with keys paths (1–6 coloured closed contours) and opacity (one integer percent 1–100 shared by all paths, OR an array of integer percentages 1–100 in the exact order of paths). This separate plate follows the actor along the floor behind the body. Local floor coordinates x -240…240, y -96…96 with the floor line at 0. Match the actual stance, chosen light and view. Omit for no floor paint. No automatic shadow is added.
     Draw complete underlying forms. On a torso, leg or arm with a hidden gap, optionally draw the missing paint with "underpaint" on the body piece (1–4 extra closed path strings, same solid colours as that piece, fully behind the later artwork). These paths are separate from the indexed paths array. Omit if already complete.
@@ -6272,9 +6290,11 @@ struct DirectorScenery: Codable, Sendable {
             var axis:[Int]? = nil
             var radial:[Int]? = nil
             var ramp:[DirectorFinish.Wash.ColourKey]? = nil
+            var alpha:Int? = nil
+            var end:Int? = nil
 
             func pigment() throws -> DirectorFinish.Wash? {
-                guard axis != nil || radial != nil || ramp != nil else { return nil }
+                guard axis != nil || radial != nil || ramp != nil || alpha != nil || end != nil else { return nil }
                 guard field==nil,(axis==nil && radial==nil) || angle==0 else {
                     throw DirectionFailure("lights 用 axis 或 radial 时 angle 写 0。不能使用内置 field。")
                 }
@@ -6283,6 +6303,8 @@ struct DirectorScenery: Codable, Sendable {
                 shade.axis=axis
                 shade.radial=radial
                 shade.ramp=ramp
+                shade.alpha=alpha
+                shade.end=end
                 shade.to=to
                 return shade
             }
@@ -8129,6 +8151,13 @@ extension DirectorScenery {
             let rect=DirectorInk.paintBox([art.shapes[white]])
             guard !rect.isEmpty else { continue }
             apertures.append(rect)
+            let span=[x(rect.center.x),y(rect.center.y),units(rect.width*fit.scale),units(rect.height*fit.scale)]
+            var seal="eye index \(i), opening [centerX,centerY,width,height] \(span)"
+            if let iris=extent(group+"iris#") {
+                let fraction=[units(100*iris.width/max(0.0001,rect.width)),units(100*iris.height/max(0.0001,rect.height))]
+                seal+=". Visible iris span as % of opening [width,height] \(fraction)"
+            }
+            notes.append(seal)
             sites.append(("eye \(i)",rect))
             if let brow=extent(group+"brow#") {
                 sites.append(("brow \(i)",brow))
@@ -8157,6 +8186,12 @@ extension DirectorScenery {
             let sorted=apertures.sorted { $0.center.x<$1.center.x }
             let a=sorted[0],b=sorted[1]
             let offset=b.center-a.center
+            let split=[units(100*b.width/max(a.width,0.0001)),units(100*b.height/max(a.height,0.0001))]
+            let roll=units(atan2(offset.y,offset.x)*Angle.rad2deg)
+            notes.append("Screen right / left opening as % [width,height] \(split), eye line tilt \(roll) degrees.")
+            #if ANIMUSE_GLM_LIVE
+            print("Online opening proportions · second on screen / first \(split) percent · centre tilt \(roll)°")
+            #endif
             notes.append("Eye centre separation [dx,dy] \(units(offset.x*fit.scale)),\(units(offset.y*fit.scale)), open gap \(units((b.minX-a.maxX)*fit.scale)).")
         }
         if let lips,!apertures.isEmpty {
@@ -9441,7 +9476,15 @@ struct DirectorPropDrawing: Codable, Sendable {
         let firstCenter:Vec2?
         let needsPlacement:Bool
         let palmAngles:[Int]?
-        init(_ keys:[[Int]]?,palms:Bool=false,exposure:Exposure?=nil,palmAngles:[Int]?=nil,segments:Int=1,meeting:[Int]?=nil) throws {
+        let elbowSides:[Int]?
+        init(_ keys:[[Int]]?,palms:Bool=false,exposure:Exposure?=nil,palmAngles:[Int]?=nil,segments:Int=1,
+             meeting:[Int]?=nil,elbowSides:[Int]?=nil) throws {
+            if let sides=elbowSides {
+                guard meeting != nil,sides.count==2,sides.allSatisfy({ $0 == -1 || $0 == 1 }) else {
+                    throw DirectionFailure("elbowSides 必须按角色顺序指定两项弯向，每项只能是 -1 或 1。")
+                }
+            }
+            self.elbowSides=elbowSides
             if let pair=palmAngles {
                 guard pair.count==2,pair.allSatisfy({ (-180...180).contains($0) }) else {
                     throw DirectionFailure("两手接触需要两项有效掌向。")

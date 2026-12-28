@@ -1035,6 +1035,10 @@ extension AppModel {
             let hands=try drawing.mechanism().hands.count
             print("Online saved case · \(n) actions · \(hands) dial hands")
         }
+        if let links=saved.adaptation?.links {
+            try DirectorNovelAdaptation.Link.verify(links,in:saved.board)
+            print("Online saved contacts · \(links.map { $0.kind.rawValue }) · moves checked")
+        }
         if let players=saved.adaptation?.players,!players.isEmpty {
             try saved.board.verifyCast(players.map(\.name))
             let links=saved.board.castLinks ?? []
@@ -2003,8 +2007,15 @@ extension AppModel {
                     do {
                         let sequence=refinedArt && !isEpisode ?
                             (prose ? DirectorNovelAdaptation.inkHeldInstructions : DirectorNovelAdaptation.heldInstructions)+DirectorNovelAdaptation.castInstructions : ""
-                        let edit = try await client.ask(DirectorNovelAdaptation.self,system:DirectorNovelAdaptation.instructions+sequence,
-                                                        input:plan.prompt) { _ = try plan.apply($0,ink:prose) }
+                        let examine=prose && refinedArt && !isEpisode
+                        let constraints=examine ? DirectorNovelAdaptation.linkInstructions : ""
+                        let edit = try await client.ask(DirectorNovelAdaptation.self,system:DirectorNovelAdaptation.instructions+sequence+constraints,
+                                                        input:plan.prompt) { proposal in
+                            guard !examine || proposal.links != nil else {
+                                throw DirectionFailure("请和 edits 一起交出 links 数组。没有原文接触时写空数组。")
+                            }
+                            _ = try plan.apply(proposal,ink:prose)
+                        }
                         try check()
                         adaptation = try plan.apply(edit,ink:prose)
                         if let adaptation { raw = adaptation.text }
@@ -2424,6 +2435,13 @@ extension AppModel {
                                 actorData="Visible participants (data): "+String(decoding:data,as:UTF8.self)+"\n"
                             }
                         }
+                        let contacts:[DirectorNovelAdaptation.Link]=prose && refinedArt && !isEpisode ? (adaptation?.links ?? []) : []
+                        if !contacts.isEmpty {
+                            instruction+="\n"+DirectorNovelAdaptation.Contact.description
+                            instruction+="\nStage each cited physical contact in the data, in order. A beat description alone will not move the hands. Choose the composition, timing and gesture. Verify the moves actually bind both participants."
+                            let citations=try JSONEncoder().encode(contacts)
+                            actorData+="Original contact citations (story data, event is before edits): "+String(decoding:citations,as:UTF8.self)+"\n"
+                        }
                         let context=(isEpisode ? "" : taskReference(history)) + episode + linked + actorData
                         if paragraph,!coverage.isEmpty {
                             // This belongs after the optional acting, prop and
@@ -2436,6 +2454,7 @@ extension AppModel {
                             input:context + "\(seconds)秒 · " + DirectorBoard.storyField(brief),brief:brief,
                             continuity:assets.episodeContext,novelLayout:prose,citations:prose ? actorData : "",cuts:clock) { board in
                                 if prose || !players.isEmpty { try board.verifyCast(players) }
+                                try DirectorNovelAdaptation.Link.verify(contacts,in:board)
                                 try validate(board)
                                 try validateContinuity(board)
                                 try held?.check(board)
@@ -5869,9 +5888,23 @@ private actor FilmAgentWorker {
             #if ANIMUSE_GLM_LIVE
             if GLM54LiveTest.enabled,rig.issuedMotion {
                 let base=p.layers[rig.base]
+                let px=base.pivot.x+base.anim.x.value(at:0)
                 let py=base.pivot.y+base.anim.y.value(at:0)
-                guard abs(py-rig.ground(for:i))<0.001 else { throw DirectorInk.required }
-                print("Online cast still · actor \(i) · x \(x) · floor \(py) · issued pose")
+                let ground=rig.ground(for:i),shadow=p.layers[rig.shadow].anim.y.value(at:0)
+                let pose=Pose.unprojected(project:p,time:0)
+                var feet=[Double]()
+                for label in ["近腿","远腿","近臂","远臂"] {
+                    guard let j=rig.joints[label],p.layers[j].bounds.maxY >= -36 else { continue }
+                    guard let layer=VectorPointPose(layer:p.layers[j],pose:pose),
+                          let bottom=DirectorInk.paintBottom(layer.canvas.shapes) else { throw DirectorInk.required }
+                    feet.append(bottom)
+                }
+                let measured=feet.max() ?? py
+                print("Online cast still · actor \(i) · x \(px) · root \(py) · ground \(ground) · support \(feet)")
+                guard abs(px-19.2*x)<0.001,abs(shadow-ground)<0.001,
+                      abs(measured-ground)<0.001 else {
+                    throw DirectionFailure("角色预览的开场位置、地面或支撑轮廓不符。")
+                }
             }
             #endif
             rigs.append(rig)

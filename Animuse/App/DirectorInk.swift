@@ -33,7 +33,7 @@ enum DirectorInk:String,Sendable {
             Use the full palette of the chosen style. Choose the depths and how much of each to reveal. In a 24 by 18 grid, the main painted subject must cover at least 12 cells, showing at least three actual planes in two distinct values. Use the exact same name in top-level landmark and this layer. Select a substantial subject. A tiny clue can be the insert, while the larger surface is the landmark. Orient paint to the established light. Show at least 12 cells with clear gradient contrast OR paint the landmark itself in at least four large, distinct light and shadow values (each at least a cell, covering 12 cells combined, 20 levels apart on an 8-bit scale). Keep the contrast readable through overdraw. Leave open space behind the actor. Keep the drawing concise and use each layer only once.
             To paint in the exact perspective of a quadrilateral you already drew on this layer, use "RRGGBB U index M … Z". The earlier index must be a convex contour with M and three straight L edges in clockwise order. Your new contour is an independent drawing in a 960 square. Its four corners (0,0), (960,0), (960,960), (0,960) correspond to those exact vertices starting at M. Draw free marks in that space with M,L,Q,C and Z or a single T or K. Keep all control points and the expanded stroke inside the square. U projects that drawing onto the earlier surface. It creates no marks of its own. Use one reference for forms sharing depth and convergence. Put any lights on the resulting path in stage space.
             Paint the broad forms as finished background art from the start. Work out the direction, occluder and receiving plane of each cast shadow. Decide which edges carry a sharp value step and which soften into reflected colour or atmospheric depth. Keep the contour and the direction of any strokes specific to this place. Inspect large featureless blocks and isolated construction lines before you submit.
-            For major surfaces use lights on their actual path IDs. Inside any light entry keep path, to and angle. Optionally add "ramp" with 1–6 {at,rgb} stops, at increasing integer percentages 1…99, rgb six hex digits. Two stops at the same percentage make a crisp colour break. To carry the same lighting across several shapes, set angle 0 and use "axis":[x0,y0,x1,y1] with two different set-space points, or for local falloff set angle 0 and use "radial":[centreX,centreY,radius] in percentages of this shape, centre 0…100 and radius 1…200. Never combine axis with radial. Choose colour, direction and placement yourself.
+            For major surfaces use lights on their actual path IDs. Inside any light entry keep path, to and angle. Optional alpha and end are the start and end OPACITY percentages (integers 0…100, start defaults to opaque, end defaults to start). You can set alpha separately on each intermediate stop to control the edge of the light. Choose soft falloff or abrupt changes according to what the light actually touches. In radial coordinates 50 reaches the sides from the centre. Optionally add "ramp" with 1–6 {at,rgb} or {at,rgb,alpha} stops, at increasing integer percentages 1…99, rgb six hex digits. Two stops at the same percentage make a crisp colour break. To carry the same lighting across several shapes, set angle 0 and use "axis":[x0,y0,x1,y1] with two different set-space points, or for local falloff set angle 0 and use "radial":[centreX,centreY,radius] in percentages of this shape, centre 0…100 and radius 1…200. Never combine axis with radial. Choose colour, direction and placement yourself.
             Additional single-row tools (no Z): RRGGBB E cx cy rx ry is an ellipse. Each radius is at least 0.25. Keep cx±rx within -300…2220 and cy±ry within -300…1380 including any offscreen portion. RRGGBB S x y x y x y x y ... smoothly joins 4–12 distinct outline points in order, closing the last to the first. Use perspective and occlusion across planes. Group large masses and leave breathing room. Use finer directional strokes, material changes, small irregularities and selective crisp edges where the story draws the eye. Cover the canvas with actual drawing.
             """+Movement.instructions
         case .prop:
@@ -427,7 +427,9 @@ enum DirectorInk:String,Sendable {
         if let first=incomplete.first,let error=first.inkFailure {
             let index=(parts.firstIndex { $0.part==first.part } ?? 0)+1
             let safe=DirectorPartLayout.valid(first.part) ? first.part : ""
-            throw DirectionFailure("角色第 \(index) 层 \(safe) "+error,redraw:.parts(incomplete.map(\.part)))
+            let ids=incomplete.map(\.part)
+            let unit:Correction=incomplete.allSatisfy(\.pendingMotion) ? .actorMotion(ids) : .parts(ids)
+            throw DirectionFailure("角色第 \(index) 层 \(safe) "+error,redraw:unit)
         }
         if drawing is DirectorDrawing.Speaking,cels.count != 4 {
             throw DirectionFailure("请绘制 4 个从闭合到张开的口型，每个用 1–4 笔正确的轮廓。",redraw:.mouths)
@@ -1585,23 +1587,49 @@ extension DirectorScenery {
         return nil
     }
 
+    private func targetIssue(_ reason:String) -> DirectionFailure {
+        #if ANIMUSE_GLM_LIVE
+        print("Online target fault · "+reason)
+        #endif
+        return DirectionFailure(reason)
+    }
+
+    private static func extent(_ b:Rect) -> String {
+        [b.minX,b.minY,b.maxX,b.maxY].map { String(Int($0.rounded())) }.joined(separator:",")
+    }
+
+    private static func inView(_ b:Rect) -> Bool {
+        b.center.x>=0 && b.center.x<=1920 && b.center.y>=0 && b.center.y<=1080
+    }
+
+    private static func inWindow(_ b:Rect) -> Bool {
+        max(b.width,b.height)>=18 && b.width<=610 && b.height<=318 &&
+        b.minX>=0 && b.minY>=0 && b.maxX<=1920 && b.maxY<=1080
+    }
+
     func checkInserts(local:[DirectorBoard.Shot]) throws {
         var ids=Set<Int>()
-        for piece in pieces {
+        for (layer,piece) in pieces.enumerated() {
+            let count=piece.paths.count
             for row in piece.inserts ?? [] {
-                guard row.count==3,row[0] > 0, row[0] <= local.count,
-                      local[row[0]-1].lens==DirectorBoard.DetailLens.fixture.rawValue,
-                      ids.insert(row[0]).inserted,let detail=focusInk(shot:row[0]),detail.piece==piece.name,
-                      let b=detail.box(DirectorPart("",0,0,piece.paths.joined(separator:"\n")).art),
-                      max(b.width,b.height)>=18,b.width<=610,b.height<=318,
-                      b.minX>=0,b.minY>=0,b.maxX<=1920,b.maxY<=1080 else {
-                    throw DirectionFailure("主景特写需要在一层的 inserts 中用 [本场镜号,第一笔下标,条数] 指定主体，路径从 0 数起。主体在画内，宽≤610，高≤318，长边≥18。不要选整层或整块底色。")
+                guard row.count==3,row[0]>0,row[0]<=local.count,
+                      local[row[0]-1].lens==DirectorBoard.DetailLens.fixture.rawValue else {
+                    throw targetIssue("层 \(layer) 的 inserts 行 \(Array(row.prefix(4))) 必须指定真实的本场主景特写镜号。")
+                }
+                let key="I\(row[0])"
+                guard ids.insert(row[0]).inserted else { throw targetIssue(key+" 在多处重复登记。") }
+                guard let detail=focusInk(shot:row[0]),detail.piece==piece.name,
+                      let b=detail.box(DirectorPart("",0,0,piece.paths.joined(separator:"\n")).art) else {
+                    throw targetIssue("\(key) 未绑定实际路径。层 \(layer) 共 \(count) 笔，起笔从 0 数，笔数须大于 0。")
+                }
+                guard Self.inWindow(b) else {
+                    throw targetIssue("\(key) 层 \(layer) 起笔 \(row[1]) 连续 \(row[2]) 笔，实测边界 [\(Self.extent(b))]。整体应在 1920×1080 内，宽≤610，高≤318，长边≥18。")
                 }
             }
         }
         for (i,shot) in local.enumerated() where shot.lens==DirectorBoard.DetailLens.fixture.rawValue {
             guard ids.contains(i+1) else {
-                throw DirectionFailure("本场第 \(i+1) 镜主景特写需要在目标色层的 inserts 数组中标出实际路径，格式 [[\(i+1),第一笔下标,条数]]。保留同一套画稿。")
+                throw targetIssue("本场主景特写 I\(i+1) 尚无选区，需指定实际路径。")
             }
         }
     }
@@ -1619,16 +1647,23 @@ extension DirectorScenery {
 
     func checkGaze(local:[DirectorBoard.Shot]) throws {
         var actors=[Int:Set<Int>]()
-        for piece in pieces {
+        for (layer,piece) in pieces.enumerated() {
             guard let rows=piece.gaze,!rows.isEmpty else { continue }
             let art=DirectorPart("",0,0,piece.paths.joined(separator:"\n")).art
             for row in rows {
-                guard row.count==4,row[0] > 0, row[0] <= local.count,local[row[0]-1].moves.indices.contains(row[1]),
-                      actors[row[0],default:[]].insert(row[1]).inserted,
-                      piece.paths.indices.contains(row[2]),row[3]>0,row[3]<=piece.paths.count-row[2],
-                      let box=Detail(piece:piece.name,paths:row[2]..<(row[2]+row[3])).box(art),
-                      box.center.x>=0,box.center.x<=1920,box.center.y>=0,box.center.y<=1080 else {
-                    throw DirectionFailure("gaze 每行填写 [本场镜号,演员编号,第一笔路径下标,条数]。镜号从 1 数，演员和笔画从 0 数。每人每镜只标一个可见目标。")
+                guard row.count==4,row[0]>0,row[0]<=local.count,local[row[0]-1].moves.indices.contains(row[1]) else {
+                    throw targetIssue("层 \(layer) 的 gaze 行 \(Array(row.prefix(5))) 需要本场镜号、演员编号、起笔下标和笔数。镜号从 1 数，演员和笔从 0 数。")
+                }
+                let key="G\(row[0])_\(row[1])"
+                guard actors[row[0],default:[]].insert(row[1]).inserted else {
+                    throw targetIssue(key+" 在多处重复登记。每人每镜最多选择一处。")
+                }
+                guard piece.paths.indices.contains(row[2]),row[3]>0,row[3]<=piece.paths.count-row[2],
+                      let b=Detail(piece:piece.name,paths:row[2]..<(row[2]+row[3])).box(art) else {
+                    throw targetIssue("\(key) 层 \(layer) 的 \(row[2]) 起 \(row[3]) 笔未落在 0…\(piece.paths.count-1) 的实际笔画内。")
+                }
+                guard Self.inView(b) else {
+                    throw targetIssue("\(key) 层 \(layer) 的选区 [\(Self.extent(b))] 中心落在 1920×1080 画外。请按实测位置重选或显式撤回此注视。")
                 }
             }
         }
@@ -2194,9 +2229,11 @@ extension DirectorInk {
         case tones
         case tonePatch(String,Int,Int)
         case finishMotion([String],Int)
+        case actorMotion([String])
         private struct Mark:Decodable { let shot:Int, end:[Int] }
         case poses(Int,[Int])
         case placement([Int])
+        case eyeRows([Int])
         case expressionKeys
         case expressionTakes([Int])
         case expressionPoses([Int])
@@ -2246,6 +2283,7 @@ extension DirectorInk {
             case .objectTones: return "道具明暗"
             case .placement: return "镜间站位"
             case let .fields(unit): return unit.label
+            case .eyeRows: return "眉眼轨道"
             case .expressionKeys: return "口部表演时序"
             case .expressionTakes: return "分镜口部时序"
             case .expressionPoses: return "口部轮廓"
@@ -2261,6 +2299,7 @@ extension DirectorInk {
             case .targets: return "特写和注视选区"
             case .planes: return "分层和透明度"
             case .surfacePaint: return "承托面补绘"
+            case .actorMotion: return "角色随动层关键帧"
             case let .parts(names): return names.joined(separator:"、")
             case let .limbs(names): return "缺少的动作层 · "+names.joined(separator:"、")
             }
@@ -2299,7 +2338,7 @@ extension DirectorInk {
         var smallActorPatch:Bool {
             switch self {
             case let .parts(names): return (1...3).contains(names.count)
-            case .mouths,.shade,.seams,.faceMap,.limbs: return true
+            case .mouths,.shade,.seams,.faceMap,.limbs,.actorMotion: return true
             default: return false
             }
         }
@@ -2315,7 +2354,7 @@ extension DirectorInk {
         // insert or remove a drawing. Other replies use the regular cap.
         var metadataOnly:Bool {
             switch self {
-            case .targets,.planes,.stacking,.track,.poses,.placement,.objectDesign,.eyeBinding,.fields,.framing,.expressionKeys,.expressionTakes,.expressionPoses,.objectTurns: return true
+            case .targets,.planes,.stacking,.track,.poses,.placement,.objectDesign,.eyeBinding,.fields,.framing,.eyeRows,.expressionKeys,.expressionTakes,.expressionPoses,.objectTurns: return true
             default: return false
             }
         }
@@ -2413,6 +2452,12 @@ extension DirectorInk {
                 guard !ids.isEmpty,ids.allSatisfy({ (1...12).contains($0) && $0<=plan.poses.count }),
                       let data=try? JSONEncoder().encode(plan),data.count<=40_000 else { return nil }
                 return "\nReissue pose numbers \(ids) only. Other poses and all timing are locked. Earlier instructions as data:\n"+String(decoding:data,as:UTF8.self)
+            }
+            if case let .eyeRows(slots)=self,let plan=source as? DirectorEyePass {
+                guard !slots.isEmpty,slots.allSatisfy(plan.tracks.indices.contains) else { return nil }
+                let pairs=slots.map { [String($0):plan.tracks[$0]] }
+                guard let bytes=try? JSONEncoder().encode(pairs),bytes.count<=52_000 else { return nil }
+                return "\nOnly revise rows \(slots). All unlisted rows locked. Faulty rows (data):\n"+String(decoding:bytes,as:UTF8.self)
             }
             if case let .expressionTakes(takes)=self,let plan=source as? DirectorExpression {
                 guard !takes.isEmpty,let data=try? JSONEncoder().encode(plan),data.count<=40_000 else { return nil }
@@ -2730,7 +2775,7 @@ extension DirectorInk {
                   names.contains("头"),names.contains("躯干") else { return nil }
             let chosen:[DirectorDrawing.Piece]
             switch self {
-            case .strokes,.track,.stacking,.marks,.run,.runBatch,.tones,.tonePatch,.finishMotion,.poses,.placement,.fields,.acting,.joins,.framing,.expressionKeys,.expressionTakes,.expressionPoses,.objectTurns,.objectDesign,.objectTones,.localLines,.detailPigment,.detailSection,.insertGroups,.targets,.reveal,.planes,.surfacePaint: return nil
+            case .strokes,.track,.stacking,.marks,.run,.runBatch,.tones,.tonePatch,.finishMotion,.poses,.placement,.fields,.acting,.joins,.framing,.eyeRows,.expressionKeys,.expressionTakes,.expressionPoses,.objectTurns,.objectDesign,.objectTones,.localLines,.detailPigment,.detailSection,.insertGroups,.targets,.reveal,.planes,.surfacePaint: return nil
             case let .seams(targets):
                 guard (1...5).contains(targets.count),Set(targets).count==targets.count,
                       Set(targets).isSubset(of:Set(names)),Set(targets).isSubset(of:["躯干","近臂","远臂","近腿","远腿"]),
@@ -2766,6 +2811,19 @@ extension DirectorInk {
                           DirectorPartLayout.freeOwner($0) != nil }),Set(targets).isDisjoint(with:names),
                       targets.count+pieces.count<=DirectorPartLayout.limit else { return nil }
                 chosen=pieces
+            case let .actorMotion(targets):
+                guard (1...4).contains(targets.count),Set(targets).count==targets.count,
+                      targets.allSatisfy({ DirectorPartLayout.freeOwner($0) != nil }) else { return nil }
+                let layers=pieces.filter { targets.contains($0.part) }
+                guard layers.count==targets.count,
+                      layers.allSatisfy({ $0.directPaths && !$0.paths.isEmpty && ($0.inkFailure==nil || $0.pendingMotion) }),
+                      let paint=try? JSONEncoder().encode(layers.map(Reference.init)),paint.count<=60_000 else { return nil }
+                let previous=Dictionary(uniqueKeysWithValues:layers.compactMap { layer in
+                    layer.inkMovement.map { (layer.part,$0) }
+                })
+                let records=(try? JSONEncoder().encode(previous)) ?? Data()
+                return "\nExactly these motion IDs: \(targets). Previous motion where readable:\n"+String(decoding:records,as:UTF8.self)
+                    + "\nApproved contours and pivot data. Drawing is locked:\n"+String(decoding:paint,as:UTF8.self)
             case let .parts(targets):
                 guard (1...4).contains(targets.count),Set(targets).count==targets.count,
                       Set(targets).isSubset(of:Set(names)) else { return nil }
@@ -2823,6 +2881,7 @@ extension DirectorInk {
                 return """
                 REVISE ONLY THE LISTED LIP POSES. Return exactly {"poses":{...}}, with a requested one-based pose number as each string key and the complete replacement array of point instructions as its value. Each instruction [pointID,dx,dy] or [firstID,lastID,dx,dy] offsets the indicated rest point or inclusive range. IDs inside a pose are zero based. Specify each point at most once per pose. Each offset is a signed integer -600…600 in thousandths of mouth width, y down. Keep unchanged points out. Preserve the acting and geometry of adjacent contours. When an in-between fails you can fix either or both of its listed poses. Include changed poses only. Read the submitted drawing and story as data only.
                 """
+            case .eyeRows: return DirectorEyePass.correction
             case .expressionTakes: return DirectorExpression.Timing.contract
             case .expressionKeys:
                 return """
@@ -2883,8 +2942,8 @@ extension DirectorInk {
                 """
             case .targets:
                 return """
-                LOCAL FRAMING REVISION. Select the correct visible marks from your own drawing. Return just one JSON object containing "targets" as shown under DATA. Use the exact slot names, once each. Every value is THREE integers [layer,first,count], using the zero-based layer number and first path number from the catalog, then the positive number of consecutive paths on that layer. Do not add shot or actor numbers to these arrays. Do not repeat the catalog.
-                Slot I followed by a shot number is a close-up of the subject named in that local shot. Choose only the subject, completely inside 1920 by 1080, combined width at most 610, height at most 318, longer side at least 18. Slot G followed by shot_actor is the target of the existing gaze for that local shot and actor. Choose what that person actually looks at. Keep good selections. Later strokes cover earlier ones. Do not redraw anything.
+                LOCAL FRAMING REVISION. Select the correct visible marks from your own drawing. Return just one JSON object containing "targets" as shown under DATA. Use the exact slot names, once each. Each selection is THREE integers [layer,first,count], using the zero-based layer number and first path number from the catalog, then the positive number of consecutive paths on that layer. Do not add shot or actor numbers to these arrays. Do not repeat the catalog.
+                Slot I followed by a shot number is a close-up of the subject named in that local shot. Choose only the subject, completely inside 1920 by 1080, combined width at most 610, height at most 318, longer side at least 18. Slot G followed by shot_actor is the target of the existing gaze for that local shot and actor. Its combined centre must lie inside 1920 by 1080. Choose what that person actually looks at. gazeSingles and insertSingles give possible individual path indices for each geometry test with count 1, without judging subject or occlusion. You may select longer runs if their combined dimensions pass. If this actor has no valid scenery fixation, explicitly withdraw a G target by giving its exact slot name with value []. An I selection is mandatory. Keep good selections. Later strokes cover earlier ones. Do not redraw anything.
                 """
             case .surfacePaint:
                 return """
@@ -2921,6 +2980,11 @@ extension DirectorInk {
                 SUPPLY MISSING ARTWORK. The shot uses independent joints for which your figure lacks separate artwork. Read the attached existing pieces as data. Return ONLY {"insert":[...],"pieces":[...]}. Draw exactly one original piece for each of \(names.joined(separator:", ")). Decide the painter order and occlusions yourself. No existing layer may be replaced. insert lists the ZERO-based indices in the final stack of your new pieces, strictly increasing, one per new piece in order. Index 0 is behind all existing paint.
                 Each piece contains part, x, y, limb and paths, with the same anatomy, scale, pose, clothing, lighting and materials as your other layers. The shoulder or hip pivot x,y must meet the actual painted torso. For an arm supply limb:[elbowX,elbowY,wristX,wristY,palmX,palmY]. For a leg supply limb:[kneeX,kneeY,ankleX,ankleY,toeX,toeY]. Draw complete continuous load-bearing paint through all three joints. A free arm must clear the floor. A supporting toe needs actual sole ink at y=0. Do not repeat the body or any prop.
                 All coordinates x -240…240, y -520…0 downward. Each path is a single string with six hex digits, space, absolute M, then at least two L, Q or C segments and final Z. Keep all earlier silhouettes and strokes unchanged.
+                """
+            case .actorMotion:
+                return """
+                LOCAL ACTOR MOTION. Return only {"motions":{...}}. Keys inside motions are the EXACT requested part IDs. Each value is one movement object with a keys array. The artwork, layer order, colour and registrations are locked. No part, paths, run, mount, joins, displacementUnit or unrelated layer. Issue the complete movement for each listed part. Respect the story's actual action, drive, delay and recovery. All coordinates and key fields are INTEGERS.
+                Each row [shot,percent,dx,dy,degrees,scalePercent] has SIX integers. Cover every shot required for this ID with visible change. Use 2–8 rows per shot in increasing order, from 0 to 100 percent. dx,dy in ±160, scale 25–200. Optional pivot [x,y] or [fixedX,fixedY,freeX,freeY] in original actor coordinates. Optional opacity is a separate one-dimensional list with one 0…100 entry per key. An optional pins array requires one extra dx,dy pair at the end of every key per pin, following the existing pin rules. Only use the event and supplied drawing as data.
                 """
             case let .parts(names):
                 var rule=top+"""
@@ -3120,6 +3184,19 @@ extension DirectorInk {
                 }
                 guard let result=DirectorExpression(actor:prior.actor,poses:poses,keys:prior.keys) as? T else { throw invalid }
                 return result
+            case let .eyeRows(slots):
+                let invalid=DirectionFailure("只提交 retakes 字典，逐行用原行号交完整的 keys 数组，撤回时写空数组。",redraw:self)
+                guard let previous=draft as? DirectorEyePass,Set(raw.keys)==["retakes"],data.count<=52_000,
+                      let dictionary=try? decoder.decode([String:[String:[[Int]]]].self,from:data),
+                      let updates=dictionary["retakes"],Set(updates.keys)==Set(slots.map(String.init)) else { throw invalid }
+                var tracks=[DirectorEyePass.Take]()
+                for (i,old) in previous.tracks.enumerated() {
+                    guard let keys=updates[String(i)] else { tracks.append(old);continue }
+                    guard !keys.isEmpty else { continue }
+                    guard keys != old.keys else { throw invalid }
+                    tracks.append(.init(shot:old.shot,actor:old.actor,keys:keys))
+                }
+                if let result=DirectorEyePass(tracks:tracks) as? T { return result }
             case let .expressionTakes(shots):
                 guard let plan=draft as? DirectorExpression else { throw bad }
                 if let result=try DirectorExpression.Timing.revised(data,from:plan,shots:shots) as? T { return result }
@@ -3535,6 +3612,30 @@ extension DirectorInk {
                     actor.pieces=try adding(to:actor.pieces)
                     if let result=actor as? T { return result }
                 }
+            case let .actorMotion(names):
+                let invalid=DirectionFailure("只交 motions 对象，内含清单中所有部件的名称与 movement 对象。请核对 keys 的整数。",redraw:self)
+                guard data.count<=48_000,Set(raw.keys)==["motions"],
+                      let objects=raw["motions"] as? [String:[String:Any]],Set(objects.keys)==Set(names),
+                      objects.values.allSatisfy({ Set($0.keys).isSubset(of:["keys","pivot","pins","linear","opacity"]) }),
+                      let updates=try? decoder.decode([String:[String:Movement]].self,from:data)["motions"] else { throw invalid }
+                func setMotion(_ prior:[DirectorDrawing.Piece]) throws -> [DirectorDrawing.Piece] {
+                    var next=prior
+                    for id in names {
+                        guard let i=prior.firstIndex(where:{ $0.part==id }),let track=updates[id] else { throw invalid }
+                        do { try next[i].registerMovement(track) }
+                        catch let issue as DirectionFailure {
+                            throw DirectionFailure(id+" "+issue.message,redraw:self)
+                        }
+                    }
+                    return next
+                }
+                if var actor=draft as? DirectorDrawing.Speaking {
+                    actor.pieces=try setMotion(actor.pieces)
+                    if let result=actor as? T { return result }
+                } else if var actor=draft as? DirectorDrawing {
+                    actor.pieces=try setMotion(actor.pieces)
+                    if let result=actor as? T { return result }
+                }
             case let .parts(names):
                 let single=names.count==1 && !(draft is DirectorDrawing.Speaking && names.contains("头")) &&
                     raw["part"] as? String==names[0] && raw["pieces"]==nil && raw["mouths"]==nil
@@ -3758,20 +3859,27 @@ extension DirectorScenery {
             let name:String
             let foreground:Bool
             let inserts,gaze:[[Int]]?
+            let gazeSingles,insertSingles:[Int]
             let contours:[Item]
         }
         var catalog=[Layer]()
         for (i,p) in pieces.enumerated() {
             let shapes=DirectorPart("",0,0,p.paths.joined(separator:"\n")).art.shapes
             guard shapes.count==p.paths.count else { return nil }
-            var marks=[Item]()
+            var marks=[Item](),glances=[Int](),details=[Int]()
+            let art=VectorArt(shapes:shapes)
             for (k,shape) in shapes.enumerated() {
+                if let b=Detail(piece:p.name,paths:k..<(k+1)).box(art) {
+                    if Self.inView(b) { glances.append(k) }
+                    if Self.inWindow(b) { details.append(k) }
+                }
                 let b=DirectorInk.paintBox([shape])
                 guard !b.isEmpty,b.minX>=(-1000),b.minY>=(-1000),b.maxX<=4000,b.maxY<=4000 else { return nil }
                 let box=[Int(floor(b.minX)),Int(floor(b.minY)),Int(ceil(b.maxX)),Int(ceil(b.maxY))]
                 marks.append(.init(path:k,colour:shape.fillHex,box:box))
             }
-            catalog.append(.init(layer:i,name:p.name,foreground:p.foreground==true,inserts:p.inserts,gaze:p.gaze,contours:marks))
+            catalog.append(.init(layer:i,name:p.name,foreground:p.foreground==true,inserts:p.inserts,gaze:p.gaze,
+                                 gazeSingles:glances,insertSingles:details,contours:marks))
         }
         guard let data=try? JSONEncoder().encode(catalog),data.count<=48000 else { return nil }
         return String(decoding:data,as:UTF8.self)
@@ -3808,7 +3916,9 @@ extension DirectorScenery {
             next[i].gaze=nil
         }
         for label in names {
-            guard let ref=targets[label],let id=ids[label],ref.count==3 else { throw invalid(label+" 需要三个整数") }
+            guard let ref=targets[label],let id=ids[label] else { throw invalid(label+" 缺失") }
+            if id.count==2,ref.isEmpty { continue }
+            guard ref.count==3 else { throw invalid(label+" 需要三个整数") }
             let i=ref[0],start=ref[1],n=ref[2]
             guard pieces.indices.contains(i) else { throw invalid(label+" 超出图层范围") }
             let limit=pieces[i].paths.count

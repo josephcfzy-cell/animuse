@@ -6349,7 +6349,14 @@ enum DirectorStage {
             let shoulder = rest.restHead(a),wrist = rest.restHead(d),tip = rest.restTail(d)
             guard rest.restTail(a).distance(to:rest.restHead(b))<1e-7,
                   rest.restTail(b).distance(to:wrist)<1e-7 else { return rejected() }
-            let bend = abs(b.restAngle)>1e-6 ? (b.restAngle>0 ? -1.0 : 1.0) : (actor == 0 ? 1.0 : -1.0)
+            let bend:Double
+            if let sides=support?.elbowSides {
+                // The submitted sign is in stage space. A reflected arm
+                // reverses oriented area, without exchanging actor IDs.
+                bend=Double(sides[actor])*(m.a*m.d<0 ? -1 : 1)
+            } else {
+                bend=abs(b.restAngle)>1e-6 ? (b.restAngle>0 ? -1.0 : 1.0) : (actor == 0 ? 1.0 : -1.0)
+            }
             let targetAngle:Double
             if let angles=support?.palmAngles {
                 // The authored axis is on screen. Undo only the linear
@@ -6503,7 +6510,7 @@ enum DirectorStage {
                 // two-link arm's inner excluded disc, interpolate polar
                 // coordinates during approach and release only. Leave all
                 // authored contact positions and times exactly untouched.
-                if support != nil,reach>0,reach<1,
+                if support != nil,support?.elbowSides==nil,reach>0,reach<1,
                    arm.shoulder.distanceToSegment(arm.wrist,wristGoal)<=abs(arm.upper.length-arm.lower.length)+1e-6 {
                     let a=arm.wrist-arm.shoulder,b=wristGoal-arm.shoulder
                     let start=atan2(a.y,a.x),end=atan2(b.y,b.x)
@@ -6514,7 +6521,23 @@ enum DirectorStage {
                 let endpoint = (support==nil && (time==first || time==last)) || reach == 0
                 let angles:[Double]
                 if endpoint { angles = [0,0,0] }
-                else {
+                else if support?.elbowSides != nil,reach<1 {
+                    // A new elbow may be opposite to the painted rest arm.
+                    // Interpolate the signed flexion via extension, never
+                    // snap to a different IK branch just above weight zero.
+                    let u=arm.upper.length,v=arm.lower.length
+                    let radius=wristGoal.distance(to:arm.shoulder)
+                    guard radius>abs(u-v)+1e-6,radius<=u+v+1e-9 else { return rejected() }
+                    let full=IK.solve(root:arm.shoulder,l1:u,l2:v,target:wristGoal,bend:arm.bend)
+                    let start=arm.upper.restAngle*Angle.deg2rad
+                    let flex=Angle.difference(arm.lower.restAngle*Angle.deg2rad,0)
+                    let a=start+Angle.difference(full.a,start)*reach
+                    let b=a+flex+((full.b-full.a)-flex)*reach
+                    wrist=arm.shoulder+Vec2(cos(a),sin(a))*u+Vec2(cos(b),sin(b))*v
+                    angles=[a*Angle.rad2deg-arm.upper.restAngle,
+                            (b-a)*Angle.rad2deg-arm.lower.restAngle,
+                            (yaw-b)*Angle.rad2deg-arm.palm.restAngle]
+                } else {
                     let distance = wrist.distance(to:arm.shoulder)
                     // At the approach/exit a straight authored limb can
                     // be exactly at outer reach, but never allow clamping.
@@ -6560,6 +6583,13 @@ enum DirectorStage {
                       abs(Angle.difference(palm.rotation,headings[i][j]))<1e-6 else { return rejected() }
                 let point = m.apply(pose.boneTail(arm.palm))
                 guard point.distance(to:targets[i][j])<1e-5 else { return rejected() }
+                if let rule=support,let sides=rule.elbowSides,
+                   rule.amount(clock?.phase(time) ?? sharedCarryPhase(time,first:first,last:last,seam:seamTime))==1 {
+                    let root=m.apply(pose.boneHead(arm.upper))
+                    let w=m.apply(pose.boneHead(arm.palm))-root
+                    let e=m.apply(pose.boneTail(arm.upper))-root
+                    guard (w.x*e.y-w.y*e.x)*Double(sides[j])>0 else { return rejected() }
+                }
                 measured.append(point)
             }
             let phase = clock?.phase(time) ?? sharedCarryPhase(time,first:first,last:last,seam:seamTime)
@@ -6759,12 +6789,12 @@ enum DirectorStage {
     }
 
     /// Choose one fixed palm heading and elbow side for the entire shot.
-    /// A bent authored rest pose keeps its original elbow side: changing
-    /// it at the first nonzero sample would introduce an angle jump.
+    /// If GLM chooses a different elbow side, project the rotating
+    /// hinge plane on approach. Archives retain their original side.
     static func embraceRoutes(shoulder:Vec2,restWrist:Vec2,contact:Vec2,palm:Double,
                                    upper:Double,lower:Double,restYaw:Double,preferredYaw:Double,
                                    bend:Double,straight:Bool,core:Rect,amounts:[Double],
-                                   exact:DirectorEmbrace.Hand?=nil,
+                                   exact:DirectorEmbrace.Hand?=nil,restSide:Double=0,
                                    accepts:([Double],Double,Double)->Bool = { _,_,_ in true })
         -> [(wrist:Vec2,yaw:Double,bend:Double)] {
         guard !amounts.isEmpty else { return [] }
@@ -6784,8 +6814,11 @@ enum DirectorStage {
                     guard d.isFinite,d>abs(upper-lower)+1e-6,d<=upper+lower+1e-9 else {
                         valid = false; break
                     }
-                    let sol = IK.solve(root:shoulder,l1:upper,l2:lower,target:wrist,bend:side)
-                    let elbow = shoulder+Vec2(cos(sol.a),sin(sol.a))*upper
+                    guard let sol=DirectorEmbrace.Hand.solve(shoulder,wrist,upper:upper,lower:lower,
+                                                       from:restSide,to:side,weight:amount) else {
+                        valid=false;break
+                    }
+                    let elbow=shoulder+Vec2(cos(sol.a),sin(sol.a))*(upper*sol.upper)
                     if (exact?.depth ?? 0)==0,
                        torsoPenetration(shoulder,elbow,in:core)>1e-6 || torsoPenetration(elbow,wrist,in:core)>1e-6 {
                         valid = false; break
@@ -6932,6 +6965,7 @@ enum DirectorStage {
             let restYaw:Double
             let goalYaw:Double
             let bend:Double
+            let restSide:Double
         }
         func unit(_ m:AffineTransform) -> Bool {
             abs(m.a-1)<1e-7 && abs(m.d-1)<1e-7 && abs(m.b)<1e-7 && abs(m.c)<1e-7
@@ -7015,9 +7049,7 @@ enum DirectorStage {
                 }
                 let goalYaw=cue?.yaw ?? (actor==0 ? 0.0 : Double.pi)
                 let bend=abs(b.restAngle)>1e-5 ? (b.restAngle>0 ? -1.0 : 1.0) : (cue?.side ?? (actor==0 ? 1.0 : -1.0))
-                guard cue==nil || cue?.side==bend else {
-                    throw DirectionFailure("角色 \(actor) \(label) 的肘侧与实际屈肘方向不一致。")
-                }
+                let restSide=cue==nil || abs(b.restAngle)<1e-5 ? 0.0 : bend
                 let amounts=samplesByArm[actor*2+slot]
                 let core = embraceTorsoCore(torsos[1-actor].bounds)
                 let localCore = Rect.bounding(points:[m.inverted.apply(Vec2(core.minX,core.minY)),
@@ -7026,7 +7058,7 @@ enum DirectorStage {
                 let routes = embraceRoutes(shoulder:shoulder,restWrist:wrist,
                     contact:m.inverted.apply(torsos[1-actor].world[slot]),palm:d.length,
                     upper:a.length,lower:b.length,restYaw:yaw,preferredYaw:goalYaw,
-                    bend:bend,straight:abs(b.restAngle)<1e-5,core:localCore,amounts:amounts,exact:cue,
+                    bend:bend,straight:abs(b.restAngle)<1e-5,core:localCore,amounts:amounts,exact:cue,restSide:restSide,
                     accepts:{ values,amount,_ in
                         // Use neutral authored keys at both ends. Check
                         // every candidate's local rotation limits before
@@ -7046,19 +7078,21 @@ enum DirectorStage {
                 for route in routes {
                     options.append(.init(indices:chain,layer:layer,placement:m,upper:a,lower:b,palm:d,
                                   shoulder:shoulder,wrist:wrist,target:route.wrist,restYaw:yaw,
-                                  goalYaw:route.yaw,bend:route.bend))
+                                  goalYaw:route.yaw,bend:route.bend,restSide:restSide))
                     let radius = EmbraceArmProxy.radius(upper:a.length,lower:b.length)
-                    samples.append(amounts.map { amount in
+                    var projected=[EmbraceArmProxy]()
+                    for amount in amounts {
                         let w=DirectorEmbrace.Hand.wrist(wrist,route.wrist,amount,cue?.via ?? .zero)
                         let elbow:Vec2
                         if amount==0 { elbow = rest.restHead(b) }
                         else {
-                            let sol = IK.solve(root:shoulder,l1:a.length,l2:b.length,target:w,bend:route.bend)
-                            elbow = shoulder+Vec2(cos(sol.a),sin(sol.a))*a.length
+                            guard let sol=DirectorEmbrace.Hand.solve(shoulder,w,upper:a.length,lower:b.length,
+                                                               from:restSide,to:route.bend,weight:amount) else { return false }
+                            elbow=shoulder+Vec2(cos(sol.a),sin(sol.a))*(a.length*sol.upper)
                         }
-                        return EmbraceArmProxy(shoulder:m.apply(shoulder),elbow:m.apply(elbow),
-                                               wrist:m.apply(w),radius:radius)
-                    })
+                        projected.append(.init(shoulder:m.apply(shoulder),elbow:m.apply(elbow),wrist:m.apply(w),radius:radius))
+                    }
+                    samples.append(projected)
                 }
                 armOptions.append(options);proxies.append(samples)
             }
@@ -7079,12 +7113,17 @@ enum DirectorStage {
                 let wrist=DirectorEmbrace.Hand.wrist(arm.wrist,arm.target,amount,issued?[i].via ?? .zero)
                 let yaw = arm.restYaw+Angle.difference(arm.goalYaw,arm.restYaw)*amount
                 let values:[Double]
+                guard let sol=DirectorEmbrace.Hand.solve(arm.shoulder,wrist,upper:arm.upper.length,lower:arm.lower.length,
+                                                    from:arm.restSide,to:arm.bend,weight:amount) else { return false }
+                if arm.restSide != 0,arm.restSide != arm.bend {
+                    for (k,length) in [sol.upper,sol.lower].enumerated() {
+                        let j=arm.indices[k]
+                        candidate.bones[j].independentLength=true
+                        candidate.bones[j].anim.scaleX.setKey(time:time,value:length,easing:.linear)
+                    }
+                }
                 if amount==0 { values = [0,0,0] }
                 else {
-                    let d = wrist.distance(to:arm.shoulder)
-                    guard d>abs(arm.upper.length-arm.lower.length)+1e-6,
-                          d<=arm.upper.length+arm.lower.length+1e-9 else { return false }
-                    let sol = IK.solve(root:arm.shoulder,l1:arm.upper.length,l2:arm.lower.length,target:wrist,bend:arm.bend)
                     values = [sol.a*Angle.rad2deg-arm.upper.restAngle,
                               (sol.b-sol.a)*Angle.rad2deg-arm.lower.restAngle,
                               (yaw-sol.b)*Angle.rad2deg-arm.palm.restAngle]
@@ -7132,6 +7171,10 @@ enum DirectorStage {
                           torsoPenetration(elbow,wrist,in:core)<=1e-6 else { return false }
                 }
                 if samplesByArm[j][i]==1 {
+                    if let cue=issued?[j] {
+                        let v=wrist-shoulder,u=elbow-shoulder
+                        guard (v.x*u.y-v.y*u.x)*cue.side>0 else { return false }
+                    }
                     let target = torsos[1-j/2].world[j%2],camera = pose.camera
                     guard hand.distance(to:target)<1e-5,camera.zoom.isFinite,camera.zoom>0 else { return false }
                     // A newly issued frame is still subject to the final
@@ -9532,6 +9575,13 @@ enum DirectorStage {
             // Arms only count for a quadruped whose paw actually reaches the floor.
             let bounds = p.layers[i].bounds
             guard bounds.maxY >= -36, label.hasSuffix("腿") || label.hasSuffix("臂") else { continue }
+            if rig.issuedMotion,leg {
+                // A painted leg can be rigid as well as skinned. Even
+                // on a hold, picking bounds include off-curve handles.
+                // Both kinds of leg stand on actual painted contours.
+                articulatedSupport.append(i)
+                continue
+            }
             let hinge = p.layers[i].pivot
             let foot = Vec2(bounds.center.x,bounds.maxY)
             let point = hinge + (foot-hinge).rotated(by:rotation*Angle.deg2rad) + Vec2(0,lift)
@@ -9557,7 +9607,9 @@ enum DirectorStage {
                     // skinned fill at the heel and ball, after lean and
                     // foreshortening. A raised arch can still clear it.
                     var bottom=box.maxY
-                    if layer.tags.contains("director:body:近腿") || layer.tags.contains("director:body:远腿"),
+                    if rig.issuedMotion,let edge=DirectorInk.paintBottom(canvas.shapes) {
+                        bottom=edge
+                    } else if layer.tags.contains("director:body:近腿") || layer.tags.contains("director:body:远腿"),
                        rig.directInk || p.layers[rig.base].tags.contains(DirectorFigure.Wave.tag) ||
                         p.layers[rig.base].tags.contains(where:{ $0.hasPrefix("director:footwear:") }) {
                         var contact = -Double.infinity
@@ -11905,6 +11957,9 @@ enum DirectorStage {
                         throw DirectionFailure("镜 \(k+1) 未提交双方确认的掌心接触位置。")
                     }
                     palms=try record.support(shot,index:k)
+                    guard !board.issuedElbows || palms?.elbowSides != nil else {
+                        throw DirectionFailure("镜 \(k+1) 缺少握手时两人的肘部弯向。")
+                    }
                 } else {
                     palms=try shot.palmPath.map { try DirectorPropDrawing.Support($0,palms:true,palmAngles:shot.palmAngles) }
                 }
