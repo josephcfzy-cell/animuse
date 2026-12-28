@@ -6034,37 +6034,69 @@ enum DirectorStage {
             }
         } else if support==nil { return false }
         guard try lockDrawnHandshake(rigs,cut:cut,in:&candidate,sharedProp:sharedProp,moving:true,seam:seam,authoredGrips:authoredGrips,support:support) else { return false }
-        if let seam {
-            // Independent seam readback of both hands, all four feet and
-            // the one rigid prop, including the gap before the new lens.
-            guard candidate.layers.indices.contains(sharedProp) else { return false }
-            let t = p.frameClock.seconds(seam),previous = p.frameClock.seconds(seam-1)
-            let crate = candidate.layers[sharedProp]
-            func marks(_ time:Double) -> [Vec2]? {
-                let pose = Pose(project:candidate,time:time)
-                guard pose.isVisible(crate),let box = pose.layerTransform[crate.id] else { return nil }
-                var result = [box.apply(crate.pivot)]
-                for rig in rigs {
-                    for label in ["近臂","近腿","远腿"] {
-                        guard let chain = rig.drawnLimbs[label],let index = chain.last,
-                              candidate.bones.indices.contains(index),let l = rig.joints[label],
-                              candidate.layers.indices.contains(l),
-                              let m = pose.layerTransform[candidate.layers[l].id] else { return nil }
-                        let bone = candidate.bones[index]
-                        guard !pose.inactiveBoneIDs.contains(bone.id),pose.boneWorld[bone.id] != nil else { return nil }
-                        result.append(m.apply(pose.boneHead(bone)))
-                        result.append(m.apply(pose.boneTail(bone)))
-                    }
+        if let seam,!sharedCutHolds(rigs,seam:seam,prop:sharedProp,in:candidate) { return false }
+        p = candidate
+        return true
+    }
+
+    private static func sharedCutHolds(_ rigs:[Rig],seam:Int,prop sharedProp:Int,in candidate:Project) -> Bool {
+        // Independent seam readback of both hands, all four feet and
+        // the one rigid prop, including the gap before the new lens.
+        guard candidate.layers.indices.contains(sharedProp) else { return false }
+        let t = candidate.frameClock.seconds(seam),previous = candidate.frameClock.seconds(seam-1)
+        let crate = candidate.layers[sharedProp]
+        func marks(_ time:Double) -> [Vec2]? {
+            let pose = Pose(project:candidate,time:time)
+            guard pose.isVisible(crate),let box = pose.layerTransform[crate.id] else { return nil }
+            var result = [box.apply(crate.pivot)]
+            for rig in rigs {
+                for label in ["近臂","近腿","远腿"] {
+                    guard let chain = rig.drawnLimbs[label],let index = chain.last,
+                          candidate.bones.indices.contains(index),let l = rig.joints[label],
+                          candidate.layers.indices.contains(l),
+                          let m = pose.layerTransform[candidate.layers[l].id] else { return nil }
+                    let bone = candidate.bones[index]
+                    guard !pose.inactiveBoneIDs.contains(bone.id),pose.boneWorld[bone.id] != nil else { return nil }
+                    result.append(m.apply(pose.boneHead(bone)))
+                    result.append(m.apply(pose.boneTail(bone)))
                 }
-                return result
             }
-            guard let baseline = marks(previous) else { return false }
-            for sample in [(previous+t)*0.5,t.nextDown,t] {
-                guard let measured = marks(sample),measured.count==baseline.count,
-                      zip(measured,baseline).allSatisfy({ $0.distance(to:$1)<1e-5 }) else { return false }
+            return result
+        }
+        guard let baseline = marks(previous) else { return false }
+        for sample in [(previous+t)*0.5,t.nextDown,t] {
+            guard let measured = marks(sample),measured.count==baseline.count,
+                  zip(measured,baseline).allSatisfy({ $0.distance(to:$1)<1e-5 }) else { return false }
+        }
+        return true
+    }
+
+    private static func lockSeries(_ rigs:[Rig],board:DirectorBoard,series:Range<Int>,cuts:[Range<Int>],
+                                   index:Int,grips:[Vec2]?,support:DirectorPropDrawing.Support?,
+                                   clock:DirectorPropDrawing.Support.Clock,in p:inout Project) throws -> Bool {
+        guard let grips,let support,series.count>=2,rigs.count==2,clock.windows.count==series.count else { return false }
+        let full=cuts[series.lowerBound].lowerBound..<cuts[series.upperBound-1].upperBound
+        var moving=false
+        for (j,i) in series.enumerated() {
+            let window=clock.windows[j]
+            let walk=board.shots[i].moves.contains("共同搬运")
+            moving=moving || walk
+            for (actor,rig) in rigs.enumerated() {
+                let x=p.layers[rig.base].anim.x
+                let mark=board.shots[i].end[actor]-board.shots[i-1].end[actor]
+                guard walk == (mark != 0),
+                      abs(x.value(at:window.stop)-x.value(at:window.start)-19.2*Double(mark))<1e-5 else { return false }
             }
         }
-        p = candidate
+        var trial=p
+        guard try lockDrawnHandshake(rigs,cut:full,in:&trial,sharedProp:index,moving:moving,
+                                     authoredGrips:grips,support:support,clock:clock) else { return false }
+        for i in series.dropFirst() {
+            guard sharedCutHolds(rigs,seam:cuts[i].lowerBound,prop:index,in:trial) else {
+                throw DirectionFailure("第 \(i+1) 镜切换处的两个手掌、四只脚或共同道具与上镜末帧不连续。")
+            }
+        }
+        p=trial
         return true
     }
 
@@ -6169,7 +6201,8 @@ enum DirectorStage {
     static func lockDrawnHandshake(_ rigs:[Rig],cut:Range<Int>,in p:inout Project,sharedProp:Int? = nil,moving:Bool = false,seam:Int? = nil,pushPull:Bool = false,handshakeBeat:Int? = nil,
                                    handoff:(giver:Int,mode:DirectorBoard.Handoff)? = nil,
                                    settledFront:Bool = false,authoredGrips:[Vec2]?=nil,
-                                   support:DirectorPropDrawing.Support?=nil) throws -> Bool {
+                                   support:DirectorPropDrawing.Support?=nil,
+                                   clock:DirectorPropDrawing.Support.Clock?=nil) throws -> Bool {
         if settledFront, handoff?.mode != .give { return false }
         if let handoff {
             guard (0...1).contains(handoff.giver),cut.count >= 48,handshakeBeat == nil,
@@ -6202,7 +6235,7 @@ enum DirectorStage {
                 handoff==nil && !pushPull && handshakeBeat==nil
             guard directHands || (sharedProp != nil && authoredGrips != nil) else { return rejected() }
             // Preserve each submitted time, including fractional frames.
-            var samples=support.times(first:first,last:last,seam:seamTime)
+            var samples=support.times(first:first,last:last,seam:seamTime,clock:clock)
             if moving,rigs.allSatisfy({ $0.authoredContact }) {
                 for rig in rigs {
                     let keys=p.layers[rig.base].anim.x.keys
@@ -6358,7 +6391,7 @@ enum DirectorStage {
         var holdCount = 0
         for time in times {
             try Task.checkCancellation()
-            let phase = sharedCarryPhase(time,first:first,last:last,seam:seamTime)
+            let phase = clock?.phase(time) ?? sharedCarryPhase(time,first:first,last:last,seam:seamTime)
             let t = min(1,max(0,min(phase/0.35,(1-phase)/0.35)))
             let amount = support?.amount(phase) ?? (t*t*(3-2*t))
             if amount==1 { holdCount += 1 }
@@ -6473,7 +6506,7 @@ enum DirectorStage {
                 guard point.distance(to:targets[i][j])<1e-5 else { return rejected() }
                 measured.append(point)
             }
-            let phase = sharedCarryPhase(time,first:first,last:last,seam:seamTime)
+            let phase = clock?.phase(time) ?? sharedCarryPhase(time,first:first,last:last,seam:seamTime)
             if pushPull || support != nil,let prop {
                 // Re-read the actual rigid prop on every sample, including
                 // approach and release. Its centre and size must not drift.
@@ -11233,7 +11266,23 @@ enum DirectorStage {
             let sharedCarry = shot.moves.contains("共同搬运")
             let sharedPushPull = shot.moves.contains("共同推拉")
             let carryRunMember = carryRun?.contains(k) == true
-            let carryContinues = carryRunMember && k == carryRun?.lowerBound
+            let series=shot.sharedContact ? shot.prop.flatMap { board.sharedSeries($0) } : nil
+            var seriesClock:DirectorPropDrawing.Support.Clock?
+            if let series,series.count>1 {
+                let timeline=p.frameClock
+                guard series.lowerBound>0,series.allSatisfy({ i in
+                    cuts[i].count>=3 && locations[i]==locations[series.lowerBound] &&
+                    blocking[i].recalled==nil && walked[i]==nil && matched[i]==nil &&
+                    blocking[i-1].end==blocking[i].start
+                }),cuts[series.upperBound-1].upperBound-cuts[series.lowerBound].lowerBound<=1440 else {
+                    throw DirectionFailure("连续握持期间请让两人保持同场地相邻站位，镜头间不能跳接或同时使用其他接切，整段最多 1440 帧。")
+                }
+                seriesClock = .init(windows:series.map { i in
+                    (timeline.seconds(cuts[i].lowerBound),timeline.seconds(cuts[i].upperBound-1))
+                })
+            }
+            let carryContinues = (carryRunMember && k == carryRun?.lowerBound) ||
+                (series.map { k+1<$0.upperBound } ?? false)
             if sharedCarry {
                 guard from.count == 2,end.count == 2,cut.count>=48,passage.isEmpty,matched[k] == nil,
                       from[1]-from[0] == end[1]-end[0],(1...5).contains(abs(end[0]-from[0])) else {
@@ -11407,12 +11456,12 @@ enum DirectorStage {
                     throw DirectionFailure("请指定两人的脚步和共同持物的接触时刻。")
                 }
                 let first=p.frameClock.seconds(cut.lowerBound),last=p.frameClock.seconds(cut.upperBound-1)
-                let keys=try DirectorPropDrawing.Support(object.contact)
-                let span=carryRunMember ? (carryRun ?? (k..<(k+1))) : k..<(k+1)
+                let keys=try DirectorPropDrawing.Support(object.contact,segments:board.contactSegments(name))
+                let span=series ?? (carryRunMember ? (carryRun ?? (k..<(k+1))) : k..<(k+1))
                 let start=p.frameClock.seconds(cuts[span.lowerBound].lowerBound)
                 let stop=p.frameClock.seconds(cuts[span.upperBound-1].upperBound-1)
                 let seam=span.count>1 ? p.frameClock.seconds(cuts[span.lowerBound+1].lowerBound) : nil
-                let grips=keys.times(first:start,last:stop,seam:seam).filter { $0>=first && $0<=last }
+                let grips=keys.times(first:start,last:stop,seam:seam,clock:seriesClock).filter { $0>=first && $0<=last }
                 let steps=(left.walkTimes+right.walkTimes).map { min(last,first+$0) }
                 sharedTimes=Set(steps+grips).sorted()
                 #if ANIMUSE_GLM_LIVE
@@ -11806,7 +11855,7 @@ enum DirectorStage {
                 }
                 p.layers[rigs[0].base].tags.append("director:drawn-handshake:\(k+1):shutter")
             }
-            if shot.moves.contains("共同抬举") || sharedPushPull || (sharedCarry && !carryContinues) {
+            if shot.sharedContact,!carryContinues {
                 guard (sharedCarry || from == end),possessions.isEmpty,rigs.count == 2,sources.allSatisfy({ source in
                     if case .drawing = source { return true }; return false
                 }) else {
@@ -11817,7 +11866,7 @@ enum DirectorStage {
                 }
                 let art=try propArt(name)
                 let binding=board.requiresSharedGrips(name) || drawing.grips != nil ? try drawing.sharedBinding(art) : nil
-                let support=try binding.map { _ in try DirectorPropDrawing.Support(drawing.contact,exposure:drawing.exposure,palmAngles:shot.palmAngles) }
+                let support=try binding.map { _ in try DirectorPropDrawing.Support(drawing.contact,exposure:drawing.exposure,palmAngles:shot.palmAngles,segments:board.contactSegments(name)) }
                 let size=binding?.size ?? 125
                 // Exactly the source-to-local transform used by makeLayer.
                 let factor=size/max(art.bounds.width,art.bounds.height,1)
@@ -11836,7 +11885,10 @@ enum DirectorStage {
                 let index = p.layers.count
                 p.layers.append(item)
                 let success:Bool
-                if carryRunMember,let run = carryRun {
+                if let series,let seriesClock {
+                    success=try lockSeries(rigs,board:board,series:series,cuts:cuts,index:index,
+                                           grips:grips,support:support,clock:seriesClock,in:&p)
+                } else if carryRunMember,let run = carryRun {
                     let span = cuts[run.lowerBound].lowerBound..<cut.upperBound
                     success = try lockDrawnCarry(rigs,cut:span,sharedProp:index,in:&p,seam:cut.lowerBound,authoredGrips:grips,support:support,authoredWalking:board.issuedContacts==true)
                 } else if sharedCarry {
@@ -11849,12 +11901,21 @@ enum DirectorStage {
                 }
                 if let display {
                     let span=try display.interval(name,board),stageClock=p.frameClock
-                    let first=carryRunMember ? (carryRun?.lowerBound ?? k) : k
+                    let first=series?.lowerBound ?? (carryRunMember ? (carryRun?.lowerBound ?? k) : k)
                     try showShared(&p.layers[index],span:span,action:first...k,cuts:cuts,places:locations,clock:stageClock)
                 }
                 let proof = sharedCarry ? "director:shared-carry-proof:"
                     : sharedPushPull ? "director:shared-push-pull-proof:" : "director:shared-lift-proof:"
-                if carryRunMember {
+                if let series,series.count>1 {
+                    for i in series {
+                        let kind=board.shots[i].moves.first
+                        let tag=kind=="共同搬运" ? "director:shared-carry-proof:"
+                            : kind=="共同推拉" ? "director:shared-push-pull-proof:" : "director:shared-lift-proof:"
+                        p.layers[index].tags.append(tag+"\(i+1):shutter")
+                        contactProps[i]=p.layers[index].id
+                    }
+                    p.layers[index].tags.append("director:grip-series:\(series.lowerBound+1):\(k+1)")
+                } else if carryRunMember {
                     p.layers[index].tags.append("director:shared-carry-cut-proof:\(k):\(k+1):shutter")
                 } else {
                     p.layers[index].tags.append(proof+"\(k+1):shutter")

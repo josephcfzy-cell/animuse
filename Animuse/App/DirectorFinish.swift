@@ -892,7 +892,7 @@ struct DirectorFinish:Decodable,Sendable,Equatable {
                 } catch let failure as DirectionFailure {
                     #if ANIMUSE_FILM_HOST
                     if GLM54LiveTest.enabled {
-                        let op=words.count>1 && ["T","K","M","E","R","F","D","S","B","P","A","m"].contains(words[1]) ? String(words[1]) : "?"
+                        let op=words.count>1 && ["T","K","M","E","R","F","I","D","S","B","P","A","m"].contains(words[1]) ? String(words[1]) : "?"
                         let flags=["点宽度","重合","折返","双尖","曲线柄","越界","组 x y","路径","压力","超过"].filter { failure.message.contains($0) }
                         if !flags.isEmpty { print("Online finish issue · "+flags.joined(separator:"/")) }
                         print("Online finish error · run \(i+1) · row \(j+1) · \(op) · \(max(0,words.count-2)) arguments")
@@ -1003,7 +1003,7 @@ struct DirectorFinish:Decodable,Sendable,Equatable {
         let keyed=canvas.layers.filter { $0.movement != nil }.count
         for change in changes ?? [] {
             guard let layer=canvas.layers.first(where:{ $0.name==change.on }),
-                  layer.canAnimate==true,motion[change.on]==nil,
+                  layer.canAnimate==true,motion[change.on]==nil,change.movement.displacementUnit==nil,
                   pen == .scenery || (motion.count+keyed<4 && DirectorPartLayout.freeOwner(layer.name) != nil) else {
                 throw DirectionFailure("changes 只能给 canAnimate 为真的层加运动，同一层一条 movement。演员最多四个独立附加层。")
             }
@@ -1433,6 +1433,17 @@ struct DirectorDetail:Decodable,Sendable,Equatable {
     var paths:[String]
     var eyes:[Eye]
     var foreground:[String]
+    /// Only the measured second pass can author these. A cel has its own
+    /// paths, paint order and exposure, sharing the actual head bone.
+    struct Cel:Decodable,Equatable,Sendable {
+        enum CodingKeys:String,CodingKey,CaseIterable { case part,after,paths,keys,linear }
+        let part:String
+        let after:String
+        var paths:[String]
+        let keys:[[Int]]
+        var linear:Bool?
+    }
+    var cels:[Cel]?=nil
     var faceSurface:[Int]?
     var mouths:[[String]]
     /// A malformed (or absent) bank is never the same as an intentional
@@ -1536,6 +1547,17 @@ struct DirectorDetail:Decodable,Sendable,Equatable {
                 if case let .switchBank(a)=self { return a.expressionInk }
                 return nil
             }
+            func inserting(_ piece:DirectorDrawing.Piece,at slot:Int) -> Subject {
+                switch self {
+                case .silent(var actor):
+                    actor.pieces.insert(piece,at:slot)
+                    return .silent(actor)
+                case .switchBank(var actor):
+                    actor.pieces.insert(piece,at:slot)
+                    return .switchBank(actor)
+                }
+            }
+
             func originalType<T>(_ type:T.Type) throws -> T {
                 switch self {
                 case let .silent(a): if let result=a as? T { return result }
@@ -1731,6 +1753,58 @@ extension DirectorDetail.Window {
         return local.map(toStage.path)
     }
 
+    private func celCapacity(_ actor:Subject) -> Int {
+        let performers=actor.pieces.filter { $0.inkMovement != nil }.count
+        return max(0,min(2,4-performers,DirectorPartLayout.limit-actor.pieces.count))
+    }
+
+    private func addingCels(_ cels:[DirectorDetail.Cel],to actor:Subject) throws -> Subject {
+        guard !cels.isEmpty else { return actor }
+        guard cels.count<=celCapacity(actor) else {
+            throw DirectionFailure("cels 本次最多可加 \(celCapacity(actor)) 层。每层都须有独立的笔画和实际表演。")
+        }
+        let stack=actor.pieces.map(\.part)
+        var updated=actor
+        var names=Set(stack)
+        // Two layers on the same support paint in the submitted order.
+        // All 'after' references use the original, immutable layer list.
+        var offset=[String:Int]()
+        for (j,cel) in cels.enumerated() {
+            try Task.checkCancellation()
+            let label="cels[\(j)]"
+            guard DirectorPartLayout.freeOwner(cel.part)=="头",names.insert(cel.part).inserted,
+                  let base=stack.firstIndex(of:cel.after),base>=index,
+                  let position=updated.pieces.firstIndex(where:{ $0.part==cel.after }),
+                  (1...8).contains(cel.paths.count) else {
+                throw DirectionFailure(label+" 的 part 须用未占用的 头+编号，after 填原稿中头或头之后的已有层名，并给 1–8 笔。")
+            }
+            guard (2...48).contains(cel.keys.count),cel.keys.allSatisfy({ row in
+                row.count==7 && (-320...320).contains(row[2]) && (-320...320).contains(row[3]) &&
+                (25...200).contains(row[5]) && (0...100).contains(row[6])
+            }),Set(cel.keys.map { Array($0.dropFirst(2)) }).count>1 else {
+                throw DirectionFailure(label+" 的 keys 逐行填写 [镜号,百分比,局部dx,局部dy,角度,缩放,不透明度]，至少两个不同的姿势，位移 ±320，缩放 25–200，透明度 0–100。")
+            }
+            let motion=DirectorInk.Movement(linear:cel.linear,opacity:cel.keys.map { $0[6] },
+                displacementUnit:toStage.scale,keys:cel.keys.map { Array($0.prefix(6)) })
+            try motion.check(cel.paths.count,shots:24)
+            let rows=try convert(cel.paths,label+".paths")
+            let art=DirectorPart("",0,0,rows.joined(separator:"\n")).art
+            guard art.shapes.count==rows.count,!art.bounds.isEmpty,
+                  art.bounds.minX>=box.minX-8,art.bounds.maxX<=box.maxX+8,
+                  art.bounds.minY>=box.minY-8,art.bounds.maxY<=box.maxY+8 else {
+                throw DirectionFailure(label+" 的笔画应位于本次脸部画板，不能改变原有造型尺寸。")
+            }
+            let origin=art.bounds.center
+            var piece=DirectorDrawing.Piece(part:cel.part,x:Int(origin.x.rounded()),y:Int(origin.y.rounded()),paths:rows)
+            piece.directPaths=true
+            piece.inkMovement=motion
+            let slot=position+1+offset[cel.after,default:0]
+            updated=updated.inserting(piece,at:slot)
+            offset[cel.after,default:0]+=1
+        }
+        return updated
+    }
+
     func applied(_ issue:DirectorDetail) throws -> Subject? {
         if issue.heldMouths {
             let form=source.isSilent ? "mouths 为 1–4 笔字符串的一维数组，嘴被挡住时用空数组。" :
@@ -1832,7 +1906,8 @@ extension DirectorDetail.Window {
         }
         let accents=try issue.expressionInk?.mapValues { row -> String in try convert([row],"expressionInk")[0] }
         try DirectorDrawing.checkLipSurface(head,strokes:lips,issue:issue,fit:toLocal,silent:source.isSilent)
-        let revised=try source.replacingHead(at:index,with:piece,eyes:eyes,lips:lips,jaw:issue.jawInk,expression:accents)
+        let painted=try source.replacingHead(at:index,with:piece,eyes:eyes,lips:lips,jaw:issue.jawInk,expression:accents)
+        let revised=try addingCels(issue.cels ?? [],to:painted)
         try DirectorInk.check(revised.pieces)
         guard DirectorDrawing.stageOffset(before)==DirectorDrawing.stageOffset(revised.pieces.flatMap(\.paths)) else {
             throw DirectionFailure("精绘不能推移身体或脚底，请检查头顶位置。")
@@ -3111,6 +3186,10 @@ struct DirectorLineFault:Encodable,Sendable {
                 try update("newFront",&additions)
                 review.foreground=additions
             }
+            if var cels=review.cels {
+                for j in cels.indices { try update("cels[\(j)].paths",&cels[j].paths) }
+                review.cels=cels
+            }
             if var eyes=review.eyeInk {
                 for j in eyes.indices {
                     let key="eyeInk[\(eyes[j].index)]."
@@ -3150,9 +3229,48 @@ extension DirectorDetail {
     /// An artist can tighten previously issued marks after the program
     /// measures the actual visible drawing. All other stroke addresses,
     /// registrations, expression channels, hair anchors and cels stay put.
+    // Preserve a fully parsed JSON document if just one member does
+    // not decode. Only that member may be reissued by the artist. Never
+    // reinterpret eye ownership, guess a missing index, or drop a mark.
+    struct PolishField {
+        let original:Data
+        let member:String
+        init?(_ data:Data,error:Error) {
+            guard data.count<=24_000,let root=try? JSONSerialization.jsonObject(with:data) as? [String:Any],
+                  Set(root.keys).isSubset(of:Set(Polish.CodingKeys.allCases.map(\.rawValue))),
+                  root["fixes"] != nil,root["accents"] != nil else { return nil }
+            let field:String?
+            if let failure=error as? DecodingError {
+                switch failure {
+                case .dataCorrupted(let c),.typeMismatch(_,let c),.valueNotFound(_,let c),.keyNotFound(_,let c):
+                    field=c.codingPath.first?.stringValue
+                @unknown default: return nil
+                }
+            } else { field=(error as? DirectionFailure)?.reviewMember }
+            guard let field,root[field] != nil,Polish.CodingKeys(rawValue:field) != nil else { return nil }
+            original=data
+            member=field
+        }
+        var contract:String {
+            "\nLOCAL REVIEW. Return ONLY {\"review\":{\"\(member)\": ...}}. Reissue this one complete member in its original schema. Keep the rest of your review locked. Refer to the same original marks and layer names."
+        }
+        var input:String { "\nYour review as data. Replace only \(member).\n"+String(decoding:original,as:UTF8.self) }
+        func applying(_ response:Data) throws -> Data {
+            guard response.count<=24_000,
+                  var base=try JSONSerialization.jsonObject(with:original) as? [String:Any],
+                  let obj=try JSONSerialization.jsonObject(with:response) as? [String:Any],
+                  obj.count==1,let row=obj["review"] as? [String:Any],
+                  row.count==1,let part=row[member],!(part is NSNull) else {
+                throw DirectionFailure("请在 review 内只重交 \(member) 一个完整字段。")
+            }
+            base[member]=part
+            return try JSONSerialization.data(withJSONObject:base,options:[.sortedKeys,.withoutEscapingSlashes])
+        }
+    }
+
     struct Polish:Decodable,Equatable {
         enum CodingKeys:String,CodingKey,CaseIterable {
-            case fixes,accents,foreground,intentional,eyeInk,glaze,flatten
+            case fixes,accents,foreground,intentional,eyeInk,glaze,flatten,cels
         }
         var fixes:[String:String]
         var accents:[String]
@@ -3168,6 +3286,7 @@ extension DirectorDetail {
             var marks:[String] { (rim ?? [])+(iris ?? []) }
         }
         var eyeInk:[EyeInk]?
+        var cels:[DirectorDetail.Cel]?
         // Address approved paint by its PRE-insertion name. New ink has
         // names in the returned arrays, independent of packing order.
         var glaze:[String:DirectorFinish.Wash]?
@@ -3218,6 +3337,12 @@ extension DirectorDetail {
                 let key="eyes[\(i)].fixed#"
                 names[key+String(last+(row.rim?.count ?? 0))]=key+String(last)
             }
+            for (j,cel) in (cels ?? []).enumerated() {
+                for k in cel.paths.indices {
+                    let address="cels[\(j)].paths#\(k)"
+                    names[address]=address
+                }
+            }
             var edits=[DirectorLineFault]()
             for var row in rows {
                 if let address=names[row.address] {
@@ -3247,7 +3372,8 @@ extension DirectorDetail {
             _ = try face.paints()
         }
         var eyeMarks:Int { (eyeInk ?? []).reduce(0){ $0+$1.marks.count } }
-        var added:Int { accents.count+(foreground?.count ?? 0)+eyeMarks }
+        var timedInk:[String] { (cels ?? []).flatMap { $0.paths } }
+        var added:Int { accents.count+(foreground?.count ?? 0)+eyeMarks+timedInk.count }
 
         func review(_ targets:[String]) throws {
             let held=intentional ?? [],keep=Set(held),required=Set(targets),changes=Set(fixes.keys)
@@ -3261,25 +3387,28 @@ extension DirectorDetail {
         Read the actual face cross sections. Follow the silhouette through the temple, cheek and jaw. Compare the two lid edges, the visible iris, the brow and the corners of the mouth with the turn you intended. Look for a mechanical stare, a rigid mask, a neck cutting across the chin or highlights detached from the form. Keep deliberate stylisation. If the face feels generic, improve its main contours with fixes before adding decoration. No default face or ideal proportion.
         Study the measured colour transitions and the silhouette of each exposed plane. Reconsider any flat disk, hard island of light, doubled contour, broken strand, tangency, or region of uniform thickness that obscures the turn of this particular form. The shape of a light or shadow follows the surface and the light source. Inspect the joins from cheek to jaw and ear, the eye rims under the brows, the direction of hair volume, and the change of planes around the mouth. Preserve intentional graphic design. Use selective lost edges and variable width where appropriate. No stock motifs.
         Return an object with "fixes" (dictionary of existing stroke address to complete replacement string), "accents" (array of new strokes on the skull BEHIND the moving eyes), and optionally "foreground" (array of new strokes IN FRONT of eyes and brows but still below the mouth). Choose depth deliberately. A foreground stroke follows the head, not the iris. Keep the moving pupils readable at all times. These arrays may overlap freely within the allotted budget. When a lock passes in front of the face, draw its exact overlap. Keep existing brow and lip identities. When nothing would improve the drawing you may send {"fixes":{},"accents":[]}. Use at most 16 replacements. Replacements keep their original indices and attached gradients. Use exact zero-based stroke addresses. Untouched paint stays locked.
-        You may add articulated marks using "eyeInk", an array of {index,rim,iris}. One item per eye you choose to refine. Index is the zero-based position in eyes, never a guessed side. Both rim and iris are optional arrays of complete path strings in the same head coordinates. Rim moves with the lid just BEFORE the existing white. Iris appends paint INSIDE the existing mobile iris and follows the gaze, clipped by the white. Study each enlargement for the hierarchy of lights and darks, the cut of the lid across the iris, reflected colour and the acting. Decide which marks serve this shot. Use fixes for existing strokes including an opening or the base iris itself. Do not duplicate those shapes. Final fixed + iris at most 16 marks per eye, of which up to 9 may move. Preserve brow clearance. The engine retains all linked pigment. Empty areas are allowed. The entire new-mark budget is shared with accents and foreground.
+        You may add articulated marks using "eyeInk", an array of {index,rim,iris}. One item per eye you choose to refine. Index is the zero-based position in eyes, never a guessed side. Both rim and iris are optional arrays of complete path strings in the same head coordinates. Rim moves with the lid just BEFORE the existing white. Iris appends paint INSIDE the existing mobile iris and follows the gaze, clipped by the white. Study each enlargement for the hierarchy of lights and darks, the cut of the lid across the iris, reflected colour and the acting. Decide which marks serve this shot. Use fixes for existing strokes including an opening or the base iris itself. Do not duplicate those shapes. Final fixed + iris at most 16 marks per eye, of which up to 9 may move. Preserve brow clearance. The engine retains all linked pigment. Empty areas are allowed. The new-mark budget is shared by accents, foreground, eyeInk and cels.
+        Read the story beat by beat. For visible changes missing from this drawing, you can draw separate, timed "cels". The existing eyelids, gaze and lips have their own channels. Do not duplicate them. Use cels only for artwork that changes independently on the head, including subtle secondary motion. Each cel is {part,after,paths,keys} with optional linear. Choose an unused part of the form 头+N (N from 1 to 24). Choose after by name from the supplied stack, immediately behind your new layer. Cels after the same layer appear in submitted order. Draw 1–8 original strokes per cel in this SAME local 960 space. Start on the drawn head. It follows head movement and can turn or scale about the centre of its own bounds.
+        In each cel give keys as seven integers per row [shot,percent,dx,dy,degrees,scalePercent,opacityPercent]. Use shot numbers from the acting list. dx and dy are absolute offsets from the original cel in LOCAL head units within ±320, clockwise angle ±360, scale 25–200, opacity 0–100. Set the exposure yourself. Give 2–8 keys per affected shot from 0 to 100 with increasing times. Maximum 48 keys total. First appearance also applies before the first key. The last pose and opacity hold in omitted shots. Default ease in and out between keys. Use linear:true for constant speed. Do not add a cel if the appropriate marks already exist.
         Study the actual junction map. Check the occlusion of the lower face and the planes that lead into the neck and shoulders at the pivot. Contour breaks, abrupt straight cuts and gradients are visible at this lens size. Respect intentional occlusions. You can redraw the contributing HEAD contours but adjacent layers are reference only. Consider edge thickness, turning colour, and reflected light where two materials meet.
         Optional "glaze" maps EXISTING pigment addresses to gradient objects as below, and may add or replace a gradient on that precise stroke. For paint you ADD in this response use accents#i or newFront#i or eyeInk[j].rim#i or eyeInk[j].iris#i instead. Here j is the original eye index and i counts from zero within each NEW array. Original fixed indices always refer to the original aperture BEFORE insertion. Optional "flatten" is an array of old addresses whose gradient you want removed to reveal that stroke's flat colour. Omission keeps the original. No duplicate or conflicting requests. Up to 18 gradient commands and up to 18 gradients in the resulting drawing.
         \(DirectorDetail.paintContract.replacingOccurrences(of:"\"pigment\"",with:"\"glaze\""))
         \(DirectorDetail.edgeContract)
         A rim added by eyeInk[i].rim is inserted before the white in fixed, so it can refer to that opening with last. A stroke drawn entirely inside that later fill is hidden. Use the measured stations and gaps. Review lost or detached lid lines and choose whether to redraw their exact addresses or retain deliberate breaks.
+        When light or shade accidentally breaks the silhouette, you can change its shape or use I on that stroke to confine the new paint to a specific earlier support. Decide whether the support itself should change. Do not clip an intended protrusion.
         Treat the measured arc ranges as locations on the ORIGINAL source stroke. R traces even the parts of that contour that later paint hides. A hidden contour can accidentally outline the back of a form through a nearer face plane. For every address in REQUIRED REVIEW, either redraw that mark in fixes or explicitly list the address in "intentional" when the visible overlap is part of your design. No other addresses in intentional. Omit intentional if none. You may also revise any other mark you choose. Consider separating a trace into shorter intervals and putting additional strokes in accents. No automatic removal or shortening will occur.
         \(DirectorInk.joinedFillContract)
         Use local drawing coordinates only. Each mark is a single string beginning with six RGB hex digits and a space. M x y then L/Q/C and Z draws a closed silhouette. T x y width ... draws a pressure stroke through 2–12 triples with full widths. A tip may be zero, but not both tips if only two points. R index startPercent endPercent width0 widthMiddle width1 follows part of an earlier contour in the same array, useful for precise tapering. K x0 y0 ax ay bx by x1 y1 width0 widthMid width1 draws an exact cubic pressure stroke. K x0 y0 cx cy x1 y1 width0 widthMid width1 draws a quadratic. Use the colour, pressure, direction and edge selection you judge appropriate.
         """
 
         func revising(_ original:DirectorDetail,room:Int) throws -> DirectorDetail {
-            let invalid=DirectionFailure("特写复核只允许按已有的地址更改最多 16 笔。accents、foreground、eyeInk 合计至多 \(room) 笔，使用局部坐标。")
+            let invalid=DirectionFailure("特写复核只允许按已有的地址更改最多 16 笔。accents、foreground、eyeInk、cels 合计至多 \(room) 笔，使用局部坐标。")
             let extra=eyeInk ?? []
             let ids=extra.map(\.index)
             guard Set(ids).count==ids.count,ids.allSatisfy(original.eyes.indices.contains) else {
-                throw DirectionFailure("eyeInk 每只眼睛只能出现一次，index 对应 eyes 从 0 开始的原始序号。")
+                throw DirectionFailure("eyeInk 每只眼睛只能出现一次，index 对应 eyes 从 0 开始的原始序号。").reviewing("eyeInk")
             }
-            let newInk=accents+(foreground ?? [])+extra.flatMap(\.marks)
+            let newInk=accents+(foreground ?? [])+extra.flatMap(\.marks)+timedInk
             var locked=Set(original.paths+original.foreground)
             for eye in original.eyes { locked.formUnion(eye.fixed+eye.iris+eye.brow) }
             guard fixes.count<=16,newInk.count<=room,
@@ -3312,7 +3441,9 @@ extension DirectorDetail {
                 guard last>=0,!layer.marks.isEmpty,
                       DirectorPart.EyeGroup.eyeCounts.contains(eye.fixed.count+eye.iris.count+layer.marks.count),
                       DirectorPart.EyeGroup.movingCounts.contains(eye.iris.count+mobile.count) else {
-                    throw DirectionFailure("眼组 \(i) 请只添加实际笔画。fixed 与 iris 总计不超过 16 笔，其中 iris 不超过 9 笔。")
+                    let free=DirectorPart.EyeGroup.eyeCounts.upperBound-eye.fixed.count-eye.iris.count
+                    let moving=DirectorPart.EyeGroup.movingCounts.upperBound-eye.iris.count
+                    throw DirectionFailure("眼组 \(i) 已有 \(eye.fixed.count) 笔 fixed 和 \(eye.iris.count) 笔 iris。本次 rim 和 iris 共可新增 \(free) 笔，其中 iris 最多 \(min(free,moving)) 笔。无新增时不要交空眼组，整组不加笔用 eyeInk 空数组。").reviewing("eyeInk")
                 }
                 // Keep the aperture immediately before all moving paths.
                 // Fixes addressed the pre-insertion indices above. Transfer
@@ -3327,6 +3458,7 @@ extension DirectorDetail {
                 eye.iris+=mobile
                 next.eyes[i]=eye
             }
+            next.cels=cels
             try applyNewPaint(&next,original:original)
             return next
         }
@@ -3369,7 +3501,14 @@ extension DirectorDetail.Window {
         let targets=Array(Set(inspection.check+joint.masked)).sorted()
         var text=brief+data+"\n"+inspection.text+joint.text
         text+="\nREQUIRED REVIEW (fixes or intentional): "+(targets.isEmpty ? "none" : targets.joined(separator:", "))
-        text+="\nCoordinates x 0…960 and y \(upper)…960. At most \(accentRoom(subject)) new strokes shared between accents, foreground and all eyeInk entries."
+        text+="\nCoordinates x 0…960 and y \(upper)…960. At most \(accentRoom(subject)) new strokes shared between accents, foreground, eyeInk and cels."
+        let stack=subject.pieces.map(\.part)
+        text+="\nAdditional timed cels available: \(celCapacity(subject)). Already used names: \(stack). Valid after names, back to front: \(Array(stack.dropFirst(index)))."
+        for (i,eye) in original.eyes.enumerated() {
+            let total=DirectorPart.EyeGroup.eyeCounts.upperBound-eye.fixed.count-eye.iris.count
+            let moving=DirectorPart.EyeGroup.movingCounts.upperBound-eye.iris.count
+            text+="\nEye index \(i), extra capacity for rim + iris \(total), iris alone at most \(min(total,moving)). Include index as an integer in eyeInk only when adding marks."
+        }
         return (text,targets)
     }
 }
@@ -3992,7 +4131,7 @@ struct DirectorGripRevision:Decodable,Equatable,Sendable {
             }
             let art=try drawing.art(),box=art.bounds
             let binding=try drawing.sharedBinding(art)
-            let track=try DirectorPropDrawing.Support(drawing.contact)
+            let track=try DirectorPropDrawing.Support(drawing.contact,segments:board.contactSegments(name))
             guard let grips=drawing.grips,let contact=drawing.contact else { throw self }
             var bands=[[Int]]()
             for span in stride(from:36,through:1440,by:4) {
@@ -4044,7 +4183,7 @@ struct DirectorGripRevision:Decodable,Equatable,Sendable {
         guard exposure.center != nil else {
             throw DirectionFailure("请明确在 exposure.center 填写首个握持时刻的物件中心 [x,y]，两项都是舞台像素整数。")
         }
-        let track=try DirectorPropDrawing.Support(contact,exposure:exposure)
+        let track=try DirectorPropDrawing.Support(contact,exposure:exposure,segments:board.contactSegments(reach.name))
         for i in board.shots.indices where board.shots[i].prop==reach.name {
             for steps in board.shots[i].footwork ?? [] {
                 let paired=try DirectorFootwork.Coupling(board,index:i,actor:steps.actor,keys:contact)
@@ -4062,7 +4201,7 @@ struct DirectorGripRevision:Decodable,Equatable,Sendable {
     Inside exposure give REQUIRED center:[x,y] for the exact centre of the object bounds at first contact, in integer STAGE pixels (1920 by 1080, y down). The engine will NOT reposition it. Choose how the object is supported before and after contact and how high the hands should be. Check its silhouette against the actors, the direction of the effort and the visible start and end of the lift or push. The arm centres describe reach limits, NOT hand targets. In reach.actors each actor reports [shoulderX,shoulderY,restPalmX,restPalmY] followed when visible by [headLeft,headTop,headRight,headBottom]. Coordinates refer to the same stage.
     centerRanges contains measured horizontal cross-sections of feasible starts for your EXISTING grips and contact movement. Each row is [longestSize,centerY,minCenterX,maxCenterX]. Read all four values from one row if using it. You decide size, Y and X in the interval. Other valid positions are allowed. Position at any key is center plus the difference between that key's dx,dy and the FIRST key's dx,dy, plus any walk translation. Do not mistake an offset or a local pixel for a stage position. Changes in grip, scale or path are rechecked against both measured arms.
     Each arm reports the actual centre (x,y) and its inner and outer reach radii, after accounting for the palm. These and the contact offsets use stage pixels. Bounds and both local grips use your original object coordinates. validSizeSamples lists measured inclusive [min,max] bands in increments of four pixels for the existing grip positions and movement. If there is a suitable size, choose it yourself inside a band, taking the visual scale and framing into account. Preserve the submitted grip coordinates and movement in that case if they also keep the action visible. If no band works, choose two other real points on the existing paint or revise the motion from the story. Never invent another person, draw a new prop, move a foot mark or replace a contour.
-    Return grips=[x0,y0,x1,y1,size] with local points inside opaque object paint, left then right, x separation at least 30 percent of local width, size the stage longest dimension 36…1440. contact must be 2–9 integer [percent,dx,dy] keys, 15…35 first, 65…85 or 100 last, separated by at least 4, dx and dy within ±120. X right, Y down. Keep the actual effort, direction and release of the planned action.
+    Return grips=[x0,y0,x1,y1,size] with local points inside opaque object paint, left then right, x separation at least 30 percent of local width, size the stage longest dimension 36…1440. Use the contact clock included with the shots. For a single contact shot, use 2–9 integer [percent,dx,dy] keys, 15…35 first, 65…85 or 100 last, separated by at least 4. Keep dx and dy within ±120. X right, Y down. Keep the actual effort, direction and release of the planned action.
     """
 }
 
@@ -5687,17 +5826,20 @@ struct DirectorFootwork:Codable,Equatable,Sendable {
             guard board.issuedContacts==true,board.shots.indices.contains(index),
                   board.shots[index].moves==["共同搬运","共同搬运"] else { return nil }
             let shot=board.shots[index]
-            _=try DirectorPropDrawing.Support(keys)
+            guard let name=shot.prop else { throw DirectorInk.required }
+            let segments=board.contactSegments(name)
+            _=try DirectorPropDrawing.Support(keys,segments:segments)
             guard let start=keys?.first?.first,let stop=keys?.last?.first else { throw DirectorInk.required }
             let cuts=board.shots.indices.filter { j in
                 let member=board.shots[j]
-                return member.prop==shot.prop && member.moves==shot.moves
+                return member.prop==shot.prop && (board.issuedSeries ? member.sharedContact : member.moves==shot.moves)
             }
-            guard (1...2).contains(cuts.count),let position=cuts.firstIndex(of:index) else { throw DirectorInk.required }
+            guard (board.issuedSeries ? cuts.count==segments : (1...2).contains(cuts.count)),let position=cuts.firstIndex(of:index) else { throw DirectorInk.required }
             // Match the contact solver's single continuous clock at a
             // cut. The outgoing and incoming held positions are identical.
-            gripStart=max(0,start*cuts.count-position*100)
-            gripEnd=min(100,stop*cuts.count-position*100)
+            let units=board.issuedSeries ? 1 : cuts.count
+            gripStart=max(0,start*units-position*100)
+            gripEnd=min(100,stop*units-position*100)
             guard gripEnd>gripStart else { throw DirectionFailure("本镜位移未处于共同握持时间内。") }
             partnerProgress=shot.footworkFor(1-actor)?.loads.map { Array($0.prefix(2)) }
         }

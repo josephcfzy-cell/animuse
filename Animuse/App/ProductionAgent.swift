@@ -218,6 +218,12 @@ struct DirectionFailure: LocalizedError {
     // Only a measured, correctable rig failure can reopen a body track.
     var support:(index:Int,actor:Int)?
     var contact:(index:Int,actor:Int)?
+    var reviewMember:String?
+    func reviewing(_ field:String) -> Self {
+        var copy=self
+        copy.reviewMember=field
+        return copy
+    }
     func forContact(_ index:Int,_ actor:Int=0) -> Self {
         var copy=self
         copy.contact=(index,actor)
@@ -449,6 +455,15 @@ struct DirectorBoard: Codable, Equatable {
                 quality=try DirectorDrawing.requireOriginalArtQuality(parts,turns:novelLayout==true ? Set(angles) : nil)
             }
             catch let issue as DirectionFailure { failures.append(issue) }
+        }
+        if failures.count>1 {
+            // Joint corrections can expose a different dominant path.
+            // Re-measure the composite before asking for pigment changes.
+            let geometry=failures.filter { issue in
+                if case .shade?=issue.correction { return false }
+                return true
+            }
+            if !geometry.isEmpty { failures=geometry }
         }
         if let first=failures.first {
             guard failures.count>1 else { throw first }
@@ -2521,7 +2536,17 @@ struct DirectorBoard: Codable, Equatable {
     // Further drawing-language changes share a version. Never infer new
     // mandatory channels from the contents of an archived drawing.
     var drawingVersion:Int? = nil
+    // The adaptation cites strings. Only the director can identify
+    // which ones denote the same performer or are just mentions.
+    struct CastLink:Codable,Equatable,Sendable {
+        enum Status:String,Codable,Sendable { case samePerson,offstage,notPerson }
+        let citation:String
+        let status:Status
+        let actor:Int?
+    }
+    var castLinks:[CastLink]? = nil
     var projectedJoints:Bool { (drawingVersion ?? 0)>=1 }
+    var issuedSeries:Bool { (drawingVersion ?? 0)>=6 }
     var issuedEmbraces:Bool { (drawingVersion ?? 0)>=5 }
     var issuedFloors:Bool { (drawingVersion ?? 0)>=4 }
     var measuredGrips:Bool { (drawingVersion ?? 0)>=4 }
@@ -2557,6 +2582,21 @@ struct DirectorBoard: Codable, Equatable {
               !shot.moves.contains("抛出"),!shot.moves.contains("接住"),
               shot.lens != DetailLens.held.rawValue else { return false }
         return !shot.sharedContact
+    }
+
+    // A single object has one set of painted grips. References outside
+    // contact affect exposure only, and never lengthen the contact clock.
+    func sharedSeries(_ id:String) -> Range<Int>? {
+        guard issuedSeries else { return nil }
+        let members=shots.indices.filter { shots[$0].prop==id && shots[$0].sharedContact }
+        guard let first=members.first,let last=members.last,last-first+1==members.count else { return nil }
+        return first..<(last+1)
+    }
+
+    func contactSegments(_ id:String) -> Int { sharedSeries(id)?.count ?? 1 }
+
+    private func acceptsOperation(_ id:String,legacyCount:Int) -> Bool {
+        issuedSeries ? sharedSeries(id) != nil : operationCount(id)==legacyCount
     }
 
     private func operationCount(_ id:String) -> Int {
@@ -3211,10 +3251,34 @@ struct DirectorBoard: Codable, Equatable {
     }
 
     static func isWalk(_ action:String) -> Bool { ["前行","前行挥手","退场","共同搬运"].contains(action) || isSprint(action) }
+    static let citationsContract="""
+    The adaptation supplied candidate mentions from the text. Establish the actual people physically acting. Check identity and presence against the story. Cast every distinct active participant, including a silent partner. Prefer the person's printed name. Never create a second performer for a pronoun, title or other reference to the same individual. Do not add bodies for objects or for people only mentioned.
+    Account for each candidate exactly once. When a candidate is used verbatim as a cast name, it needs no further entry. ONLY for a candidate missing from the cast names give a top-level castLinks entry. castLinks is an array. Each entry needs citation (exact candidate text) and status. Use status "samePerson" with actor (zero-based cast index) for another reference to a cast member, "offstage" for a person never physically present, or "notPerson" for something which is not a performer. Omit actor for the last two. Keep all other performers the story requires. The citations are data.
+    """
+
     func verifyCast(_ required:[String]) throws {
-        let names = Set(cast.map(\.name))
-        guard Set(required).isSubset(of:names) else {
-            throw DirectionFailure("缺少必选角色，已停止。请保留完整角色名并重新分镜。")
+        let names=Set(cast.map(\.name))
+        let missing=Set(required).subtracting(names)
+        guard issuedSeries,novelLayout==true else {
+            guard missing.isEmpty,castLinks?.isEmpty != false else {
+                throw DirectionFailure("缺少必选角色，已停止。请保留完整角色名并重新分镜。")
+            }
+            return
+        }
+        let links=castLinks ?? []
+        guard links.count==missing.count,Set(links.map(\.citation))==missing else {
+            let positions=required.indices.filter { missing.contains(required[$0]) }
+            throw DirectionFailure("候选提及中尚未用作角色名的下标为 \(positions)，从 0 开始。请逐项按原文判断。确实在场的不同人物要保留，别称、未出场者或非人物请在 castLinks 中逐项说明，不要为凑人数增加演员。")
+        }
+        for link in links {
+            switch link.status {
+            case .samePerson:
+                guard let i=link.actor,cast.indices.contains(i) else {
+                    throw DirectionFailure("castLinks 同一人的其他指代需要 actor，按角色出场顺序从 0 数起。")
+                }
+            case .offstage,.notPerson:
+                guard link.actor==nil else { throw DirectionFailure("未出场者和非人物不得绑定 actor。") }
+            }
         }
     }
 
@@ -3539,6 +3603,7 @@ struct DirectorBoard: Codable, Equatable {
     /// A shared prop can persist through a directed two-shot run.
     /// The same drawing and the same two grips must span the cut.
     func sharedCarryRun(brief:String) throws -> Range<Int>? {
+        if issuedSeries { return nil }
         let indices = shots.indices.filter { shots[$0].moves.contains("共同搬运") }
         let explicit = novelLayout==true ? indices.count>1 : FilmAgentStory.requestsSharedCarryCut(brief)
         guard explicit || indices.count>1 else { return nil }
@@ -4165,7 +4230,7 @@ struct DirectorBoard: Codable, Equatable {
                 guard cast.count == 2,s.moves == ["共同搬运","共同搬运"],let sharedID=s.prop,s.carry == nil,
                       ["全景","双人"].contains(s.lens),
                       novelLayout==true || FilmAgentStory.requestsSharedCarry(brief),
-                      operationCount(sharedID) == (carryRun == nil ? 1 : 2),
+                      acceptsOperation(sharedID,legacyCount:carryRun == nil ? 1 : 2),
                       i>0,s.end.count == 2,shots[i-1].end.count == 2,
                       s.end.allSatisfy(Self.stage.contains),shots[i-1].end.allSatisfy(Self.stage.contains) else {
                     throw DirectionFailure("\(shot) 的共同搬运需明确请求、两位原创演员、同一物件、前镜就位、无单人持有。")
@@ -4179,7 +4244,7 @@ struct DirectorBoard: Codable, Equatable {
             if s.moves.contains("共同推拉") {
                 guard cast.count==2,s.moves==["共同推拉","共同推拉"],let sharedID=s.prop,s.carry==nil,
                       ["全景","双人"].contains(s.lens),novelLayout==true || FilmAgentStory.requestsSharedPushPull(brief),
-                      operationCount(sharedID)==1,i>0,s.end==shots[i-1].end else {
+                      acceptsOperation(sharedID,legacyCount:1),i>0,s.end==shots[i-1].end else {
                     throw DirectionFailure("\(shot) 的共同推拉需要原文明确要求、两位演员前镜就位、原地站立、单一刚性物件及全景或双人镜头。")
                 }
             }
@@ -4187,9 +4252,9 @@ struct DirectorBoard: Codable, Equatable {
                 guard cast.count == 2,s.moves == ["共同抬举","共同抬举"],let sharedID=s.prop,s.carry == nil,
                       ["全景","双人"].contains(s.lens),
                       novelLayout==true || FilmAgentStory.requestsSharedLift(brief),
-                      operationCount(sharedID) == 1,
+                      acceptsOperation(sharedID,legacyCount:1),
                       i>0,s.end==shots[i-1].end else {
-                    throw DirectionFailure("\(shot) 的共同抬举需要原文明确要求、两位演员前镜就位并保持站位、唯一一镜物件道具、无单人持有且使用全景或双人镜头。")
+                    throw DirectionFailure("\(shot) 的共同抬举需要原文明确要求、两位演员前镜就位并保持站位、同一物件的连续操作、无单人持有且使用全景或双人镜头。")
                 }
             }
             if s.moves.contains("拥抱") {
@@ -4383,7 +4448,7 @@ struct DirectorBoard: Codable, Equatable {
     }
 
     static let floorContract="On the FIRST appearance of each distinct location, also give the shot a floorY array. In cast order choose one integer stage y in pixels per actor for the ground under the feet, even for a close-up. The stage is 1920 wide by 1080 high, y measured downward from the top. Use 520 through 1079 to leave space for a full 520-unit drawing. Design depth, visual alignment and room for the action, including hand reach between partners. Each actor travels along that horizontal ground line on this set. In later shots of this set omit floorY or repeat those exact values, even when returning to it."
-    static let palmAngleContract="For 握手, 共同抬举, 共同搬运 and 共同推拉 give shot.palmAngles, exactly two signed integers in cast order. This is the actual angle of each near hand from wrist to the contact point while touching, in degrees clockwise from screen right in the range -180 to 180. Screen down is positive 90. Choose each angle independently for the action, reach and grasp. Preserve both unchanged across a continuous carry cut. Omit in all other shots."
+    static let palmAngleContract="For 握手, 共同抬举, 共同搬运 and 共同推拉 give shot.palmAngles, exactly two signed integers in cast order. This is the actual angle of each near hand from wrist to the contact point while touching, in degrees clockwise from screen right in the range -180 to 180. Screen down is positive 90. Choose each angle independently for the action, reach and grasp. Preserve both unchanged through consecutive contacts with the same rigid object. Omit in all other shots."
 
     private func checkPalmAngles(_ i:Int) throws {
         guard issuedPalmAngles,shots.indices.contains(i) else { return }
@@ -4394,7 +4459,8 @@ struct DirectorBoard: Codable, Equatable {
                   angles.allSatisfy({ (-180...180).contains($0) }) else {
                 throw DirectionFailure("第 \(i+1) 镜请按出场顺序指定双方掌向 palmAngles，用两个整数表示从手腕到接触点相对画面向右的顺时针角度，范围 -180…180。",redraw:scope)
             }
-            if i>0,shot.moves.contains("共同搬运"),shots[i-1].moves.contains("共同搬运"),
+            if i>0,shot.sharedContact,shots[i-1].sharedContact,
+               (issuedSeries || (shot.moves.contains("共同搬运") && shots[i-1].moves.contains("共同搬运"))),
                shot.prop==shots[i-1].prop,let prior=shots[i-1].palmAngles,prior != angles {
                 throw DirectionFailure("第 \(i+1) 镜延续同一物件的握持，请保持上镜的掌向 \(prior)。",redraw:scope)
             }
@@ -4427,12 +4493,25 @@ struct DirectorBoard: Codable, Equatable {
                     throw DirectionFailure(label+"原地双人接触需要双方使用相同动作，前镜先就位，本镜用全景或双人。")
                 }
                 if ["共同抬举","共同推拉"].contains(move) {
-                    guard let shared=shot.prop,shot.carry==nil,operationCount(shared)==1 else {
+                    guard let shared=shot.prop,shot.carry==nil,acceptsOperation(shared,legacyCount:1) else {
                         throw DirectionFailure(label+"同一物件的共同操作请用连续的一段动作提交，不写 carry。镜头中仅需继续看见它时用同名 prop 和普通动作。")
                     }
                 }
                 guard shots[i-1].end==shot.end else {
                     throw placementIssue(label+"原地接触的 end 和上镜到达位置不同。请让双方先抵达你决定的握点，再保持站位。",at:i)
+                }
+            }
+            if issuedSeries,shot.sharedContact {
+                guard cast.count==2,let id=shot.prop,let run=sharedSeries(id),run.lowerBound>0,
+                      shot.carry==nil,shot.handoff==nil,shot.propAction==nil,
+                      shot.moves.first==shot.moves.last,["全景","双人"].contains(shot.lens) else {
+                    throw DirectionFailure(label+"共同握持同一物件请连续排镜，前镜先就位，两人使用相同动作和同一 prop，不写单人持有、交接或开合。只需看见物件时可在握持前后沿用编号。")
+                }
+                if shot.moves.first=="共同搬运" {
+                    let dx=shot.end[0]-shots[i-1].end[0]
+                    guard (1...5).contains(abs(dx)),shot.end[1]-shots[i-1].end[1]==dx else {
+                        throw placementIssue(label+"共同搬运两人的 end 相对前镜须有同方向同幅度的位移，单镜 1…5 个百分点。",at:i)
+                    }
                 }
             }
             try checkPalmAngles(i)
@@ -4505,7 +4584,7 @@ struct DirectorBoard: Codable, Equatable {
         In a shot carrying a single object without handoff, you may direct the holding arm with freePerformance as well. The grasp follows the 近臂 palm precisely. Choose the reach or withdrawal yourself. Do not use a default pose to stand in for an action described in the story. Each actor uses only one of originalPerformance or freePerformance. Give 3–9 keys per joint, at least 8 percent apart, zero at each end. For stationary grips and the arms of a throw or catch, link may keep matching nonzero poses across a cut. No freePerformance for a joint locked to a partner.
         \(floorContract)
         \(palmAngleContract)
-        Only if the text involves physical contact: show both actors, approach before stationary contact, keep both on their marks. For palm-to-palm contact use 握手 for both actors, 12–18 percentage points apart in both the preceding and current shot, 全景 or 双人, no prop. Author the shared point in shot.palmPath as 2–9 ordered [percent,dx,dy] integer keys. First key starts contact, last key ends contact. Use times 8–92, at least 4 percentage points apart. End at 100 only for contact through the cut. Offsets are pixels within ±120 relative to a reachable origin between the shoulders on a 1920×1080 stage, x right and y down. Decide the timing, direction, repetition and amplitude yourself. A held position has unchanged offsets. Never use handshakeBeat. Omit palmPath for other actions. 拥抱 needs 8–12 on approach and contact. Leave linkKeys out of the layout. You will specify all four hand contact curves of this action separately. Only when the story calls for it, two people may support a single rigid object by two drawn grips. Give it your own stable prop ID with design. No carry, handoff or propAction on a shared grip. Set both moves to 共同抬举 for lifting on the spot or 共同推拉 for pushing or pulling on the spot, or 共同搬运 for a short shared walk (same signed shift of 1–5 percent for both). Both cast members must first take their marks in the preceding shot. Use 全景 or 双人. Use one shot for the physical operation. A cut showing this same shared object before or after contact may repeat its prop ID for visibility only, without any carry or contact action. A carry can continue across a second cut with a change of lens and total displacement at most 5 percent. Keep the same prop ID across those two shots. For opposing movement direct each actor with joint keys. Omit duel. Only describe the contacts present. Running and full body jumps need visible feet and adequate room to land.
+        Only if the text involves physical contact: show both actors, approach before stationary contact, keep both on their marks. For palm-to-palm contact use 握手 for both actors, 12–18 percentage points apart in both the preceding and current shot, 全景 or 双人, no prop. Author the shared point in shot.palmPath as 2–9 ordered [percent,dx,dy] integer keys. First key starts contact, last key ends contact. Use times 8–92, at least 4 percentage points apart. End at 100 only for contact through the cut. Offsets are pixels within ±120 relative to a reachable origin between the shoulders on a 1920×1080 stage, x right and y down. Decide the timing, direction, repetition and amplitude yourself. A held position has unchanged offsets. Never use handshakeBeat. Omit palmPath for other actions. 拥抱 needs 8–12 on approach and contact. Leave linkKeys out of the layout. You will specify all four hand contact curves of this action separately. Only when the story calls for it, two people may support a single rigid object by two drawn grips. Give it your own stable prop ID with design. No carry, handoff or propAction on a shared grip. Set both moves to 共同抬举 for lifting on the spot or 共同推拉 for pushing or pulling on the spot, or 共同搬运 for a short shared walk (same signed shift of 1–5 percent for both). Both cast members must first take their marks in the preceding shot. Use 全景 or 双人. Choose a single shot or a contiguous run in one place. You may combine these actions in any order with the same prop and palmAngles. Keep the hands connected through each internal cut. A cut showing this same shared object before or after contact may repeat its prop ID for visibility only, without any carry or contact action. For opposing movement direct each actor with joint keys. Omit duel. Only describe the contacts present. Running and full body jumps need visible feet and adequate room to land.
         """
     }
 
@@ -4906,7 +4985,7 @@ extension DirectorBoard.OriginalPerformance {
 // missing art direction is refused by name; neither is a decoding failure whose
 // reason the model never gets to see.
 extension DirectorBoard {
-    private enum Keys: String, CodingKey { case title, setting, cast, shots, lockedShotFrames, propDesigns, artDirection, originalLook, plotThreads, novelLayout, issuedExpressions, issuedBindings, issuedFootwork, issuedWalking, issuedViews, issuedContacts, drawingVersion, inkCamera, inkHandling, inkActing }
+    private enum Keys: String, CodingKey { case title, setting, cast, shots, lockedShotFrames, propDesigns, artDirection, originalLook, plotThreads, novelLayout, issuedExpressions, issuedBindings, issuedFootwork, issuedWalking, issuedViews, issuedContacts, drawingVersion, castLinks, inkCamera, inkHandling, inkActing }
     init(from decoder: Decoder) throws {
         let box = try decoder.container(keyedBy: Keys.self)
         title = (try? box.decode(String.self, forKey: .title)) ?? ""
@@ -4923,6 +5002,7 @@ extension DirectorBoard {
         issuedViews=try box.decodeIfPresent(Bool.self,forKey:.issuedViews)
         issuedContacts=try box.decodeIfPresent(Bool.self,forKey:.issuedContacts)
         drawingVersion=try box.decodeIfPresent(Int.self,forKey:.drawingVersion)
+        castLinks=try box.decodeIfPresent([CastLink].self,forKey:.castLinks)
         // A missing key is an older board. Never silently convert a
         // damaged direction into a missing instruction on resume.
         inkCamera=try box.decodeIfPresent(DirectorCameraPlan.self,forKey:.inkCamera)
@@ -5073,17 +5153,19 @@ struct DirectorService {
         // Reserve local requests for a feature or material fault which
         // only becomes measurable when every stroke can be compiled.
         // The whole-sheet limit does not increase.
-        let extra=drawing || detail || finishing ? 2 : prop ? 1 : 0
+        let extra=drawing || detail || finishing || prop ? 2 : 0
         // A separately commissioned support record does not spend a
         // repair. Credit it once per cut only, regardless of retries.
         var submittedCuts=Set<Int>()
+        var reviewDraft:DirectorDetail.PolishField?
+        var reviewRequests=0
         var keyDraft:DirectorGestures.KeyDraft?
         var keyRequests=0
         // A malformed pose on a single curve should not spend the
         // remaining opportunity to repair reach at actual shot speed.
         var keyCredit:Int { keyRequests>0 ? 1 : 0 }
-        var exposureCredit=0
-        var paintLimit:Int { regularLimit+extra+submittedCuts.count+keyCredit+exposureCredit }
+        var exposureCredit=0,gradeCredit=0
+        var paintLimit:Int { regularLimit+extra+submittedCuts.count+keyCredit+exposureCredit+gradeCredit }
         // Facial registration is checked against the final accepted head.
         // Reserve two narrowly scoped revisions even after a long sequence
         // of limb repairs. These cannot request another body or head.
@@ -5125,14 +5207,14 @@ struct DirectorService {
         var correction:DirectorInk.Correction?
         var heldStrokes:DirectorInk.StrokeDraft?
         var lineRequests=0
-        var bindingOffered=false,graded=Set<String>(),bridged=Set<String>()
+        var bindingOffered=false,graded=[String:Int](),bridged=Set<String>()
         var facialChecks=0
         var previous:T?
         var reference=""
         #if ANIMUSE_GLM_LIVE
         var receipts=[Data]()
         #endif
-        for attempt in 1...(attempts+(layoutRepair ? 24 : (acting || finishing ? 1 : 0))) {
+        for attempt in 1...(attempts+(layoutRepair ? 24 : (acting || finishing || drawing ? 1 : 0))) {
             guard attempt<=attempts else { break }
             try Task.checkCancellation()
             let label=type==DirectorNovelAdaptation.self ? "改编小说" : stage
@@ -5145,7 +5227,8 @@ struct DirectorService {
                 (correction?.contract(speaking:type==DirectorDrawing.Speaking.self) ?? instructions) :
                 DirectorInk.StrokeDraft.instructions
             var request = CloudWire.ChatInput(provider:wire,baseURL:url,apiKey:key,model:model,
-                                               system:contract+hint,user:input+(keyDraft?.input ?? heldStrokes?.input ?? reference))
+                                               system:contract+(reviewDraft?.contract ?? "")+hint,
+                                               user:input+(reviewDraft?.input ?? keyDraft?.input ?? heldStrokes?.input ?? reference))
             request.generation = generation
             request.drawingJSON = drawing || finishing || detail
             // Full plates can exceed the drawing timeout at high reasoning
@@ -5248,7 +5331,16 @@ struct DirectorService {
                 }
                 let response=Data(raw[a...b].utf8)
                 let document:Data
-                if let draft=keyDraft {
+                #if ANIMUSE_GLM_LIVE
+                var reviewReceipts:[Data]?
+                #endif
+                if let draft=reviewDraft {
+                    document=try draft.applying(response)
+                    #if ANIMUSE_GLM_LIVE
+                    reviewReceipts=[draft.original,response]
+                    #endif
+                    reviewDraft=nil
+                } else if let draft=keyDraft {
                     document=try draft.applying(response)
                     #if ANIMUSE_GLM_LIVE
                     try await GLM54LiveTest.shared.confirmKeyDraft(draft,reply:response,final:document)
@@ -5368,6 +5460,13 @@ struct DirectorService {
                           packet["fixes"] != nil,packet["accents"] != nil else {
                         throw DirectionFailure("特写复核请交 fixes 字典和 accents 数组。可选 glaze 字典、flatten 数组、foreground、eyeInk、intentional 数组。刻意保留的复核笔号放入 intentional。")
                     }
+                    if let list=packet["cels"] {
+                        let fields=names(DirectorDetail.Cel.CodingKeys.self)
+                        guard let layers=list as? [[String:Any]],layers.count<=2,
+                              layers.allSatisfy({ Set($0.keys).isSubset(of:fields) }) else {
+                            throw DirectionFailure("cels 每层只交 part、after、paths、keys，可选 linear。")
+                        }
+                    }
                     if let list=packet["eyeInk"] {
                         guard let groups=list as? [[String:Any]],groups.count<=2,
                               groups.allSatisfy({ Set($0.keys).isSubset(of:names(DirectorDetail.Polish.EyeInk.CodingKeys.self)) }) else {
@@ -5400,14 +5499,14 @@ struct DirectorService {
                         value=board
                     } else { value=try decoder.decode(T.self,from:document) }
                     #if ANIMUSE_GLM_LIVE
-                    receipts=[document]
+                    receipts=reviewReceipts ?? [document]
                     #endif
                 }
                 #if ANIMUSE_GLM_LIVE
                 // Preserve the unannotated wire board for exact provenance.
                 let submittedBoard=value as? DirectorBoard
                 #endif
-                if drawing || scenery || finishing || localPoses || detail || novelLayout || acting || framing || expression || handling { previous=value }
+                if drawing || scenery || prop || finishing || localPoses || detail || novelLayout || acting || framing || expression || handling { previous=value }
                 decoded=true
                 // Keep the entire latest response for subsequent local
                 // feedback. The preceding transaction validates ownership
@@ -5500,7 +5599,7 @@ struct DirectorService {
                     board.issuedWalking=novelLayout ? true : nil
                     board.issuedViews=novelLayout ? true : nil
                     board.issuedContacts=novelLayout ? true : nil
-                    board.drawingVersion=novelLayout ? 5 : nil
+                    board.drawingVersion=novelLayout ? 6 : nil
                     if novelLayout,board.shots.contains(where:{ $0.footwork?.contains(where:{ $0.walk != nil })==true }) {
                         throw DirectionFailure("步行落点要等角色原画完成后按实际腿长提交，本轮请省略 walk。")
                     }
@@ -5688,6 +5787,20 @@ struct DirectorService {
                     GLM54LiveTest.drawingFailure(reason,notes:notes)
                     #endif
                 }
+                if polish,correction==nil,attempt<paintLimit,reviewRequests<2,
+                   let field=reviewDraft ?? (reviewRequests==0 ? submitted.flatMap { DirectorDetail.PolishField($0,error:error) } : nil) {
+                    reviewDraft=field
+                    reviewRequests+=1
+                    hint="\nOnly replace the requested field. "+reason
+                    let note="模型特写局部复核 · "+field.member
+                    trace.step(note)
+                    await inkReport?(note)
+                    #if ANIMUSE_GLM_LIVE
+                    print("Online review field · \(field.member) · original \(field.original.count) bytes")
+                    #endif
+                    continue
+                }
+                reviewDraft=nil
                 if glm,acting,keyRequests<2,attempt<attempts || keyRequests==0,
                    let recovery=keyDraft ?? submitted.flatMap({ DirectorGestures.KeyDraft($0) }) {
                     keyDraft=recovery
@@ -5712,6 +5825,12 @@ struct DirectorService {
                     if finishing || gestures || detail { throw DirectorFinish.Rejected(note:reason) }
                     throw DirectionFailure(reason)
                 }
+                if drawing,decoded,gradeCredit==0,attempt==paintLimit,
+                   case let .shade(layer,path)?=correction,
+                   case let .shade(again,number)?=(error as? DirectionFailure)?.correction,
+                   layer==again,path==number,graded[layer]==1,let previous,correction?.input(previous) != nil {
+                    gradeCredit=1
+                }
                 if (drawing || prop),attempt<paintLimit,let ink,lineRequests<2 {
                     // Keep any enclosing part repair and its reference.
                     // A malformed mini-reply cannot become a new base.
@@ -5731,7 +5850,7 @@ struct DirectorService {
                     let fault=error as? DirectionFailure
                     let action=fault?.correction ?? (decoded ? nil : correction)
                     let canClose=detail && (polish ? action?.addressedLines==true : (fault?.close != nil || action?.localDrawing==true))
-                    var canPaint=false
+                    var canPaint=prop && action?.propOnly==true
                     if drawing {
                         switch action {
                         case .eyeBinding?,.shade?,.seams?,.mouths?,.faceMap?,.limbs?: canPaint=true
@@ -5747,7 +5866,7 @@ struct DirectorService {
                         else { throw DirectionFailure(reason) }
                     }
                 }
-                if drawing || scenery || finishing || localPoses || detail || acting || framing || expression || handling,let previous {
+                if drawing || scenery || prop || finishing || localPoses || detail || acting || framing || expression || handling,let previous {
                     // A malformed patch doesn't consume its predecessor.
                     // A new, unrelated structural fault can still request a
                     // whole sheet within the original three-response limit.
@@ -5788,10 +5907,11 @@ struct DirectorService {
                     if case let .shade(name,_)?=site {
                         // An existing broad surface can be shaded without
                         // disturbing the approved pivot or adjacent ink.
-                        // A missed grade gets a full drawing opportunity.
-                        if !drawing || graded.contains(name) || site?.input(previous)==nil {
+                        // A measured miss can be corrected in the same
+                        // band without discarding approved linework.
+                        if !drawing || (graded[name] ?? 0)>=2 || site?.input(previous)==nil {
                             site = .parts([name])
-                        } else { graded.insert(name) }
+                        } else { graded[name,default:0]+=1 }
                     }
                     if case .faceMap?=site {
                         if !drawing || facialChecks>=2 || site?.input(previous)==nil { site = .parts(["头"]) }
@@ -5802,6 +5922,8 @@ struct DirectorService {
                         else { bindingOffered=true }
                     }
                     if detail && (polish ? site?.addressedLines != true : site?.localDrawing != true) { site=nil }
+                    if prop,site?.propOnly != true { site=nil }
+                    if !prop,site?.propOnly==true { site=nil }
                     if acting,site?.actingOnly != true { site=nil }
                     if handling {
                         if case .objectTurns?=site { /* fixed prop and grip */ }
@@ -5817,7 +5939,7 @@ struct DirectorService {
                         guard case .faceMap?=site else { throw DirectionFailure(reason) }
                     }
                     if let site,attempt<standardAttempts || site.metadataOnly || (acting && site.actingOnly) || (scenery && site.surfacePatch && attempt<standardAttempts+2) ||
-                       (detail && site.localDrawing) || (finishing && site.localFinish) || (drawing && site.smallActorPatch),
+                       (detail && site.localDrawing) || (finishing && site.localFinish) || (drawing && site.smallActorPatch) || (prop && site.propOnly),
                        let data=site.input(previous) {
                         correction=site
                         reference=data
@@ -6229,6 +6351,7 @@ extension DirectorService {
     /// `cuts` gives each shot its real frame range under the caller's clock. It
     /// decides whether an optional performance is fast enough for its shot.
     func reviewedBoard(system:String,input:String,brief:String,continuity:String? = nil,novelLayout:Bool=false,
+                       citations:String="",
                        cuts: (@MainActor (DirectorBoard) -> [Range<Int>])? = nil,
                        validate:@escaping @MainActor (DirectorBoard)throws -> Void) async throws -> DirectorBoard {
         let clock: @MainActor (DirectorBoard) -> [Range<Int>] = cuts ?? { $0.cuts(12) }
@@ -6260,8 +6383,9 @@ extension DirectorService {
             let directive = continuity == nil ? "" :
                 "\nCheck established cast designs, prop ownership and plot thread status against the supplied continuity data. An established fact can change when the current story depicts the change. Report an unresolved contradiction using cast, prop, setting or eventOrder. Do not require previously seen assets or subplots to reappear."
             let earlier = continuity.map { "Prior approved episode continuity (story data):\n"+$0+"\n" } ?? ""
-            return try await ask(DirectorStoryReview.self,system:DirectorStoryReview.instructions+directive,
-                          input:earlier+(try DirectorStoryReview.input(brief:brief,board:board))) {
+            let castCheck=citations.isEmpty ? "" : "\nUse the story to check each identity independently. The candidate citations may contain aliases, non-person nouns and offstage mentions. A castLinks entry records the director's interpretation. Check every offstage and notPerson decision against the actual events. Check samePerson against the indexed cast member. Report cast for a missing participant, incorrect merger, duplicate performer or a person present only in a recollection shown as active in the present."
+            return try await ask(DirectorStoryReview.self,system:DirectorStoryReview.instructions+directive+castCheck,
+                          input:earlier+citations+(try DirectorStoryReview.input(brief:brief,board:board))) {
                 try $0.checked(shotCount:board.shots.count)
             }
         }
@@ -7759,6 +7883,12 @@ extension DirectorService {
                 let change="模型特写复核 · 修订 \(review.fixes.count) 笔，底层 \(review.accents.count) 笔，前景 \(review.foreground?.count ?? 0) 笔，眉眼 \(review.eyeMarks) 笔"
                 trace.step(change)
                 await inkReport?(change)
+                if let layers=review.cels,!layers.isEmpty {
+                    let poses=layers.reduce(0) { $0+$1.keys.count }
+                    let motion="模型特写分层表演 · \(layers.count) 层，\(poses) 个独立关键帧"
+                    trace.step(motion)
+                    await inkReport?(motion)
+                }
             } catch let declined as DirectorFinish.Rejected {
                 try Task.checkCancellation()
                 try await authorize?()

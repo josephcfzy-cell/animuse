@@ -271,9 +271,13 @@ enum DirectorInk:String,Sendable {
                 return anchors(Array(p.prefix(2)))+[vector(p[2])]
             }
             let rows=source.keys.map { row in
-                row.enumerated().map { (i,n) in (i==2 || i==3 || i>=6) ? vector(n) : n }
+                row.enumerated().map { (i,n) in
+                    if i==2 || i==3 { return source.displacementUnit==nil ? vector(n) : n }
+                    return i>=6 ? vector(n) : n
+                }
             }
-            return Movement(run:source.run,pivot:origin,mount:source.mount,joins:source.joins,linear:source.linear,pins:influences,opacity:source.opacity,keys:rows)
+            return Movement(run:source.run,pivot:origin,mount:source.mount,joins:source.joins,linear:source.linear,pins:influences,opacity:source.opacity,
+                            displacementUnit:source.displacementUnit.map { $0*scale },keys:rows)
         }
 
         func registered(_ part:DirectorDrawing.Piece) -> DirectorDrawing.Piece {
@@ -673,6 +677,7 @@ enum DirectorInk:String,Sendable {
     }
 
     static let joinedFillContract="""
+    For paint that must stay inside one earlier contour in this same paths array, you can clip the stroke yourself. Write "RRGGBB I index M ... Z" or "RRGGBB I index" followed by a T, K, E or S stroke with its usual numbers. Index is the zero-based number of your earlier shape. Draw the actual contour of the new plane. It may extend past the edge on purpose. Only the common area is painted. The intersection must be one closed area. Never use I on a silhouette meant to extend beyond the surface. No automatic clipping of unmarked strokes.
     To lay a colour plane against an existing contour, use "RRGGBB F index fromPercent toPercent ax ay bx by" without Z. The paint follows the exact boundary of your earlier path in this same array from one percentage of perimeter to another, starting at M in drawing order. Two absolute control points then curve BACK from the end to the start. Supply just ax ay for a quadratic return. A smaller toPercent wraps past the closure. Decide the shape, extent, side and colour yourself. Avoid unintended crossings. Use on a portion of a contour, never a complete loop.
     """
 
@@ -775,12 +780,29 @@ enum DirectorInk:String,Sendable {
         let raw=row.trimmingCharacters(in:.whitespacesAndNewlines)
         let text=raw.first=="#" ? raw.dropFirst() : raw[...]
         let body=text.dropFirst(6).drop(while:{ $0.isWhitespace })
+        if body.first=="I" {
+            let fields=body.split(maxSplits:2,whereSeparator:{ $0.isWhitespace || $0=="," })
+            guard fields.count==3,fields[0]=="I",let index=Int(fields[1]),previous.indices.contains(index),
+                  !previous[index].isEmpty,let command=fields[2].first,
+                  !"IRDF".contains(command),
+                  let mask=DirectorPart("",0,0,previous[index]).art.shapes.first else {
+                throw DirectionFailure("I 后写同数组中已画好的蒙版序号（从 0 开始），再给独立的色面或笔画。不写第二个颜色，不嵌套其他引用。")
+            }
+            // Resolve one authored intersection into one editable path.
+            // Only earlier, already compiled ink can be used as a mask.
+            let layer=String(text.prefix(6))+" "+String(fields[2])
+            let paint=try compile(layer,magnification:magnification)
+            do { return try stencil(paint,inside:mask) }
+            catch let reason as DirectionFailure {
+                throw DirectionFailure("I 引用第 \(index) 笔（从 0 计）。"+reason.message)
+            }
+        }
         if body.first=="F" || body.first=="R" {
             var words=text.split(whereSeparator:{ $0.isWhitespace || $0=="," })
             var references=previous
             if words.count>2,words[2]=="last" {
                 guard let terminal,let anchor=try? compile(terminal,magnification:magnification) else {
-                    throw DirectionFailure("last 只能从前面的笔画引用同一数组最后的独立轮廓。最后一笔请直接给出轮廓，不能依赖 R、F 或 D。")
+                    throw DirectionFailure("last 只能从前面的笔画引用同一数组最后的独立轮廓。最后一笔请直接给出轮廓，不能依赖 R、F、I 或 D。")
                 }
                 words[2]="0"
                 references=[anchor]
@@ -1034,6 +1056,23 @@ extension DirectorPropDrawing {
         let hands:[Int]?
     }
 
+    static func validateShading(_ tones:[DirectorFinish.Band],count:Int) throws {
+        guard (1...8).contains(tones.count) else {
+            throw DirectionFailure("单体道具 shading 用 1–8 组。")
+        }
+        var covered=Set<Int>()
+        for tone in tones {
+            let span=try tone.indices(count)
+            guard tone.wash.to != nil,(tone.wash.alpha ?? 100)==100,
+                  (tone.wash.end ?? 100)==100,covered.isDisjoint(with:span) else {
+                throw DirectionFailure("shading 需要完全不透明的两端和 to 颜色。各组下标不得重叠。")
+            }
+            var probe=VectorShape(fillHex:"#000000",commands:[])
+            try tone.wash.paint(&probe,probe:true)
+            covered.formUnion(span)
+        }
+    }
+
     init(from decoder:Decoder) throws {
         enum Field:String,CodingKey { case paths,lid,casework,washes,grips,contact,exposure,grasp,shading }
         enum Key:String,CodingKey { case wall }
@@ -1046,18 +1085,8 @@ extension DirectorPropDrawing {
         if let ink=decoder.userInfo[DirectorInk.key] as? DirectorInk {
             guard !box.contains(.casework) else { throw DirectorInk.required }
             if let tones=try box.decodeIfPresent([DirectorFinish.Band].self,forKey:.shading) {
-                guard !box.contains(.lid),(1...8).contains(tones.count) else {
-                    throw DirectionFailure("单体道具 shading 用 1–8 组。分面道具请放在精描。")
-                }
-                var covered=Set<Int>()
-                for tone in tones {
-                    let span=try tone.indices(rows.count)
-                    guard tone.wash.to != nil,(tone.wash.alpha ?? 100)==100,
-                          (tone.wash.end ?? 100)==100,covered.isDisjoint(with:span) else {
-                        throw DirectionFailure("shading 需要完全不透明的两端和 to 颜色。各组下标不得重叠。")
-                    }
-                    covered.formUnion(span)
-                }
+                guard !box.contains(.lid) else { throw DirectionFailure("分面道具的渐变请放在精描。") }
+                try Self.validateShading(tones,count:rows.count)
                 washes=tones
             }
             if let group=try? box.nestedContainer(keyedBy:Key.self,forKey:.lid),
@@ -1192,6 +1221,9 @@ extension DirectorInk {
         var pins:[[Int]]?
         // One exposure per pose, only on a separate actor layer.
         var opacity:[Int]?
+        // A close drawing uses the artist's own fine grid for travel.
+        // Keep the integer keys intact when the whole actor is placed.
+        var displacementUnit:Double?=nil
         let keys:[[Int]]
 
         static let instructions="""
@@ -1263,6 +1295,11 @@ extension DirectorInk {
 
         func check(_ count:Int,shots:Int) throws {
             _=try indices(count)
+            if let unit=displacementUnit {
+                guard unit.isFinite,unit>0,unit<=1,run==nil,opacity != nil,mount==nil,joins==nil,pins==nil else {
+                    throw DirectionFailure("局部画板位移单位只用于独立曝光的演员笔画。")
+                }
+            }
             let controls=try handles()
             if let p=pivot {
                 guard [2,4].contains(p.count),p.allSatisfy({ (-1040...2220).contains($0) }),
@@ -1440,7 +1477,9 @@ extension DirectorInk {
                 track.keys.append(.init(time:frame/clock.rate,positions:positions,easing:.linear,hold:hold))
             }
             guard let first=keys.first else { throw invalid }
-            if first[0]>1 { try add(0,base,hold:true) }
+            // For an authored close cel both the position track and
+            // the opacity track hold their first sample before the cut.
+            if first[0]>1,displacementUnit==nil { try add(0,base,hold:true) }
             for (i,b) in keys.enumerated() {
                 try Task.checkCancellation()
                 let cut=shots[b[0]-1]
@@ -1454,7 +1493,7 @@ extension DirectorInk {
                     let t=Double(j)/Double(steps)
                     let u=linear==true ? t : t*t*(3-2*t)
                     func mix(_ k:Int) -> Double { Double(a[k])+Double(b[k]-a[k])*u }
-                    let offset=Vec2(mix(2),mix(3)),angle=mix(4)*Double.pi/180,scale=mix(5)/100
+                    let offset=Vec2(mix(2),mix(3))*(displacementUnit ?? 1),angle=mix(4)*Double.pi/180,scale=mix(5)/100
                     let local=binding.local.indices.map { q in Vec2(mix(6+2*q),mix(7+2*q)) }
                     var pose=base
                     for k in base.indices where weights[k]>0 {
@@ -1664,7 +1703,7 @@ extension DirectorInk {
                         // A dependent copy may already be valid when its
                         // original is repaired. Keep its actual command.
                         let tokens=row.split(whereSeparator:{ $0.isWhitespace || $0=="," })
-                        let pending=copy && tokens.count>=3 && (tokens[1]=="D" || tokens[1]=="R" || tokens[1]=="F") &&
+                        let pending=copy && tokens.count>=3 && ["D","R","F","I"].contains(tokens[1]) &&
                             Int(tokens[2]).map { checked.indices.contains($0) && checked[$0].isEmpty }==true
                         if !pending {
                             let reason=(error as? DirectionFailure)?.message ?? "指令格式无效"
@@ -1764,7 +1803,7 @@ extension DirectorInk {
             if words.count>=2 {
                 switch words[1] {
                 case "E": return "ellipse needs centre and two positive radii, cx±rx within -300…2220, cy±ry within -300…1380"
-                case "D","R","F": return "unusable reference or transformed stroke, supply its contour directly"
+                case "D","R","F","I": return "unusable reference or transformed stroke, supply its contour directly"
                 case "T","P","B": return "invalid width, duplicate point or fold, supply the filled silhouette"
                 default: break
                 }
@@ -1788,7 +1827,7 @@ extension DirectorInk {
                     let tokens=command.split(whereSeparator:{ $0.isWhitespace || $0=="," })
                     // Preserve an explicit downstream copy. It will be
                     // rechecked against the replacement before acceptance.
-                    let pending=tokens.count>=3 && (tokens[1]=="D" || tokens[1]=="R" || tokens[1]=="F") &&
+                    let pending=tokens.count>=3 && ["D","R","F","I"].contains(tokens[1]) &&
                         Int(tokens[2]).map { checked.indices.contains($0) && checked[$0].isEmpty }==true
                     if !pending {
                         needed.append(i)
@@ -2083,6 +2122,7 @@ extension DirectorInk {
         case acting([Int])
         case framing([Int])
         case objectDesign
+        case objectTones(String)
         case localLines([DirectorLineFault])
         case detailPigment
         case detailSection(DirectorDetail.Section)
@@ -2116,6 +2156,7 @@ extension DirectorInk {
             case .detailSection: return "特写分组"
             case .poses: return "关节接切"
             case .objectDesign: return "手持物设计"
+            case .objectTones: return "道具明暗"
             case .placement: return "镜间站位"
             case let .fields(unit): return unit.label
             case .expressionKeys: return "口部表演时序"
@@ -2154,6 +2195,11 @@ extension DirectorInk {
             return addressedLines
         }
 
+        var propOnly:Bool {
+            if case .objectTones=self { return true }
+            return false
+        }
+
         var actingOnly:Bool {
             if case .acting=self { return true }
             return false
@@ -2181,6 +2227,11 @@ extension DirectorInk {
             case .targets,.planes,.stacking,.track,.poses,.placement,.objectDesign,.eyeBinding,.fields,.framing,.expressionKeys,.expressionPoses,.objectTurns: return true
             default: return false
             }
+        }
+
+        private struct ObjectPaint:Encodable {
+            let paths:[String]
+            let shading:[DirectorFinish.Band]
         }
 
         private struct Reference:Encodable {
@@ -2246,6 +2297,13 @@ extension DirectorInk {
         }
 
         func input(_ source:Any) -> String? {
+            if case let .objectTones(area)=self,let object=source as? DirectorPropDrawing,!object.operates {
+                let reference=ObjectPaint(paths:object.paths,shading:object.washes ?? [])
+                let encoder=JSONEncoder()
+                encoder.outputFormatting=[.sortedKeys,.withoutEscapingSlashes]
+                guard let bytes=try? encoder.encode(reference),bytes.count<=96_000 else { return nil }
+                return "\n"+area+"\nYour locked paths and current pigment as data:\n"+String(decoding:bytes,as:UTF8.self)
+            }
             if case let .detailSection(unit)=self,let face=source as? DirectorDetail { return unit.sample(face) }
             if case .detailPigment=self,let face=source as? DirectorDetail,let pigment=face.pigment {
                 guard let bytes=try? JSONEncoder().encode(pigment),bytes.count<=9_000 else { return nil }
@@ -2527,7 +2585,7 @@ extension DirectorInk {
                   names.contains("头"),names.contains("躯干") else { return nil }
             let chosen:[DirectorDrawing.Piece]
             switch self {
-            case .strokes,.track,.stacking,.marks,.run,.tones,.tonePatch,.finishMotion,.poses,.placement,.fields,.acting,.framing,.expressionKeys,.expressionPoses,.objectTurns,.objectDesign,.localLines,.detailPigment,.detailSection,.targets,.reveal,.planes,.surfacePaint: return nil
+            case .strokes,.track,.stacking,.marks,.run,.tones,.tonePatch,.finishMotion,.poses,.placement,.fields,.acting,.framing,.expressionKeys,.expressionPoses,.objectTurns,.objectDesign,.objectTones,.localLines,.detailPigment,.detailSection,.targets,.reveal,.planes,.surfacePaint: return nil
             case let .seams(targets):
                 guard (1...5).contains(targets.count),Set(targets).count==targets.count,
                       Set(targets).isSubset(of:Set(names)),Set(targets).isSubset(of:["躯干","近臂","远臂","近腿","远腿"]),
@@ -2582,13 +2640,17 @@ extension DirectorInk {
             switch self {
             case let .detailSection(unit): return unit.contract
             case .localLines: return DirectorLineFault.instructions
+            case .objectTones:
+                return """
+                Revise only the pigment on your existing drawing. Return exactly {"shading":[{"first":zeroBasedPathIndex,"count":numberOfConsecutivePaths,"wash":{"to":"RRGGBB","angle":degrees}}]}. Supply the complete new list of 1–8 disjoint ranges, including any previously correct shading you keep. All paths, stacking, placement, grip, exposure and movement are locked. Each path starts with its original pigment. Choose your own fully opaque end colour to and signed angle in integer degrees between -360 and 360. Optionally add a middle colour via and its integer peak from 1 to 99. Keep visible lighting coherent with the material and scene. Inspect actual coverage after overlap. A continuous change on a broad exposed surface must have enough room for distinct light and shade. Preserve the design and palette. No paths or comments.
+                """
             case let .seams(layers):
                 return """
                 DIRECT INK JOINT REPAIR. Draw only the missing small areas on \(layers.joined(separator:" / ")). Return {"seams":[{"on":"layer name","paths":["..."]}]} with exactly one entry per requested layer. Use 1 to 4 closed M L Q C Z paths with your own six-digit RGB per entry. These are new visible strokes UNDER your existing paint in the same moving layer. They must join it continuously, cover the reported gap and stay within the supplied limits. Start inside A on the original grid. Reach into B near the pivot. An additional P/T panel in the validation feedback shows actual connected paint after rotation, centred on the solved pivot. Read it as a contact check. Submit original unrotated draft coordinates. Overlapping bridge marks may join one another. Do not trace a grid or invent new features. Follow the anatomy, light and material of the surrounding drawing. Use your original draft coordinates and keep every existing contour, joint and pose. Never paint a held object into the figure. For a neck gap paint support on 躯干 up to and past the underside of the head, across the actual pivot, under the face. If the pivot or shape itself is wrong and you need a full layer redraw, return only {"redraw":true}.
                 """
             case let .shade(name,slot):
                 return """
-                PIGMENT ON AN EXISTING CONTOUR. The visible value planes on your drawing are indistinct. Keep the geometry, registration, expression and palette you chose. Only you choose the paint. Return exactly {"shade":{"on":"\(name)","path":\(slot),"wash":{...}}}. Use the path's existing fill as the first colour. Choose a distinct final colour and direction that describe the turning surface and the scene lighting. Make each end visibly cover at least 8% of the subject and differ in luminance by at least 13 on a scale of 255. Keep opacity at 100. The wash object uses the same fields as in shading below. If the silhouette itself needs redrawing, return only {"redraw":true}.
+                PIGMENT ON AN EXISTING CONTOUR. The visible value planes on your drawing are indistinct. Keep the geometry, registration, expression and palette you chose. Only you choose the paint. Your wash replaces an earlier single-path wash on this mark if present. Read the measured difference after occlusion, which may be much smaller than the difference of the two endpoint colours. Return exactly {"shade":{"on":"\(name)","path":\(slot),"wash":{...}}}. Use the path's existing fill as the first colour. Choose a distinct final colour and direction that describe the turning surface and the scene lighting. Make each end visibly cover at least 8% of the subject and differ in luminance by at least 13 on a scale of 255. Keep opacity at 100. The wash object uses the same fields as in shading below. If the silhouette itself needs redrawing, return only {"redraw":true}.
                 \(DirectorInk.shading)
                 """
             case .faceMap:
@@ -2730,6 +2792,21 @@ extension DirectorInk {
             guard let raw=try JSONSerialization.jsonObject(with:data) as? [String:Any] else { throw bad }
             let decoder=JSONDecoder()
             switch self {
+            case .objectTones:
+                let reissue=DirectionFailure("仅重交 shading 整表，每项给 first、count、wash。原色面、握点与站位均已锁定。",redraw:self)
+                guard var object=draft as? DirectorPropDrawing,!object.operates,
+                      data.count<=6400,Set(raw.keys)==["shading"],
+                      let rows=raw["shading"] as? [[String:Any]],(1...8).contains(rows.count),
+                      let reply=try? decoder.decode([String:[DirectorFinish.Band]].self,from:data),
+                      let tones=reply["shading"],tones != object.washes else { throw reissue }
+                for item in rows {
+                    guard Set(item.keys)==["first","count","wash"],let wash=item["wash"] as? [String:Any],
+                          Set(wash.keys).isSubset(of:["to","angle","radial","via","peak","alpha","end"]) else { throw reissue }
+                }
+                do { try DirectorPropDrawing.validateShading(tones,count:object.paths.count) }
+                catch let fault as DirectionFailure { throw DirectionFailure(fault.message,redraw:self) }
+                object.washes=tones
+                if let result=object as? T { return result }
             case let .seams(names):
                 let reissue=DirectionFailure("仅交 seams 数组，每个请求的层一项，只有 on 与 paths。层名依次为 "+names.joined(separator:"、")+"。每层 1–4 笔，保持画稿和原有支点。",redraw:self)
                 guard raw.count==1,data.count<=24_000,let rows=raw["seams"] as? [[String:Any]],
@@ -3674,7 +3751,9 @@ extension DirectorInk.Movement {
         let issue=DirectionFailure("编号附加层的 movement 请用角色原坐标，位移不超过 160，缩放 25–200%。整层运动，不指定 run。")
         guard run==nil,(-520...520).contains(dy) else { throw issue }
         try check(art.shapes.count,shots:1440)
-        guard keys.allSatisfy({ abs($0[2])<=160 && abs($0[3])<=160 && (25...200).contains($0[5]) }) else {
+        let unit=displacementUnit ?? 1
+        guard keys.allSatisfy({ abs(Double($0[2]))*unit<=160 && abs(Double($0[3]))*unit<=160 &&
+                                (25...200).contains($0[5]) }) else {
             throw issue
         }
         func point(_ pair:[Int],at i:Int) throws -> [Int] {
@@ -3715,7 +3794,7 @@ extension DirectorInk.Movement {
             return flip(row,indices:fields)
         }
         return Self(run:run,pivot:pivot.map { flip($0,indices:[0,2]) },linear:linear,
-                    pins:pins?.map { flip($0,indices:[0]) },opacity:opacity,keys:turn)
+                    pins:pins?.map { flip($0,indices:[0]) },opacity:opacity,displacementUnit:displacementUnit,keys:turn)
     }
 }
 

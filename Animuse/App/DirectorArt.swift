@@ -1405,6 +1405,9 @@ struct DirectorDrawing:Decodable {
                             throw DirectionFailure("movement 格式不符 "+path+"。请提交含 keys 的对象，关键帧按镜头和时间排列。")
                         }
                         guard track.mount==nil,track.joins==nil else { throw DirectionFailure("movement.mount 仅用于场景图层。") }
+                        guard track.displacementUnit==nil else {
+                            throw DirectionFailure("角色原画使用实际坐标的位移，不填写 displacementUnit。")
+                        }
                         try track.check(rows.count,shots:1440)
                         inkMovement=track
                     }
@@ -1565,16 +1568,27 @@ struct DirectorDrawing:Decodable {
 
         func mayGrade(_ slot:Int,before split:Int?) -> Bool {
             guard directPaths,paths.indices.contains(slot),slot<fixedPigmentLimit(split),
-                  cel?.first != slot,baseShading==washes,(baseShading?.count ?? 0)<8 else { return false }
-            for band in baseShading ?? [] {
-                guard let ids=try? band.indices(paths.count),!ids.contains(slot) else { return false }
+                  cel?.first != slot,baseShading==washes else { return false }
+            let bands=baseShading ?? []
+            var replacing=false
+            for band in bands {
+                guard let ids=try? band.indices(paths.count) else { return false }
+                if ids.contains(slot) {
+                    // Never change a neighbouring mark in a shared band.
+                    guard band.first==slot,band.count==1,!replacing else { return false }
+                    replacing=true
+                }
             }
-            return true
+            return replacing || bands.count<8
         }
 
         mutating func grade(_ slot:Int,before split:Int?,wash:DirectorFinish.Wash) throws {
             guard mayGrade(slot,before:split) else { throw DirectorInk.required }
-            baseShading=(baseShading ?? []) + [.init(first:slot,count:1,wash:wash)]
+            var bands=baseShading ?? []
+            if let i=bands.firstIndex(where:{ $0.first==slot && $0.count==1 }) {
+                bands[i] = .init(first:slot,count:1,wash:wash)
+            } else { bands.append(.init(first:slot,count:1,wash:wash)) }
+            baseShading=bands
             washes=baseShading
             try checkShading(before:split)
         }
@@ -3329,7 +3343,8 @@ struct DirectorDrawing:Decodable {
                     }
                     #endif
                     if ramp.accepted { return seen }
-                    grading="当前最大连续渐变在 \(source.layer) 第 \(source.slot+1) 笔，两端大色面实测亮度差为 \(ramp.difference/100)。"
+                    let measured=String(format:"%.2f",Double(ramp.difference)/100)
+                    grading="\(source.layer) 第 \(source.slot+1) 笔渐变有 \(ramp.area)/\(seen) 个可见采样点。去掉遮挡后，两端各至少 \(minimum) 点的大色面实测亮度差 \(measured)/255，至少需 13，过渡相邻点对 \(ramp.crossings)，至少需 \(4*scale)。这是成画上的测量，端色本身需要留够余量。"
                 }
             }
             // A coat or a lock can completely cover its owner's paint.
@@ -9074,7 +9089,7 @@ struct DirectorPropDrawing: Codable, Sendable {
         let firstCenter:Vec2?
         let needsPlacement:Bool
         let palmAngles:[Int]?
-        init(_ keys:[[Int]]?,palms:Bool=false,exposure:Exposure?=nil,palmAngles:[Int]?=nil) throws {
+        init(_ keys:[[Int]]?,palms:Bool=false,exposure:Exposure?=nil,palmAngles:[Int]?=nil,segments:Int=1) throws {
             if let pair=palmAngles {
                 guard pair.count==2,pair.allSatisfy({ (-180...180).contains($0) }) else {
                     throw DirectionFailure("两手接触需要两项有效掌向。")
@@ -9088,6 +9103,19 @@ struct DirectorPropDrawing: Codable, Sendable {
                 }
                 firstCenter=Vec2(Double(pair[0]),Double(pair[1]))
             } else { firstCenter=nil }
+            guard (1...24).contains(segments) else { throw DirectorInk.required }
+            if segments>1 {
+                let length=segments*100
+                guard !palms,let keys,(2...min(96,9*segments)).contains(keys.count),
+                      keys.allSatisfy({ $0.count==3 && (0...length).contains($0[0]) &&
+                          (-120...120).contains($0[1]) && (-120...120).contains($0[2]) }),
+                      let a=keys.first,let b=keys.last,a[0]<100,b[0]>length-100,
+                      zip(keys,keys.dropFirst()).allSatisfy({ $1[0]-$0[0]>=2 }) else {
+                    throw DirectionFailure("连续 \(segments) 镜的 contact 在同一条时间轴上。每镜占 100，首键 0…99，末键 \(length-99)…\(length)，相邻至少 2。用 2…\(min(96,9*segments)) 行 [时间,dx,dy] 整数，两轴 ±120 像素。")
+                }
+                poses=keys.map { (Double($0[0])/Double(length),Vec2(Double($0[1]),Double($0[2]))) }
+                return
+            }
             let invalid=palms
                 ? DirectionFailure("palmPath 需要 2–9 行 [百分比,dx,dy] 整数。时间在 8…92 之间且相邻至少 4%，保持接触到镜头末尾时最后一行可用 100。两轴位移在 ±120 像素以内。")
                 : DirectionFailure("contact 需要 2–9 行 [百分比,dx,dy] 整数，首行时间 15…35，末行时间 65…85 或 100，相邻至少 4%，位移分别在 ±120 像素以内。")
@@ -9189,8 +9217,29 @@ struct DirectorPropDrawing: Codable, Sendable {
             return nil
         }
 
-        func times(first:Double,last:Double,seam:Double?) -> [Double] {
-            poses.map { key in
+        // A shot has its own duration. Map its last frame and the next
+        // first frame to exactly the same contact pose, including shutter
+        // samples within the interval between those two frame centres.
+        struct Clock {
+            let windows:[(start:Double,stop:Double)]
+            func phase(_ time:Double) -> Double {
+                for (i,w) in windows.enumerated() where time<=w.stop {
+                    let part=max(0,(time-w.start)/(w.stop-w.start))
+                    return (Double(i)+part)/Double(windows.count)
+                }
+                return 1
+            }
+            func seconds(_ u:Double) -> Double {
+                let p=min(1,max(0,u))*Double(windows.count)
+                let i=min(windows.count-1,max(0,Int(ceil(p-1e-10))-1))
+                let w=windows[i]
+                return w.start+min(1,max(0,p-Double(i)))*(w.stop-w.start)
+            }
+        }
+
+        func times(first:Double,last:Double,seam:Double?,clock:Clock?=nil) -> [Double] {
+            if let clock { return poses.map { clock.seconds($0.at) } }
+            return poses.map { key in
                 guard let seam else { return first+(last-first)*key.at }
                 if key.at<=0.5 { return first+2*key.at*(seam-1/24.0-first) }
                 return seam+(2*key.at-1)*(last-seam)
@@ -9198,11 +9247,18 @@ struct DirectorPropDrawing: Codable, Sendable {
         }
     }
 
+    static func contactInstructions(_ segments:Int) -> String {
+        if segments==1 {
+            return "contact uses 2–9 increasing integer rows [percent,dx,dy] over the operation. Choose first contact in 15…35 and the last hold in 65…85 or 100. Separate keys by at least 4."
+        }
+        let total=100*segments
+        return "contact uses 2…\(min(96,segments*9)) integer rows [time,dx,dy], increasing by at least 2. Use ONE continuous clock across \(segments) consecutive contact shots. Each shot occupies 100 units regardless of duration. The first starts at 0, the second at 100 and the full run ends at \(total). Start contact within 0…99. Stay locked over every cut. Last hold must fall in \(total-99)…\(total). Walk entirely within the hold. Specify each action in its own time interval."
+    }
     static let sharedInstructions="""
 
     Two actors physically support this single rigid object. Draw its shape and both actual contact surfaces yourself. Keep the construction true to the story. Include a top-level "grips":[x0,y0,x1,y1,size] of five integers. The first four are actual coordinates in the object's own paths, each in -240…240. Specify a point just INSIDE each visible painted support, left actor's palm first, right actor's palm second. x1 minus x0 must span at least 30 percent of the painted width. You may offset the heights independently. Choose size, the object's longest dimension on the 1920-wide stage, in 36…1440 pixels, with scaled width at least 16. Size the actual object to the chosen stage marks and the story. Account for each actor's arms and the separation of the two grasp points AFTER uniform scaling. Keep both ends in the shot. Do not draw the actors.
     Direct the painter order and lifetime of the object with top-level "exposure":{"depth":"front" or "behind","shots":[first,last]}. Required. Include all shots marked object referenced, even before or after direct contact. Choose whether it is in front of BOTH people or behind BOTH, according to the actual staging and which surfaces are meant to be seen. Read the adjacent beats. Use inclusive one-based film shot numbers covering all shared contacts in the same place. Include earlier and later shots whenever the object is already present or remains present. Before contact its initial position holds, afterwards the last position holds. Do not extend across locations. The size and vertical path must allow the action and faces to read. Only for intentional foreground concealment called for by the story, add "conceal":true within exposure.
-    Also direct their joint action with top-level "contact", 2–9 increasing rows [percent,dx,dy], all integers. Each row is a pose of this object while the two hands are locked. Time is a percentage of the whole operation. Choose first contact in 15…35 and the last hold in 65…85 (release after it) or 100 (hold through the cut). Leave at least 4 percent between keys. Specify dx,dy in actual stage pixels, right and down positive, each within ±120. Change from the first offset specifies movement from first contact. After drawing both actors you can set an exact stage centre. Leave exposure.center out of this first drawing. Make each change achievable by the actors. A lift needs an upward change, a push/pull a horizontal change. Actor walking translation is already carried by the rig. Decide the path, its weight, pauses and whether the final pose is held from the story. Only your keys move the object within their hands.
+    Also direct their joint action with top-level "contact". Each row is a pose of this object while the two hands are locked. End the last hold at the end of the clock to hold through the last shot or earlier to release. Specify dx,dy in actual stage pixels, right and down positive, each within ±120. Change from the first offset specifies movement from first contact. After drawing both actors you can set an exact stage centre. Leave exposure.center out of this first drawing. Make each change achievable by the actors. A lift needs an upward change, a push/pull a horizontal change. Actor walking translation is already carried by the rig. Decide the path, its weight, pauses and whether the final pose is held from the story. Only your keys move the object within their hands.
     """
 
     func sharedBinding(_ drawing:VectorArt) throws -> (points:[Vec2],size:Double) {
@@ -9253,7 +9309,7 @@ struct DirectorPropDrawing: Codable, Sendable {
                 with:"using one shared local coordinate space for the silhouette and grip coordinates. Your contact determines placement")
         }
         if !board.caseAction(for:name),board.originalLook != nil { pen+="\n"+originalArtInstructions }
-        if board.requiresSharedGrips(name) { pen+="\n"+sharedInstructions }
+        if board.requiresSharedGrips(name) { pen+="\n"+sharedInstructions+"\n"+contactInstructions(board.contactSegments(name)) }
         if board.requiresGrasp(name) {
             pen+="""
 
@@ -9275,7 +9331,22 @@ struct DirectorPropDrawing: Codable, Sendable {
             else if fresh,board.novelLayout==true {
                 throw DirectionFailure("请自行决定共同道具在人物前方或后方、出现和离开的镜号，提交 exposure.depth 和 exposure.shots。")
             }
-            let track=try Support(contact)
+            let track=try Support(contact,segments:board.contactSegments(name))
+            if let series=board.sharedSeries(name),series.count>1 {
+                for (j,i) in series.enumerated() {
+                    let a=Double(j)/Double(series.count),b=Double(j+1)/Double(series.count)
+                    var rows=[track.offset(a)]
+                    rows+=track.poses.filter { $0.at>a && $0.at<b }.map(\.offset)
+                    rows.append(track.offset(b))
+                    let parts=zip(rows,rows.dropFirst())
+                    if board.shots[i].moves.contains("共同抬举"),!parts.contains(where:{ $0.y>$1.y+1e-6 }) {
+                        throw DirectionFailure("第 \(i+1) 镜对应 contact 的 \(j*100)…\((j+1)*100)，抬起时应有向上位移。")
+                    }
+                    if board.shots[i].moves.contains("共同推拉"),!parts.contains(where:{ abs($0.x-$1.x)>1e-6 }) {
+                        throw DirectionFailure("第 \(i+1) 镜在 contact 的 \(j*100)…\((j+1)*100) 内需要实际推拉位移。")
+                    }
+                }
+            }
             let moves=board.shots.filter { $0.prop==name }.flatMap(\.moves)
             if moves.contains("共同抬举"),!track.rises {
                 throw DirectionFailure("抬举的 contact 中要有实际向上的位移，y 向下为正。请自己给出各个受力时刻与位置。")
@@ -9305,10 +9376,18 @@ struct DirectorPropDrawing: Codable, Sendable {
         var shared=""
         if board.requiresSharedGrips(name) {
             var place=board.setting
+            let sequence=board.sharedSeries(name)
+            if let sequence,sequence.count>1 {
+                shared+="\n"+contactInstructions(sequence.count)
+            }
             for (i,s) in board.shots.enumerated() {
                 if let change=s.location { place=change }
                 shared+="\nFilm shot \(i+1), \(place), \(s.lens), object referenced \(s.prop==name), direct contact \(s.prop==name && s.sharedContact). \(s.beat)"
                 guard s.prop==name,s.sharedContact,s.end.count==2 else { continue }
+                if let sequence,sequence.count>1 {
+                    let start=(i-sequence.lowerBound)*100
+                    shared+="\nThis shot spans contact times \(start)…\(start+100)."
+                }
                 let gap=19.2*(Double(s.end[1])-Double(s.end[0]))
                 let positions=s.end.map { Int((19.2*Double($0)).rounded()) }
                 if let angles=s.palmAngles {
@@ -9333,7 +9412,7 @@ struct DirectorPropDrawing: Codable, Sendable {
         // graduated paint, including the stroke immediately below it.
         let grid=washes==nil ? 24 : 48
         var pixels=[Int](repeating:-1,count:grid*grid)
-        var surface=pixels
+        var surface=pixels,painted=pixels
         for (slot,shape) in drawing.shapes.enumerated() {
             try Task.checkCancellation()
             guard let rgb=DirectorCelPaint.rgb(shape.fillHex),shape.opacity>0 else { continue }
@@ -9368,6 +9447,7 @@ struct DirectorPropDrawing: Codable, Sendable {
                         let value=light*a+Double(max(0,priorTone))*(1-a)
                         pixels[y*grid+x]=max(0,min(255,Int(value.rounded())))
                         surface[y*grid+x]=a>=0.995 && wash != nil ? slot : -1
+                        painted[y*grid+x]=a>=0.995 ? slot : -1
                     }
                 }
             }
@@ -9387,12 +9467,33 @@ struct DirectorPropDrawing: Codable, Sendable {
             if n>=minimum { high=tone;break }
         }
         let report="亮度范围 \(low)…\(high)，相差 \(high-low)，目标为至少 38。以物体可见区 \(total) 格计，每端至少 \(minimum) 格。"
-        guard high-low>=38 else {
-            throw DirectionFailure(report+"请给道具主体画两块可见的相接明暗面，单体物件也可在大面积的原笔上用 shading。保留原有造型和握点。")
-        }
         let gridInk:[Int?]=pixels.map { $0<0 ? nil : $0 }
         let proof=DirectorDrawing.planeEvidence(gridInk,side:grid,minimum:max(8,(total*8+99)/100)) {
             abs($0-$1)>=38
+        }
+        // A disconnected object needs new geometry. For a connected
+        // one, show the artist the *visible* area per contour so pigment
+        // alone can be revised without moving the working grip or pivot.
+        func modelling(_ message:String) -> DirectionFailure {
+            guard !operates,drawing.shapes.count==paths.count,
+                  proof.largest*100>=total*72 else { return DirectionFailure(message) }
+            var areas=Array(repeating:0,count:paths.count)
+            for slot in painted where paths.indices.contains(slot) { areas[slot]+=1 }
+            let ids=paths.indices.filter { areas[$0]>0 }.sorted {
+                areas[$0]==areas[$1] ? $0<$1 : areas[$0]>areas[$1]
+            }
+            guard let lead=ids.first,areas[lead]>=max(8,minimum/2) else { return DirectionFailure(message) }
+            let rows=ids.prefix(16).map { j in
+                "#\(j) \(drawing.shapes[j].fillHex) \(areas[j])"
+            }
+            let chart="Visible object cells \(total) on \(grid)x\(grid). Largest connected silhouette \(proof.largest). Visible path ID, original paint and uncovered cell count, largest first, at most 16 entries:\n"+rows.joined(separator:"\n")
+            #if ANIMUSE_GLM_LIVE
+            print("Online object values · \(ids.count) surfaces · \(areas[lead])/\(total) on #\(lead) · span \(high-low) · linked \(proof.largest)")
+            #endif
+            return DirectionFailure(message,redraw:.objectTones(chart))
+        }
+        guard high-low>=38 else {
+            throw modelling(report+"请给道具主体画出可见的相接明暗面，单体物件可在大面积的原笔上用 shading。保留原有造型和握点。")
         }
         var adjacent=proof.adjoining
         if !adjacent,surface.contains(where:{ $0>=0 }) {
@@ -9407,7 +9508,7 @@ struct DirectorPropDrawing: Codable, Sendable {
             #endif
         }
         guard proof.largest*100>=total*72,adjacent else {
-            throw DirectionFailure(report+"道具主体需要连贯轮廓和沿同一条边相接的大块亮暗面。请把高光和阴影画在主体上，去掉孤立色片和碎点。")
+            throw modelling(report+"道具主体需要连贯轮廓和沿同一条边相接的大块亮暗面。请把高光和阴影画在主体上，去掉孤立色片和碎点。")
         }
         return drawing
     }
