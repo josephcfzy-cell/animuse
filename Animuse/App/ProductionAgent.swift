@@ -495,7 +495,7 @@ struct DirectorBoard: Codable, Equatable {
         }
         try inspectCues(actor,parts:parts)
         var failures=[DirectionFailure]()
-        do { try requireDrawnFeet(actor,parts:parts) }
+        do { try requireDrawnFeet(actor,parts:parts,pieces:pieces) }
         catch let issue as DirectionFailure { failures.append(issue) }
         do { try checkArmRegistration(actor,parts:parts,pieces:pieces) }
         catch let issue as DirectionFailure { failures.append(issue) }
@@ -546,6 +546,7 @@ struct DirectorBoard: Codable, Equatable {
             } ?? failures.first { issue in
                 if case .seams?=issue.correction { return true }
                 if case .toeMarks?=issue.correction { return true }
+                if case .legAxes?=issue.correction { return true }
                 return false
             }
             if let priority {
@@ -1752,7 +1753,7 @@ struct DirectorBoard: Codable, Equatable {
         }
     }
 
-    private func requireDrawnFeet(_ actor:Int,parts:[DirectorPart]) throws {
+    private func requireDrawnFeet(_ actor:Int,parts:[DirectorPart],pieces:[DirectorDrawing.Piece]=[]) throws {
         guard needsDrawnFeet(actor),DirectorPartLayout.issuedOrder(parts) else { return }
         let feet=["近腿","远腿"]
         let missing=feet.filter { name in !parts.contains(where:{ $0.joint==name }) }
@@ -1762,7 +1763,8 @@ struct DirectorBoard: Codable, Equatable {
         func value(_ n:Double) -> String { String((n*10).rounded()/10) }
         func xy(_ p:Vec2) -> String { "["+value(p.x)+","+value(p.y)+"]" }
         var faults=[String](),layers=[String]()
-        var seats=[String:[Int]]()
+        var seats=[String:[Int]](),bindings=[String:[Int]]()
+        let dy=DirectorDrawing.stageOffset(pieces.flatMap(\.paths))
         for part in parts where feet.contains(part.joint) {
             let bottom=DirectorInk.paintBottom(part.art.shapes)
             let bounds=part.art.bounds
@@ -1773,7 +1775,22 @@ struct DirectorBoard: Codable, Equatable {
                 if abs(toe.y)>1 { report.append("脚尖偏离地面") }
                 if limb.tip.y>=toe.y || limb.tip.y<=part.pivot.y { report.append("请核对踝的高度") }
                 if !limb.valid(from:part.pivot,in:bounds) { report.append("膝踝方向、轴点或链长无效") }
-            } else { report.append("需要六个 limb 坐标") }
+            } else if let marks=pieces.first(where:{ $0.part==part.joint })?.limb,marks.count==6 {
+                let names=["髋","膝","踝","脚尖"]
+                var joints=[part.pivot]
+                for j in 1...3 {
+                    let p=Vec2(Double(marks[2*j-2]),Double(marks[2*j-1])+Double(dy))
+                    if !bounds.contains(p) { report.append(names[j]+" 超出本层范围") }
+                    let delta=p-joints[j-1]
+                    if delta.length<8 { report.append(names[j-1]+names[j]+"段短于 8") }
+                    if j>=2,delta.dot(joints[j-1]-joints[j-2])<0 { report.append(names[j-1]+"处反折超过 90°") }
+                    joints.append(p)
+                }
+                if report.isEmpty { report.append("三段关节过渡重叠，复核各轴和末端距离") }
+            } else {
+                let count=pieces.first(where:{ $0.part==part.joint })?.limb?.count ?? 0
+                report.append("limb 收到 \(count) 项，需要六个整数")
+            }
             if bottom.map({ abs($0)<=2 }) != true { report.append("实际鞋底偏离地面") }
             guard !report.isEmpty else { continue }
             let tip=toe.map(xy) ?? "缺少"
@@ -1797,6 +1814,31 @@ struct DirectorBoard: Codable, Equatable {
                     advice="。当前鞋底可承重的 x 坐标 "+String(describing:hits)
                 }
             }
+            if !pieces.isEmpty,let bottom,abs(bottom)<=1.25,part.pivot.y < -24 {
+                let contains=DirectorDrawing.Retouch.paintCoverage(part.art,tolerance:0.05)
+                let xValues=(-240...240).filter { x in
+                    contains(Vec2(Double(x),-1.5)) && contains(Vec2(Double(x),-3))
+                }
+                if !xValues.isEmpty {
+                    bindings[part.joint]=xValues
+                    var spans=[String]()
+                    let step=max(4,Int(abs(part.pivot.y)/20))
+                    for y in stride(from:Int(part.pivot.y),through:-4,by:step) {
+                        try Task.checkCancellation()
+                        var run:Int?,list=[String]()
+                        for x in stride(from:-240,through:242,by:2) {
+                            if x<=240,contains(Vec2(Double(x),Double(y))) {
+                                if run==nil { run=x }
+                            } else if let start=run {
+                                list.append("\(start)…\(x-2)")
+                                run=nil
+                            }
+                        }
+                        if !list.isEmpty { spans.append("\(y):"+list.prefix(4).joined(separator:",")) }
+                    }
+                    advice+="。该层实际覆盖的舞台 y 与 x 区间 "+spans.joined(separator:" ")
+                }
+            }
             faults.append(detail+"。"+report.joined(separator:"、")+advice)
             layers.append(part.joint)
             #if ANIMUSE_GLM_LIVE
@@ -1806,6 +1848,9 @@ struct DirectorBoard: Codable, Equatable {
         if !layers.isEmpty {
             if seats.count==layers.count {
                 throw DirectionFailure(faults.joined(separator:"。")+"。仅重选接地脚尖。",redraw:.toeMarks(seats))
+            }
+            if bindings.count==layers.count {
+                throw DirectionFailure(faults.joined(separator:"。")+"。根据原画登记完整的三段绑定。",redraw:.legAxes(bindings))
             }
             let note="。反馈为登记后的舞台值。请在原稿坐标中修正，画到真实地面。保持髋位置。每条腿的 limb 给出膝、踝、接地脚尖。鞋底曲线和脚尖均在地面 y=0，踝在脚尖上方、髋下方。"
             throw DirectionFailure(faults.joined(separator:"。")+note,redraw:.parts(layers))
@@ -5408,6 +5453,8 @@ struct DirectorService {
             case .form: allowed=form
             case .set,.object: allowed=finishing
             case .posture: allowed=posture
+            case .grip: allowed=type==DirectorGripInk.self
+            case .clasp: allowed=clasp
             }
             guard glm,inspectOwnInk,reviewPNGs.isEmpty,allowed,protocolClass==nil else {
                 throw DirectionFailure("原画回看仅限已授权的 GLM‑5.4 本次绘制请求。")
@@ -5504,7 +5551,7 @@ struct DirectorService {
         var correction:DirectorInk.Correction?
         var heldStrokes:DirectorInk.StrokeDraft?
         var lineRequests=0
-        var bindingOffered=false,footOffered=false,graded=[String:Int](),bridged=Set<String>()
+        var bindingOffered=false,footOffered=false,legRequests=0,graded=[String:Int](),bridged=Set<String>()
         var facialChecks=0
         var previous:T?
         var reference=""
@@ -6266,7 +6313,7 @@ struct DirectorService {
                         independentCredit=1
                     }
                     switch correction {
-                    case .eyeBinding?,.actorMotion?,.toeMarks?:
+                    case .eyeBinding?,.actorMotion?,.toeMarks?,.legAxes?:
                         if let correction,let latest,correction.label != latest.label {
                             registrationReceipts.insert(correction.label)
                         }
@@ -6318,7 +6365,7 @@ struct DirectorService {
                     var canPaint=prop && action?.propOnly==true
                     if drawing {
                         switch action {
-                        case .eyeBinding?,.shade?,.seams?,.toeMarks?,.mouths?,.faceMap?,.limbs?,.actorMotion?,.actorGround?: canPaint=true
+                        case .eyeBinding?,.shade?,.seams?,.toeMarks?,.legAxes?,.mouths?,.faceMap?,.limbs?,.actorMotion?,.actorGround?: canPaint=true
                         case let .parts(names)?:
                             // A measured overlap and the layer obscuring it
                         // are one repair. Both have to be seen together.
@@ -6370,6 +6417,11 @@ struct DirectorService {
                             } else { site = .detailSection(section) }
                         }
                         else if case .mouths?=site { site = .detailSection(.mouths) }
+                    }
+                    if case let .legAxes(choices)?=site {
+                        if !drawing || (decoded && legRequests>=2) || site?.input(previous)==nil {
+                            site = .parts(choices.keys.sorted())
+                        } else { legRequests+=1 }
                     }
                     if case let .toeMarks(seats)?=site {
                         if !drawing || (decoded && footOffered) || site?.input(previous)==nil {
@@ -8909,7 +8961,8 @@ extension DirectorService {
 extension DirectorService {
     func directClasp(_ study:DirectorClasp.Study,brief:String) async throws -> DirectorClasp? {
         do {
-            let ink=try await ask(DirectorClasp.self,system:DirectorClasp.instructions,input:study.input(brief)) { reply in
+            let proof=inspectOwnInk ? try study.view() : nil
+            let ink=try await ask(DirectorClasp.self,system:DirectorClasp.instructions,input:study.input(brief),inkView:proof) { reply in
                 _=try study.compile(reply)
             }
             try Task.checkCancellation()
@@ -8927,8 +8980,9 @@ extension DirectorService {
     func directGripInk(_ window:DirectorGripInk.Window,brief:String) async throws -> DirectorGripInk? {
         do {
             var targets:[[Int]]?
+            let proof=inspectOwnInk ? try window.view() : nil
             let ink=try await ask(DirectorGripInk.self,system:DirectorGripInk.instructions,
-                                  input:window.input(brief)) { reply in
+                                  input:window.input(brief),inkView:proof) { reply in
                 let choice=try window.requestedReading(reply)
                 if let targets,choice != targets {
                     throw DirectionFailure("已选特写笔号需保留，请仍交 reveal \(targets)，只修订前后关系和手的笔画。")

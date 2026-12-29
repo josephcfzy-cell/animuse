@@ -2733,6 +2733,7 @@ extension DirectorInk {
         case shade(String,Int)
         case seams([String])
         case toeMarks([String:[Int]])
+        case legAxes([String:[Int]])
         case mouths
 
         var label:String {
@@ -2743,6 +2744,7 @@ extension DirectorInk {
             case .shade: return "可见色面"
             case .seams: return "结构补笔"
             case .toeMarks: return "鞋底承重点"
+            case .legAxes: return "膝踝和接地绑定"
             case .strokes: return "布景错笔"
             case .marks: return "精描错笔"
             case let .runBatch(faults,_): return "精描 \(faults.count) 组"
@@ -2814,7 +2816,7 @@ extension DirectorInk {
         var smallActorPatch:Bool {
             switch self {
             case let .parts(names): return (1...3).contains(names.count)
-            case .mouths,.shade,.seams,.toeMarks,.faceMap,.limbs,.actorMotion,.actorGround: return true
+            case .mouths,.shade,.seams,.toeMarks,.legAxes,.faceMap,.limbs,.actorMotion,.actorGround: return true
             default: return false
             }
         }
@@ -3307,6 +3309,13 @@ extension DirectorInk {
             let chosen:[DirectorDrawing.Piece]
             switch self {
             case .strokes,.track,.stacking,.marks,.run,.runBatch,.tones,.tonePatch,.finishMotion,.poses,.placement,.fields,.acting,.joins,.framing,.eyeRows,.expressionKeys,.expressionTakes,.expressionPoses,.objectTurns,.objectDesign,.objectTones,.localLines,.detailPigment,.detailSection,.insertGroups,.targets,.reveal,.planes,.lightRows,.surfacePaint: return nil
+            case let .legAxes(seats):
+                let rows=pieces.filter { seats[$0.part] != nil }
+                guard (1...2).contains(seats.count),rows.count==seats.count,
+                      Set(seats.keys).isSubset(of:["近腿","远腿"]),
+                      rows.allSatisfy({ $0.directPaths && !(seats[$0.part] ?? []).isEmpty }),
+                      DirectorInk.Registration(pieces)==nil else { return nil }
+                chosen=rows
             case let .toeMarks(seats):
                 let feet=pieces.filter { seats[$0.part] != nil }
                 guard (1...2).contains(seats.count),feet.count==seats.count,
@@ -3390,6 +3399,13 @@ extension DirectorInk {
             case .objectTones:
                 return """
                 Revise only the pigment on your existing drawing. Return exactly {"shading":[{"first":zeroBasedPathIndex,"count":numberOfConsecutivePaths,"wash":{"to":"RRGGBB","angle":degrees}}]}. Supply the complete new list of 1–8 disjoint ranges, including any previously correct shading you keep. All paths, stacking, placement, grip, exposure and movement are locked. Each path starts with its original pigment. Choose your own fully opaque end colour to and signed angle in integer degrees between -360 and 360. Optionally add a middle colour via and its integer peak from 1 to 99. Keep visible lighting coherent with the material and scene. Inspect actual coverage after overlap. A continuous change on a broad exposed surface must have enough room for distinct light and shade. Preserve the design and palette. No paths or comments.
+                """
+            case let .legAxes(seats):
+                let rows=seats.keys.sorted().map { key in key+" "+String(describing:seats[key] ?? []) }
+                return """
+                LEG REGISTRATION. Return only a JSON object with the single key bindings. Its value is an object with exactly these layer names \(seats.keys.sorted()) as keys. Give each a single flat array of SIX integers [kneeX,kneeY,ankleX,ankleY,plantedToeX,0]. No paths, labels, objects or hip in the arrays. Use the MEASURED STAGE coordinates (after any stated vertical registration). Choose your own load and bend for this view on the actual paint. No anatomy is supplied by the engine. Check all three lengths ≥8 and consecutive direction changes ≤90 degrees. Ankle below knee and above sole. Put knee and ankle inside the paint. Check that each axis crosses the drawn leg and that the foot can bear weight at your chosen toe. Keep the drawing, hip, colours, all other layers and their placement unchanged.
+                Allowed sole x positions from the paint. These measure coverage only. Check your own angle and length at each joint.
+                \(rows.joined(separator:"\n"))
                 """
             case let .toeMarks(seats):
                 let ids=seats.keys.sorted().map { name in
@@ -3594,6 +3610,44 @@ extension DirectorInk {
                 catch let fault as DirectionFailure { throw DirectionFailure(fault.message,redraw:self) }
                 object.washes=tones
                 if let result=object as? T { return result }
+            case let .legAxes(seats):
+                let refuse=DirectionFailure("只交 bindings 字典，层名 "+seats.keys.sorted().joined(separator:"、")+"，每条腿给六个舞台整数 [膝x,膝y,踝x,踝y,脚尖x,0]，脚尖从该鞋给出的横坐标中选择。",redraw:self)
+                guard raw.count==1,data.count<=1800,
+                      let fields=try? decoder.decode([String:[String:[Int]]].self,from:data),
+                      let axes=fields["bindings"],Set(axes.keys)==Set(seats.keys) else { throw refuse }
+                func register(_ before:[DirectorDrawing.Piece]) throws -> [DirectorDrawing.Piece] {
+                    guard DirectorInk.Registration(before)==nil else { throw refuse }
+                    var after=before
+                    let dy=DirectorDrawing.stageOffset(before.flatMap(\.paths))
+                    for (name,chain) in axes {
+                        guard let i=before.firstIndex(where:{ $0.part==name }),chain.count==6,
+                              chain.enumerated().allSatisfy({ k,v in (k%2==0 ? -240...240 : -520...0).contains(v) }),
+                              chain[1]<chain[3],chain[3]<0,chain[5]==0,
+                              seats[name]?.contains(chain[4])==true else { throw refuse }
+                        // Exactly undo the shared registration. Reassembly
+                        // checks the artist's complete, unmodified chain.
+                        after[i].limb=chain.enumerated().map { $0.offset%2==0 ? $0.element : $0.element-dy }
+                    }
+                    #if ANIMUSE_GLM_LIVE
+                    for i in before.indices {
+                        guard after[i].paths==before[i].paths,after[i].x==before[i].x,after[i].y==before[i].y else { throw DirectorInk.required }
+                        if let expected=axes[before[i].part] {
+                            guard let values=after[i].limb,values.count==6,
+                                  values.enumerated().allSatisfy({ j,x in x+(j%2==0 ? 0 : dy)==expected[j] }) else { throw DirectorInk.required }
+                        } else if after[i].limb != before[i].limb { throw DirectorInk.required }
+                    }
+                    print("Online leg registration · \(axes.count) explicit chains · all \(before.flatMap(\.paths).count) contours and pivots retained")
+                    #endif
+                    return after
+                }
+                if var actor=draft as? DirectorDrawing.Speaking {
+                    actor.pieces=try register(actor.pieces)
+                    if let result=actor as? T { return result }
+                }
+                if var actor=draft as? DirectorDrawing {
+                    actor.pieces=try register(actor.pieces)
+                    if let result=actor as? T { return result }
+                }
             case let .toeMarks(seats):
                 let refuse=DirectionFailure("仅提交 toeX 对象，每条指定腿从各自列出的 x 坐标中选一个整数。",redraw:self)
                 guard raw.count==1,data.count<1500,let fields=try? decoder.decode([String:[String:Int]].self,from:data),

@@ -9065,24 +9065,43 @@ enum DirectorStage {
             }
             throw DirectionFailure("特写原画扫过 \(field(bounds))，主体最大边 \(Int((subjectSpan ?? max(bounds.width,bounds.height)).rounded()))，跟随 \(follow)%。请复核主体大小、握点及运动范围。")
         }
-        if reviewDrift,let shot,cue.count==4,views.count>1 {
-            // Measure the actual screen error at every shutter sample.
-            // Never select a correction using these measurements.
-            func report(_ option:InkFraming,_ n:Int) -> [Int] {
-                var x=0.0,y=0.0,extent=Double.infinity
-                let follow=Double(n)/100
-                for view in views {
-                    let p=(view.time-first)/(last-first)
-                    let z=option.start+(option.finish-option.start)*p*p*(3-2*p)
-                    let centre=option.centre+(view.box.center-bounds.center)*follow
-                    let dx=(view.box.center.x-centre.x)*z*100/width
-                    let dy=(view.box.center.y-centre.y)*z*100/height
-                    x=max(x,abs(50+dx-Double(cue[2])))
-                    y=max(y,abs(50+dy-Double(cue[3])))
-                    extent=min(extent,max(view.box.width,view.box.height)*z)
-                }
-                return [n,Int(x.rounded()),Int(y.rounded()),Int(extent.rounded())]
+        // A percentage of stage travel is not a percentage of screen
+        // drift. Re-solving a tracking amount changes the available
+        // magnification as well as the composition. Report both effects.
+        func report(_ option:InkFraming,_ n:Int) -> [Int] {
+            var x=0.0,y=0.0,extent=Double.infinity
+            var left=Double.infinity,right = -Double.infinity,top=Double.infinity,bottom = -Double.infinity
+            var room=Double.infinity,travel=0.0,near=0.0,far=Double.infinity
+            var prior:Vec2?
+            let follow=Double(n)/100
+            for view in views {
+                let p=(view.time-first)/(last-first)
+                let z=option.start+(option.finish-option.start)*p*p*(3-2*p)
+                let centre=option.centre+(view.box.center-bounds.center)*follow
+                let dx=(view.box.center.x-centre.x)*z*100/width
+                let dy=(view.box.center.y-centre.y)*z*100/height
+                x=max(x,abs(50+dx-Double(cue[2])))
+                y=max(y,abs(50+dy-Double(cue[3])))
+                extent=min(extent,max(view.box.width,view.box.height)*z)
+                left=min(left,50+dx);right=max(right,50+dx)
+                top=min(top,50+dy);bottom=max(bottom,50+dy)
+                let fillX=view.box.width*z*100/width,fillY=view.box.height*z*100/height
+                room=min(room,50-abs(dx)-fillX*0.5,50-abs(dy)-fillY*0.5)
+                near=max(near,fillX,fillY)
+                far=min(far,max(fillX,fillY))
+                if let old=prior { travel+=centre.distance(to:old)*z*100/width }
+                prior=centre
             }
+            let data=[x,y,extent,left,right,top,bottom,room,far,near,travel]
+            return [n]+data.map { Int(min(1_000_000,max(-1_000_000,$0.rounded()))) }
+        }
+        #if ANIMUSE_GLM_LIVE
+        if shot != nil,cue.count==5 {
+            let r=report(framing,follow)
+            print("Online subject projection · shot \(shot ?? 0) · centre x \(r[4])…\(r[5]) y \(r[6])…\(r[7])% · nearest edge \(r[8])% · fill \(r[9])…\(r[10])% · travel \(r[11])% width")
+        }
+        #endif
+        if reviewDrift,let shot,cue.count==4,views.count>1 {
             let rest=report(framing,0),peak=max(rest[1],rest[2])
             if peak>=15 {
                 var valid=[0],examples=[rest],best=peak

@@ -2173,6 +2173,9 @@ extension AppModel {
             var freshCommonObjects=Set<String>()
             var freshPerformance=false
             var freshGrips=Set<String>()
+            // The posed hand pass happens after the draft client leaves
+            // scope. Keep only the opted-in model for this one commission.
+            var inkReviewer:String?
             let origin: String
             var drawnMouths: [Int:[[VectorShape]]] = [:]
             var lockedSets:[String:DirectorScenery] = [:]
@@ -2198,7 +2201,8 @@ extension AppModel {
                     assets.source==nil && assets.basketID==nil && assets.decorate==nil &&
                     assets.linkedProps==nil && !assets.hasBackdrop && assets.continuing==nil &&
                     CloudWire.GLM54Messages.matches(provider,address,model)
-                if freshInk { self.filmAgent.steps.append("GLM‑5.4 回看本次新画的角色原画") }
+                inkReviewer=freshInk ? model : nil
+                if freshInk { self.filmAgent.steps.append("GLM‑5.4 回看本次新画的原画") }
                 let client = DirectorService(provider:provider,url:address,key:key,model:model,trace:trace, generation:cloudGeneration(for:model),
                                              authorize:{ try check() },protocolClass:protocolClass,
                                              activity:cloudActivity,boardRepair:{ adjusted = $0 },
@@ -2826,7 +2830,9 @@ extension AppModel {
                                 return shot.forwardCatch || DirectorBoard.isSprint(move) || move=="扑跃" ||
                                     (move=="受击" && shot.duel?.fallAndRise==true)
                             }
-                            let partner=try DirectorMeeting.Partner.notes(board,actor:i,sources:sources)
+                            let placesForInk=try FilmAgentStory.locations(brief,board:board)
+                            let partner=try DirectorMeeting.Partner.notes(board,actor:i,sources:sources,
+                                                                          brief:brief,places:placesForInk)
                             let specification = DirectorDrawing.instructions + (board.issuedWalking != true && board.walkingDrawing(i) ? DirectorBoard.walkArtInstruction(brief) : "") +
                                 board.turnArtHint(i) + DirectorBoard.hingeArtInstruction + board.performanceArtInstruction(i) + (needArm ? DirectorDrawing.timedArmInstruction : "") + board.palmBrief(i)
                             var refined=board.originalLook == nil ? "" : DirectorDrawing.originalQualityInstructions
@@ -2835,7 +2841,6 @@ extension AppModel {
                                 refined += "\nThis actor carries a close facial performance. Where visible, reserve separate contours for brow, eye white and moving iris with clearance inside the white. Use eyeGroups on 头 for both visible eyes even with a mouth bank. Only a one-eye speaking profile may use faceInk and pupilInk. Keep the rest pose relaxed and the brow clear of the eye. Never invent eyes on a concealed face."
                             }
                             var quality:DirectorDrawing.OriginalArtQuality?
-                            let placesForInk=try FilmAgentStory.locations(brief,board:board)
                             let tracking=(role.visibleEyes ?? 0)>0 &&
                                 !DirectorStage.inkSelections(board,actor:i,locations:placesForInk,sets:originalSets).isEmpty
                             if tracking {
@@ -3514,7 +3519,9 @@ extension AppModel {
                 if let model=manual.isEmpty ? CloudWire.pickModel(detectedModels) : manual,!model.isEmpty {
                     let artist=DirectorService(provider:provider,url:address,key:key,model:model,trace:trace,
                                               generation:cloudGeneration(for:model),authorize:{ try check() },
-                                              protocolClass:protocolClass,activity:cloudActivity)
+                                              protocolClass:protocolClass,activity:cloudActivity,
+                                              inkReport:{ self.filmAgent.steps.append($0) },
+                                              inspectOwnInk:inkReviewer==model && filmConfigurationID==configuration)
                     for name in freshGrips.sorted() {
                         try check()
                         guard let prop=script.originalProps?[name],
