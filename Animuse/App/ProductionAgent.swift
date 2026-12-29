@@ -226,9 +226,9 @@ struct DirectionFailure: LocalizedError {
     var support:(index:Int,actor:Int)?
     var contact:(index:Int,actor:Int)?
     var reviewMember:String?
-    // A director may explicitly report that a cast member is missing.
-    // Editing references must never be used to paper over a missing role.
-    var omittedParticipant=false
+    // A director may explicitly report a missing role or the need
+    // to reboard. A field repair cannot add people or events.
+    var requiresNewBoard=false
     func reviewing(_ field:String) -> Self {
         var copy=self
         copy.reviewMember=field
@@ -3449,7 +3449,7 @@ struct DirectorBoard: Codable, Equatable {
     /// One arrival plus all the cuts where both actors stay on those
     /// marks. Derive the interval from motion, even if an early draft
     /// has inconsistent end points. Never extend it into a different set.
-    private func markSpan(at i:Int) -> ClosedRange<Int> {
+    func markSpan(at i:Int) -> ClosedRange<Int> {
         func holds(_ index:Int) -> Bool {
             let shot=shots[index]
             return !startsPlace(at:index) && !shot.airborneCatch &&
@@ -4724,7 +4724,8 @@ struct DirectorBoard: Codable, Equatable {
             if cast.count==2,let move=shot.moves.first,
                ["共同抬举","共同推拉","握手","拥抱"].contains(move) {
                 guard shot.moves.allSatisfy({ $0==move }),i>0,["全景","双人"].contains(shot.lens) else {
-                    throw DirectionFailure(label+"原地双人接触需要双方使用相同动作，前镜先就位，本镜用全景或双人。")
+                    let patch:DirectorInk.Correction? = i>0 ? .fields(.interaction([i])) : nil
+                    throw DirectionFailure(label+"原地双人接触需要双方使用相同动作，前镜先就位，本镜用全景或双人。",redraw:patch)
                 }
                 if ["共同抬举","共同推拉"].contains(move) {
                     guard let shared=shot.prop,shot.carry==nil,acceptsOperation(shared,legacyCount:1) else {
@@ -4768,7 +4769,7 @@ struct DirectorBoard: Codable, Equatable {
                 throw DirectionFailure(label+"手与身体的接触权重只用于对应动作。其他镜头请移除 linkKeys。",redraw:.fields(.links(i)))
             }
             guard shot.handshakeBeat==nil,shot.moves.contains("握手") == (shot.palmPath != nil) else {
-                throw DirectionFailure(label+"两人握手请由你指定 palmPath，2–9 行 [整镜百分比,横向位移,纵向位移]。从接触到分开的时刻和位移均由剧情决定。不要用 handshakeBeat。其他动作省略 palmPath。")
+                throw DirectionFailure(label+"两人握手请由你指定 palmPath，2–9 行 [整镜百分比,横向位移,纵向位移]。从接触到分开的时刻和位移均由剧情决定。不要用 handshakeBeat。其他动作省略 palmPath。",redraw:.fields(.interaction([i])))
             }
             if issuedWalking==true,shot.originalPerformance?.contains(where:{ $0.travel != nil })==true {
                 throw DirectionFailure(label+"步行请用前行或退场改变 end，上肢动作放在 freePerformance。移除 originalPerformance 中的走位。具体脚步在角色画出后确定。",redraw:.fields(.joints(i)))
@@ -6348,7 +6349,7 @@ struct DirectorService {
                     if case .objectDesign?=site,!localPoses { site=nil }
                     if case .placement?=site,!layoutRepair { site=nil }
                     if case .fields?=site,!layoutRepair { site=nil }
-                if case .fields(.citations)?=correction,(error as? DirectionFailure)?.omittedParticipant==true {
+                if case .fields?=correction,(error as? DirectionFailure)?.requiresNewBoard==true {
                     // Return to the full board only if one of the original
                     // whole-board submissions is still available.
                     site=nil
@@ -8466,25 +8467,40 @@ extension DirectorService {
     /// complete figure commission and all its artwork checks in place.
     private func roughSheet(_ input:String) async throws -> DirectorRough.Sheet? {
         let plan:DirectorRough
+        #if ANIMUSE_GLM_LIVE
+        var reviewed=false
+        #endif
         do {
             let draft=try await ask(DirectorRough.self,system:DirectorRough.instructions,input:input) { rough in
                 try rough.reviewable()
             }
             let result=try draft.assessment()
-            if let issue=result.revision {
+            let proof=inspectOwnInk ? try result.sheet.flatMap { try DirectorInkProof.rough($0,checking:true) } : nil
+            if let issue=result.revision ?? (proof==nil ? nil : result.sheet?.note) {
                 #if ANIMUSE_GLM_LIVE
-                let reason=result.sheet==nil ? "contour or ID" : "ratio"
+                let reason=result.sheet==nil ? "contour or ID" : result.revision==nil ? "visual silhouette" : "ratio"
                 print("Online rough comparison · \(draft.masses.count) contours · \(reason)")
                 #endif
-                var proof:DirectorInkProof?
-                if inspectOwnInk,let sheet=result.sheet { proof=try DirectorInkProof.rough(sheet,checking:true) }
-                let patch=try await ask(DirectorRough.Proportion.self,system:DirectorRough.Proportion.instructions,
-                                        input:input+issue,inkView:proof) { proposal in
-                    _=try proposal.applying(to:draft).study()
+                do {
+                    let patch=try await ask(DirectorRough.Proportion.self,system:DirectorRough.Proportion.instructions,
+                                            input:input+issue,inkView:proof) { proposal in
+                        _=try proposal.applying(to:draft).study()
+                    }
+                    plan=try patch.applying(to:draft)
+                    #if ANIMUSE_GLM_LIVE
+                    reviewed=true
+                    #endif
+                    let count=patch.redraw.count
+                    trace.step("模型复核起稿 · 重画 \(count) 个轮廓，保留 \(plan.masses.count-count) 个轮廓")
+                } catch let rejected as DirectorFinish.Rejected {
+                    guard result.revision==nil else { throw rejected }
+                    try Task.checkCancellation()
+                    try await authorize?()
+                    // A valid silhouette survives a declined optional
+                    // change. Invalid originals never enter this branch.
+                    plan=draft
+                    trace.step("起稿复核未通过，保留模型已核准的轮廓 · "+rejected.note,failed:true)
                 }
-                plan=try patch.applying(to:draft)
-                let count=patch.redraw.count
-                trace.step("模型复核头身比 · 重画 \(count) 个轮廓，保留 \(plan.masses.count-count) 个轮廓")
             } else { plan=draft }
         } catch let rejected as DirectorFinish.Rejected {
             try Task.checkCancellation()
@@ -8497,7 +8513,7 @@ extension DirectorService {
         try Task.checkCancellation()
         let sheet=try plan.study()
         #if ANIMUSE_GLM_LIVE
-        try await GLM54LiveTest.shared.confirmRough(sheet)
+        try await GLM54LiveTest.shared.confirmRough(sheet,reviewed:reviewed)
         #endif
         let note="人物起稿 · \(sheet.compiled.count) 笔轮廓，模型指定 \(DirectorInk.coordinate(plan.heads)) 头身"
         trace.step(note)

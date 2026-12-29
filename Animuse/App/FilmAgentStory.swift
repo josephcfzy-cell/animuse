@@ -4156,7 +4156,17 @@ struct DirectorNovelAdaptation: Decodable {
                 guard let link=group.first else { throw DirectionFailure("接触分组不能为空。") }
                 guard let i=board.shots.indices.dropFirst(next).first(where:{ link.kind.binds(board.shots[$0]) }) else {
                     let title=link.event>0 ? "原始事件 \(link.event)" : "原文"
-                    throw DirectionFailure("\(title) 的 \(link.kind.rawValue) 缺少对应的实际接触指令。按原文顺序在 moves 及必要的几何字段中落实，核对双方前镜就位、镜位与间距。仅写 beat、抬手或静候不会发生接触。")
+                    let reason="\(title) 的 \(link.kind.rawValue) 缺少对应的实际接触指令。按原文顺序在 moves 及必要的几何字段中落实，核对双方前镜就位、镜位与间距。仅写 beat、抬手或静候不会发生接触。"
+                    if board.novelLayout==true,board.cast.count==2,link.kind == .palms || link.kind == .torso {
+                        let cuts=board.shots.indices.dropFirst(max(next,1)).filter { index in
+                            let shot=board.shots[index]
+                            return shot.prop==nil && shot.handoff==nil && shot.flight==nil &&
+                                !shot.sharedContact && !shot.authoredSupport &&
+                                !Contact.torso.binds(shot) && !Contact.palms.binds(shot)
+                        }
+                        if !cuts.isEmpty { throw DirectionFailure(reason,redraw:.fields(.interaction(cuts))) }
+                    }
+                    throw DirectionFailure(reason)
                 }
                 if link.kind == .torso,let end=group.compactMap(\.release).first {
                     do {

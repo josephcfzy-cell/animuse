@@ -466,7 +466,7 @@ actor GLM54LiveTest {
     private var roughBytes:Data?
     private var proportionBytes:Data?
     private var approvedRough:DirectorRough?
-    func confirmRough(_ sheet:DirectorRough.Sheet) throws {
+    func confirmRough(_ sheet:DirectorRough.Sheet,reviewed:Bool) throws {
         let bad=FilmRequestError.failed
         guard let data=roughBytes,sheet.discrepancy==nil else { throw bad }
         let draft=try JSONDecoder().decode(DirectorRough.self,from:data)
@@ -474,7 +474,8 @@ actor GLM54LiveTest {
         guard masses.count==sheet.compiled.count,masses.count==sheet.source.masses.count,
               masses.indices.contains(head),sheet.source.masses[head].part=="头",sheet.source.intent==draft.intent else { throw bad }
         var changes=[Int:DirectorRough.Proportion.Contour]()
-        if let raw=proportionBytes {
+        if reviewed {
+            guard let raw=proportionBytes else { throw bad }
             let patch=try JSONDecoder().decode(DirectorRough.Proportion.self,from:raw)
             guard patch.head==head,patch.heads==sheet.source.heads else { throw bad }
             for item in patch.redraw {
@@ -1412,7 +1413,13 @@ actor GLM54LiveTest {
             print("Online director · field revision · "+submitted)
             keys=["originalLook"]
         default:
-            guard let i=unit.index,original.shots.indices.contains(i),raw["shot"] as? Int==i+1,
+            let target:Int?
+            if case let .interaction(choices)=unit {
+                guard let number=raw["shot"] as? Int,number>0,choices.contains(number-1) else { throw FilmRequestError.failed }
+                target=number-1
+                print("Online staged contact · shot \(number) selected from \(choices.count) · explicit fields")
+            } else { target=unit.index }
+            guard let i=target,original.shots.indices.contains(i),raw["shot"] as? Int==i+1,
                   let patch=raw["set"] as? [String:Any],Set(raw.keys)==["shot","set"],
                   Set(patch.keys).isSubset(of:unit.fields),!patch.isEmpty,
                   var shot=try JSONSerialization.jsonObject(with:JSONEncoder().encode(original.shots[i])) as? [String:Any]
@@ -1422,7 +1429,7 @@ actor GLM54LiveTest {
             keys=patch.keys.sorted()
         }
         guard expected==result else { throw FilmRequestError.failed }
-        print("Online field receipt · shot \((unit.index ?? -1)+1) · \(keys) · other fields retained")
+        print("Online field receipt · shot \(raw["shot"] as? Int ?? 0) · \(keys) · other fields retained")
     }
 
     func checkPlacement(_ bytes:Data,_ original:DirectorBoard,_ result:DirectorBoard,allowed:[Int]) throws {
@@ -1432,11 +1439,26 @@ actor GLM54LiveTest {
         }
         var copy=original,seen=Set<Int>(),changed=0
         for entry in entries {
-            guard Set(entry.keys)==["shot","end"],let number=entry["shot"] as? Int,
-                  number>0,number<=copy.shots.count,allowed.contains(number-1),seen.insert(number).inserted,
+            guard let number=entry["shot"] as? Int,number>0,number<=copy.shots.count,
                   let marks=entry["end"] as? [Int],marks.count==copy.cast.count else { throw FilmRequestError.failed }
-            if copy.shots[number-1].end != marks { changed+=1 }
-            copy.shots[number-1].end=marks
+            var last=number
+            if let through=entry["through"] as? Int {
+                guard Set(entry.keys)==["shot","end","through"],through>number,through<=copy.shots.count,
+                      Array((number-1)..<through)==allowed,original.issuedWalking==true else { throw FilmRequestError.failed }
+                last=through
+                for i in number..<through {
+                    let cut=original.shots[i]
+                    guard !original.startsPlace(at:i),!cut.airborneCatch,
+                          cut.originalPerformance?.contains(where:{ $0.travel != nil }) != true,
+                          !cut.moves.contains(where:{ DirectorBoard.isWalk($0) || $0=="扑跃" }) else { throw FilmRequestError.failed }
+                }
+                print("Online held position · \(number)…\(through) · explicit range in GLM response")
+            } else if Set(entry.keys) != ["shot","end"] { throw FilmRequestError.failed }
+            for n in number...last {
+                guard allowed.contains(n-1),seen.insert(n).inserted else { throw FilmRequestError.failed }
+                if copy.shots[n-1].end != marks { changed+=1 }
+                copy.shots[n-1].end=marks
+            }
         }
         guard copy==result,changed>0 else { throw FilmRequestError.failed }
         print("Online position repair · \(changed) cuts · all subjects, lenses and acting keys retained")
