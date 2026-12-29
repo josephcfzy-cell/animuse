@@ -39,7 +39,7 @@ actor GLM54LiveTest {
         if prompt.hasPrefix("PERSPECTIVE PAINT.") || prompt.contains("FULL HUMAN FIGURE") {
             return "preset"
         }
-        if let artStage,["finish","gestures","detail","polish","figureForm","insert","rehearsal","reach","balance","camera","handling","expression","gripInk","contactPass","embrace","meeting","eyePass"].contains(artStage) || DirectorInk(rawValue:artStage) != nil { return artStage }
+        if let artStage,["finish","gestures","detail","polish","figureForm","insert","rehearsal","reach","balance","camera","handling","expression","gripInk","contactPass","posture","embrace","meeting","eyePass"].contains(artStage) || DirectorInk(rawValue:artStage) != nil { return artStage }
         if prompt.contains("Adapt these ordered events") { return "adaptation" }
         if prompt.contains("continuity editor") { return "review" }
         if prompt.hasPrefix("DIRECTOR FIELD REVISION.") { return "field-repair" }
@@ -249,6 +249,13 @@ actor GLM54LiveTest {
                let a=text.firstIndex(of:"{"),let b=text.lastIndex(of:"}"),a<b {
                 cameraHistory.append(Data(text[a...b].utf8))
                 if cameraHistory.count>6 { cameraHistory.removeFirst() }
+            }
+        }
+        if stage=="posture" {
+            postureBytes=nil
+            if let text=try? CloudWire.extractText(provider:.anthropic,data:data),
+               let a=text.firstIndex(of:"{"),let b=text.lastIndex(of:"}"),a<b {
+                postureBytes=Data(text[a...b].utf8)
             }
         }
         if stage=="contactPass" || stage=="embrace" || stage=="meeting" {
@@ -509,8 +516,22 @@ actor GLM54LiveTest {
                 print("Online close pigment · path \(i) · original eyes, mouth and contours retained")
                 continue
             }
-            if let paint=raw["pigment"] as? [String:Any],value["eyes"] != nil {
+            if let patch=raw["pigmentPatch"] as? [String:Any],value["eyes"] != nil {
+                guard var paint=value["pigment"] as? [String:Any],!patch.isEmpty else { throw bad }
+                let before=paint.count
+                var old=0
+                for (key,entry) in patch {
+                    if paint[key] != nil { old+=1 }
+                    if entry is NSNull {
+                        guard paint.removeValue(forKey:key) != nil else { throw bad }
+                    } else {
+                        guard entry is [String:Any] else { throw bad }
+                        paint[key]=entry
+                    }
+                }
+                guard old>0,patch.count<=2*old else { throw bad }
                 value["pigment"]=paint
+                print("Online pigment patch · \(old) addressed · \(before-old) locked · \(paint.count) final")
                 continue
             }
             var updates=[String:String]()
@@ -792,7 +813,7 @@ actor GLM54LiveTest {
                 paint[address]=wash
             }
             old.pigment=paint.isEmpty ? nil : paint
-            guard paint.count<=18,Set(paint.keys).isSubset(of:Set(old.pigmentAddresses)) else { throw FilmRequestError.failed }
+            guard Set(paint.keys).isSubset(of:Set(old.pigmentAddresses)) else { throw FilmRequestError.failed }
             print("Online portrait pigments · \(tint.count) directed · \(remove.count) flattened · \(paint.count) retained after indexing")
         }
         old.cels=change.cels
@@ -1061,6 +1082,7 @@ actor GLM54LiveTest {
         approvedActions=[]
         balanceTake=nil
         contactPassBytes=nil
+        postureBytes=nil
         balanceChanges=[]
         cameraHistory=[]
         signedCamera=nil
@@ -1504,8 +1526,14 @@ actor GLM54LiveTest {
             var full=earlier.camera
             var last=0
             for row in assembled {
-                guard row.shot>last,row.keys != nil,let i=full.firstIndex(where:{ $0.shot==row.shot }),
-                      full[i].keys != nil else { throw FilmRequestError.failed }
+                guard row.shot>last,let i=full.firstIndex(where:{ $0.shot==row.shot }) else { throw FilmRequestError.failed }
+                if let prior=full[i].window {
+                    guard let next=row.window,row.keys==nil,next.count==5,(0...100).contains(next[4]),
+                          next.prefix(4)==prior.prefix(4) else { throw FilmRequestError.failed }
+                    print("Online follow receipt · shot \(row.shot) · \(next[4])% · original window retained")
+                } else {
+                    guard row.keys != nil,full[i].keys != nil,row.window==nil else { throw FilmRequestError.failed }
+                }
                 last=row.shot
                 full[i]=row
             }
@@ -1575,6 +1603,7 @@ actor GLM54LiveTest {
     }
 
     private var contactPassBytes:Data?
+    private var postureBytes:Data?
     func confirmMeeting(_ plan:DirectorMeeting,before:DirectorBoard,after:DirectorBoard) throws {
         guard let bytes=contactPassBytes,let issuedBoard,
               try JSONDecoder().decode(DirectorMeeting.self,from:bytes)==plan,
@@ -1594,8 +1623,18 @@ actor GLM54LiveTest {
     }
 
     func confirmEmbrace(_ plan:DirectorEmbrace,before:DirectorBoard,after:DirectorBoard) throws {
+        var arms=plan
+        arms.bodies=nil
+        if before.articulatedContact {
+            guard let data=postureBytes,let posture=plan.bodies,posture.shot==plan.shot,
+                  try JSONDecoder().decode(DirectorEmbrace.Posture.self,from:data)==posture,
+                  let raw=try JSONSerialization.jsonObject(with:data) as? [String:Any],
+                  Set(raw.keys)==["shot","intent","keys"] else { throw FilmRequestError.failed }
+            print("Online body receipt · shot \(plan.shot) · \(posture.intent.rawValue) · \(posture.keys.count) torso and head keys")
+            postureBytes=nil
+        } else if plan.bodies != nil { throw FilmRequestError.failed }
         guard let bytes=contactPassBytes,let issuedBoard,
-              try JSONDecoder().decode(DirectorEmbrace.self,from:bytes)==plan,
+              try JSONDecoder().decode(DirectorEmbrace.self,from:bytes)==arms,
               plan.shot>0,before.shots.indices.contains(plan.shot-1),
               before.shots[plan.shot-1].inkEmbrace==nil,before.shots[plan.shot-1].linkKeys != nil else {
             throw FilmRequestError.failed
@@ -4172,6 +4211,47 @@ actor GLM54LiveTest {
         print("Online directed motion · \(move.keys.count) author keys · \(track.keys.count) time samples · \(points.count) points · reach \(Int(largest.rounded())) px · error below 0.0001")
     }
 
+    /// Read the native rig back at the original GLM timestamps. The
+    /// support pivots come from the drawing, independent of the bake.
+    private static func checkBodyKeys(_ plan:DirectorEmbrace.Posture,_ actors:[[DirectorPart]],
+                                      _ p:Project,_ first:Double,_ last:Double) throws {
+        var error=0.0,checks=0
+        for k in 0..<2 {
+            func bone(_ tag:String) throws -> Bone {
+                guard let b=p.bones.first(where:{
+                    $0.tags.contains("director:actor:\(k)") && $0.tags.contains(tag)
+                }) else { throw FilmRequestError.failed }
+                return b
+            }
+            let root=try bone("director:drawn-root"),head=try bone("director:part:头")
+            let legs=try ["近腿","远腿"].map { name -> DirectorPart in
+                guard let leg=actors[k].first(where:{ $0.joint==name }) else { throw FilmRequestError.failed }
+                return leg
+            }
+            let hip=(legs[0].pivot+legs[1].pivot)*0.5
+            for row in plan.keys {
+                guard row.count==5 else { throw FilmRequestError.failed }
+                let t=first+(last-first)*Double(row[0])/100
+                let pose=Pose.unprojected(project:p,time:t)
+                let a=Double(row[1+k])*Angle.deg2rad,b=Double(row[3+k])*Angle.deg2rad
+                let lean=pose.skinMatrix(forBone:root.id)
+                let nod=pose.skinMatrix(forBone:head.id)
+                error=max(error,hip.distance(to:lean.apply(hip)),abs(Angle.difference(lean.rotation,a)))
+                error=max(error,abs(Angle.difference(nod.rotation,a+b)))
+                let neck=pose.restHead(head)
+                error=max(error,lean.apply(neck).distance(to:pose.boneHead(head)))
+                for member in legs {
+                    let joint=try bone("director:part:"+member.joint)
+                    let m=pose.skinMatrix(forBone:joint.id)
+                    error=max(error,m.apply(member.pivot).distance(to:member.pivot),abs(m.rotation))
+                }
+                checks+=1
+            }
+        }
+        print("Online body playback · \(checks) original poses · hip, neck, head and leg error \(error)")
+        guard checks==plan.keys.count*2,error<0.0001 else { throw FilmRequestError.failed }
+    }
+
     /// Read actual project transforms at the fractional times in the
     /// model response. No contact solver or score interpolation is used.
     private static func checkHandLinks(_ board:DirectorBoard,_ actors:[[DirectorPart]],
@@ -4182,6 +4262,10 @@ actor GLM54LiveTest {
                   rows.allSatisfy({ $0.count==5 }),cuts.indices.contains(k) else { throw FilmRequestError.failed }
             let cut=cuts[k]
             let first=p.frameClock.seconds(cut.lowerBound),last=p.frameClock.seconds(cut.upperBound-1)
+            if board.articulatedContact {
+                guard let posture=shot.inkEmbrace?.bodies else { throw FilmRequestError.failed }
+                try checkBodyKeys(posture,actors,p,first,last)
+            }
             var peak=0.0
             for i in 0..<4 {
                 let owner=i/2,other=1-owner,limb=i%2==0 ? "近臂" : "远臂"
@@ -4222,7 +4306,14 @@ actor GLM54LiveTest {
                     guard let m=pose.layerTransform[arm.id],let b=pose.layerTransform[body.id] else {
                         throw FilmRequestError.failed
                     }
-                    wrists.append(m.apply(pose.boneHead(hand)))
+                    guard let targetID=body.boundBoneIDs.first,let upperID=arm.boundBoneIDs.first,
+                          let parent=p.bone(upperID)?.parentID else { throw FilmRequestError.failed }
+                    let targetSpace=pose.skinMatrix(forBone:targetID)
+                    let originSpace=pose.skinMatrix(forBone:parent)
+                    if row[i+1]==100 && wrists.count==on {
+                        via=via.rotated(by:targetSpace.rotation-originSpace.rotation)
+                    }
+                    wrists.append(m.apply(originSpace.inverted.apply(pose.boneHead(hand))))
                     if let record=shot.inkEmbrace,let upper=p.bone(arm.boundBoneIDs[0]),
                        let lower=p.bone(arm.boundBoneIDs[1]) {
                         let from=abs(lower.restAngle)<1e-5 ? 0 : lower.restAngle>0 ? -1 : 1
@@ -4247,10 +4338,10 @@ actor GLM54LiveTest {
                     }
                     if row[i+1]==100 {
                         let tip=m.apply(pose.boneTail(hand))
-                        peak=max(peak,b.apply(target).distance(to:tip))
+                        peak=max(peak,b.apply(targetSpace.apply(target)).distance(to:tip))
                         if let heading {
                             let axis=tip-m.apply(pose.boneHead(hand))
-                            guard abs(Angle.difference(axis.angle,heading))<0.00001,
+                            guard abs(Angle.difference(axis.angle,heading+targetSpace.rotation))<0.00001,
                                   let upper=p.bone(arm.boundBoneIDs[0]),let side=shot.inkEmbrace?.hands[i][3] else {
                                 throw FilmRequestError.failed
                             }
@@ -6245,6 +6336,8 @@ actor GLM54LiveTest {
                 print("Online portrait selection · \(board.cast.count) actors · \(selected) registered head · shot \(i+1)")
             }
             let cue=board.inkWindow(i) ?? [74,74,50,50]
+            let tracking=window && cue.count==5 ? cue[4] : 0
+            var followOrigin:Vec2?,followError=0.0,panDistance=0.0
             var priorZoom:Double?
             let target:Layer,paths:[Int]
             var metal=[Int](),eyelets=[Int]()
@@ -6441,17 +6534,29 @@ actor GLM54LiveTest {
                     least=min(least,thickness);peak=max(peak,thickness);lips+=1
                 }
                 guard pose.isVisible(target),let first=start,
-                      lens == .hand ? abs(first.zoom-camera.zoom)<0.001 : first.center.distance(to:camera.center)<0.01,
+                      lens == .hand ? abs(first.zoom-camera.zoom)<0.001 : (tracking>0 || first.center.distance(to:camera.center)<0.01),
                       window || (camera.zoom>=first.zoom-0.001 && camera.zoom<=first.zoom*1.05),
                       let art=VectorPointPose(layer:target,pose:pose)?.canvas,
                       paths.allSatisfy(art.shapes.indices.contains) else { throw FilmRequestError.failed }
                 let box=paths.isEmpty ? art.bounds : Rect.bounding(points:paths.flatMap { LiveCloth.polygon(art.shapes[$0]) })
                 if window {
                     let dx=p.canvasWidth/(2*camera.zoom),dy=p.canvasHeight/(2*camera.zoom)
-                    guard cue.count==4,camera.center.x>=dx-0.01,camera.center.x<=p.canvasWidth-dx+0.01,
+                    guard (4...5).contains(cue.count),(0...100).contains(tracking),
+                          camera.center.x>=dx-0.01,camera.center.x<=p.canvasWidth-dx+0.01,
                           camera.center.y>=dy-0.01,camera.center.y<=p.canvasHeight-dy+0.01 else {
                         print("Online ink framing · outside canvas at half frame \(tick)")
                         throw FilmRequestError.failed
+                    }
+                    if tracking>0 {
+                        panDistance=max(panDistance,camera.center.distance(to:first.center))
+                        // Independent half-frame measurements. Opening lids
+                        // and pupil poses do not move a registered eye box.
+                        if lens == .held || lens == .fixture {
+                            if followOrigin==nil { followOrigin=box.center }
+                            guard let origin=followOrigin else { throw FilmRequestError.failed }
+                            let expected=first.center+(box.center-origin)*(Double(tracking)/100)
+                            followError=max(followError,expected.distance(to:camera.center))
+                        }
                     }
                     if let priorZoom {
                         if cue[1]<=cue[0],camera.zoom>priorZoom+0.0001 { throw FilmRequestError.failed }
@@ -6576,6 +6681,13 @@ actor GLM54LiveTest {
                 guard peak.isFinite,peak>=0.8 else { throw FilmRequestError.failed }
             }
             print("Online detail · shot \(i+1) · \(lens.rawValue) · \(cut) · peak \(Int(width)) × \(Int(height)) · zoom \(start?.zoom ?? 0)")
+            if tracking>0 {
+                print("Online detail tracking · shot \(i+1) · \(tracking)% · pan \(panDistance) pixels")
+                if followOrigin != nil {
+                    print("Online tracking error · \(2*cut.count-1) half-frame samples · \(followError) pixels")
+                    guard followError<0.01 else { throw FilmRequestError.failed }
+                }
+            }
             if window,let first=start,let last=priorZoom {
                 print("Online ink framing · \(i+1) · \(board.inkWindow(i) == nil ? "hold" : "authored") \(cue) · zoom \(first.zoom) to \(last)")
             }

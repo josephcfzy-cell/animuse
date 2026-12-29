@@ -6936,6 +6936,85 @@ enum DirectorStage {
     /// Four independent authored arms, two torso anchors per actor. A
     /// single transaction preserves both neutral endpoints and all
     /// unrelated channels. The opposite torso core is a 2D proxy only.
+    /// Rotate the existing upper skeleton about the two registered hip
+    /// pivots. Compensate the thigh parents in stage axes. No leg pose,
+    /// floor art, drawing order or joint length is synthesized here.
+    private struct Trunk {
+        let root,head:Int
+        let legs:[Int]
+        let axis:Vec2
+        let held:AffineTransform
+        let samples:[AffineTransform]
+        let angles,heads:[Double]
+
+        init(_ rig:Rig,_ actor:Int,_ body:UUID,_ clock:DirectorEmbrace.Posture.Timing,
+             _ times:[Double],in p:Project) throws {
+            guard let a=times.first,let b=times.last,b>a,
+                  let index=p.bones.firstIndex(where:{ $0.id==body }),
+                  let face=p.bones.firstIndex(where:{ $0.parentID==body && $0.tags.contains("director:part:头") }) else {
+                throw DirectorInk.required
+            }
+            let feet=try ["远腿","近腿"].map { name -> Int in
+                guard let i=rig.joints[name],p.layers.indices.contains(i),
+                      let id=p.layers[i].boundBoneIDs.first,
+                      let leg=p.bones.firstIndex(where:{ $0.id==id && $0.parentID==body }) else { throw DirectorInk.required }
+                return leg
+            }
+            let origin=p.bones[index].head
+            let pivot=origin+(p.bones[feet[0]].head+p.bones[feet[1]].head)*0.5
+            root=index
+            head=face
+            legs=feet
+            axis=pivot
+            let degrees=times.map { clock.angle(actor,($0-a)/(b-a)) }
+            angles=degrees
+            heads=times.map { clock.angle(actor,($0-a)/(b-a),head:true) }
+            held=DirectorEmbrace.Posture.around(pivot,clock.held(actor))
+            samples=degrees.map { DirectorEmbrace.Posture.around(pivot,$0) }
+        }
+
+        func bake(_ times:[Double],cut:Range<Int>,in project:inout Project) throws {
+            guard times.count==samples.count,let total=project.frameClock.count(seconds:project.duration) else {
+                throw DirectorInk.required
+            }
+            let anchors=legs.map { project.bones[root].head+project.bones[$0].head }
+            // Keep the body controls local even at a held outgoing cut.
+            // A neighboring take may already have keyed the same joint.
+            let previous=cut.lowerBound-1,next=cut.upperBound
+            for frame in [previous,next] where frame>=0 && frame<total {
+                let t=project.frameClock.seconds(frame)
+                func preserve(_ track:inout Track) {
+                    if !track.keys.contains(where:{ abs($0.time-t)<1e-8 }) {
+                        track.setKey(time:t,value:track.value(at:t),easing:.segmentStep)
+                    }
+                }
+                for i in legs+[root] {
+                    preserve(&project.bones[i].anim.x)
+                    preserve(&project.bones[i].anim.y)
+                    preserve(&project.bones[i].anim.rotation)
+                }
+                preserve(&project.bones[head].anim.rotation)
+            }
+            let pivot=project.bones[root].head
+            for (i,t) in times.enumerated() {
+                if i%64==0 { try Task.checkCancellation() }
+                let m=samples[i],degrees=angles[i]
+                let delta=m.apply(pivot)-pivot
+                let ease:Easing=i==times.count-1 ? .segmentStep : .linear
+                project.bones[root].anim.x.setKey(time:t,value:delta.x,easing:ease)
+                project.bones[root].anim.y.setKey(time:t,value:delta.y,easing:ease)
+                project.bones[root].anim.rotation.setKey(time:t,value:degrees,easing:ease)
+                project.bones[head].anim.rotation.setKey(time:t,value:heads[i],easing:ease)
+                for (j,k) in legs.enumerated() {
+                    let shift=anchors[j]-m.apply(anchors[j])
+                    project.bones[k].anim.x.setKey(time:t,value:shift.x,easing:ease)
+                    project.bones[k].anim.y.setKey(time:t,value:shift.y,easing:ease)
+                    project.bones[k].anim.rotation.setKey(time:t,value:-degrees,easing:ease)
+                }
+            }
+        }
+    }
+
     static func lockDrawnEmbrace(_ rigs:[Rig],cut:Range<Int>,in p:inout Project,
                                  weights:DirectorContactWeights? = nil,
                                  optimizeArms:Bool = true,onAudit:((EmbraceAvoidanceReport)->Void)? = nil) throws -> Bool {
@@ -6944,6 +7023,12 @@ enum DirectorStage {
         if let weights {
             guard weights.channels==4,let a=times.first,let b=times.last else { return false }
             times=Set(times+weights.times(a,b)).sorted()
+            if let posture=weights.bodyClock {
+                let beats=posture.keys.map { row in
+                    row[0]==100 ? b : a+(b-a)*Double(row[0])/100
+                }
+                times=Set(times+beats).sorted()
+            }
         }
         guard let first = times.first,let last = times.last,last>first,times.count<=8640,
               p.bones.count+p.layers.count<=1_500_000/times.count else { return false }
@@ -6977,14 +7062,19 @@ enum DirectorStage {
         func same(_ a:AffineTransform,_ b:AffineTransform) -> Bool {
             zip(a.array,b.array).allSatisfy { abs($0-$1)<1e-6 }
         }
-        let issued=weights?.hands
-        guard issued==nil || issued?.count==4 else { return false }
+        let commands=weights?.hands
+        guard commands==nil || commands?.count==4 else { return false }
+        var trunks=[Trunk]()
+        var full=[AffineTransform.identity,AffineTransform.identity]
+        func tilt(_ actor:Int,_ tick:Int) -> AffineTransform {
+            trunks.isEmpty ? .identity : trunks[actor].samples[tick]
+        }
         var torsos:[Torso] = []
         for (actor,rig) in rigs.enumerated() {
             guard let i = rig.joints["躯干"],p.layers.indices.contains(i) else { return false }
             let layer = p.layers[i]
             let anchors:[Vec2]
-            if let issued {
+            if let issued=commands {
                 guard let paint=layer.art else { return false }
                 let other=2*(1-actor)
                 anchors=[issued[other].point,issued[other+1].point]
@@ -7001,13 +7091,22 @@ enum DirectorStage {
                   rest.boneWorld[id] != nil,rest.boneRest[id] != nil,
                   same(rest.skinMatrix(forBone:id),.identity) else { return false }
             let corners = [Vec2(layer.bounds.minX,layer.bounds.minY),Vec2(layer.bounds.maxX,layer.bounds.maxY)]
+            if let clock=weights?.bodyClock {
+                let trunk=try Trunk(rig,actor,id,clock,times,in:p)
+                trunks.append(trunk)
+                full[actor]=trunk.held
+            }
             torsos.append(.init(layer:layer,bone:id,marks:anchors,placement:placement,
-                                world:anchors.map { placement.apply($0) },
+                                world:anchors.map { placement.apply(full[actor].apply($0)) },
                                 bounds:Rect.bounding(points:corners.map { placement.apply($0) })))
         }
-        // Avoid forcing the rigid torso envelopes into each other.
+        let issued=commands?.enumerated().map { i,cue in
+            cue.rotatedVectors(full[1-i/2].rotation-full[i/2].rotation)
+        }
+        // Only the unposed, rigid support has to fit side by side.
+        // During the lean the artist declares each arm's projected depth.
         let envelopes=torsos.map { issued==nil ? $0.bounds : embraceTorsoCore($0.bounds) }
-        guard envelopes[0].maxX<=envelopes[1].minX+1e-6 else {
+        guard !trunks.isEmpty || envelopes[0].maxX<=envelopes[1].minX+1e-6 else {
             if issued != nil { throw DirectionFailure("拥抱时两具躯干的刚性核心重叠。") }
             return false
         }
@@ -7060,7 +7159,7 @@ enum DirectorStage {
                                                        m.inverted.apply(Vec2(core.maxX,core.maxY))])
                 let bones = [a,b,d]
                 let routes = embraceRoutes(shoulder:shoulder,restWrist:wrist,
-                    contact:m.inverted.apply(torsos[1-actor].world[slot]),palm:d.length,
+                    contact:full[actor].inverted.apply(m.inverted.apply(torsos[1-actor].world[slot])),palm:d.length,
                     upper:a.length,lower:b.length,restYaw:yaw,preferredYaw:goalYaw,
                     bend:bend,straight:abs(b.restAngle)<1e-5,core:localCore,amounts:amounts,exact:cue,restSide:restSide,
                     accepts:{ values,amount,_ in
@@ -7085,7 +7184,7 @@ enum DirectorStage {
                                   goalYaw:route.yaw,bend:route.bend,restSide:restSide))
                     let radius = EmbraceArmProxy.radius(upper:a.length,lower:b.length)
                     var projected=[EmbraceArmProxy]()
-                    for amount in amounts {
+                    for (tick,amount) in amounts.enumerated() {
                         let w=DirectorEmbrace.Hand.wrist(wrist,route.wrist,amount,cue?.via ?? .zero)
                         let elbow:Vec2
                         if amount==0 { elbow = rest.restHead(b) }
@@ -7094,7 +7193,8 @@ enum DirectorStage {
                                                                from:restSide,to:route.bend,weight:amount) else { return false }
                             elbow=shoulder+Vec2(cos(sol.a),sin(sol.a))*(a.length*sol.upper)
                         }
-                        projected.append(.init(shoulder:m.apply(shoulder),elbow:m.apply(elbow),wrist:m.apply(w),radius:radius))
+                        let canvas=m*tilt(actor,tick)
+                        projected.append(.init(shoulder:canvas.apply(shoulder),elbow:canvas.apply(elbow),wrist:canvas.apply(w),radius:radius))
                     }
                     samples.append(projected)
                 }
@@ -7105,6 +7205,7 @@ enum DirectorStage {
         let arms = choice.indices.enumerated().map { armOptions[$0.offset][$0.element] }
         guard arms.count==4,Set(arms.flatMap(\.indices)).count==12 else { return false }
         var candidate = p
+        for trunk in trunks { try trunk.bake(times,cut:cut,in:&candidate) }
         var prior = Array(repeating:[0.0,0,0],count:4)
         var expected:[[Vec2]] = [],yaws:[[Double]] = []
         var held = 0
@@ -7140,8 +7241,10 @@ enum DirectorStage {
                     prior[i][j] = v
                     candidate.bones[index].anim.rotation.setKey(time:time,value:v,easing:.linear)
                 }
-                points.append(arm.placement.apply(wrist+Vec2(cos(yaw),sin(yaw))*arm.palm.length))
-                angles.append(yaw)
+                let basis=tilt(i/2,tick)
+                let tip=wrist+Vec2(cos(yaw),sin(yaw))*arm.palm.length
+                points.append(arm.placement.apply(basis.apply(tip)))
+                angles.append(yaw+basis.rotation)
             }
             expected.append(points);yaws.append(angles)
         }
@@ -7150,10 +7253,15 @@ enum DirectorStage {
         for (i,time) in times.enumerated() {
             try Task.checkCancellation()
             let pose = Pose(project:candidate,time:time)
-            for torso in torsos {
+            for (actor,torso) in torsos.enumerated() {
                 guard pose.isVisible(torso.layer),let m = pose.layerTransform[torso.layer.id],
                       same(m,torso.placement),pose.boneWorld[torso.bone] != nil,
-                      same(pose.skinMatrix(forBone:torso.bone),.identity) else { return false }
+                      same(pose.skinMatrix(forBone:torso.bone),tilt(actor,i)) else { return false }
+                if !trunks.isEmpty {
+                    for leg in trunks[actor].legs {
+                        guard same(pose.skinMatrix(forBone:candidate.bones[leg].id),.identity) else { return false }
+                    }
+                }
             }
             var evaluated:[EmbraceArmProxy] = []
             for (j,arm) in arms.enumerated() {
@@ -8637,7 +8745,7 @@ enum DirectorStage {
     private static func detailLens(_ lens:DirectorBoard.DetailLens,base:Int,index:Int,head:DirectorPart,
                                    cut:Range<Int>,location:String,set:DirectorScenery?,insertRig:Rig?=nil,reversed:Bool=false,
                                    localShot:Int?=nil,
-                                   contact:Set<Int> = [],inkFrame:[Int]?=nil,
+                                   contact:Set<Int> = [],inkFrame:[Int]?=nil,opticalShot:Int?=nil,
                                    in p:inout Project) throws -> Int? {
         guard (!lens.isInsert || insertRig != nil),(3...240).contains(cut.count),p.camera.useTrackCenter,
               p.camera.multiplane==nil,p.camera.subjectCues==nil,p.camera.smartChannels==nil else { return nil }
@@ -8730,6 +8838,7 @@ enum DirectorStage {
         let body=lens.isInsert && !directPlate ? insertRig.map { framingMembers([$0],in:p)[0] } ?? [] : []
         let geometry=EvaluatedFraming.Scan(p,layers:body)
         var envelope:Rect?,outer:Rect?
+        var views=[InkView]()
         var swept=[UUID:Rect]()
         for time in times {
             try Task.checkCancellation()
@@ -8746,6 +8855,7 @@ enum DirectorStage {
                 let frame=[Vec2(b.minX,b.minY),Vec2(b.maxX,b.minY),Vec2(b.maxX,b.maxY),Vec2(b.minX,b.maxY)]
                 box=Rect.bounding(points:frame.map(world.apply))
             } else { box=Rect.bounding(points:corners.map(world.apply)) }
+            views.append(.init(time:time,box:box))
             // Never cut a strip of the actor into a standalone insert.
             // Measure the sleeves and hands as well as the head.
             for part in body where pose.isVisible(part) {
@@ -8761,7 +8871,7 @@ enum DirectorStage {
         }
         guard let box=envelope,!box.isEmpty else { return nil }
         if directPlate || (head.inkIndex != nil && (lens == .face || lens == .eyes)) {
-            try frameInk(box,window:inkFrame,cut:cut,in:&p)
+            try frameInk(box,window:inkFrame,cut:cut,views:views,shot:opticalShot,in:&p)
             return target
         }
         let end:Double,lead:Double,drop:Double
@@ -8832,7 +8942,7 @@ enum DirectorStage {
     /// An artist-defined set detail has its own address and exposure.
     /// Measure only the selected paths, through any deformation and
     /// camera shutter samples, without picking a character as a proxy.
-    private static func plateLens(_ index:Int,detail:DirectorScenery.Detail,cut:Range<Int>,window:[Int]?,
+    private static func plateLens(_ index:Int,detail:DirectorScenery.Detail,cut:Range<Int>,window:[Int]?,shot:Int?,
                                   in p:inout Project) throws {
         let bad=DirectionFailure("主景特写的选区在镜头中没有持续可见的路径，或超出取景容量。")
         let times=try drawnWalkSampleTimes(cut,in:p,shutter:true)
@@ -8840,6 +8950,7 @@ enum DirectorStage {
               !times.isEmpty,p.layers.count+p.bones.count<=180_000/times.count else { throw bad }
         let layer=p.layers[index]
         var sweep:Rect?,span=0.0
+        var views=[InkView]()
         for time in times {
             try Task.checkCancellation()
             let pose=Pose(project:p,time:time)
@@ -8850,45 +8961,128 @@ enum DirectorStage {
             let b=Rect.bounding(points:selected.map(matrix.apply))
             guard !b.isEmpty else { throw bad }
             span=max(span,b.width,b.height)
+            views.append(.init(time:time,box:b))
             sweep=sweep?.union(b) ?? b
         }
         guard let box=sweep else { throw bad }
-        try frameInk(box,window:window,cut:cut,subjectSpan:span,in:&p)
+        try frameInk(box,window:window,cut:cut,subjectSpan:span,views:views,shot:shot,in:&p)
     }
 
-    private static func frameInk(_ bounds:Rect,window:[Int]?,cut:Range<Int>,subjectSpan:Double?=nil,in p:inout Project) throws {
-        let fail=DirectionFailure("特写原画没有足够的取景余量。请缩小或移动选区，让整个运动过程与画布四周保持距离。")
-        let w=p.canvasWidth*0.5,h=p.canvasHeight*0.5
-        let cue=window ?? [74,74,50,50]
-        guard cue.count==4,cut.count>=2,w>0,h>0,bounds.width>0,bounds.height>0 else { throw fail }
-        let unit=max(bounds.width/p.canvasWidth,bounds.height/p.canvasHeight)
-        let margin=min(min(bounds.minX,p.canvasWidth-bounds.maxX)/w,
-                       min(bounds.minY,p.canvasHeight-bounds.maxY)/h)
-        let safe=0.97
-        guard unit.isFinite,margin.isFinite,margin>0 else { throw fail }
-        let far=max(1.0,365/(subjectSpan ?? max(bounds.width,bounds.height)),(1-safe)/margin)
-        let near=min(64.0,safe/unit)
-        guard far<=near else { throw fail }
-        func zoom(_ n:Int) -> Double { min(near,max(far,Double(n)/100/unit)) }
-        let high=max(zoom(cue[0]),zoom(cue[1]))
-        let low=max(min(zoom(cue[0]),zoom(cue[1])),1/(margin+safe/high))
-        func axis(_ half:Double,_ a:Double,_ b:Double,_ pos:Int) throws -> Double {
-            let left=max(half/low,b-half*safe/high)
-            let right=min(2*half-half/low,a+half*safe/high)
-            guard left<=right+1e-6 else { throw fail }
-            let goal=(a+b)*0.5 + (1-Double(pos)/50)*half/high
-            return max(left,min(right,goal))
+    private struct InkView {
+        let time:Double
+        let box:Rect
+    }
+
+    /// Work in a frame translating by the fraction of travel signed by
+    /// the director. Intersect every subject and stage constraint there.
+    /// No camera motion is introduced when the director omitted follow.
+    private struct InkFraming {
+        let centre:Vec2
+        let start,finish:Double
+
+        init?(_ cue:[Int],_ swept:Rect,_ views:[InkView],span:Double?,fraction:Double,
+              width:Double,height:Double) {
+            let w=width*0.5,h=height*0.5
+            guard w>0,h>0 else { return nil }
+            var box=swept
+            var minX=0.0,minY=0.0,maxX=0.0,maxY=0.0
+            if fraction>0 {
+                var moving:Rect?
+                for sample in views {
+                    let shift=(sample.box.center-swept.center)*fraction
+                    let local=sample.box.offsetBy(-shift)
+                    moving=moving?.union(local) ?? local
+                    minX=min(minX,shift.x);maxX=max(maxX,shift.x)
+                    minY=min(minY,shift.y);maxY=max(maxY,shift.y)
+                }
+                guard let moving else { return nil }
+                box=moving
+            }
+            let unit=max(box.width/width,box.height/height)
+            let horizontal=min(box.minX+minX,width-box.maxX-maxX)/w
+            let vertical=min(box.minY+minY,height-box.maxY-maxY)/h
+            let margin=min(horizontal,vertical),safe=0.97
+            guard unit.isFinite,unit>0,margin.isFinite,margin>0 else { return nil }
+            let stage=min(1-(maxX-minX)/width,1-(maxY-minY)/height)
+            guard stage>0 else { return nil }
+            let extent=span ?? max(box.width,box.height)
+            let far=max(1/stage,365/extent,(1-safe)/margin)
+            let near=min(64.0,safe/unit)
+            guard far<=near else { return nil }
+            func zoom(_ n:Int) -> Double { min(near,max(far,Double(n)/100/unit)) }
+            let high=max(zoom(cue[0]),zoom(cue[1]))
+            let low=max(min(zoom(cue[0]),zoom(cue[1])),1/(margin+safe/high))
+            func axis(_ half:Double,_ a:Double,_ b:Double,_ lo:Double,_ hi:Double,_ pos:Int) -> Double? {
+                let left=max(half/low-lo,b-half*safe/high)
+                let right=min(2*half-half/low-hi,a+half*safe/high)
+                guard left<=right+1e-6 else { return nil }
+                let goal=(a+b)*0.5 + (1-Double(pos)/50)*half/high
+                return max(left,min(right,goal))
+            }
+            guard let x=axis(w,box.minX,box.maxX,minX,maxX,cue[2]),
+                  let y=axis(h,box.minY,box.maxY,minY,maxY,cue[3]) else { return nil }
+            centre=Vec2(x,y)
+            start=cue[0]<cue[1] ? low : high
+            finish=cue[0]<cue[1] ? high : low
         }
-        let x=try axis(w,bounds.minX,bounds.maxX,cue[2])
-        let y=try axis(h,bounds.minY,bounds.maxY,cue[3])
-        let start=cue[0]<cue[1] ? low : high
-        let finish=cue[0]<cue[1] ? high : low
-        for frame in cut {
-            let t=p.frameClock.seconds(frame),u=Double(frame-cut.lowerBound)/Double(cut.count-1)
-            let easing:Easing=frame==cut.upperBound-1 ? .segmentStep : .linear
-            p.camera.x.setKey(time:t,value:x,easing:easing)
-            p.camera.y.setKey(time:t,value:y,easing:easing)
-            p.camera.zoom.setKey(time:t,value:start+(finish-start)*u*u*(3-2*u),easing:easing)
+    }
+
+    private static func frameInk(_ bounds:Rect,window:[Int]?,cut:Range<Int>,subjectSpan:Double?=nil,
+                                 views:[InkView],shot:Int?,in p:inout Project) throws {
+        let cue=window ?? [74,74,50,50]
+        guard (4...5).contains(cue.count),cut.count>=2,bounds.width>0,bounds.height>0,
+              let first=views.first?.time,let last=views.last?.time,last>first else {
+            throw DirectionFailure("特写原画缺少有效选区、曝光时长或取景参数。")
+        }
+        let follow=cue.count==5 ? cue[4] : 0
+        guard (0...100).contains(follow) else { throw DirectionFailure("特写跟随幅度须在 0…100 内。") }
+        let width=p.canvasWidth,height=p.canvasHeight
+        func solve(_ n:Int) -> InkFraming? {
+            InkFraming(cue,bounds,views,span:subjectSpan,fraction:Double(n)/100,width:width,height:height)
+        }
+        guard let framing=solve(follow) else {
+            func field(_ b:Rect) -> [Int] { [b.minX,b.minY,b.maxX,b.maxY].map { Int($0.rounded()) } }
+            var valid=[Int]()
+            if shot != nil {
+                for n in 0...100 {
+                    if n%10==0 { try Task.checkCancellation() }
+                    if solve(n) != nil { valid.append(n) }
+                }
+            }
+            #if ANIMUSE_GLM_LIVE
+            print("Online detail limits · shot \(shot ?? 0) · stage \(field(bounds)) · span \(subjectSpan ?? 0) · follow \(follow) · \(valid.count) feasible values")
+            #endif
+            if let shot,!valid.isEmpty {
+                var samples=[[Int]]()
+                for i in 0...8 {
+                    let v=views[(views.count-1)*i/8]
+                    let percent=Int((100*(v.time-first)/(last-first)).rounded())
+                    samples.append([percent]+field(v.box))
+                }
+                let item=DirectorCameraPlan.Spill.Cut(shot:shot,field:field(bounds),margin:15,
+                                                       samples:samples,tracking:valid)
+                throw DirectorCameraPlan.Spill(cuts:[item])
+            }
+            throw DirectionFailure("特写原画扫过 \(field(bounds))，主体最大边 \(Int((subjectSpan ?? max(bounds.width,bounds.height)).rounded()))，跟随 \(follow)%。请复核主体大小、握点及运动范围。")
+        }
+        func expose(_ t:Double,_ offset:Vec2) {
+            let u=(t-first)/(last-first)
+            let centre=framing.centre+offset
+            let easing:Easing=t==last ? .segmentStep : .linear
+            let z=framing.start+(framing.finish-framing.start)*u*u*(3-2*u)
+            p.camera.x.setKey(time:t,value:centre.x,easing:easing)
+            p.camera.y.setKey(time:t,value:centre.y,easing:easing)
+            p.camera.zoom.setKey(time:t,value:z,easing:easing)
+        }
+        if follow==0 {
+            for frame in cut { expose(p.frameClock.seconds(frame),.zero) }
+        } else {
+            for sample in views {
+                expose(sample.time,(sample.box.center-bounds.center)*(Double(follow)/100))
+            }
+            #if ANIMUSE_GLM_LIVE
+            print("Online optical follow · shot \(shot ?? 0) · \(follow)% · \(views.count) measured centres")
+            #endif
         }
     }
 
@@ -11923,6 +12117,16 @@ enum DirectorStage {
                         throw DirectionFailure("镜 \(k+1) 缺少模型指定的四手落点、掌向与屈肘方向。")
                     }
                     weights?.hands=try plan.checked(k+1)
+                    if board.articulatedContact {
+                        guard let body=plan.bodies,let links=shot.linkKeys else {
+                            throw DirectionFailure("镜 \(k+1) 缺少模型指定的身体动作曲线。")
+                        }
+                        let timing=try DirectorEmbrace.Posture.Timing(body,links:links,shot:k+1)
+                        if (0..<2).contains(where:{ abs(timing.held($0))>1e-7 }) {
+                            guard weights?.hands?.allSatisfy({ $0.depth != 0 })==true else { throw DirectorInk.required }
+                        }
+                        weights?.bodyClock=timing
+                    }
                 }
                 guard from==end,possessions.isEmpty,move.recalled==nil,matched[k]==nil,passage.isEmpty,
                       rigs.count==2,sources.allSatisfy({ source in
@@ -12486,14 +12690,14 @@ enum DirectorStage {
                         if includeScenery { throw DirectionFailure("第 \(i+1) 镜缺少指定布景选区。") }
                         continue
                     }
-                    try plateLens(layer,detail:detail,cut:cut,window:board.inkWindow(i),in:&p)
+                    try plateLens(layer,detail:detail,cut:cut,window:board.inkWindow(i),shot:board.inkCamera?.take(i)?.shot,in:&p)
                     p.layers[layer].tags.append("director:detail:\(i+1):"+shot.lens)
                     inserts[i]=p.layers[layer].id
                     continue
                 }
                 guard shot.lens==DirectorBoard.DetailLens.held.rawValue,let id=shot.prop else { continue }
                 guard let slot=possessions[id]?.layer else { throw DirectionFailure("持物特写缺少原始道具图层。") }
-                try heldLens(slot,cut:cut,issued:true,window:board.inkWindow(i),in:&p)
+                try heldLens(slot,cut:cut,issued:true,window:board.inkWindow(i),shot:board.inkCamera?.take(i)?.shot,in:&p)
                 p.layers[slot].tags.append("director:detail:\(i+1):"+shot.lens)
                 inserts[i]=p.layers[slot].id
             }
@@ -12545,7 +12749,7 @@ enum DirectorStage {
                 // A left-facing drawing already sits on the other side
                 // of the eye line, before any shot-level reflection.
                 guard let target=try detailLens(lens,base:rigs[actor].base,index:index,head:skull,
-                        cut:cut,location:locations[i],set:nil,reversed:skull.portrait.map { $0.view == .left } ?? (actor==1),inkFrame:board.inkWindow(i),in:&p)
+                        cut:cut,location:locations[i],set:nil,reversed:skull.portrait.map { $0.view == .left } ?? (actor==1),inkFrame:board.inkWindow(i),opticalShot:board.inkCamera?.take(i)?.shot,in:&p)
                 else { throw DirectionFailure("镜 \(i+1) 多人同场特写无法完整保留指定演员的眼睛或面孔，请调整站位或使用普通近景。") }
                 p.layers[target].tags.append("director:detail:\(i+1):"+lens.rawValue)
                 portraits.insert(i)
@@ -12626,7 +12830,7 @@ enum DirectorStage {
                     if let index=rigs[0].joints["头"],
                        let target=try detailLens(lens,base:rigs[0].base,index:index,head:skull,cut:cut,
                             location:locations[i],set:originalSets?[locations[i]],insertRig:rigs[0],
-                            localShot:locations.prefix(i+1).filter { $0==locations[i] }.count,contact:sliderFrames,inkFrame:board.inkWindow(i),in:&p) {
+                            localShot:locations.prefix(i+1).filter { $0==locations[i] }.count,contact:sliderFrames,inkFrame:board.inkWindow(i),opticalShot:board.inkCamera?.take(i)?.shot,in:&p) {
                         p.layers[target].tags.append("director:detail:\(i+1):"+lens.rawValue)
                         if lens.isInsert { inserts[i]=p.layers[target].id }
                         else { portraits.insert(i) }
@@ -14884,12 +15088,12 @@ enum DirectorStage {
     // Compose over the union of all the presented object silhouettes
     // and the supporting hand. A lid coming towards the camera must
     // never pump the zoom or lose the open half of the object.
-    private static func heldLens(_ index:Int,cut:Range<Int>,issued:Bool=false,window:[Int]?=nil,in p:inout Project) throws {
+    private static func heldLens(_ index:Int,cut:Range<Int>,issued:Bool=false,window:[Int]?=nil,shot:Int?=nil,in p:inout Project) throws {
         let failed=DirectionFailure("手持物特写中物件不可见或运动范围超出可取景区域。请调整握点、动作范围或取景。")
         guard cut.count>=3,p.camera.useTrackCenter,p.layers.indices.contains(index) else { throw failed }
         let object=p.layers[index]
         var sweep:Rect?
-        var span=0.0
+        var span=0.0,views=[InkView]()
         let times=issued ? try drawnWalkSampleTimes(cut,in:p,shutter:true) : cut.map { p.frameClock.seconds($0) }
         for time in times {
             try Task.checkCancellation()
@@ -14898,12 +15102,13 @@ enum DirectorStage {
             let box=art.transformed(by:pose).bounds
             guard !box.isEmpty else { throw failed }
             span=max(span,box.width,box.height)
+            views.append(.init(time:time,box:box))
             sweep=sweep?.union(box) ?? box
         }
         guard let sweep,let source=object.art else { throw failed }
         if issued {
             guard span.isFinite,span>0 else { throw failed }
-            try frameInk(sweep,window:window,cut:cut,subjectSpan:span,in:&p)
+            try frameInk(sweep,window:window,cut:cut,subjectSpan:span,views:views,shot:shot,in:&p)
             return
         }
         let axis=sweep.center

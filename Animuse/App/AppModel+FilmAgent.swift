@@ -3037,10 +3037,13 @@ extension AppModel {
                         }
                         for i in staged.shots.indices where staged.shots[i].linkKeys != nil && staged.shots[i].inkEmbrace==nil {
                             try check()
-                            update("按双方原画确定手掌落点",0.37)
+                            update("按双方原画确定身体接触和手掌落点",0.37)
                             staged=try await client.directEmbrace(staged,index:i,parts:drawings,stage:marks[i],cut:clock[i],brief:brief)
                             try check()
                             try await checkpointDirection()
+                            if let posture=staged.shots[i].inkEmbrace?.bodies {
+                                filmAgent.steps.append("模型指定镜 \(i+1) 的胸肩与头部动作，共 \(posture.keys.count) 个关键姿势")
+                            }
                             filmAgent.steps.append("模型指定镜 \(i+1) 的四手落点、朝向和腕部轨迹")
                         }
                     }
@@ -5583,16 +5586,18 @@ private actor FilmAgentWorker {
         var reachChecked=Set<String>(),visibilityChecked=Set<String>()
         var attempts=[Int:[Int:Int]]()
         var contactChecks=[Int:[Int:Int]]()
-        var cameraReviewed=false
+        var cameraReviewed=false,windowReviews=Set<Int>()
         while true {
             try Task.checkCancellation()
             do {
                 let film=try await stageCompiler.compile(proposed,brief:brief,seconds:seconds,source:source,
                     hasBackdrop:hasBackdrop,trace:trace,
                     reviewCamera:measureCamera && artist != nil && !cameraReviewed)
-                return (film,reviewed,attempts.isEmpty && contactChecks.isEmpty && !cameraReviewed ? nil : proposed.board)
+                return (film,reviewed,attempts.isEmpty && contactChecks.isEmpty && !cameraReviewed && windowReviews.isEmpty ? nil : proposed.board)
             } catch let spill as DirectorCameraPlan.Spill {
-                guard let artist,measureCamera,!cameraReviewed,proposed.board.exactCamera,
+                let windows=spill.cuts.allSatisfy { $0.tracking != nil }
+                let eligible=windows ? spill.cuts.count==1 && !windowReviews.contains(spill.cuts[0].shot) : !cameraReviewed
+                guard let artist,measureCamera,eligible,proposed.board.exactCamera,
                       proposed.board.novelLayout==true,!hasBackdrop,
                       proposed.sources.allSatisfy({ source in
                           if case let .drawing(parts)=source { return DirectorPartLayout.issuedOrder(parts) }
@@ -5608,7 +5613,8 @@ private actor FilmAgentWorker {
                 print("Online framing decision · \(ids.count) measured · \(changes.count) changed · \(ids.count-changes.count) retained")
                 #endif
                 proposed.board.inkCamera=plan
-                cameraReviewed=true
+                if windows { windowReviews.formUnion(ids) }
+                else { cameraReviewed=true }
             } catch let error as DirectionFailure {
                 if let stage=error.contact,measure,let artist {
                     let baseline=proposed.board

@@ -2636,6 +2636,7 @@ struct DirectorBoard: Codable, Equatable {
     }
     var castLinks:[CastLink]? = nil
     var projectedJoints:Bool { (drawingVersion ?? 0)>=1 }
+    var articulatedContact:Bool { (drawingVersion ?? 0)>=10 }
     var measuredStageMotion:Bool { (drawingVersion ?? 0)>=9 }
     var issuedElbows:Bool { (drawingVersion ?? 0)>=8 }
     var issuedMeetings:Bool { (drawingVersion ?? 0)>=7 }
@@ -3427,7 +3428,7 @@ struct DirectorBoard: Codable, Equatable {
             let span=shots[markSpan(at:i)]
             // A hold containing both contacts must satisfy both bounds.
             if span.contains(where:{ $0.palmPath != nil }) { return 12 }
-            if span.contains(where:{ $0.moves==["拥抱","拥抱"] }) { return 8 }
+            if span.contains(where:{ $0.moves==["拥抱","拥抱"] }) { return articulatedContact ? 4 : 8 }
             return Self.gap
         }
         // Projects authored before explicit starts retain their old limits.
@@ -4771,7 +4772,7 @@ struct DirectorBoard: Codable, Equatable {
         In a shot carrying a single object without handoff, you may direct the holding arm with freePerformance as well. The grasp follows the 近臂 palm precisely. Choose the reach or withdrawal yourself. Do not use a default pose to stand in for an action described in the story. Each actor uses only one of originalPerformance or freePerformance. Give 3–9 keys per joint, at least 8 percent apart, zero at each end. For stationary grips and the arms of a throw or catch, link may keep matching nonzero poses across a cut. No freePerformance for a joint locked to a partner.
         \(floorContract)
         \(palmAngleContract)
-        Only if the text involves physical contact: show both actors, approach before stationary contact, keep both on their marks. For palm-to-palm contact use 握手 for both actors, 12–18 percentage points apart in both the preceding and current shot, 全景 or 双人, no prop. Author the shared point in shot.palmPath as 2–9 ordered [percent,dx,dy] integer keys. First key starts contact, last key ends contact. Use times 8–92, at least 4 percentage points apart. End at 100 only for contact through the cut. Offsets are pixels within ±120 relative to a reachable origin between the shoulders on a 1920×1080 stage, x right and y down. Decide the timing, direction, repetition and amplitude yourself. A held position has unchanged offsets. Never use handshakeBeat. Omit palmPath for other actions. 拥抱 needs 8–12 on approach and contact. Leave linkKeys out of the layout. You will specify all four hand contact curves of this action separately. Only when the story calls for it, two people may support a single rigid object by two drawn grips. Give it your own stable prop ID with design. No carry, handoff or propAction on a shared grip. Set both moves to 共同抬举 for lifting on the spot or 共同推拉 for pushing or pulling on the spot, or 共同搬运 for a short shared walk (same signed shift of 1–5 percent for both). Both cast members must first take their marks in the preceding shot. Use 全景 or 双人. Choose a single shot or a contiguous run in one place. You may combine these actions in any order with the same prop and palmAngles. Keep the hands connected through each internal cut. A cut showing this same shared object before or after contact may repeat its prop ID for visibility only, without any carry or contact action. For opposing movement direct each actor with joint keys. Omit duel. Only describe the contacts present. Running and full body jumps need visible feet and adequate room to land.
+        Only if the text involves physical contact: show both actors, approach before stationary contact, keep both on their marks. For palm-to-palm contact use 握手 for both actors, 12–18 percentage points apart in both the preceding and current shot, 全景 or 双人, no prop. Author the shared point in shot.palmPath as 2–9 ordered [percent,dx,dy] integer keys. First key starts contact, last key ends contact. Use times 8–92, at least 4 percentage points apart. End at 100 only for contact through the cut. Offsets are pixels within ±120 relative to a reachable origin between the shoulders on a 1920×1080 stage, x right and y down. Decide the timing, direction, repetition and amplitude yourself. A held position has unchanged offsets. Never use handshakeBeat. Omit palmPath for other actions. For 拥抱 choose a 4–12 percentage point gap at the end of the approach and in contact. One point is 19.2 drawing units. Consider actual shoulder widths and how close the prose brings the bodies. The planted hips stay at those marks while you key both chests and heads after painting. Leave linkKeys out of the layout. You will specify all four hand contact curves of this action separately. Only when the story calls for it, two people may support a single rigid object by two drawn grips. Give it your own stable prop ID with design. No carry, handoff or propAction on a shared grip. Set both moves to 共同抬举 for lifting on the spot or 共同推拉 for pushing or pulling on the spot, or 共同搬运 for a short shared walk (same signed shift of 1–5 percent for both). Both cast members must first take their marks in the preceding shot. Use 全景 or 双人. Choose a single shot or a contiguous run in one place. You may combine these actions in any order with the same prop and palmAngles. Keep the hands connected through each internal cut. A cut showing this same shared object before or after contact may repeat its prop ID for visibility only, without any carry or contact action. For opposing movement direct each actor with joint keys. Omit duel. Only describe the contacts present. Running and full body jumps need visible feet and adequate room to land.
         """
     }
 
@@ -5302,6 +5303,7 @@ struct DirectorService {
         let contactPass=type == DirectorContactPass.self
         let meeting=type == DirectorMeeting.self
         let embrace=type == DirectorEmbrace.self
+        let posture=type == DirectorEmbrace.Posture.self
         let handInk=type == DirectorGripInk.self
         let expression=type == DirectorExpression.self
         let eyePass=type == DirectorEyePass.self
@@ -5325,12 +5327,12 @@ struct DirectorService {
         let additive=finishing || gestures || detail || form
         let artwork = visual || handInk || detail || form || finishing || scenery || prop || type == DirectorDrawing.self || type == DirectorDrawing.Speaking.self
         let budget:FilmCloudPlanner.Budget = artwork ? .artwork : .storyboard
-        let stage = form ? "人物形体复核" : meeting ? "双掌接触落点" : embrace ? "四手接触原画" : eyePass ? "实测眉眼表演" : contactPass ? "实测关节接触" : handInk ? "持物手部近景原画" : expression ? "口部表演原画" : handling ? "实测持物比例与转角" : framing ? "原画构图与运镜" : balance ? "重心与脚步复核" : polish ? "原画特写复核" : gripReview ? "共同握点复核" : insert ? "布景特写精绘" : detail ? "特写精绘" : gestures ? (rehearsal ? "动作复核" : "动作原画") : finishing ? "原画精描" : visual ? "视觉审片" : type == DirectorStoryReview.self ? "剧情语义审查" : scenery ? "原创场景绘制" : prop ? "原创道具绘制" : artwork ? "角色绘制" : "分镜"
+        let stage = form ? "人物形体复核" : meeting ? "双掌接触落点" : posture ? "双人重心与头部" : embrace ? "四手接触原画" : eyePass ? "实测眉眼表演" : contactPass ? "实测关节接触" : handInk ? "持物手部近景原画" : expression ? "口部表演原画" : handling ? "实测持物比例与转角" : framing ? "原画构图与运镜" : balance ? "重心与脚步复核" : polish ? "原画特写复核" : gripReview ? "共同握点复核" : insert ? "布景特写精绘" : detail ? "特写精绘" : gestures ? (rehearsal ? "动作复核" : "动作原画") : finishing ? "原画精描" : visual ? "视觉审片" : type == DirectorStoryReview.self ? "剧情语义审查" : scenery ? "原创场景绘制" : prop ? "原创道具绘制" : artwork ? "角色绘制" : "分镜"
         var hint = ""
         let drawing = type == DirectorDrawing.self || type == DirectorDrawing.Speaking.self
         let glm=CloudWire.GLM54Messages.matches(wire,url,model)
         let ink=DirectorInk.medium(for:type)
-        let standardAttempts = type == DirectorBoard.self || ink != nil || balance || framing || handling || (glm && (contactPass || embrace || meeting || handInk)) ? 3 : 2
+        let standardAttempts = type == DirectorBoard.self || ink != nil || balance || framing || handling || (glm && (contactPass || posture || embrace || meeting || handInk)) ? 3 : 2
         // A successful movement repair can expose an independent framing
         // issue. Permit only short metadata corrections beyond the usual
         // three attempts. No additional full drawing can be requested.
@@ -5487,7 +5489,7 @@ struct DirectorService {
             do {
                 raw = try await FilmCloudPlanner.text(request,budget:pondered ? .artwork : budget,
                                                       protocolClass:protocolClass,directorBoard:type == DirectorBoard.self,
-                                                      artStage:form ? "figureForm" : meeting ? "meeting" : embrace ? "embrace" : eyePass ? "eyePass" : contactPass ? "contactPass" : handInk ? "gripInk" : expression ? "expression" : handling ? "handling" : framing ? "camera" : balance ? "balance" : polish ? "polish" : gripReview ? "reach" : insert ? "insert" : detail ? "detail" : gestures ? (rehearsal ? "rehearsal" : "gestures") : finishing ? "finish" : ink?.rawValue)
+                                                      artStage:form ? "figureForm" : meeting ? "meeting" : posture ? "posture" : embrace ? "embrace" : eyePass ? "eyePass" : contactPass ? "contactPass" : handInk ? "gripInk" : expression ? "expression" : handling ? "handling" : framing ? "camera" : balance ? "balance" : polish ? "polish" : gripReview ? "reach" : insert ? "insert" : detail ? "detail" : gestures ? (rehearsal ? "rehearsal" : "gestures") : finishing ? "finish" : ink?.rawValue)
                 await activity?(nil)
             }
             catch {
@@ -5621,6 +5623,13 @@ struct DirectorService {
                           raw["shot"] != nil,raw["center"] != nil,
                           Set(raw.keys).isSubset(of:["shot","center","elbowSides","palmAngles","offsets"]) else {
                         throw DirectionFailure("握手只交 shot、center、elbowSides，需修改时另交 palmAngles 或 offsets。")
+                    }
+                }
+                if posture {
+                    guard document.count<=4000,
+                          let raw=try JSONSerialization.jsonObject(with:document) as? [String:Any],
+                          Set(raw.keys)==["shot","intent","keys"] else {
+                        throw DirectionFailure("只交 shot、intent 和身体动作数组 keys。")
                     }
                 }
                 if embrace {
@@ -5863,7 +5872,7 @@ struct DirectorService {
                     board.issuedWalking=novelLayout ? true : nil
                     board.issuedViews=novelLayout ? true : nil
                     board.issuedContacts=novelLayout ? true : nil
-                    board.drawingVersion=novelLayout ? 9 : nil
+                    board.drawingVersion=novelLayout ? 10 : nil
                     if novelLayout,board.shots.contains(where:{ $0.footwork?.contains(where:{ $0.walk != nil })==true }) {
                         throw DirectionFailure("步行落点要等角色原画完成后按实际腿长提交，本轮请省略 walk。")
                     }
@@ -8442,10 +8451,19 @@ extension DirectorService {
 
     func directEmbrace(_ board:DirectorBoard,index:Int,parts:[[DirectorPart]],
                        stage:FilmSceneContinuity.Staging,cut:Range<Int>,brief:String) async throws -> DirectorBoard {
-        let sheet=try DirectorEmbrace.Sheet(board,index:index,parts:parts,stage:stage)
-        let plan=try await ask(DirectorEmbrace.self,system:DirectorEmbrace.Sheet.instructions,input:sheet.input(brief)) { reply in
+        let body:DirectorEmbrace.Posture?
+        if board.articulatedContact {
+            let study=try DirectorEmbrace.Posture.Study(board,index:index,parts:parts,stage:stage)
+            body=try await ask(DirectorEmbrace.Posture.self,system:DirectorEmbrace.Posture.Study.instructions,
+                               input:DirectorBoard.storyField(brief)+"\n"+study.prompt) { proposal in
+                try study.check(proposal)
+            }
+        } else { body=nil }
+        let sheet=try DirectorEmbrace.Sheet(board,index:index,parts:parts,stage:stage,bodies:body)
+        var plan=try await ask(DirectorEmbrace.self,system:DirectorEmbrace.Sheet.instructions,input:sheet.input(brief)) { reply in
             try sheet.check(reply,parts:parts,cut:cut)
         }
+        plan.bodies=body
         var addressed=board
         addressed.shots[index].inkEmbrace=plan
         #if ANIMUSE_GLM_LIVE
@@ -8517,7 +8535,8 @@ extension DirectorService {
     /// A final drawing can be much taller or wider than the description.
     /// Send head extents and marks, never rendered images or project files.
     func reviewCamera(_ spill:DirectorCameraPlan.Spill,board:DirectorBoard,brief:String) async throws -> DirectorCameraPlan {
-        let prompt=DirectorCameraPlan.instructions+"\n"+DirectorCameraPlan.Spill.direction
+        let tracking=spill.cuts.allSatisfy { $0.tracking != nil }
+        let prompt=DirectorCameraPlan.instructions+"\n"+(tracking ? DirectorCameraPlan.Spill.trackDirection : DirectorCameraPlan.Spill.direction)
         let rows=try await ask(DirectorCameraPlan.self,system:prompt,input:spill.feedback(board,brief:brief)) {
             _=try spill.applying($0,to:board)
         }

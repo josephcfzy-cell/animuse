@@ -2582,8 +2582,16 @@ extension DirectorInk {
                 return DirectorInsertDrawing.Fault.input(ids,sheet)
             }
             if case .detailPigment=self,let face=source as? DirectorDetail,let pigment=face.pigment {
-                guard let bytes=try? JSONEncoder().encode(pigment),bytes.count<=9_000 else { return nil }
-                return "\nValid addresses only: "+face.pigmentAddresses.joined(separator:", ")+"\nIssued pigment data:\n"+String(decoding:bytes,as:UTF8.self)
+                let issues=face.pigmentFaults
+                let encoder=JSONEncoder()
+                encoder.outputFormatting=[.sortedKeys,.withoutEscapingSlashes]
+                let open=face.pigmentAddresses.filter { pigment[$0]==nil || issues[$0] != nil }
+                let failed=pigment.filter { issues[$0.key] != nil }
+                guard !issues.isEmpty,let names=try? encoder.encode(issues),let bytes=try? encoder.encode(failed),
+                      names.count+bytes.count<=48_000 else { return nil }
+                return "\nValid unlocked addresses: "+open.joined(separator:", ") +
+                    "\nFaults by original key (drawing data): "+String(decoding:names,as:UTF8.self) +
+                    "\nAffected entries only: "+String(decoding:bytes,as:UTF8.self)
             }
             if case let .localLines(rows)=self { return DirectorLineFault.input(rows,numbered:true) }
             if case let .objectTurns(cuts)=self,let plan=source as? DirectorHandling,let old=plan.turns {
@@ -3035,7 +3043,7 @@ extension DirectorInk {
                 Where gaze moves, P must be positive. The last fixed contour before each iris is the white. Verify first + E is the first brow path index. If the ink itself is missing, jumbled or the geometry is invalid, return only {"redraw":true} to request a new head.
                 """
             case .detailPigment:
-                return "LOCAL PIGMENT REVISION. Only return the corrected pigment object inside a single JSON object with sole key pigment. Preserve all approved drawing commands. "+DirectorDetail.paintContract
+                return "LOCAL PIGMENT REVISION. Return only {\"pigmentPatch\":{...}}. Include EVERY faulty key exactly once. Replace an invalid gradient at an existing address with its complete revised gradient. Set an unknown address to null and register the intended gradient under an unused valid address. Use null to deliberately return a faulty entry to flat colour. Do not repeat or modify any locked entry. "+DirectorDetail.paintContract
             case .poses: return DirectorPoseRevision.instructions
             case let .fields(unit): return unit.contract
             case .objectTurns:
@@ -3064,7 +3072,7 @@ extension DirectorInk {
                 """
             case .placement:
                 return """
-                POSITION REVISION. Return only {"placements":[{"shot":integer,"end":[integers]}]}. Include only changed shots. Each must be editable and appear exactly once. A shot starts at the preceding end, except at the start of a place, where it starts at inkStart if present, else its own end. displacement is per actor. Same means no change between start and end even on inserts. Preserve entry points. currentGap gives the minimum separation between actors at the current marks. Leave cast, actions, lenses, events, timing, object ownership and all non-editable positions untouched. Choose stage x percentages in cast order, 12…88, strictly increasing. Keep stationary actors on the same mark at every cut. Preserve explicit travel when present. In particular the arrival and the subsequent standing contact use identical marks. Keep other pairs at least 18 percentage points apart, 12–18 for 握手, 8–12 for 拥抱, including their approach and fixed holds. Keep all valid existing positions if possible.
+                POSITION REVISION. Return only {"placements":[{"shot":integer,"end":[integers]}]}. Include only changed shots. Each must be editable and appear exactly once. A shot starts at the preceding end, except at the start of a place, where it starts at inkStart if present, else its own end. displacement is per actor. Same means no change between start and end even on inserts. Preserve entry points. currentGap gives the minimum separation between actors at the current marks. Leave cast, actions, lenses, events, timing, object ownership and all non-editable positions untouched. Choose stage x percentages in cast order, 12…88, strictly increasing. Keep stationary actors on the same mark at every cut. Preserve explicit travel when present. In particular the arrival and the subsequent standing contact use identical marks. Keep other pairs at least 18 percentage points apart, 12–18 for 握手, currentGap through 12 for 拥抱, including their approach and fixed holds. Keep all valid existing positions if possible.
                 """
             case .objectDesign:
                 return """
@@ -3355,12 +3363,27 @@ extension DirectorInk {
                 guard let face=draft as? DirectorDetail,data.count<=40_000 else { throw bad }
                 if let result=try unit.revise(face,raw) as? T { return result }
             case .detailPigment:
-                guard var face=draft as? DirectorDetail,raw.count==1,let paint=raw["pigment"] as? [String:Any],
-                      paint.count<=18,let bytes=try? JSONSerialization.data(withJSONObject:paint),bytes.count<=9_000,
-                      let values=try? decoder.decode([String:DirectorFinish.Wash].self,from:bytes) else {
-                    throw DirectionFailure("仅提交 pigment 对象。",redraw:self)
+                let invalid=DirectionFailure("仅交 pigmentPatch，所有错误键都要出现。删除或迁移旧键时原键值填 null，补色使用未占用的有效笔号。",redraw:self)
+                guard var face=draft as? DirectorDetail,var table=face.pigment,raw.count==1,
+                      let patch=raw["pigmentPatch"] as? [String:Any],data.count<=48_000 else { throw invalid }
+                let faults=Set(face.pigmentFaults.keys),addresses=Set(face.pigmentAddresses)
+                let extra=Set(patch.keys).subtracting(faults)
+                guard !faults.isEmpty,faults.isSubset(of:Set(patch.keys)),extra.isSubset(of:addresses),
+                      extra.isDisjoint(with:table.keys),extra.count<=faults.count else { throw invalid }
+                for (key,value) in patch {
+                    if value is NSNull {
+                        guard faults.contains(key) else { throw invalid }
+                        table[key]=nil
+                        continue
+                    }
+                    guard addresses.contains(key),let entry=value as? [String:Any],
+                          Set(entry.keys).isSubset(of:["to","via","angle","peak","radial","ramp","alpha","end"]),
+                          let bytes=try? JSONSerialization.data(withJSONObject:entry),
+                          let colour=try? decoder.decode(DirectorFinish.Wash.self,from:bytes) else { throw invalid }
+                    table[key]=colour
                 }
-                face.pigment=values
+                guard table != face.pigment else { throw invalid }
+                face.pigment=table
                 if let result=face as? T { return result }
             case let .localLines(rows):
                 return try DirectorLineFault.applying(raw,rows,to:draft)
