@@ -253,7 +253,7 @@ struct DirectorFinish:Decodable,Sendable,Equatable {
             Each string starts with six RGB hex digits and one space. Supply only the new mark. Use up to three decimal places. Choose among:
             • M x y followed by L x y, Q cx cy x y or C cx cy cx cy x y and final Z for a filled contour.
             • K x0 y0 ax ay bx by x1 y1 w0 wm w1 for an exact cubic ink stroke with two control points. Use 11 numbers for this cubic, or 9 for a quadratic with one control point, K x0 y0 cx cy x1 y1 w0 wm w1. The final three are full widths at the start, midpoint and end (0.1–32, either tip can taper to 0). Do not put K inside brush.
-            • T x0 y0 x1 y1 W w0 w1 for a pressure line. Use 2–12 coordinate pairs, then the letter W followed by a list of full widths 0.1–32. One width per point, or a single number for constant width. A three-point stroke reads T x0 y0 x1 y1 x2 y2 W w0 w1 w2. Only an endpoint may have zero width. A line tapered at both ends needs an interior knot with a positive width. Avoid reversals.
+            • T x0 y0 x1 y1 W w0 w1 for a pressure line. Use 2–12 coordinate pairs, then the letter W followed by a list of full widths 0.1–32. One width per point, or a single number for constant width. A three-point stroke reads T x0 y0 x1 y1 x2 y2 W w0 w1 w2. Only an endpoint may have zero width. For a straight stroke with chosen midpoint pressure use T x0 y0 x1 y1 W w0 wm w1. A line tapered at both ends needs a positive interior width. No Z on T. Avoid reversals.
             • E cx cy rx ry for an ellipse with positive radii at least 0.25.
             • F pathIndex fromPercent toPercent ax ay bx by uses the exact boundary of an ORIGINAL contour in the same layer. As for R, measure percentages from M in drawing order. Return from its end to the start using the two absolute cubic control points (or just one pair for a quadratic). Choose this to join colour planes directly on an edge you already drew. Do not use in quad or brush.
             • R pathIndex startPercent endPercent startWidth endWidth to trace only a chosen edge of an ORIGINAL contour on this layer. Path index starts at zero. Follow its drawing order, measure by arc length from M, 0 ≤ start < end ≤ 100. Widths 0.1–32 or zero at one end. You may instead give three widths (start, middle, end) to vary pressure and taper both ends. Trace only the sections where the material and light call for it. No Z with T, E or R.
@@ -784,7 +784,7 @@ struct DirectorFinish:Decodable,Sendable,Equatable {
             var counts=[String:Int]()
             for mark in marks {
                 let why=mark.cause ?? ""
-                let labels=["内侧折返","切线长度","宽度","重合","折返","字节","误差","复杂度","个有效数字","坐标超界"]
+                let labels=["八位颜色","六位","RGB","W 后","W 前","双尖","组 x y","内侧折返","切线长度","宽度","重合","折返","字节","误差","复杂度","个有效数字","坐标超界","标准轮廓","裁切","画板"]
                 let group=labels.first(where:{ why.contains($0) }) ?? "other"
                 counts[group,default:0]+=1
             }
@@ -1018,6 +1018,13 @@ struct DirectorFinish:Decodable,Sendable,Equatable {
                             let flags=["点宽度","重合","折返","双尖","曲线柄","越界","组 x y","路径","压力","超过"].filter { failure.message.contains($0) }
                             if !flags.isEmpty { print("Online finish issue · "+flags.joined(separator:"/")) }
                             print("Online finish error · run \(i+1) · row \(j+1) · \(op) · \(max(0,words.count-2)) arguments")
+                            if op=="T" || op=="K" {
+                                let cut=words.firstIndex(of:"W")
+                                let terms=(cut ?? words.count)-2
+                                let sizes=cut.map { words.count-$0-1 } ?? 0
+                                let rgb=words[0].first=="#" ? words[0].count-1 : words[0].count
+                                print("Online pressure fields · colour length \(rgb) · W \(cut != nil) · coordinates \(terms) · widths \(sizes) · closed \(words.last=="Z")")
+                            }
                         }
                         #endif
                         throw DirectionFailure(address+"第 \(j+1) 笔。"+failure.message,redraw:needed(on:canvas,at:i))
@@ -5585,8 +5592,12 @@ struct DirectorCameraPlan:Codable,Equatable,Sendable {
         return [.eyes,.face,.fixture,.held].contains(lens)
     }
 
-    static func requested(_ shot:DirectorBoard.Shot) -> Bool {
-        detail(shot) ? shot.inkFrame==nil : DirectorBoard.lenses.contains(shot.lens)
+    static func requested(_ shot:DirectorBoard.Shot,register:Bool=false) -> Bool {
+        if !detail(shot) { return DirectorBoard.lenses.contains(shot.lens) }
+        // Even a pre-composed moving insert needs a place to record
+        // any follow the director commissions after seeing its travel.
+        let moving=shot.lens==DirectorBoard.DetailLens.held.rawValue || shot.lens==DirectorBoard.DetailLens.fixture.rawValue
+        return shot.inkFrame==nil || (register && moving)
     }
 
     static func requests(_ board:DirectorBoard,brief:String,cuts:[Range<Int>],
@@ -5607,7 +5618,7 @@ struct DirectorCameraPlan:Codable,Equatable,Sendable {
         for (i,s) in board.shots.enumerated() {
             let start=staging[i].start
             let feet=staging[i].floorY ?? headBoxes.indices.map { 869+11*$0 }
-            guard requested(s) else { continue }
+            guard requested(s,register:board.measuredWindows) else { continue }
             guard s.end.count==headBoxes.count,start.count==s.end.count else {
                 throw DirectionFailure("镜头表和画稿人数不一致。")
             }
@@ -5622,13 +5633,14 @@ struct DirectorCameraPlan:Codable,Equatable,Sendable {
             rows.append(.init(shot:i+1,beat:s.beat,lens:s.lens,moves:s.moves,frames:cuts[i].count,
                 from:start,end:s.end,focus:DirectorBoard.focusIndex(s,count:board.cast.count),
                 prop:s.prop,timed:s.cameraTiming != nil,detail:detail(s),
-                submit:detail(s) ? "window [40…94,40…94,15…85,15…85,optional follow 0…100]" : "keys [[t,zoom,x,y],…]",
+                submit:detail(s) ? (s.inkFrame.map { "window locked composition \($0), copy all four entries unchanged" } ??
+                    "window [40…94,40…94,15…85,15…85,optional follow 0…100]") : "keys [[t,zoom,x,y],…]",
                 focusBounds:spans,floorY:feet))
         }
         return rows
     }
     func validate(_ board:DirectorBoard) throws {
-        let expected=board.shots.indices.filter { Self.requested(board.shots[$0]) }.map { $0+1 }
+        let expected=board.shots.indices.filter { Self.requested(board.shots[$0],register:board.measuredWindows) }.map { $0+1 }
         guard (1...24).contains(board.shots.count),camera.map(\.shot)==expected else {
             throw DirectionFailure("请按顺序提交镜号 \(expected) 的 camera 数组，每镜一次。")
         }
@@ -5641,6 +5653,9 @@ struct DirectorCameraPlan:Codable,Equatable,Sendable {
                       w.count==4 || (0...100).contains(w[4]) else {
                     let values=take.window.map { String(describing:Array($0.prefix(5))) } ?? "缺失，误用了 keys"
                     throw DirectionFailure(id+"特写 window 为 \(values)。请只交 shot 和一维 window。前两项分别是起止画幅占比，均为 40–94。第三、四项是屏幕中的 x、y，均为 15–85。可增加第五个整数表示跟随选区运动的百分比 0–100。")
+                }
+                if let initial=s.inkFrame,!w.prefix(4).elementsEqual(initial) {
+                    throw DirectionFailure(id+"已定构图。window 前四项请逐个照抄 \(initial)。")
                 }
                 return
             }
@@ -5678,7 +5693,7 @@ struct DirectorCameraPlan:Codable,Equatable,Sendable {
     static let instructions="""
     DRAWN CAMERA PASS. You have finished drawing the cast. Direct the camera yourself using the novel and the measured shot list as data. Preserve the edit, actor marks and intent. Return exactly one JSON object {"camera":[...]} in the requested shot order. Each entry has shot (one-based) and exactly the field named by submit on that row. For detail use only shot and window. Otherwise use only shot and keys. Do not return the submit field. Choose framing, stillness and pace to serve this event. No standard drift or repetitive zoom. Use negative space and a clear point of attention. Do not repeat a move just to animate a still moment.
 
-    For detail:true issue "window":[openingFill,closingFill,screenX,screenY], four integers, with an optional fifth integer follow. These are not time and zoom keys. Select follow 0…100 to specify what percentage of the subject's painted centre movement the camera should follow. Omit it for a fixed axis. Think about the full travel and the need to read small moving details, the eye line and what should remain stable. Fill is the proportion of the frame taken by the requested subject, 40…94 percent. screenX/Y are its desired position on screen, 15…85 percent. The engine constrains the proposal to the actual moving paint. Omit keys.
+    For a locked composition, carry forward the supplied four window integers unchanged. Measured travel is reviewed separately. For other detail:true rows issue "window":[openingFill,closingFill,screenX,screenY], four integers, with an optional fifth integer follow. These are not time and zoom keys. Select follow 0…100 to specify what percentage of the subject's painted centre movement the camera should follow. Omit it for a fixed axis. Think about the full travel and the need to read small moving details, the eye line and what should remain stable. Fill is the proportion of the frame taken by the requested subject, 40…94 percent. screenX/Y are its desired position on screen, 15…85 percent. The engine constrains the proposal to the actual moving paint. Omit keys.
     For all other rows issue "keys", an array of 1…9 [time,zoom,x,y] integer arrays. Time is percentage of the shot. Use only time 0 for stillness or start at 0 and end at 100 with gaps of at least 4. Zoom percent 100…400. At 100 the full stage is visible. x,y are the desired centre in percent of the stage, 0…100 right and down. The lens stops at the canvas edge. You may add one fifth integer to a row for its outgoing interpolation, 0 linear (default), 1 accelerate, 2 decelerate, 3 ease both ends. If timed:true the previous cue already defines time and easing, use only two rows of four numbers each. Finish closer for 推进 and farther for 拉远.
     The stage is 1920 by 1080. from/end are the actors' horizontal marks in percent. focusBounds gives approximate head bounds per actor at the end in actual pixels [left,top,right,bottom]. floorY gives the exact ground y under each actor in the same pixels, in cast order. For a single keep its focus visible, for group activity include all participating actors and the action throughout. Preserve full figures and contact in the wide shots. A close framing should keep the intended eyes or object in view, avoid accidental crops or a distracting background tangent.
     """
@@ -5719,6 +5734,9 @@ extension DirectorCameraPlan {
             // Integer percentages measured to satisfy framing for the
             // locked fill pair. A window is a separate edit from keys.
             var tracking:[Int]?=nil
+            // Only a valid but markedly off-centre insert has a drift
+            // report. Its existing motion can be explicitly retained.
+            var drift:[[Int]]?=nil
         }
         let cuts:[Cut]
 
@@ -5759,6 +5777,11 @@ extension DirectorCameraPlan {
                 if let list=item.tracking {
                     text+="\nShot \(item.shot) \(shot.lens) \(shot.beat). Window only. Prior \(raw). Feasible follow percentages \(list)."
                     text+="\n[time percent, stage left,top,right,bottom] of your moving paint: \(item.samples)"
+                    if let drift=item.drift {
+                        text+="\nValid but drifting; your current 0% follow is available. Measured options [follow %, maximum absolute horizontal and vertical displacement from your intended screen point in percentage points, minimum projected long edge in pixels]: \(drift)."
+                    } else {
+                        text+="\nYour earlier tracking amount cannot retain the full silhouette at a legible size."
+                    }
                     continue
                 }
                 text+="\n\(item.shot) \(shot.lens) \(shot.beat), timed=\(shot.cameraTiming != nil), keys only. Prior \(raw)"
@@ -5768,7 +5791,7 @@ extension DirectorCameraPlan {
         }
 
         static let trackDirection="""
-        Review only the named detail window. Your moving subject cannot stay both legible and within the canvas at the previous follow percentage. Return the required shot and a five-integer window in the camera array. Preserve your four original composition values. For the fifth, choose the amount of follow from the measured feasible values. Keep acting, timing and artwork unchanged. Do not send keys.
+        Review only the named detail windows in the requested order. A subject can move far from the intended point of attention, even within the frame. Decide how much of this sweep is part of the acting. Retain deliberate negative space or movement with 0 when feasible. Follow the moving subject when maintaining its position in the composition tells the story better. Return each required shot and a five-integer window in the camera array. Preserve your four original composition values. For the fifth, choose the amount of follow from the measured feasible values. Keep acting, timing and artwork unchanged. Do not send keys.
         """
 
         static let direction="""
@@ -6802,9 +6825,50 @@ struct DirectorEmbrace:Codable,Equatable,Sendable {
         }
 
         struct Figure {
-            let hip,face,origin:Vec2
+            let hip,face,origin,neck:Vec2
             let segments:[(Vec2,Vec2)]
             let span:Double
+            let headInk,coatInk:[DirectorScenery.ProductionContour]
+            let headPoints:[Vec2]
+
+            /// Sample the actual opaque head, including hair. A void in the
+            /// silhouette is not evidence that the drawing is readable.
+            static func mask(_ part:DirectorPart) -> [DirectorScenery.ProductionContour] {
+                part.art.shapes.filter { $0.opacity>=0.5 }.map(DirectorScenery.ProductionContour.init)
+            }
+            static func dots(_ mask:[DirectorScenery.ProductionContour],_ box:Rect) throws -> [Vec2] {
+                guard !box.isEmpty else { throw DirectorInk.required }
+                var samples=[Vec2]()
+                for j in 0..<20 {
+                    try Task.checkCancellation()
+                    for i in 0..<18 {
+                        let x=box.minX+(Double(i)+0.5)*box.width/18
+                        let y=box.minY+(Double(j)+0.5)*box.height/20
+                        let p=Vec2(x,y)
+                        if mask.contains(where:{ $0.contains(p) }) { samples.append(p) }
+                    }
+                }
+                guard !samples.isEmpty else { throw DirectorInk.required }
+                return samples
+            }
+
+            func pose(_ t:Timing,_ actor:Int,_ time:Double) -> (body:AffineTransform,head:AffineTransform) {
+                let body=AffineTransform.translation(origin)*Posture.around(hip,t.angle(actor,time))
+                return (body,body*Posture.around(neck,t.angle(actor,time,head:true)))
+            }
+            func uncovered(_ near:Figure,face:AffineTransform,bodyFront:AffineTransform,
+                           headFront:AffineTransform) -> Int {
+                let coat=bodyFront.inverted*face
+                let head=headFront.inverted*face
+                var visible=0
+                for point in headPoints {
+                    let c=coat.apply(point),h=head.apply(point)
+                    if near.coatInk.contains(where:{ $0.contains(c) }) ||
+                       near.headInk.contains(where:{ $0.contains(h) }) { continue }
+                    visible+=1
+                }
+                return visible*100/headPoints.count
+            }
             init(_ parts:[DirectorPart],at offset:Vec2) throws {
                 let pivot=try Posture.hinge(parts)
                 guard let body=parts.first(where:{ $0.joint=="躯干" }),
@@ -6813,6 +6877,10 @@ struct DirectorEmbrace:Codable,Equatable,Sendable {
                 guard !box.isEmpty,box.width<=500,box.height<=540 else { throw DirectorInk.required }
                 hip=pivot
                 face=head.art.bounds.center
+                neck=head.pivot
+                headInk=Self.mask(head)
+                coatInk=Self.mask(body)
+                headPoints=try Self.dots(headInk,head.art.bounds)
                 origin=offset
                 span=box.width
                 let top=box.minY+box.height*0.04
@@ -6867,13 +6935,15 @@ struct DirectorEmbrace:Codable,Equatable,Sendable {
                 }
                 let rest=a[0].gap(to:b[0])
                 data.append("Unposed chest gap in pixels: "+(rest.distance.isFinite ? DirectorInk.coordinate(rest.distance) : "no common heights"))
-                data.append("Measured contact ranges [left torso degrees, right min, right max, signed X distance between head centres at least tilt of the right actor]. A negative X means the heads have crossed in projection. These are measurements; choose the acting and depth from the story.")
+                let limit=Self.maxOverlap(figures)
+                data.append("Measured contact ranges [left torso degrees, right min, right max, signed X distance between head centres at least tilt of the right actor]. A negative X means the heads have crossed in projection. Chest overlap limit \(DirectorInk.coordinate(limit)) px. Screen order is actor 0 behind actor 1. Check head readability separately. These are measurements. Choose the acting and depth from the story.")
                 var intervals=[[Int]]()
                 for i in a.indices {
                     try Task.checkCancellation()
                     var start:Int?
                     for j in 0...b.count {
-                        let on=j<b.count && a[i].gap(to:b[j]).rows>=2
+                        let gap=j<b.count ? a[i].gap(to:b[j]) : nil
+                        let on=gap.map { $0.rows>=2 && $0.distance >= -limit } ?? false
                         if on,start==nil { start=j }
                         if !on,let at=start {
                             intervals.append([i,1-j,-at,Int((b[at].face.x-a[i].face.x).rounded())])
@@ -6890,8 +6960,12 @@ struct DirectorEmbrace:Codable,Equatable,Sendable {
             }
 
             static let instructions="""
-            Direct the weight and head acting of the two existing drawings for this one beat. Interpret the words, their relationship and strength of contact. Return only {"shot":integer,"intent":"touch" or "space","keys":[...]}. Choose touch when the chests or shoulders meet, space for a deliberate distance with only the arms reaching. Keep the two faces readable and consider how the bodies share the action. Keys are your own 3…20 increasing integer rows [timePercent,torso0,torso1,head0,head1]. Start at [0,0,0,0,0]. Final time is 100. Torso angles ±42 degrees are clockwise about the registered hips; positive angles incline a standing figure to screen right. Head angles ±48 are relative to its moving torso, independently timed. The feet stay planted. Include rows at both limits of the given full hand contact window. Hold each torso angle steady across that interval. Each head can keep acting. When that window ends before 100, return all four angles to zero by time 100. Otherwise stay in contact through the cut. Consider preparation, the speed of closing the distance, the held silhouettes, the release. Choose your own asymmetry and timing. No hand coordinates yet.
+            Direct the weight and head acting of the two existing drawings for this one beat. Interpret the words, their relationship and strength of contact. Return only {"shot":integer,"intent":"touch" or "space","keys":[...]}. Choose touch when the chests or shoulders meet, space for a deliberate distance with only the arms reaching. Keep at least 40 percent of the rear head silhouette clear of the near head and coat throughout, including anticipation and release. The intervals measure chest contact only. Look for uncrossed head centres and use the head acting as well. Do not drive one chest through the other. Keys are your own 3…20 increasing integer rows [timePercent,torso0,torso1,head0,head1]. Start at [0,0,0,0,0]. Final time is 100. Torso angles ±42 degrees are clockwise about the registered hips; positive angles incline a standing figure to screen right. Head angles ±48 are relative to its moving torso, independently timed. The feet stay planted. Include rows at both limits of the given full hand contact window. Hold each torso angle steady across that interval. Each head can keep acting. When that window ends before 100, return all four angles to zero by time 100. Otherwise stay in contact through the cut. Consider preparation, the speed of closing the distance, the held silhouettes, the release. Choose your own asymmetry and timing. No hand coordinates yet.
             """
+
+            static func maxOverlap(_ pair:[Figure]) -> Double {
+                min(pair[0].span,pair[1].span)*0.42
+            }
 
             func check(_ proposal:Posture) throws {
                 let t=try Timing(proposal,links:links,shot:shot)
@@ -6902,8 +6976,27 @@ struct DirectorEmbrace:Codable,Equatable,Sendable {
                 #if ANIMUSE_GLM_LIVE
                 print("Online body gap · shot \(shot) · \(proposal.intent.rawValue) · \(text) px · \(gap.rows) rows · \(t.enter)…\(t.leave)")
                 #endif
+                let limit=Self.maxOverlap(pair)
+                guard gap.distance >= -limit else {
+                    throw DirectionFailure("胸肩投影间距 \(text) px，已穿入超过 \(DirectorInk.coordinate(limit)) px。请从实测范围重选两人的倾角，留出后排头部空间。")
+                }
                 guard proposal.intent != .touch || gap.rows>=2 else {
                     throw DirectionFailure("所选接触姿势的胸肩轮廓间距 \(text) px，相接仅 \(gap.rows) 行。按实测区间选角度。仅剧情有意保留距离时指定 space。")
+                }
+                let probes=Set(Array(stride(from:0,through:100,by:2))+t.keys.map { $0[0] })
+                var worst=100,when=0
+                for percent in probes.sorted() {
+                    try Task.checkCancellation()
+                    let phase=Double(percent)/100
+                    let a=pair[0].pose(t,0,phase),b=pair[1].pose(t,1,phase)
+                    let free=pair[0].uncovered(pair[1],face:a.head,bodyFront:b.body,headFront:b.head)
+                    if free<worst { worst=free;when=percent }
+                }
+                #if ANIMUSE_GLM_LIVE
+                print("Online head exposure · shot \(shot) · rear head \(pair[0].headPoints.count) samples · minimum \(worst)% clear at \(when)% · \(probes.count) poses")
+                #endif
+                guard worst>=40 else {
+                    throw DirectionFailure("在 \(when)% 时，0 号角色头部仅露出 \(worst)%，被 1 号头部或衣服遮挡。请重排躯干与头部角度，让至少 40% 的后排头部轮廓可见。核对实测头部间距及接触范围。")
                 }
             }
         }
@@ -7215,7 +7308,7 @@ struct DirectorContactWeights:Sendable {
     var bodyClock:DirectorEmbrace.Posture.Timing? = nil
 
     static let contract="""
-    Author linkKeys for these four hand-to-body contacts. Supply 3…20 ordered integer rows [shotPercent,actor0Near,actor0Far,actor1Near,actor1Far]. Each value after the time is how far that hand has reached towards its own drawn target, 0 for rest and 100 for full contact. Values are 0…100. Start at time 0 with all arms at rest, finish at time 100. Space times by at least 3 percent. Decide anticipation, approach, order, pause and whether and when to release. For a mutual hold include two consecutive rows with all four hands in contact at least 4 percent apart. Use 0 or 100 for each final weight. The solver checks geometry, it does not animate an unscripted approach.
+    Author linkKeys for these four hand-to-body contacts. Supply 3…20 ordered integer rows [shotPercent,actor0Near,actor0Far,actor1Near,actor1Far]. Each value after the time is how far that hand has reached towards its own drawn target, 0 for rest and 100 for full contact. Values are 0…100. Start at time 0 with all arms at rest, finish at time 100. Space times by at least 3 percent. Decide anticipation, approach, order, pause and whether and when to release. For a mutual hold include two consecutive rows with all four hands in contact at least 4 percent apart. Use 0 or 100 for each final weight. When the next shot continues in this location, the next pose starts free of the hold. Finish releasing all hands in this shot, with the last full contact at or before 92 percent and the final row [100,0,0,0,0]. A final shot or change of place can end mid-hold. The solver checks geometry, it does not animate an unscripted approach.
     """
 
     init(_ source:[[Int]]?,channels:Int) throws {

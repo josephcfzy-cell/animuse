@@ -2852,7 +2852,8 @@ extension AppModel {
                                 if paragraph,board.originalLook != nil,role.visibleEyes == nil || role.visibleEyes == 1 {
                                     acting += "\n" + DirectorDrawing.Speaking.expressionInstructions
                                 }
-                                let drawing = try await client.ask(DirectorDrawing.Speaking.self,
+                                let drawing = try await client.drawFigure(DirectorDrawing.Speaking.self,
+                                    construction:board.novelLayout==true && board.issuedBindings==true,
                                     system:specification + refined + "\n" + DirectorDrawing.Speaking.instructions + acting,
                                     input:description,groundFeet:groundFeet,finishInk:board.originalLook != nil,detailInk:detail,separateGrip:separateGrip,
                                     validate:{ drawing in
@@ -2883,7 +2884,8 @@ extension AppModel {
                                 hold?.eyeGuides[i] = art.guide
                                 sources.append(.drawing(art.parts))
                             } else {
-                                let drawing = try await client.ask(DirectorDrawing.self,
+                                let drawing = try await client.drawFigure(DirectorDrawing.self,
+                                    construction:board.novelLayout==true && board.issuedBindings==true,
                                     system:specification + refined,input:description,groundFeet:groundFeet,finishInk:board.originalLook != nil,
                                     detailInk:board.novelLayout==true && board.offersHeadDrawing(i),separateGrip:separateGrip,
                                     validate:{ drawing in
@@ -5573,12 +5575,12 @@ actor FilmStageCompiler {
     #endif
 
     func compile(_ script:FilmAgentStory.Script, brief:String, seconds:Int, source:Project,
-                 hasBackdrop:Bool,trace:ProductionTrace? = nil,reviewCamera:Bool=false) throws -> Project {
+                 hasBackdrop:Bool,trace:ProductionTrace? = nil,reviewCamera:Bool=false,reviewDetails:Bool=false) throws -> Project {
         try Task.checkCancellation()
         return try DirectorStage.compile(script.board,brief:brief,seconds:seconds,sources:script.sources,
                                          original:source,includeScenery:!hasBackdrop,originalSets:script.originalSets,
                                          originalProps:script.originalProps,shotRepair:script.shotRepair,actorAngles:script.actorAngles,
-                                         bowCels:script.bowCels,reviewCamera:reviewCamera,checkpoint:{ stage in
+                                         bowCels:script.bowCels,reviewCamera:reviewCamera,reviewDetails:reviewDetails,checkpoint:{ stage in
             guard let trace else { return }
             trace.step("动作编排 · "+stage)
             #if !ANIMUSE_FILM_HOST
@@ -5611,17 +5613,20 @@ private actor FilmAgentWorker {
         var reachChecked=Set<String>(),visibilityChecked=Set<String>()
         var attempts=[Int:[Int:Int]]()
         var contactChecks=[Int:[Int:Int]]()
-        var cameraReviewed=false,windowReviews=Set<Int>()
+        var cameraReviewed=false,windowReviews=Set<Int>(),driftReviewed=false
         while true {
             try Task.checkCancellation()
             do {
                 let film=try await stageCompiler.compile(proposed,brief:brief,seconds:seconds,source:source,
                     hasBackdrop:hasBackdrop,trace:trace,
-                    reviewCamera:measureCamera && artist != nil && !cameraReviewed)
+                    reviewCamera:measureCamera && artist != nil && !cameraReviewed,
+                    reviewDetails:measureCamera && artist != nil && !driftReviewed)
                 return (film,reviewed,attempts.isEmpty && contactChecks.isEmpty && !cameraReviewed && windowReviews.isEmpty ? nil : proposed.board)
             } catch let spill as DirectorCameraPlan.Spill {
                 let windows=spill.cuts.allSatisfy { $0.tracking != nil }
-                let eligible=windows ? spill.cuts.count==1 && !windowReviews.contains(spill.cuts[0].shot) : !cameraReviewed
+                let returned=Set(spill.cuts.map(\.shot))
+                let unused=returned.count==spill.cuts.count && returned.isDisjoint(with:windowReviews)
+                let eligible=windows ? !returned.isEmpty && unused : !cameraReviewed
                 guard let artist,measureCamera,eligible,proposed.board.exactCamera,
                       proposed.board.novelLayout==true,!hasBackdrop,
                       proposed.sources.allSatisfy({ source in
@@ -5631,14 +5636,28 @@ private actor FilmAgentWorker {
                 let ids=spill.cuts.map(\.shot)
                 trace.step("请模型按画面边界复核镜头 \(ids)")
                 try await artist.authorize?()
-                let plan=try await artist.reviewCamera(spill,board:proposed.board,brief:brief)
+                let plan:DirectorCameraPlan
+                do {
+                    plan=try await artist.reviewCamera(spill,board:proposed.board,brief:brief)
+                } catch let error as DirectionFailure {
+                    try Task.checkCancellation()
+                    try await artist.authorize?()
+                    // Screen drift alone is a choice for the director.
+                    // A real crop or an unreadable object remains fatal.
+                    guard windows,!driftReviewed,spill.cuts.allSatisfy({ $0.drift != nil && $0.tracking?.contains(0)==true }) else {
+                        throw error
+                    }
+                    driftReviewed=true
+                    trace.step("构图偏移复核未通过，保留原有可见且完整的模型取景。",failed:true)
+                    continue
+                }
                 try Task.checkCancellation()
                 #if ANIMUSE_GLM_LIVE
                 let changes=ids.filter { plan.take($0-1) != proposed.board.inkCamera?.take($0-1) }
                 print("Online framing decision · \(ids.count) measured · \(changes.count) changed · \(ids.count-changes.count) retained")
                 #endif
                 proposed.board.inkCamera=plan
-                if windows { windowReviews.formUnion(ids) }
+                if windows { windowReviews.formUnion(ids);driftReviewed=true }
                 else { cameraReviewed=true }
             } catch let error as DirectionFailure {
                 if let stage=error.contact,measure,let artist {

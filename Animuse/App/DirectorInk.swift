@@ -906,6 +906,14 @@ enum DirectorInk:String,Sendable {
                 throw DirectionFailure("I 引用第 \(index) 笔（从 0 计）。"+reason.message)
             }
         }
+        if body.first=="G" {
+            let fields=body.split(whereSeparator:{ $0.isWhitespace || $0=="," })
+            guard self == .character,magnification==1,fields.count==2,fields[0]=="G",
+                  let id=Int(fields[1]),let sheet=DirectorRough.sheet else {
+                throw DirectionFailure("G 只用于有本次起稿的角色原画坐标，只写一个轮廓编号。")
+            }
+            return try sheet.trace(id,rgb:text.prefix(6))
+        }
         if body.first=="F" || body.first=="R" {
             var words=text.split(whereSeparator:{ $0.isWhitespace || $0=="," })
             var references=previous
@@ -966,6 +974,12 @@ enum DirectorInk:String,Sendable {
         }
         let source=text.dropFirst(6).drop(while:{$0.isWhitespace})
         if source.first=="M" || source.first=="m" { return try path(source,color:color) }
+        // Diagnose stray alpha digits before the lexer treats them as
+        // the drawing verb. Never guess byte order or drop a channel.
+        if let token=text.split(maxSplits:1,whereSeparator:{ $0.isWhitespace || $0=="," }).first,
+           token.utf8.count==8,token.allSatisfy({ $0.isASCII && $0.isHexDigit }) {
+            throw DirectionFailure("检测到八位颜色。单笔须由六位 RGB 开头，不能混入透明度。若要半透明，请分组并在允许的 wash 字段单独指定 alpha。")
+        }
         let words=[color]+source.split(whereSeparator:{ $0.isWhitespace || $0=="," })
         guard words.count>=2 else { throw DirectionFailure("六位 RGB 后缺少绘画指令和坐标。") }
         if words[1]=="T" { return try pressure(Self.pressureColumns(words),limit:zoom*32) }
@@ -1101,8 +1115,18 @@ enum DirectorInk:String,Sendable {
             let profile=widths.count==1 ? Array(repeating:widths[0],count:3) : widths
             return Array(row.prefix(cut))+profile
         }
+        // A straight mark with a separately specified centre pressure.
+        // Its station is the exact halfway parameter on the line, rounded
+        // to the same precision as every other coordinate in this format.
+        if n==2,widths.count==3 {
+            let xy=row[2..<cut].compactMap(brushNumber)
+            guard xy.count==4 else { throw DirectionFailure("T 的 W 前需要两对有效坐标。") }
+            let x=coordinate((xy[0]+xy[2])/2)
+            let y=coordinate((xy[1]+xy[3])/2)
+            return [row[0],row[1],row[2],row[3],widths[0],x[...],y[...],widths[1],row[4],row[5],widths[2]]
+        }
         guard (2...12).contains(n),widths.count==n || widths.count==1 else {
-            throw DirectionFailure("T 有 \(n) 对坐标，W 后请写同样数量的笔宽，等宽时只写一项。收到 \(widths.count) 项。")
+            throw DirectionFailure("T 有 \(n) 对坐标，W 后请逐点给出 \(n) 项笔宽，等宽时只写一项。收到 \(widths.count) 项。仅在两个端点的直线中，W 后可以写起、中、收三项。")
         }
         var result=Array(row.prefix(2))
         for i in 0..<n {
@@ -1162,6 +1186,114 @@ enum DirectorInk:String,Sendable {
         }
         let cap=left[n-1]==right[n-1] ? "" : " L"+pair(right[n-1])
         return String(words[0])+" M"+pair(left[0])+rail(left)+cap+rail(Array(right.reversed()))+" Z"
+    }
+}
+
+/// A pencil sheet for one actor, drawn in that actor's own coordinate
+/// system. There are no built-in silhouettes. Nothing is copied to the
+/// character unless the artist explicitly pens a G command.
+struct DirectorRough:Decodable,Equatable,Sendable {
+    struct Mass:Decodable,Equatable,Sendable {
+        let part:String
+        let path:String
+    }
+    let intent:String
+    let heads:Double
+    let head:Int
+    let masses:[Mass]
+
+    struct Sheet:Sendable {
+        let source:DirectorRough
+        let compiled:[String]
+        let note:String
+        func trace(_ id:Int,rgb:Substring) throws -> String {
+            guard compiled.indices.contains(id),rgb.utf8.count==6,
+                  rgb.allSatisfy({ $0.isASCII && $0.isHexDigit }) else {
+                throw DirectionFailure("G 请用六位 RGB 和起稿中存在的轮廓编号。")
+            }
+            return String(rgb)+String(compiled[id].dropFirst(6))
+        }
+    }
+
+    // The lifetime of this sheet is one drawing transaction, including
+    // its local corrections. A parallel actor and a later request have
+    // independent contexts. Only resolved paths reach the saved project.
+    static let current=TaskLocal<Sheet?>(wrappedValue:nil)
+    static var sheet:Sheet? { current.get() }
+
+    static let instructions="""
+    FIGURE ROUGH. You are the key animator. Study the selected character, direction of view and acting beats as data. Before final rigging, draw the large shapes of this particular character in a relaxed full-body registration pose. Match the exact story, design, age and treatment. Commit to the character's proportions in projection. Keep perspective, foreshortening and weight coherent even where forms overlap. Design a specific silhouette readable in solid black. Spend the curves on the large shapes, not features or decoration.
+    If human, consider the axis through the skull, ribcage and weight-bearing foot. Turn the neck into the shoulder girdle and the pelvis into the legs. Let the knee interrupt the taper, the calf lead into the ankle, the shoe carry weight. Locate changes of direction from bone, muscle, cloth tension, compression and gravity. Observe the opposing curves and straights on either side of each mass. Plan negative spaces between the limbs. Keep the volume of a nearer form distinct from a foreshortened one. Use believable thickness across the whole design, including wrists, ankles, hands and feet. Preserve intentional exaggeration. Draw the full hidden continuation of each moving mass into the next one.
+    Return JSON only. Give intent (an observable silhouette and line-quality description, 1–180 characters), heads (number, planned total silhouette height divided by the height of the head mass you draw), head (zero-based index of that ONE whole head mass in masses) and masses (4–24 contours in your back-to-front paint order). Each contour is {"part":layer,"path":"RRGGBB M ... Z"}. Layers can repeat. Use the exact layer names of the moving masses: 头 and 躯干 required, 远腿, 近腿, 远臂, 近臂, 尾, 衣带, 饰物 as needed. Draw the large connected forms including the actual silhouette of the main clothing. Each part can span several overlapping masses. No ground shadow, scenery, other actor, handheld prop, text or fine details.
+    Actor coordinates x -240…240 centered near 0, y -520…0, positive down, soles at the floor y=0. Allow clearance above the crown. All points and handles in bounds. Six RGB hex digits, then M x y, at least two segments chosen from L x y, Q cx cy x y or C ax ay bx by x y, ending in Z. Absolute coordinates, no more than 30 segments per contour. Use clean expressive arcs and corners that can be carried into finished ink. No gradients or brush shorthand in this pass.
+    """
+
+    static let contract="""
+
+    You have a registered rough from this actor's own design pass. Maintain its intended proportions as you develop the acting and silhouette. The sheet contains only your earlier marks. To paint one of these contours at full precision in pieces[].paths, write "RRGGBB G id". This paints exactly the geometry of that rough id, in your chosen colour. Use G for successful masses, redraw forms you need to change with M. Omitted masses disappear. The layers, painter order, pivots, internal contours, lights and moving details still need to be drawn and specified here. G never imports a joint or a whole layer. Each G counts as ONE path in the final array. Refer to it by its new, local zero-based index for R, F, D, I, facial or motion bindings. Never reuse a rough id as a binding. G is restricted to the initial figure coordinates, never the 960 close drawing.
+    """
+
+    func study() throws -> Sheet {
+        guard (1...180).contains(intent.count),!intent.trimmingCharacters(in:.whitespacesAndNewlines).isEmpty,
+              heads.isFinite,heads>=1,heads<=200,(4...24).contains(masses.count),
+              masses.indices.contains(head),masses[head].part=="头",masses.contains(where:{ $0.part=="躯干" }) else {
+            throw DirectionFailure("起稿需 intent、预定头身比 heads、完整头部在 masses 中的零基编号 head 和 4–24 笔 masses，含头与躯干。")
+        }
+        let names=Set(DirectorPartLayout.base)
+        var lines=[String]()
+        for (i,mass) in masses.enumerated() {
+            try Task.checkCancellation()
+            let terms=mass.path.split(whereSeparator:{ $0.isWhitespace || $0=="," })
+            guard names.contains(mass.part),terms.count>=3,terms[1]=="M",
+                  let row=try? DirectorInk.character.compile(mass.path),DirectorDrawing.usableContour(row) else {
+                throw DirectionFailure("起稿 masses[\(i)] 请用指定层名、六位 RGB 和完整 M…Z 色块，手柄和端点均在 x -240…240，y -520…0。")
+            }
+            lines.append(row)
+        }
+        let art=DirectorPart("",0,0,lines.joined(separator:"\n")).art
+        guard art.shapes.count==lines.count else { throw DirectorInk.required }
+        let bounds=DirectorInk.paintBox(art.shapes)
+        let headBox=DirectorInk.paintBox([art.shapes[head]])
+        guard !bounds.isEmpty,!headBox.isEmpty,bounds.height>=250,headBox.height>0.1 else {
+            throw DirectionFailure("起稿需完整头部和全身。请在角色画板上充分展开，整体高度至少 250。")
+        }
+        let ratio=bounds.height/headBox.height
+        let data=DirectorInk.coordinate(ratio)
+        let height=DirectorInk.coordinate(bounds.height)
+        let unit=DirectorInk.coordinate(headBox.height)
+        let expected=DirectorInk.coordinate(bounds.height/heads)
+        guard abs(headBox.height-bounds.height/heads)<=max(3,bounds.height/heads*0.14) else {
+            throw DirectionFailure("你定的头身比是 \(heads)，实画为 \(data)。全高 \(height)，指定的第 \(head) 号头部高 \(unit)，要符合你的设计应约为 \(expected)。请核对编号、比例和轮廓。")
+        }
+        let contours=art.shapes.map(DirectorScenery.ProductionContour.init)
+        var measures=[String](),profiles=[String]()
+        for (i,shape) in art.shapes.enumerated() {
+            let b=DirectorInk.paintBox([shape])
+            let box=[b.minX,b.minY,b.maxX,b.maxY].map { Int($0.rounded()) }
+            measures.append("\(i) \(masses[i].part) \(box) "+lines[i])
+        }
+        for j in 0..<24 {
+            try Task.checkCancellation()
+            let y=bounds.minY+bounds.height*(Double(j)+0.5)/24
+            var spans=[String](),start:Int?
+            for x in stride(from:-240,through:242,by:2) {
+                let p=Vec2(Double(x),y)
+                if x<=240 && contours.contains(where:{ $0.contains(p) }) {
+                    if start==nil { start=x }
+                } else if let low=start {
+                    spans.append("\(low)…\(x-2)")
+                    start=nil
+                }
+            }
+            profiles.append("\(Int(y.rounded())) "+spans.joined(separator:","))
+        }
+        let note="""
+
+        Figure rough (drawing data only). \(intent)
+        Chosen proportion \(heads) heads. Actual main silhouette \(height) high, head id \(head) height \(unit), ratio \(data). Preserve that projected scale when you add features, visible hair and acting.
+        Submitted contour id, intended part, tight [left,top,right,bottom], colour and drawing:
+        """+"\n"+measures.joined(separator:"\n")+"\nMeasured silhouette at y with visible x spans, step 2:\n"+profiles.joined(separator:"\n")
+        return Sheet(source:self,compiled:lines,note:note)
     }
 }
 
@@ -3101,7 +3233,7 @@ extension DirectorInk {
             case .runBatch:
                 return """
                 LOCAL FINISH REDRAW. Return {"revisions":[...]} only. For optionalReview true, study the sampled composite. Decide if a low-contrast group contributes to the story and material or if it has disappeared, and whether a large wash respects perspective and occlusion. A measurement is not a design verdict. You may explicitly retain an intentional effect with {"run":N,"keep":true} only for optionalReview true. Otherwise correct it yourself. Each entry contains "run" (the supplied zero-based integer) and "set" (only fields YOU want to change on that run). Keep the on name if keepLayer is true. Omitted fields stay locked. Use null to remove an optional field, e.g. brush or offsets. To change strokes, set paths to the complete corrected array of strings for that run. If the drawing works better without a faulty group, you may instead submit {"run":N,"omit":true}. Use every listed run number once. Keep at least one painted group. Leave all approved groups alone.
-                Each T mark after the colour has ordered coordinate pairs, the letter W, then one width for EACH point, or a single uniform width. Endpoint widths may taper to zero. For a cubic use K with 8 coordinates and 3 widths. A brush accepts only 1–4 T strokes, 2–8 points each. Omit offsets, toward and at with a brush. Keep every mark and copy inside the canvas. Use follow only where that plate already moves.
+                Use exactly six hex digits for each colour. No alpha byte. Each T mark has ordered coordinate pairs, the letter W, then one width for EACH point, or a single uniform width. For exactly two points you may also specify W startWidth midWidth endWidth along the straight line. No Z after T. Endpoint widths may taper to zero. For a cubic use K with 8 coordinates and 3 widths. A brush accepts only 1–4 T strokes, 2–8 points each. Omit offsets, toward and at with a brush. Keep every mark and copy inside the canvas. Use follow only where that plate already moves.
                 """
             case .run:
                 return """

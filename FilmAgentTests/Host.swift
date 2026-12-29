@@ -39,7 +39,7 @@ actor GLM54LiveTest {
         if prompt.hasPrefix("PERSPECTIVE PAINT.") || prompt.contains("FULL HUMAN FIGURE") {
             return "preset"
         }
-        if let artStage,["finish","gestures","detail","polish","portraitInk","figureForm","insert","rehearsal","reach","balance","camera","handling","expression","gripInk","contactPass","posture","embrace","meeting","eyePass","objectLinks"].contains(artStage) || DirectorInk(rawValue:artStage) != nil { return artStage }
+        if let artStage,["finish","gestures","detail","polish","portraitInk","figureForm","figureRough","insert","rehearsal","reach","balance","camera","handling","expression","gripInk","contactPass","posture","embrace","meeting","eyePass","objectLinks"].contains(artStage) || DirectorInk(rawValue:artStage) != nil { return artStage }
         if prompt.contains("CONTACT CONTINUITY.") { return "contactRuns" }
         if prompt.contains("Adapt these ordered events") { return "adaptation" }
         if prompt.contains("continuity editor") { return "review" }
@@ -179,6 +179,13 @@ actor GLM54LiveTest {
             if let text=try? CloudWire.extractText(provider:.anthropic,data:data),
                let a=text.firstIndex(of:"{"),let b=text.lastIndex(of:"}"),a<b {
                 penBytes=Data(text[a...b].utf8)
+            }
+        }
+        if stage=="figureRough" {
+            roughBytes=nil
+            if let text=try? CloudWire.extractText(provider:.anthropic,data:data),
+               let a=text.firstIndex(of:"{"),let b=text.lastIndex(of:"}"),a<b {
+                roughBytes=Data(text[a...b].utf8)
             }
         }
         if stage=="figureForm" {
@@ -371,6 +378,24 @@ actor GLM54LiveTest {
             guard types.count==1 else { throw FilmRequestError.failed }
         }
         print("Online contact runs · \(links.count) full citations · \(runs.groups.count) distinct contacts · exact response")
+    }
+
+    private var roughBytes:Data?
+    func confirmRough(_ sheet:DirectorRough.Sheet) throws {
+        let bad=FilmRequestError.failed
+        guard let data=roughBytes,try JSONDecoder().decode(DirectorRough.self,from:data)==sheet.source,
+              let raw=try JSONSerialization.jsonObject(with:data) as? [String:Any],
+              let masses=raw["masses"] as? [[String:String]],masses.count==sheet.compiled.count,
+              let head=raw["head"] as? Int,masses.indices.contains(head),masses[head]["part"]=="头" else { throw bad }
+        var original=[VectorShape]()
+        for (i,brush) in masses.enumerated() {
+            guard let stroke=brush["path"],try DirectorInk.character.compile(stroke)==sheet.compiled[i],
+                  let mark=DirectorPart("",0,0,sheet.compiled[i]).art.shapes.first else { throw bad }
+            original.append(mark)
+        }
+        let total=DirectorInk.paintBox(original).height,unit=DirectorInk.paintBox([original[head]]).height
+        guard total>0,unit>0 else { throw bad }
+        print("Online rough source · \(masses.count) contours · \(sheet.source.heads) planned heads · \(DirectorInk.coordinate(total/unit)) measured · exact response")
     }
 
     private var figureBytes:Data?
@@ -2829,8 +2854,11 @@ actor GLM54LiveTest {
                 if let k=words.firstIndex(of:"W") {
                     let n=(k-2)/2
                     guard n>=2,numbers.count>2*n else { throw bad }
-                    p=(0..<n).map { Vec2(numbers[2*$0],numbers[2*$0+1]) }
+                    let vertices=(0..<n).map { Vec2(numbers[2*$0],numbers[2*$0+1]) }
                     let ds=Array(numbers.dropFirst(2*n))
+                    if n==2,ds.count==3 {
+                        p=[vertices[0],vertices[0].lerp(vertices[1],0.5),vertices[1]]
+                    } else { p=vertices }
                     diameters=ds.count==1 ? Array(repeating:ds[0],count:n) : ds
                 } else {
                     let n=numbers.count/3
@@ -2900,11 +2928,19 @@ actor GLM54LiveTest {
             if words[1]=="T",let marker=words.firstIndex(of:"W") {
                 // Independently recover both ink edges at each submitted
                 // knot. Check the measured centre and full chord width.
-                let coords=words[2..<marker].compactMap { Double($0) }
+                var coords=words[2..<marker].compactMap { Double($0) }
                 let widths=words.dropFirst(marker+1).compactMap { Double($0) }
+                let inputPoints=coords.count/2
+                guard (2...12).contains(inputPoints),coords.count==inputPoints*2,
+                      marker==2+inputPoints*2,marker+1+widths.count==words.count else { throw FilmRequestError.failed }
+                if inputPoints==2,widths.count==3 {
+                    let x=((coords[0]+coords[2])*500).rounded()/1000
+                    let y=((coords[1]+coords[3])*500).rounded()/1000
+                    coords.insert(contentsOf:[x,y],at:2)
+                    print("Online midpoint pressure · two endpoints · three widths")
+                }
                 let n=coords.count/2
-                guard (2...12).contains(n),coords.count==n*2,marker==2+n*2,
-                      marker+1+widths.count==words.count,widths.count==1 || widths.count==n else { throw FilmRequestError.failed }
+                guard widths.count==1 || widths.count==n else { throw FilmRequestError.failed }
                 let path=try medium.resolve(raw,over:[],magnification:8)
                 let tokens=path.split(separator:" ")
                 var vertices=[Vec2](),index=1
@@ -3840,6 +3876,23 @@ actor GLM54LiveTest {
                 throw FilmRequestError.failed
             }
             var marks=try medium.layer(paths)
+            if medium == .character,let sheet=DirectorRough.sheet {
+                var refs=[Int]()
+                for (j,command) in paths.enumerated() {
+                    let words=command.split(whereSeparator:{ $0.isWhitespace || $0=="," })
+                    guard words.count>1,words[1]=="G" else { continue }
+                    guard words.count==3,let source=Int(words[2]),sheet.compiled.indices.contains(source),
+                          marks[j].dropFirst(6)==sheet.compiled[source].dropFirst(6),
+                          marks[j].prefix(6)==words[0].suffix(6) else { throw FilmRequestError.failed }
+                    refs.append(source)
+                }
+                if !refs.isEmpty {
+                    guard let data=roughBytes,try JSONDecoder().decode(DirectorRough.self,from:data)==sheet.source else {
+                        throw FilmRequestError.failed
+                    }
+                    print("Online rough trace · layer \(i) · \(refs) exact silhouettes and chosen colours")
+                }
+            }
             if medium == .scenery { try Self.checkProjectedInk(paths,marks) }
             try Self.checkBezierInk(paths,medium:medium)
             try Self.checkFills(paths,medium:medium)
@@ -4388,6 +4441,36 @@ actor GLM54LiveTest {
         guard checks==plan.keys.count*2,error<0.0001 else { throw FilmRequestError.failed }
     }
 
+    /// Check the delivered frame transforms, including root translation
+    /// and independent head animation. No timing curve is evaluated here.
+    private static func checkExposure(_ board:DirectorBoard,_ actors:[[DirectorPart]],
+                                      _ p:Project,_ cut:Range<Int>) throws {
+        typealias Figure=DirectorEmbrace.Posture.Figure
+        let back=try Figure(actors[0],at:.zero),front=try Figure(actors[1],at:.zero)
+        func layer(_ index:Int,_ part:String) throws -> Layer {
+            let name=board.cast[index].name+" · "+part
+            guard let item=p.layers.first(where:{ $0.name==name }) else { throw FilmRequestError.failed }
+            return item
+        }
+        let rear=try layer(0,"头"),near=try layer(1,"头"),coat=try layer(1,"躯干")
+        guard rear.order<near.order,rear.order<coat.order else { throw FilmRequestError.failed }
+        var worst=100,frame=cut.lowerBound
+        for f in cut {
+            try Task.checkCancellation()
+            let pose=Pose.unprojected(project:p,time:p.frameClock.seconds(f))
+            func placement(_ layer:Layer) throws -> AffineTransform {
+                guard let m=pose.layerTransform[layer.id],let root=layer.boundBoneIDs.first else {
+                    throw FilmRequestError.failed
+                }
+                return m*pose.skinMatrix(forBone:root)
+            }
+            let free=try back.uncovered(front,face:placement(rear),bodyFront:placement(coat),headFront:placement(near))
+            if free<worst { worst=free;frame=f }
+        }
+        print("Online head playback · \(cut.count) frames · minimum \(worst)% clear at frame \(frame)")
+        guard worst>=40 else { throw FilmRequestError.failed }
+    }
+
     /// Read actual project transforms at the fractional times in the
     /// model response. No contact solver or score interpolation is used.
     private static func checkHandLinks(_ board:DirectorBoard,_ actors:[[DirectorPart]],
@@ -4401,6 +4484,14 @@ actor GLM54LiveTest {
             if board.articulatedContact {
                 guard let posture=shot.inkEmbrace?.bodies else { throw FilmRequestError.failed }
                 try checkBodyKeys(posture,actors,p,first,last)
+                if (board.drawingVersion ?? 0)>=11 {
+                    try checkExposure(board,actors,p,cut)
+                    if board.shots.indices.contains(k+1),!board.startsPlace(at:k+1) {
+                        guard rows.last==[100,0,0,0,0],posture.keys.last==[100,0,0,0,0] else {
+                            throw FilmRequestError.failed
+                        }
+                    }
+                }
             }
             var peak=0.0
             for i in 0..<4 {

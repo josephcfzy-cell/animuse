@@ -8942,7 +8942,7 @@ enum DirectorStage {
     /// An artist-defined set detail has its own address and exposure.
     /// Measure only the selected paths, through any deformation and
     /// camera shutter samples, without picking a character as a proxy.
-    private static func plateLens(_ index:Int,detail:DirectorScenery.Detail,cut:Range<Int>,window:[Int]?,shot:Int?,
+    private static func plateLens(_ index:Int,detail:DirectorScenery.Detail,cut:Range<Int>,window:[Int]?,shot:Int?,reviewDrift:Bool,
                                   in p:inout Project) throws {
         let bad=DirectionFailure("主景特写的选区在镜头中没有持续可见的路径，或超出取景容量。")
         let times=try drawnWalkSampleTimes(cut,in:p,shutter:true)
@@ -8965,7 +8965,7 @@ enum DirectorStage {
             sweep=sweep?.union(b) ?? b
         }
         guard let box=sweep else { throw bad }
-        try frameInk(box,window:window,cut:cut,subjectSpan:span,views:views,shot:shot,in:&p)
+        try frameInk(box,window:window,cut:cut,subjectSpan:span,views:views,shot:shot,reviewDrift:reviewDrift,in:&p)
     }
 
     private struct InkView {
@@ -9028,7 +9028,7 @@ enum DirectorStage {
     }
 
     private static func frameInk(_ bounds:Rect,window:[Int]?,cut:Range<Int>,subjectSpan:Double?=nil,
-                                 views:[InkView],shot:Int?,in p:inout Project) throws {
+                                 views:[InkView],shot:Int?,reviewDrift:Bool=false,in p:inout Project) throws {
         let cue=window ?? [74,74,50,50]
         guard (4...5).contains(cue.count),cut.count>=2,bounds.width>0,bounds.height>0,
               let first=views.first?.time,let last=views.last?.time,last>first else {
@@ -9064,6 +9064,58 @@ enum DirectorStage {
                 throw DirectorCameraPlan.Spill(cuts:[item])
             }
             throw DirectionFailure("特写原画扫过 \(field(bounds))，主体最大边 \(Int((subjectSpan ?? max(bounds.width,bounds.height)).rounded()))，跟随 \(follow)%。请复核主体大小、握点及运动范围。")
+        }
+        if reviewDrift,let shot,cue.count==4,views.count>1 {
+            // Measure the actual screen error at every shutter sample.
+            // Never select a correction using these measurements.
+            func report(_ option:InkFraming,_ n:Int) -> [Int] {
+                var x=0.0,y=0.0,extent=Double.infinity
+                let follow=Double(n)/100
+                for view in views {
+                    let p=(view.time-first)/(last-first)
+                    let z=option.start+(option.finish-option.start)*p*p*(3-2*p)
+                    let centre=option.centre+(view.box.center-bounds.center)*follow
+                    let dx=(view.box.center.x-centre.x)*z*100/width
+                    let dy=(view.box.center.y-centre.y)*z*100/height
+                    x=max(x,abs(50+dx-Double(cue[2])))
+                    y=max(y,abs(50+dy-Double(cue[3])))
+                    extent=min(extent,max(view.box.width,view.box.height)*z)
+                }
+                return [n,Int(x.rounded()),Int(y.rounded()),Int(extent.rounded())]
+            }
+            let rest=report(framing,0),peak=max(rest[1],rest[2])
+            if peak>=15 {
+                var valid=[0],examples=[rest],best=peak
+                for n in 1...100 {
+                    if n%10==0 { try Task.checkCancellation() }
+                    guard let test=solve(n) else { continue }
+                    valid.append(n)
+                    if n%10==0 {
+                        let values=report(test,n)
+                        examples.append(values)
+                        best=min(best,max(values[1],values[2]))
+                    }
+                }
+                if let last=valid.last,last%10 != 0,let test=solve(last) {
+                    let values=report(test,last)
+                    examples.append(values)
+                    best=min(best,max(values[1],values[2]))
+                }
+                #if ANIMUSE_GLM_LIVE
+                print("Online subject drift · shot \(shot) · \(peak)pp peak · \(best)pp attainable · \(views.count) exposures")
+                #endif
+                if best+5<=peak {
+                    func field(_ b:Rect) -> [Int] { [b.minX,b.minY,b.maxX,b.maxY].map { Int($0.rounded()) } }
+                    var samples=[[Int]]()
+                    for i in 0...8 {
+                        let v=views[(views.count-1)*i/8]
+                        samples.append([Int((100*(v.time-first)/(last-first)).rounded())]+field(v.box))
+                    }
+                    let cut=DirectorCameraPlan.Spill.Cut(shot:shot,field:field(bounds),margin:15,
+                        samples:samples,tracking:valid,drift:examples)
+                    throw DirectorCameraPlan.Spill(cuts:[cut])
+                }
+            }
         }
         func expose(_ t:Double,_ offset:Vec2) {
             let u=(t-first)/(last-first)
@@ -11313,7 +11365,7 @@ enum DirectorStage {
 
     static func compile(_ board:DirectorBoard,brief:String,seconds:Int,sources:[Source],original:Project, includeScenery:Bool = true, originalSets:[String:DirectorScenery]? = nil, originalProps:[String:DirectorPropDrawing]? = nil, shotRepair:DirectorShotRepair? = nil,
                         actorAngles:[DirectorBoard.ActorView:[DirectorPart]] = [:],
-                        bowCels:[Int:Set<Int>] = [:],reviewCamera:Bool = false,checkpoint:((String)->Void)? = nil) throws -> Project {
+                        bowCels:[Int:Set<Int>] = [:],reviewCamera:Bool = false,reviewDetails:Bool=false,checkpoint:((String)->Void)? = nil) throws -> Project {
         #if ANIMUSE_FILM_HOST
         // Bound host profiling to fixed labels. Never print a screenplay,
         // shot text, model reply, or anything supplied by the provider.
@@ -12675,9 +12727,10 @@ enum DirectorStage {
                 (specified || !fixed.contains(where:(cameraIntent+" "+board.shots[i].beat).lowercased().contains))
         }
         if directedInk,board.issuedBindings==true {
-            // Frame the same animated layer that actually travels with
-            // the hand. Its owner, orientation and on-screen size can
-            // change across a cut. No pose or prop copy for the camera.
+            // A new drawing may have several inserts. Send measurements
+            // together so one review can direct all of them.
+            let drift=reviewDetails && board.measuredWindows
+            var windows=[DirectorCameraPlan.Spill.Cut]()
             for (i,cut) in cuts.enumerated() where eligible(i) {
                 let shot=board.shots[i]
                 if shot.lens==DirectorBoard.DetailLens.fixture.rawValue {
@@ -12690,17 +12743,20 @@ enum DirectorStage {
                         if includeScenery { throw DirectionFailure("第 \(i+1) 镜缺少指定布景选区。") }
                         continue
                     }
-                    try plateLens(layer,detail:detail,cut:cut,window:board.inkWindow(i),shot:board.inkCamera?.take(i)?.shot,in:&p)
+                    do { try plateLens(layer,detail:detail,cut:cut,window:board.inkWindow(i),shot:board.inkCamera?.take(i)?.shot,reviewDrift:drift,in:&p) }
+                    catch let cut as DirectorCameraPlan.Spill { windows+=cut.cuts;continue }
                     p.layers[layer].tags.append("director:detail:\(i+1):"+shot.lens)
                     inserts[i]=p.layers[layer].id
                     continue
                 }
                 guard shot.lens==DirectorBoard.DetailLens.held.rawValue,let id=shot.prop else { continue }
                 guard let slot=possessions[id]?.layer else { throw DirectionFailure("持物特写缺少原始道具图层。") }
-                try heldLens(slot,cut:cut,issued:true,window:board.inkWindow(i),shot:board.inkCamera?.take(i)?.shot,in:&p)
+                do { try heldLens(slot,cut:cut,issued:true,window:board.inkWindow(i),shot:board.inkCamera?.take(i)?.shot,reviewDrift:drift,in:&p) }
+                catch let cut as DirectorCameraPlan.Spill { windows+=cut.cuts;continue }
                 p.layers[slot].tags.append("director:detail:\(i+1):"+shot.lens)
                 inserts[i]=p.layers[slot].id
             }
+            if !windows.isEmpty { throw DirectorCameraPlan.Spill(cuts:windows) }
         }
         let trio=rigs.count==3 && directedInk && board.issuedBindings==true && board.novelLayout==true
         if rigs.count==2 || trio,board.originalLook != nil,directedInk || !requestsStageFocus(brief) {
@@ -15088,7 +15144,7 @@ enum DirectorStage {
     // Compose over the union of all the presented object silhouettes
     // and the supporting hand. A lid coming towards the camera must
     // never pump the zoom or lose the open half of the object.
-    private static func heldLens(_ index:Int,cut:Range<Int>,issued:Bool=false,window:[Int]?=nil,shot:Int?=nil,in p:inout Project) throws {
+    private static func heldLens(_ index:Int,cut:Range<Int>,issued:Bool=false,window:[Int]?=nil,shot:Int?=nil,reviewDrift:Bool=false,in p:inout Project) throws {
         let failed=DirectionFailure("手持物特写中物件不可见或运动范围超出可取景区域。请调整握点、动作范围或取景。")
         guard cut.count>=3,p.camera.useTrackCenter,p.layers.indices.contains(index) else { throw failed }
         let object=p.layers[index]
@@ -15108,7 +15164,7 @@ enum DirectorStage {
         guard let sweep,let source=object.art else { throw failed }
         if issued {
             guard span.isFinite,span>0 else { throw failed }
-            try frameInk(sweep,window:window,cut:cut,subjectSpan:span,views:views,shot:shot,in:&p)
+            try frameInk(sweep,window:window,cut:cut,subjectSpan:span,views:views,shot:shot,reviewDrift:reviewDrift,in:&p)
             return
         }
         let axis=sweep.center
