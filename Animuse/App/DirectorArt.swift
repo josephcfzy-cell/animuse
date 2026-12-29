@@ -1257,7 +1257,7 @@ enum DirectorPen {
         guard words.count>=2,["B","P","A","E","S"].contains(words[1]) else { return row }
         let bad=DirectionFailure("笔触指令无效。B 需要起点、控制点、终点和中段宽度，P 在此基础上可成对追加最粗位置 25–75 和收笔力度 0–10，A 需要左右端点和上下高度，E 需要中心和双半径，S 需要 4 至 12 个不重复的坐标点。也可改用闭合的 M/L/Q/C 路径。")
         guard row.utf8.count<=(precise ? 320 : 192),words[0].utf8.count==6,words[0].allSatisfy({ $0.isASCII && $0.isHexDigit }),
-              words.count<=26 else { throw bad }
+              words.count<=(precise && words[1]=="S" ? 28 : 26) else { throw bad }
         var v=try words.dropFirst(2).map { word -> Double in
             if precise {
                 guard let value=DirectorInk.brushNumber(word),
@@ -1333,7 +1333,12 @@ enum DirectorPen {
                 try emit("C",center+a+b*Shapes.kappa,center+b+a*Shapes.kappa,center+b)
             }
         default:
-            guard v.count>=8,v.count%2==0 else { throw bad }
+            // S already closes at the first knot. Some drafts spell out the
+            // seam in full. Only this exact alias defines the same polygon.
+            if precise,v.count>=10,v.count%2==0,v[0]==v[v.count-2],v[1]==v[v.count-1] {
+                v.removeLast(2)
+            }
+            guard (8...24).contains(v.count),v.count%2==0 else { throw bad }
             let points=stride(from:0,to:v.count,by:2).map { Vec2(v[$0],v[$0+1]) }
             let count=points.count
             let axis=points[1]-points[0]
@@ -3355,10 +3360,27 @@ struct DirectorDrawing:Decodable {
             }
             summary.append(note)
         }
+        // Expose which specific marks (not just the largest layer)
+        // cost the artist readability, in the same measured coordinates.
+        var blockers=[String:[Int]]()
+        for i in hidden where top.indices.contains(i) {
+            let name=address(i)
+            if !name.isEmpty { blockers[name,default:[]].append(i) }
+        }
+        let ordered=blockers.keys.sorted {
+            let a=blockers[$0]?.count ?? 0,b=blockers[$1]?.count ?? 0
+            return a==b ? $0<$1 : a>b
+        }
+        for name in ordered.prefix(6) {
+            guard let cells=blockers[name],let start=cells.min(),let end=cells.max(),
+                  let left=cells.map({ $0%side }).min(),let right=cells.map({ $0%side }).max() else { continue }
+            let a=point(start/side*side+left),b=point(end/side*side+right)
+            summary.append("遮挡者 \(name) 覆盖 \(cells.count) 格，受遮挡区域外框 "+xy(a)+" 至 "+xy(b))
+        }
         #if ANIMUSE_FILM_HOST
         if GLM54LiveTest.enabled {
             let areas=order.prefix(6).map { proof.visibleArea[$0] }
-            print("Online silhouette split · \(areas) visible · \(hidden.count) occluded samples · \(summary.count) addressed regions")
+            print("Online silhouette split · \(areas) visible · \(hidden.count) occluded samples · \(min(labels.count,order.count)) addressed regions · \(blockers.count) blocking paths")
         }
         #endif
         let boxStart=xy(Vec2(box.minX,box.minY)),boxEnd=xy(Vec2(box.maxX,box.maxY))

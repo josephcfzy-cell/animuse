@@ -1,4 +1,7 @@
 import Foundation
+#if canImport(zlib)
+import zlib
+#endif
 
 /// Quantize frame boundaries rather than rounding the same duration repeatedly.
 /// At 15 fps this yields 7, 6, 7 centiseconds, not a 5% slow GIF.
@@ -190,7 +193,17 @@ public enum APNGEncoder {
         }
         var out=Data([137,80,78,71,13,10,26,10])
         out.append(chunk("IHDR",be32(width)+be32(height)+[8,2,0,0,0]))
+        // Flat cel artwork compresses well. Keep this independent of
+        // the application's optional streaming APNG encoder hook.
+        #if canImport(zlib)
+        var length=compressBound(uLong(rows.count))
+        var bytes=[UInt8](repeating:0,count:Int(length))
+        guard compress2(&bytes,&length,rows,uLong(rows.count),5)==Z_OK,length>0,length<=bytes.count else { return nil }
+        bytes.removeLast(bytes.count-Int(length))
+        out.append(chunk("IDAT",bytes))
+        #else
         out.append(chunk("IDAT",zlib(rows)))
+        #endif
         out.append(trailer)
         return out.count<=768*1024 ? out : nil
     }

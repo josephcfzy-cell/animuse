@@ -168,10 +168,15 @@ enum DirectorInk:String,Sendable {
                 } else { ok=false }
                 guard !ok,issues.count<8 else { continue }
                 let words=path.split(whereSeparator:{ $0.isWhitespace || $0=="," })
-                let code=words.count>1 && ["M","B","P","S","T","A","E","D","R","K","F"].contains(words[1]) ? String(words[1]) : "?"
+                let code=words.count>1 && ["M","B","P","S","T","A","E","D","R","K","F","G","I"].contains(words[1]) ? String(words[1]) : "?"
                 var message="layer \(index+1), paths[\(i)] \(code)"
                 let args=words.dropFirst(2).compactMap { Double($0) }.filter { (-9999.0...9999.0).contains($0) }
-                if code != "M" { message+=" \(args.count) numbers \(Array(args.prefix(32)))" }
+                if code != "M" {
+                    message+=" \(args.count) numbers \(Array(args.prefix(32)))"
+                    if code=="S" {
+                        message+=". Use 4 to 12 distinct x,y knots, no duplicated points inside the curve or collinear-only outline. For corners use a closed M/L/Q/C path."
+                    }
+                }
                 else if let row,let points=coordinates(row,withinCanvas:false) {
                     let pairs=stride(from:0,to:points.count,by:2)
                     let xs=pairs.map { points[$0] },ys=pairs.map { points[$0+1] }

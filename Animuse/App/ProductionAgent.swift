@@ -560,7 +560,21 @@ struct DirectorBoard: Codable, Equatable {
                 guard case let .parts(chosen)?=error.correction else { throw first }
                 names.formUnion(chosen)
             }
-            guard (1...4).contains(names.count) else { throw first }
+            // A late actor repair accepts at most three parts. Combining
+            // unrelated checks (e.g. a knee and an obscured body) can
+            // exhaust that scope without ever inviting an actual edit.
+            // Fix one complete unit first, then remeasure every condition.
+            let independent=failures.contains { issue in
+                guard case let .parts(parts)?=issue.correction else { return false }
+                return Set(parts).count<names.count && parts.count>=2
+            }
+            if names.count>3 || independent {
+                #if ANIMUSE_GLM_LIVE
+                print("Online isolated repair · \(failures.count) faults · \(names.count) layers · \(first.correction?.label ?? "-") first")
+                #endif
+                throw first
+            }
+            guard !names.isEmpty else { throw first }
             let ordered=pieces.map(\.part).filter(names.contains)
             throw DirectionFailure(failures.map(\.message).joined(separator:"\n"),redraw:.parts(ordered))
         }
@@ -5389,6 +5403,7 @@ struct DirectorService {
             case .character: allowed=type==DirectorDrawing.self || type==DirectorDrawing.Speaking.self
             case .detail: allowed=type==DirectorDetail.self
             case .polish: allowed=polish
+            case .pen: allowed=pen
             case .form: allowed=form
             case .set,.object: allowed=finishing
             case .posture: allowed=posture
@@ -5437,12 +5452,16 @@ struct DirectorService {
         // Index-only repairs do not consume the opportunity to fix
         // geometry first measurable after the index has been approved.
         var registrationReceipts=Set<String>()
+        // Adjacent local repairs may be independent. One credit only
+        // when a valid reply leaves a new, disjoint one- or two-part
+        // issue on the submitted figure. No whole-sheet extension.
+        var independentCredit=0
         // Continue scanning a large signed sheet only while the model
         // has actually cleared a complete batch of different addresses.
         let maxContinuations=drawing ? 5 : 0
         var continuations=0
         var completedRows=Set<String>()
-        var paintLimit:Int { regularLimit+extra+submittedCuts.count+keyCredit+joinCredit+exposureCredit+gradeCredit+registrationReceipts.count+continuations }
+        var paintLimit:Int { regularLimit+extra+independentCredit+submittedCuts.count+keyCredit+joinCredit+exposureCredit+gradeCredit+registrationReceipts.count+continuations }
         // Facial registration is checked against the final accepted head.
         // Reserve two narrowly scoped revisions even after a long sequence
         // of limb repairs. These cannot request another body or head.
@@ -6241,6 +6260,10 @@ struct DirectorService {
                     // At most one credit per kind of prior local repair,
                     // only after a valid reply and a different next fault.
                     let latest=(error as? DirectionFailure)?.correction
+                    if independentCredit==0,case let .parts(old)?=correction,case let .parts(next)?=latest,
+                       (1...2).contains(old.count),(1...2).contains(next.count),Set(old).isDisjoint(with:next) {
+                        independentCredit=1
+                    }
                     switch correction {
                     case .eyeBinding?,.actorMotion?,.toeMarks?:
                         if let correction,let latest,correction.label != latest.label {
@@ -6296,7 +6319,11 @@ struct DirectorService {
                         switch action {
                         case .eyeBinding?,.shade?,.seams?,.toeMarks?,.mouths?,.faceMap?,.limbs?,.actorMotion?,.actorGround?: canPaint=true
                         case let .parts(names)?:
-                            canPaint=names.count==1 || (groundFeet && names.count==2 && Set(names)==Set(["近腿","远腿"]))
+                            // A measured overlap and the layer obscuring it
+                        // are one repair. Both have to be seen together.
+                        let obscured=names.contains("躯干") || names.contains("头")
+                        canPaint=names.count==1 || (names.count==2 &&
+                            (obscured || (groundFeet && Set(names)==Set(["近腿","远腿"]))))
                         default: break
                         }
                     }
@@ -8497,12 +8524,12 @@ extension DirectorService {
                                       accepted:T,validate:@MainActor (T)throws -> Void)
     async throws -> (DirectorDetail,T)? {
         let subject=try area.applied(face)
-        guard let study=try area.penStudy(face,subject:subject,brief:brief) else { return nil }
+        guard let study=try area.penStudy(face,subject:subject,brief:brief,withView:inspectOwnInk) else { return nil }
         let previous=Set(try area.loosePaint(face,subject).flatMap(\.addresses))
         let room=area.accentRoom(subject)
         let decision:DirectorDetail.Inking
         do {
-            decision=try await ask(DirectorDetail.Inking.self,system:DirectorDetail.Inking.instructions,input:study) { plan in
+            decision=try await ask(DirectorDetail.Inking.self,system:DirectorDetail.Inking.instructions,input:study.text,inkView:study.proof) { plan in
                 let next=try plan.drawing(face,room:room)
                 do {
                     let result=try area.applied(next)

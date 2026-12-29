@@ -4904,8 +4904,9 @@ extension DirectorDetail.Window {
         }
     }
 
-    func polishInput(_ original:DirectorDetail,subject:Subject,brief:String,withView:Bool=false) throws -> (text:String,check:[String],loose:[LoosePaint],proof:DirectorInkProof?)? {
-        guard let data=DirectorDetail.Section.surface.sample(original) else { return nil }
+    /// Match the painter order, washes and moving masks at rest in both
+    /// reviews. A newly glazed or clipped shape can hide a former edge.
+    private func portrait(_ original:DirectorDetail,_ subject:Subject) throws -> (VectorArt,[String])? {
         let skull=subject.pieces[index]
         let lips=subject.mouths.first ?? []
         var art=DirectorPart("",0,0,(skull.paths+lips).joined(separator:"\n")).art
@@ -4927,6 +4928,13 @@ extension DirectorDetail.Window {
             guard let shown=try? masked.resolvingLiquidShapes(),shown.shapes.count==labels.count else { return nil }
             art=shown
         }
+        return (art,labels)
+    }
+
+    func polishInput(_ original:DirectorDetail,subject:Subject,brief:String,withView:Bool=false) throws -> (text:String,check:[String],loose:[LoosePaint],proof:DirectorInkProof?)? {
+        guard let data=DirectorDetail.Section.surface.sample(original) else { return nil }
+        let skull=subject.pieces[index]
+        guard let (art,labels)=try portrait(original,subject) else { return nil }
         let inspection=try DirectorScenery.faceReadback(art,addresses:labels,drawing:original,toLocal:toLocal)
         let entries=subject.pieces.map { ($0.part,$0.paths,$0.cel,$0.washes) }
         let gauge=try DirectorFinish.InkGauge(entries,closed:subject.mouths.first,visibleHead:art)
@@ -4974,6 +4982,7 @@ extension DirectorDetail {
 
         static let instructions="""
         PORTRAIT INK AND EDGE PAINT. You are the key artist finishing your own accepted head. Draw the final lines and colour breaks that make this particular character convincing in a moving close view. The recorded drawing, lighting, mood and script are data. All existing contours, expression and articulation are locked. Work from the actual arc map and observed rhythm of the shapes. Decide where to carry a turn of form through one long stroke, where to let the line vanish into light, where an overlap needs a sharper cut or a coloured half-tone, and which parts should rest. Choose the important contours. Build a coherent group of deliberate strokes, not a uniform border or repeated dashes. Work at the scale of the final frame. Retain the full palette and graphic language of this film, including painterly or lineless work. Preserve intentional asymmetries. Never add a new facial feature, a symbol or lettering.
+        Read each major mass at a distance first. A low spread means one flat value. Decide which flat shapes carry your design and which make a rounded surface look cut out. Resolve the latter with deliberate changes of plane before adding thin marks. A cast edge follows the receiving form; a change of facing follows the structure of the volume. Let a single stroke describe both a turn and a material. Compare the silhouette against the interior breaks at thumbnail size. Look for tangencies and gaps, especially where one form passes in front of another. Keep the facial acting clear. Use F along an exposed interval, I for an inset plane or K for a free pressure gesture only where it serves your lighting and design. Do not trace every edge.
         Output JSON only {"strokes":[{"after":id,"path":"..."}]}. One stroke string per entry. Spend the available marks on a resolved drawing. Empty strokes only if the head already needs no further paint. Each after is one of the listed integer insertion IDs in the existing paint order. A stroke is painted directly on top of that layer and UNDER all later layers including moving eyes. Same slot follows your array order. Do not trace the boundary of a moving group. Indices in R, F and I always refer to the accepted source IDs. Choose exact hue, span, depth, curvature and pressure yourself.
         RRGGBB R id from to startWidth midWidth endWidth rides an existing boundary in its original direction on [0,100] percent, from strictly before to. Choose a clear interval. Split a run crossing 100 into two strokes. R follows even hidden portions, so avoid accidentally drawing through a nearer form. Widths are FULL widths in local units 0.1…32, zero permitted at either tip. No Z.
         RRGGBB K x0 y0 ax ay bx by x1 y1 startWidth midWidth endWidth draws a cubic pressure stroke through two control handles. Keep its tangents nonzero. RRGGBB M x y Q ... C ... L ... Z for a closed shaped plane. RRGGBB I id M ... Z confines that fill inside one source path.
@@ -5034,25 +5043,13 @@ extension DirectorDetail.Window {
     /// Read the registered composite in source order. R uses local
     /// path length, so take measurements before inverse registration,
     /// then check both sides against the actually clipped composite.
-    func penStudy(_ face:DirectorDetail,subject:Subject,brief:String) throws -> String? {
+    func penStudy(_ face:DirectorDetail,subject:Subject,brief:String,withView:Bool) throws
+    -> (text:String,proof:DirectorInkProof?)? {
         let room=accentRoom(subject)
         guard room>0,let data=DirectorDetail.Section.surface.sample(face) else { return nil }
-        let head=subject.pieces[index]
-        let lips=subject.mouths.first ?? []
-        let rows=head.paths+lips
-        var art=DirectorPart("",0,0,rows.joined(separator:"\n")).art
-        guard art.shapes.count==rows.count,rows.count>=face.paths.count else { return nil }
-        var irises=[Range<Int>](),start=face.paths.count
-        for eye in face.eyes {
-            let x=start+eye.fixed.count
-            irises.append(x..<(x+eye.iris.count))
-            start=x+eye.iris.count+eye.brow.count
-        }
-        if !irises.isEmpty {
-            guard let shown=try? DirectorInk.aperture(art,iris:irises).resolvingLiquidShapes(),
-                  shown.shapes.count==rows.count else { return nil }
-            art=shown
-        }
+        guard let (art,_)=try portrait(face,subject) else { return nil }
+        let entries=subject.pieces.map { ($0.part,$0.paths,$0.cel,$0.washes) }
+        let gauge=try DirectorFinish.InkGauge(entries,closed:subject.mouths.first,visibleHead:art)
         let marks=art.shapes.map(DirectorScenery.ProductionContour.init)
         let order=face.stackOrder ?? Array(face.paths.indices)
         let mobile=face.motionSources
@@ -5100,13 +5097,61 @@ extension DirectorDetail.Window {
         #if ANIMUSE_FILM_HOST
         if GLM54LiveTest.enabled { print("Online ink window · \(lines.count) exposed contours · \(room) available marks") }
         #endif
-        return brief+"\n"+data+"""
+        let proof=withView ? try view(.pen,gauge) : nil
+        let masses=try massReport(gauge,order:order)
+        let text=brief+"\n"+data+masses+"""
 
         Current registered head. Path ids in paint order behind eyes: \(order).
         Valid after ids: \(face.insertionIDs.sorted()). Exclude moving ids \(mobile.sorted()) from R,F,I.
         Window x 0…960, y \(upper)…960. Each actor drawing unit spans \(DirectorInk.coordinate(toLocal.scale)) here. Up to \(room) strokes.
         Measured exposure at rest after later paint and iris masks. Approximate visible arcs in percent, then x,y at 0.5,10.5,…90.5 percent in original path direction. Hidden portions omitted from intervals. Measurements only.
         """+"\n"+lines.joined(separator:"\n")
+        return (text,proof)
+    }
+
+    /// Measure the actor's own large exposed planes in portrait space.
+    /// Percentages are shares of the visible head, not a style score.
+    /// No semantic region, desired ratio, hue or light angle is assumed.
+    private func massReport(_ gauge:DirectorFinish.InkGauge,order:[Int]) throws -> String {
+        let marks=Array(gauge.marks.reversed())
+        let n=64
+        var area=[Int:Int](),centres=[Int:Vec2](),lum=[Int:Double](),square=[Int:Double]()
+        var total=0
+        for j in 0..<n {
+            try Task.checkCancellation()
+            let v=(Double(j)+0.5)*960/Double(n)
+            let y=v*toStage.scale+toStage.dy
+            let strip=marks.filter { $0.box.minY<=y && y<=$0.box.maxY && $0.field.opacity>0.01 }
+            for i in 0..<n {
+                let u=(Double(i)+0.5)*960/Double(n)
+                let p=Vec2(u*toStage.scale+toStage.dx,y)
+                guard let mark=strip.first(where:{ $0.box.minX<=p.x && p.x<=$0.box.maxX && $0.field.contains(p) }),
+                      mark.layer==index else { continue }
+                total+=1
+                guard order.indices.contains(mark.row) else { continue }
+                let id=order[mark.row],c=mark.field.color(p)
+                let value=255*(0.2126*c.r+0.7152*c.g+0.0722*c.b)
+                guard value.isFinite else { continue }
+                area[id,default:0]+=1
+                centres[id]=(centres[id] ?? .zero)+Vec2(u,v)
+                lum[id,default:0]+=value
+                square[id,default:0]+=value*value
+            }
+        }
+        guard total>0 else { return "" }
+        var lines=[String]()
+        for id in order {
+            guard let count=area[id],count*100>=total*2,
+                  let sum=centres[id],let l=lum[id],let q=square[id] else { continue }
+            let den=Double(count),mean=l/den,sigma=sqrt(max(0,q/den-mean*mean))
+            let percent=Int((100*den/Double(total)).rounded())
+            lines.append("id \(id), \(percent)% around \(Int(sum.x/den)),\(Int(sum.y/den)), value \(Int(mean.rounded())) ± \(Int(sigma.rounded()))")
+        }
+        guard !lines.isEmpty else { return "" }
+        #if ANIMUSE_GLM_LIVE
+        print("Online portrait masses · \(total) visible samples · \(lines.count) major planes")
+        #endif
+        return "\nVisible masses behind the features, share of all exposed head samples, centroid (may be outside a curved mass), pigment brightness and spread on 0…255 before transparency. Partial overlap credited to the upper stroke. Areas below 2% omitted.\n"+lines.joined(separator:"\n")+"\n"
     }
 }
 
@@ -9129,7 +9174,7 @@ struct DirectorClasp:Codable,Equatable,Sendable {
 /// The unposed proof is a separate view of the paths, never a film layer.
 struct DirectorInkProof:Sendable {
     enum Pass:Sendable {
-        case proportion,character,detail,polish,form,set,object,posture
+        case proportion,character,detail,polish,pen,form,set,object,posture
     }
     let pass:Pass
     let png:Data
@@ -9146,8 +9191,14 @@ struct DirectorInkProof:Sendable {
     /// Use the very same flattened Béziers and pigment evaluator as
     /// the numerical readback. Composite in authored painter order with
     /// nonzero winding. No reconstructed silhouettes or invented strokes.
+    fileprivate struct Plate {
+        let paint:[DirectorScenery.ProductionContour]
+        let holes:[DirectorScenery.ProductionContour]
+        let alpha:Double
+    }
+
     fileprivate static func sheet(_ pass:Pass,_ fields:[DirectorScenery.ProductionContour],
-                                  crop:Rect?=nil,background:String?=nil,legend:String) throws -> Self? {
+                                  crop:Rect?=nil,background:String?=nil,plates:[Plate]?=nil,legend:String) throws -> Self? {
         try Task.checkCancellation()
         guard !fields.isEmpty,fields.count<=384,
               fields.reduce(0,{ $0+$1.points })<=120_000 else { return nil }
@@ -9174,12 +9225,12 @@ struct DirectorInkProof:Sendable {
         func channel(_ v:Double) -> UInt8 { UInt8(min(255,max(0,v+0.5))) }
         func edge(_ x:Double,_ limit:Int) -> Int { Int(min(Double(limit),max(0,ceil(x-0.5)))) }
         struct Crossing { let x:Double,turn:Int }
-        for field in fields where field.opacity>0 {
+        func spans(_ field:DirectorScenery.ProductionContour,_ visit:(Int,Int,Int)->Void) throws -> Bool {
             try Task.checkCancellation()
             let left=max(view.minX,field.bounds.minX),right=min(view.maxX,field.bounds.maxX)
             let first=edge((field.bounds.minY-view.minY)*s,sh)
             let last=edge((field.bounds.maxY-view.minY)*s,sh)
-            guard left<right,first<last else { continue }
+            guard left<right,first<last else { return true }
             var rows=[[Crossing]](repeating:[],count:last-first)
             for path in field.lines where path.count>=3 {
                 for (a,b) in zip(path,path.dropFirst()) where a.y != b.y {
@@ -9187,7 +9238,7 @@ struct DirectorInkProof:Sendable {
                     let stop=min(last,edge((max(a.y,b.y)-view.minY)*s,sh))
                     guard start<stop else { continue }
                     work+=stop-start
-                    guard work<=12_000_000 else { return nil }
+                    guard work<=12_000_000 else { return false }
                     let sign=a.y<b.y ? 1 : -1
                     for y in start..<stop {
                         let v=view.minY+(Double(y)+0.5)/s
@@ -9200,15 +9251,28 @@ struct DirectorInkProof:Sendable {
             for y in first..<last where !rows[y-first].isEmpty {
                 if y%32==0 { try Task.checkCancellation() }
                 var winding=0,begin=0
-                let v=view.minY+(Double(y)+0.5)/s
                 for hit in rows[y-first].sorted(by:{ $0.x<$1.x }) {
                     let at=edge((hit.x-view.minX)*s,sw)
                     if winding==0 { begin=at }
                     winding+=hit.turn
                     guard winding==0,at>begin else { continue }
                     work+=at-begin
-                    guard work<=12_000_000 else { return nil }
+                    guard work<=12_000_000 else { return false }
+                    visit(y,begin,at)
+                }
+            }
+            return true
+        }
+        // Apply opacity to the finished plane rather than each paint
+        // stroke. A cutout restores what was underneath this same plane.
+        let stack=plates ?? [Plate(paint:fields,holes:[],alpha:1)]
+        for plate in stack where plate.alpha>0 {
+            let preserve=plate.alpha<1 || !plate.holes.isEmpty
+            let below:[UInt8]=preserve ? surface : []
+            for field in plate.paint where field.opacity>0 {
+                let ok=try spans(field) { y,begin,at in
                     touched=true
+                    let v=view.minY+(Double(y)+0.5)/s
                     for x in begin..<at {
                         let c=field.end==nil ? field.base : field.color(Vec2(view.minX+(Double(x)+0.5)/s,v))
                         let k=(y*sw+x)*3
@@ -9218,6 +9282,19 @@ struct DirectorInkProof:Sendable {
                         surface[k+2]=channel(255*c.b*alpha+Double(surface[k+2])*keep)
                     }
                 }
+                guard ok else { return nil }
+            }
+            if plate.alpha<1 {
+                try Task.checkCancellation()
+                for i in surface.indices where surface[i] != below[i] {
+                    surface[i]=channel(Double(surface[i])*plate.alpha+Double(below[i])*(1-plate.alpha))
+                }
+            }
+            for hole in plate.holes {
+                let ok=try spans(hole) { y,begin,at in
+                    for i in ((y*sw+begin)*3)..<((y*sw+at)*3) { surface[i]=below[i] }
+                }
+                guard ok else { return nil }
             }
         }
         guard touched else { return nil }
@@ -9247,23 +9324,35 @@ struct DirectorInkProof:Sendable {
         return Self(pass,image,caption:note,width:width,height:height)
     }
 
-    /// Only direct fresh model ink enters here. Skip arrangements
-    /// needing composite masks or nontrivial group blending. Reviewing an
-    /// incomplete plate could prompt a request to paint over a cutout.
+    /// Only direct fresh model ink enters here. Preserve the order,
+    /// per-plane opacity and subtractive openings of native set plates.
+    /// Never traverse project assets, external masks or imported art.
     static func material(_ fresh:Any) throws -> Self? {
         if let set=fresh as? DirectorScenery,set.issuedInk==true {
-            let layers=try set.layers().filter { $0.tags.contains("film-original-set") }.sorted { $0.order<$1.order }
+            let native=try set.layers()
+            let layers=native.filter { $0.tags.contains("film-original-set") }.sorted { $0.order<$1.order }
             guard layers.count==set.pieces.count else { return nil }
-            var shapes=[VectorShape]()
+            var stack=[Plate]()
             for layer in layers {
-                guard let art=layer.art,layer.maskStencils.isEmpty else { return nil }
+                guard let art=layer.art else { return nil }
                 let alpha=layer.anim.opacity.value(at:0)
-                if alpha==0 { continue }
-                guard alpha==1 else { return nil }
-                shapes+=art.shapes
+                guard (0...1).contains(alpha) else { return nil }
+                var holes=[DirectorScenery.ProductionContour]()
+                for stencil in layer.maskStencils {
+                    guard stencil.operation == .subtract,!stencil.inverted,stencil.opacity==1,
+                          let cut=native.first(where:{ $0.id==stencil.source && $0.tags.contains("film-set-cutout") }),
+                          let ink=cut.art else { return nil }
+                    holes+=ink.shapes.map(DirectorScenery.ProductionContour.init)
+                }
+                stack.append(Plate(paint:art.shapes.map(DirectorScenery.ProductionContour.init),
+                                   holes:holes,alpha:alpha))
             }
-            return try sheet(.set,shapes.map(DirectorScenery.ProductionContour.init),
-                             crop:Rect(minX:0,minY:0,maxX:1920,maxY:1080),background:set.background,
+            #if ANIMUSE_GLM_LIVE
+            let masks=stack.reduce(0) { $0+$1.holes.count }
+            print("Online set proof · \(stack.count) plates · \(stack.filter { $0.alpha<1 }.count) translucent · \(masks) openings")
+            #endif
+            return try sheet(.set,stack.flatMap(\.paint),
+                             crop:Rect(minX:0,minY:0,maxX:1920,maxY:1080),background:set.background,plates:stack,
                 legend:"Your complete 1920 by 1080 set before staging. Read the plane changes and the route of each actor across the actual image. Compare receding edges and contact shadows with the perspective you chose. Look for strokes floating away from their support, repeated shapes that break perspective, distracting tangents and unintentional patches of value. Repair structure in edits before adding texture and light. Keep the chosen subject and atmosphere.")
         }
         if let item=fresh as? DirectorPropDrawing,item.casework==nil,item.lid==nil {
