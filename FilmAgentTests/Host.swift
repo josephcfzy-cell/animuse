@@ -11,7 +11,7 @@ enum PlannerKind { case builtin, onDevice, cloud }
 actor GLM54LiveTest {
     static let enabled=Array(CommandLine.arguments.dropFirst())==["--glm54-live"]
     static let ownInk=enabled && ProcessInfo.processInfo.environment["ANIMUSE_GLM54_REVIEW_OWN_INK"]=="1"
-    static let proofStages:Set<String>=["character","proportion","detail","polish","figureForm","finish"]
+    static let proofStages:Set<String>=["character","proportion","detail","polish","figureForm","finish","posture"]
     private var proofCount=0
     /// Confirm the exact Messages payload before starting the transfer.
     /// No request headers, decoded provider data or credentials are logged.

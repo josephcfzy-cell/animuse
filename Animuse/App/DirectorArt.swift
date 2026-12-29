@@ -10441,6 +10441,13 @@ struct DirectorPropDrawing: Codable, Sendable {
         /// Same winding, segment intersections and gap measurement for
         /// figures and hand props. An overlapping box is not a paint join.
         static func components(_ shapes:[VectorShape],contact:[Vec2]=[]) throws -> [Report] {
+            try connections(shapes,contact:contact).map(\.gap)
+        }
+        struct Connection {
+            let gap:Report
+            let detached,attached:Int
+        }
+        static func connections(_ shapes:[VectorShape],contact:[Vec2]=[]) throws -> [Connection] {
             guard shapes.count<=128 else { throw DirectorInk.required }
             let outlines=shapes.map(DirectorScenery.ProductionContour.init)
             let active=outlines.indices.filter { outlines[$0].opacity>0.01 && !outlines[$0].bounds.isEmpty }
@@ -10471,11 +10478,12 @@ struct DirectorPropDrawing: Codable, Sendable {
                 if score>weight { main=id;weight=score }
             }
             guard let root=sets[main] else { throw DirectorInk.required }
-            var result=[Report]()
+            var result=[Connection]()
             func xy(_ p:Vec2) -> [Double] { [p.x,p.y].map { ($0*1000).rounded()/1000 } }
             for id in sets.keys.sorted() where id != main {
                 guard let ids=sets[id] else { continue }
                 var near:Separation?
+                var from=0,to=0
                 for i in ids {
                     let box=outlines[i].bounds
                     let sorted=root.sorted {
@@ -10484,13 +10492,18 @@ struct DirectorPropDrawing: Codable, Sendable {
                     for j in sorted {
                         let limit=near?.squared ?? Double.infinity
                         if Separation.lower(box,outlines[j].bounds)>=limit { break }
-                        if let closer=try Separation.best(outlines[i],outlines[j],limit:limit) { near=closer }
+                        if let closer=try Separation.best(outlines[i],outlines[j],limit:limit) {
+                            near=closer
+                            from=i
+                            to=j
+                        }
                     }
                 }
                 guard let found=near else { throw DirectorInk.required }
                 let grip=contact.contains { q in ids.contains { outlines[$0].contains(q) } }
-                result.append(.init(members:ids,nearestOnGroup:xy(found.a),nearestOnBody:xy(found.b),
-                                    gap:(sqrt(found.squared)*1000).rounded()/1000,containsGrip:grip))
+                let info=Report(members:ids,nearestOnGroup:xy(found.a),nearestOnBody:xy(found.b),
+                                gap:(sqrt(found.squared)*1000).rounded()/1000,containsGrip:grip)
+                result.append(.init(gap:info,detached:from,attached:to))
             }
             return result
         }

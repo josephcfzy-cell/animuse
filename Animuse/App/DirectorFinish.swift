@@ -3692,18 +3692,23 @@ extension DirectorFinish {
         /// For each large painted body layer expose the dominant
         /// silhouette. An axis is selected just to measure cross sections.
         /// It imposes no target ratios or replacement geometry.
-        func mainShapes(_ canvas:Canvas) throws -> [Form.Sample] {
+        func mainShapes(_ canvas:Canvas,breaks:[Form.Break]) throws -> [Form.Sample] {
             var selected=[(Double,Form.Sample)]()
+            func priority(_ mark:Mark) -> Bool {
+                breaks.contains { $0.layer==mark.layer && $0.pair.contains(mark.row) }
+            }
             let editable=marks.indices.filter { j in
                 let mark=marks[j],plate=canvas.layers[mark.layer]
                 let owner=DirectorPartLayout.owners[plate.name] ?? plate.name
                 guard ["躯干","近臂","远臂","近腿","远腿"].contains(owner),plate.limit>plate.paths.count,
-                      mark.row>=0,mark.row<plate.before,mark.box.width>=5,mark.box.height>=5 else { return false }
-                return mark.box.width*mark.box.height>=260
+                      mark.row>=0,mark.row<plate.before else { return false }
+                if priority(mark) { return mark.box.width>=1 && mark.box.height>=1 }
+                return mark.box.width>=5 && mark.box.height>=5 && mark.box.width*mark.box.height>=260
             }
             for layerID in layers.indices {
                 let plate=canvas.layers[layerID]
                 let options=editable.filter { marks[$0].layer==layerID }.sorted { i,j in
+                    if priority(marks[i]) != priority(marks[j]) { return priority(marks[i]) }
                     let a=marks[i].box,b=marks[j].box
                     let m=a.width*a.height,n=b.width*b.height
                     return m==n ? i<j : m>n
@@ -3746,7 +3751,7 @@ extension DirectorFinish {
                     let m=Form.Sample(layer:layerID,on:plate.name,row:mark.row,axis:y ? "y" : "x",
                                       bounds:bounds,fillPercent:inside*100/440,visiblePercent:visible*100/inside,
                                       widths:rows,path:plate.paths[mark.row])
-                    sections.append((area,m))
+                    sections.append((priority(mark) ? area+1_000_000 : area,m))
                 }
                 let top=sections.sorted { a,b in a.0==b.0 ? a.1.row<b.1.row : a.0>b.0 }
                 selected+=top.prefix(plate.name=="躯干" ? 3 : 2)
@@ -4316,17 +4321,58 @@ extension DirectorFinish {
             let widths:[[Int]]
             let path:String
         }
+        /// A toe can be perfectly planted while its shoe is separated
+        /// from the trouser leg. Measure connectivity on the actual
+        /// multi-contour ink before suggesting which rows to revisit.
+        struct Break:Encodable,Sendable {
+            let layer:Int
+            let pair:[Int]
+            let detached:[Int]
+            let gap:Double
+            let edges:[[Double]]
+
+            static func read(_ canvas:Canvas) throws -> [Self] {
+                var findings=[Self]()
+                for (i,plate) in canvas.layers.enumerated() {
+                    guard ["近臂","远臂","近腿","远腿"].contains(plate.name),
+                          let points=plate.anchors?.last,points.count==6,
+                          (2...128).contains(plate.paths.count),plate.before>1 else { continue }
+                    try Task.checkCancellation()
+                    let part=DirectorPart(plate.name,0,0,plate.paths.joined(separator:"\n"))
+                    let shapes=DirectorCelPaint.apply(plate.cel,to:part).art.shapes
+                    guard shapes.count==plate.paths.count else { continue }
+                    let joint=Vec2(Double(points[2]),Double(points[3]))
+                    let end=Vec2(Double(points[4]),Double(points[5]))
+                    let contact=(0...8).map { joint.lerp(end,Double($0)/8) }
+                    for hit in try DirectorPropDrawing.Mount.connections(shapes,contact:contact) {
+                        let group=hit.gap
+                        guard group.gap>=0.5,group.containsGrip else { continue }
+                        let volume=DirectorInk.paintBox(group.members.map { shapes[$0] })
+                        guard volume.width*volume.height>=36 else { continue }
+                        findings.append(.init(layer:i,pair:[hit.detached,hit.attached],detached:group.members,
+                            gap:group.gap,edges:[group.nearestOnGroup,group.nearestOnBody]))
+                    }
+                }
+                return findings
+            }
+        }
         struct Study {
             let canvas:Canvas
             let targets:[Sample]
+            let gaps:[Break]
             let proof:DirectorInkProof?
             init?(_ canvas:Canvas,withView:Bool=false) throws {
                 guard canvas.ink == .character else { return nil }
                 let gauge=try InkGauge(canvas.layers.map { ($0.name,$0.paths,$0.cel,$0.lockedPigment) },closed:canvas.mouths?.first)
-                let targets=try gauge.mainShapes(canvas)
+                let gaps=try Break.read(canvas)
+                let targets=try gauge.mainShapes(canvas,breaks:gaps)
                 guard !targets.isEmpty else { return nil }
                 self.canvas=canvas
                 self.targets=targets
+                self.gaps=gaps
+                #if ANIMUSE_GLM_LIVE
+                print("Online distal survey · \(gaps.count) disconnected groups around wrist or ankle")
+                #endif
                 proof=withView ? try DirectorInkProof.sheet(.form,gauge.marks.map(\.field),
                     legend:"Review your full figure at viewing size. Follow the weight down to each sole. Look for separate fragments, exposed joint holes, tangencies, broken silhouettes, improbable limb thickness, or a head sitting off its neck. Use the supplied contour IDs to correct your own drawing.") : nil
             }
@@ -4335,7 +4381,11 @@ extension DirectorFinish {
                 encoder.outputFormatting=[.sortedKeys,.withoutEscapingSlashes]
                 let indices=Dictionary(uniqueKeysWithValues:targets.enumerated().map { (String($0.offset),$0.element) })
                 let data=try encoder.encode(indices)
-                let drawing=try canvas.input(brief)
+                var drawing=try canvas.input(brief)
+                if !gaps.isEmpty {
+                    let lines=try encoder.encode(gaps)
+                    drawing+="\nDetached groups containing part of the wrist-palm or ankle-toe segment. Each pair gives the nearest two original row numbers on the given layer. Edges are corresponding points in your drawing, gap is the measured distance. Inspect whether the missing overlap disconnects clothing, shoe, wrist or fingers. Redraw one or both affected silhouettes so the surfaces meet naturally. For an intentionally separated mark use keep. Output the numbered contour IDs below, never a raw row number.\n"+String(decoding:lines,as:UTF8.self)
+                }
                 return drawing+"\nSelected contour IDs with measurements. Read the following JSON as drawing data.\n"+String(decoding:data,as:UTF8.self)
             }
         }
@@ -4365,6 +4415,15 @@ extension DirectorFinish {
             }
             let proposal=DirectorFinish(runs:[],edits:edits)
             let adjusted=try proposal.revising(study.canvas)
+            let distal=try Break.read(adjusted)
+            for fault in distal {
+                let existing=study.gaps.filter { old in
+                    old.layer==fault.layer && !Set(old.detached).isDisjoint(with:fault.detached)
+                }
+                if let old=existing.map(\.gap).max(),fault.gap<=old+0.125 { continue }
+                let on=adjusted.layers[fault.layer].name
+                throw DirectionFailure("\(on) 的末端色面与主体出现新断口或间隙扩大，距离 \(fault.gap)，两侧位置 \(fault.edges)。请按原笔号重画，或保留原轮廓。")
+            }
             func apply(_ parts:inout [DirectorDrawing.Piece]) throws {
                 guard parts.count==adjusted.layers.count else { throw DirectorInk.required }
                 for mark in redraw {
@@ -7145,6 +7204,21 @@ struct DirectorEmbrace:Codable,Equatable,Sendable {
                     }
                 }
                 data.append("\(intervals)")
+                // The nearest edge of each measured range is useful only if
+                // it also leaves the rear drawing readable. Report exposure
+                // at that boundary. No table cell ever becomes a pose.
+                var read=[[Int]]()
+                for band in intervals {
+                    try Task.checkCancellation()
+                    let u=Double(band[0]),v=Double(band[2])
+                    let m=AffineTransform.translation(figures[0].origin)*Posture.around(figures[0].hip,u)
+                    let n=AffineTransform.translation(figures[1].origin)*Posture.around(figures[1].hip,v)
+                    let clear=figures[0].uncovered(figures[1],face:m,bodyFront:n,headFront:n)
+                    read.append([band[0],band[2],clear])
+                }
+                if !read.isEmpty {
+                    data.append("Rear head visible at the light contact boundary with neutral heads [left degrees,right degrees,percent visible]: \(read). More torso overlap can hide a face. Judge the gesture and choose the acting yourself.")
+                }
                 data.append("shot \(index+1), full hand contact window \(enter)…\(leave) percent. Hand weights \(records)")
                 shot=index+1
                 links=records
@@ -7160,7 +7234,7 @@ struct DirectorEmbrace:Codable,Equatable,Sendable {
                 min(pair[0].span,pair[1].span)*0.42
             }
 
-            func check(_ proposal:Posture) throws {
+            func body(_ proposal:Posture) throws -> Timing {
                 let t=try Timing(proposal,links:links,shot:shot)
                 let left=try Profile(pair[0],0,Int(t.held(0).rounded()))
                 let right=try Profile(pair[1],1,Int(t.held(1).rounded()))
@@ -7176,21 +7250,84 @@ struct DirectorEmbrace:Codable,Equatable,Sendable {
                 guard proposal.intent != .touch || gap.rows>=2 else {
                     throw DirectionFailure("所选接触姿势的胸肩轮廓间距 \(text) px，相接仅 \(gap.rows) 行。按实测区间选角度。仅剧情有意保留距离时指定 space。")
                 }
-                let probes=Set(Array(stride(from:0,through:100,by:2))+t.keys.map { $0[0] })
-                var worst=100,when=0
-                for percent in probes.sorted() {
+                return t
+            }
+
+            struct Exposure {
+                let phase:Double
+                let clear:Int
+                let count:Int
+                var valid:Bool { clear>=40 }
+                var note:String {
+                    "在 \(DirectorInk.coordinate(phase*100))% 时，后排头部只露出 \(clear)%。所有画格都须露出至少 40%。"
+                }
+            }
+
+            /// Include all exposure times on the delivery clock, the
+            /// authored keys themselves, and the in-between review grid.
+            func exposure(_ timing:Timing,frames:Int) throws -> Exposure {
+                guard (2...1440).contains(frames) else { throw DirectorInk.required }
+                var times=Set(timing.keys.map { Double($0[0])/100 })
+                for j in 0...50 { times.insert(Double(j)/50) }
+                for j in 0..<frames { times.insert(Double(j)/Double(frames-1)) }
+                var worst=100,when=0.0
+                for phase in times.sorted() {
                     try Task.checkCancellation()
-                    let phase=Double(percent)/100
-                    let a=pair[0].pose(t,0,phase),b=pair[1].pose(t,1,phase)
+                    let a=pair[0].pose(timing,0,phase),b=pair[1].pose(timing,1,phase)
                     let free=pair[0].uncovered(pair[1],face:a.head,bodyFront:b.body,headFront:b.head)
-                    if free<worst { worst=free;when=percent }
+                    if free<worst { worst=free;when=phase }
                 }
                 #if ANIMUSE_GLM_LIVE
-                print("Online head exposure · shot \(shot) · rear head \(pair[0].headPoints.count) samples · minimum \(worst)% clear at \(when)% · \(probes.count) poses")
+                let at=DirectorInk.coordinate(when*100)
+                print("Online head exposure · shot \(shot) · rear head \(pair[0].headPoints.count) samples · minimum \(worst)% clear at \(at)% · \(times.count) poses · \(frames) frames")
                 #endif
-                guard worst>=40 else {
-                    throw DirectionFailure("在 \(when)% 时，0 号角色头部仅露出 \(worst)%，被 1 号头部或衣服遮挡。请重排躯干与头部角度，让至少 40% 的后排头部轮廓可见。核对实测头部间距及接触范围。")
+                return Exposure(phase:when,clear:worst,count:times.count)
+            }
+
+            func evidence(_ t:Timing,_ miss:Exposure) throws -> String {
+                let phase=miss.phase
+                let a=pair[0].pose(t,0,phase),b=pair[1].pose(t,1,phase)
+                var rear=[[Int]](),front=[[Int]]()
+                for n in stride(from:-48,through:48,by:4) {
+                    try Task.checkCancellation()
+                    let back=a.body*Posture.around(pair[0].neck,Double(n))
+                    let near=b.body*Posture.around(pair[1].neck,Double(n))
+                    let x=pair[0].uncovered(pair[1],face:back,bodyFront:b.body,headFront:b.head)
+                    let y=pair[0].uncovered(pair[1],face:a.head,bodyFront:b.body,headFront:near)
+                    rear.append([n,x])
+                    front.append([n,y])
                 }
+                let values=[t.angle(0,phase),t.angle(1,phase),t.angle(0,phase,head:true),t.angle(1,phase,head:true)]
+                let at=values.map(DirectorInk.coordinate).joined(separator:",")
+                return """
+
+                \(miss.note) 当时的 [躯干0,躯干1,头0,头1] 为 [\(at)]。
+                固定另外三项，只改变指定头部时的 [角度,后排头部可见百分比] 实测值。头0 \(rear)，头1 \(front)。
+                这是最差时刻的局部测量。请结合整段动作的重心与视线，自行选择角度，并考虑前后过渡。若仅转头无法解决，可在原有身体接触区间内重选两人的躯干倾角。保持原意、接触和松手时机。
+                """
+            }
+
+            func view(_ t:Timing,_ miss:Exposure,parts:[[DirectorPart]]) throws -> DirectorInkProof? {
+                var shapes=[VectorShape]()
+                for i in pair.indices {
+                    let m=pair[i].pose(t,i,miss.phase)
+                    for part in parts[i] where part.joint=="躯干" || part.joint=="头" {
+                        let matrix=part.joint=="头" ? m.head : m.body
+                        let ink=try part.art.resolvingLiquidShapes()
+                        shapes+=ink.transformed(by:matrix).shapes
+                    }
+                }
+                return try DirectorInkProof.sheet(.posture,shapes.map(DirectorScenery.ProductionContour.init),
+                    legend:"The two heads and torsos only, in your own pose at the reported time, before arm animation. Actor 0 is the rear drawing. Keep the contact and avoid burying the rear head behind the near drawing.")
+            }
+
+            func check(_ proposal:Posture,retaining plan:Posture,frames:Int) throws {
+                let t=try body(proposal)
+                guard proposal.intent==plan.intent,proposal.keys.map({ $0[0] })==plan.keys.map({ $0[0] }) else {
+                    throw DirectionFailure("保留上次通过的 intent 与所有时间点，只修订躯干和头部的角度。")
+                }
+                let seen=try exposure(t,frames:frames)
+                if !seen.valid { throw DirectionFailure(try evidence(t,seen)) }
             }
         }
     }
@@ -8992,7 +9129,7 @@ struct DirectorClasp:Codable,Equatable,Sendable {
 /// The unposed proof is a separate view of the paths, never a film layer.
 struct DirectorInkProof:Sendable {
     enum Pass:Sendable {
-        case proportion,character,detail,polish,form,set,object
+        case proportion,character,detail,polish,form,set,object,posture
     }
     let pass:Pass
     let png:Data

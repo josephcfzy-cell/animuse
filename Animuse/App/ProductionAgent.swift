@@ -5391,6 +5391,7 @@ struct DirectorService {
             case .polish: allowed=polish
             case .form: allowed=form
             case .set,.object: allowed=finishing
+            case .posture: allowed=posture
             }
             guard glm,inspectOwnInk,reviewPNGs.isEmpty,allowed,protocolClass==nil else {
                 throw DirectionFailure("原画回看仅限已授权的 GLM‑5.4 本次绘制请求。")
@@ -5608,6 +5609,11 @@ struct DirectorService {
                     switch (error as? URLError)?.code {
                     case .timedOut,.networkConnectionLost,.cannotConnectToHost,.cannotFindHost,
                          .notConnectedToInternet,.dnsLookupFailed,.resourceUnavailable:
+                        unavailable=true
+                    case .unknown where glm && (polish || pen || form || finishing):
+                        // The connection may end without a classified transport
+                        // failure. Keep the already reviewed ink only on an
+                        // optional paint pass. No new request or partial reply.
                         unavailable=true
                     default: break
                     }
@@ -8737,9 +8743,26 @@ extension DirectorService {
         let body:DirectorEmbrace.Posture?
         if board.articulatedContact {
             let study=try DirectorEmbrace.Posture.Study(board,index:index,parts:parts,stage:stage)
-            body=try await ask(DirectorEmbrace.Posture.self,system:DirectorEmbrace.Posture.Study.instructions,
-                               input:DirectorBoard.storyField(brief)+"\n"+study.prompt) { proposal in
-                try study.check(proposal)
+            let script=DirectorBoard.storyField(brief)+"\n"+study.prompt
+            let contract=DirectorEmbrace.Posture.Study.instructions
+            let first=try await ask(DirectorEmbrace.Posture.self,system:contract,input:script) { pose in
+                _=try study.body(pose)
+            }
+            let held=try DirectorEmbrace.Posture.Timing(first,links:study.links,shot:study.shot)
+            let measured=try study.exposure(held,frames:cut.count)
+            if measured.valid { body=first }
+            else {
+                let detail=try study.evidence(held,measured)
+                let proof=inspectOwnInk ? try study.view(held,measured,parts:parts) : nil
+                let note="\nYour accepted contact and times. intent \(first.intent.rawValue), keys \(first.keys)"
+                let correction="\nHEAD VISIBILITY REVISION. Return the same complete JSON schema. Preserve the exact shot, intent, number and times of all keys. Change only angles to recover the rear head at all times. The drawings and contact marks stay locked."
+                body=try await ask(DirectorEmbrace.Posture.self,system:contract+correction,
+                                   input:script+note+detail,inkView:proof) { pose in
+                    try study.check(pose,retaining:first,frames:cut.count)
+                }
+                let summary="重叠姿态复核 · 模型修订第 \(index+1) 镜的角度，保留全部 \(first.keys.count) 个时间点"
+                trace.step(summary)
+                await inkReport?(summary)
             }
         } else { body=nil }
         let sheet=try DirectorEmbrace.Sheet(board,index:index,parts:parts,stage:stage,bodies:body)
