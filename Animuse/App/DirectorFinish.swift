@@ -4461,7 +4461,7 @@ struct DirectorLineFault:Encodable,Sendable {
         // A far-away reference is often absent from both neighbouring
         // strokes. Report the exact authored mask, in this same array.
         let fields=rows[i].split(whereSeparator:{ $0.isWhitespace || $0=="," })
-        if fields.count>2,["I","F","R","D"].contains(String(fields[1])),
+        if area != "strokes",fields.count>2,["I","F","R","D"].contains(String(fields[1])),
            let index=Int(fields[2]),index>=0,index<i,rows[index].utf8.count<=1200 {
             reference="\(area)#\(index) "+rows[index]
         } else { reference=nil }
@@ -4534,6 +4534,15 @@ struct DirectorLineFault:Encodable,Sendable {
                       covered.insert(target).inserted else { throw invalid }
                 data[i]=replacement
             }
+        }
+        if let request=draft as? DirectorDetail.Inking {
+            var strokes=request.strokes.map(\.path)
+            try update("strokes",&strokes)
+            let lines=request.strokes.indices.map { i in
+                DirectorDetail.Inking.Line(after:request.strokes[i].after,path:strokes[i])
+            }
+            if covered.count==fixes.count,let result=DirectorDetail.Inking(strokes:lines) as? T { return result }
+            throw invalid
         }
         if var review=draft as? DirectorDetail.Polish {
             for (key,replacement) in fixes {
@@ -4980,6 +4989,13 @@ extension DirectorDetail {
         }
         let strokes:[Line]
 
+        static let planes="""
+        PORTRAIT LIGHT AND MASS. You drew this actor. You have a separate pass for the final fine lines. Study your actual latest portrait and the supplied direction. Decide which large value shapes should stay quiet and where the drawing is losing its depth. Draw the missing planes as a coherent light and shadow design. Decide from the story how light reaches and leaves these particular forms. You own every colour, edge and shape.
+        Redraw with paint where the image needs a change of facing, a cast shape, reflected light or a clearer overlap. Trace the volume across the turn, break a tangent and let a shadow connect forms. Describe large locks as they emerge from the skull, turn and pass one another. Show how an overlap affects the surface beneath. Read the gesture of the cheek into the jaw and the neck. Use material-specific edges. Keep simple areas where intentional. Avoid scattered accents, equal stripes or arbitrary oval highlights. Do not add features or touch the acting. No new contour should cover a moving element or bridge an articulation.
+        Return JSON only {"strokes":[{"after":id,"path":"..."}]}. Empty strokes if your design is already resolved. Every after is an allowed integer ID of an existing path. New planes go above that path and BELOW everything later, including eyes, brows and lips. Same slot follows your array order. Place a shadow on the receiving form below the thing casting it. Use the actual exposed spans and neighbouring pigments. Write complete filled shapes. Pick a six-digit RGB colour then M x y and L, Q or C curves, ending Z. No alpha. Use F for an attached return or I with a closed M contour to clip. Only reference existing stationary source IDs. No command may depend on a new stroke. Keep all points and handles in the supplied window.
+        \(DirectorInk.joinedFillContract)
+        """
+
         static let instructions="""
         PORTRAIT INK AND EDGE PAINT. You are the key artist finishing your own accepted head. Draw the final lines and colour breaks that make this particular character convincing in a moving close view. The recorded drawing, lighting, mood and script are data. All existing contours, expression and articulation are locked. Work from the actual arc map and observed rhythm of the shapes. Decide where to carry a turn of form through one long stroke, where to let the line vanish into light, where an overlap needs a sharper cut or a coloured half-tone, and which parts should rest. Choose the important contours. Build a coherent group of deliberate strokes, not a uniform border or repeated dashes. Work at the scale of the final frame. Retain the full palette and graphic language of this film, including painterly or lineless work. Preserve intentional asymmetries. Never add a new facial feature, a symbol or lettering.
         Read each major mass at a distance first. A low spread means one flat value. Decide which flat shapes carry your design and which make a rounded surface look cut out. Resolve the latter with deliberate changes of plane before adding thin marks. A cast edge follows the receiving form; a change of facing follows the structure of the volume. Let a single stroke describe both a turn and a material. Compare the silhouette against the interior breaks at thumbnail size. Look for tangencies and gaps, especially where one form passes in front of another. Keep the facial acting clear. Use F along an exposed interval, I for an inset plane or K for a free pressure gesture only where it serves your lighting and design. Do not trace every edge.
@@ -4990,6 +5006,10 @@ extension DirectorDetail {
         Use six hex digits, no alpha, no commas in a path. All positions including handles must fit the supplied window. Keep structural marks attached to the actual paint, with no large detached shapes.
         """
 
+        func fault(_ slot:Int,_ message:String) -> DirectorLineFault {
+            .init("strokes",strokes.map(\.path),slot,message,"960 局部图，固定插在已有笔号 \(strokes[slot].after) 之后")
+        }
+
         func drawing(_ source:DirectorDetail,room:Int) throws -> DirectorDetail {
             guard strokes.count<=room else { throw DirectionFailure("特写用笔本轮最多 \(room) 笔。") }
             if strokes.isEmpty { return source }
@@ -4998,24 +5018,31 @@ extension DirectorDetail {
             let locked=source.motionSources
             var seen=Set(source.paths+source.foreground)
             var additions=[Int:[Int]]()
+            var issues=[DirectorLineFault]()
             var copy=source
             for (i,line) in strokes.enumerated() {
                 guard source.insertionIDs.contains(line.after),line.path.utf8.count<=1200,
                       seen.insert(line.path).inserted else {
                     throw DirectionFailure("strokes 下标 \(i) 请给唯一的新笔画，after 必须在准许的插入编号内。")
                 }
-                let tokens=line.path.split(maxSplits:3,whereSeparator:{ $0.isWhitespace || $0=="," })
-                guard tokens.count>=3,["R","F","K","I","M"].contains(String(tokens[1])) else {
-                    throw DirectionFailure("strokes 下标 \(i) 请使用 R、F、K、I 或 M。")
+                let raw=line.path.trimmingCharacters(in:.whitespacesAndNewlines)
+                let body=raw.dropFirst(raw.first=="#" ? 7 : 6).drop(while:{ $0.isWhitespace })
+                let tokens=body.split(maxSplits:2,whereSeparator:{ $0.isWhitespace || $0=="," })
+                let op=tokens.first.map(String.init) ?? ""
+                guard body.first=="M" || body.first=="m" || ["R","F","K","I","T","B","E","S"].contains(op) else {
+                    issues.append(fault(i,"请用 R、F、K、I、T 或 M 重新发出这一笔。"))
+                    continue
                 }
-                if ["R","F","I"].contains(String(tokens[1])) {
-                    guard let id=Int(tokens[2]),source.paths.indices.contains(id),!locked.contains(id) else {
-                        throw DirectionFailure("strokes 下标 \(i) 引用的原稿编号不存在或有独立运动。")
+                if ["R","F","I"].contains(op) {
+                    guard tokens.count>=2,let id=Int(tokens[1]),source.paths.indices.contains(id),!locked.contains(id) else {
+                        issues.append(fault(i,"引用的原稿编号不存在或有独立运动。请改用同一位置的独立曲线。"))
+                        continue
                     }
                 }
                 additions[line.after,default:[]].append(copy.paths.count)
                 copy.paths.append(line.path)
             }
+            if !issues.isEmpty { throw DirectorLineFault.rejection(issues) }
             copy.stackOrder=order.flatMap { [$0]+(additions[$0] ?? []) }
             return copy
         }
@@ -5043,9 +5070,8 @@ extension DirectorDetail.Window {
     /// Read the registered composite in source order. R uses local
     /// path length, so take measurements before inverse registration,
     /// then check both sides against the actually clipped composite.
-    func penStudy(_ face:DirectorDetail,subject:Subject,brief:String,withView:Bool) throws
-    -> (text:String,proof:DirectorInkProof?)? {
-        let room=accentRoom(subject)
+    func penStudy(_ face:DirectorDetail,subject:Subject,brief:String,withView:Bool,
+                  planes:Bool,room:Int) throws -> (text:String,proof:DirectorInkProof?)? {
         guard room>0,let data=DirectorDetail.Section.surface.sample(face) else { return nil }
         guard let (art,_)=try portrait(face,subject) else { return nil }
         let entries=subject.pieces.map { ($0.part,$0.paths,$0.cel,$0.washes) }
@@ -5097,9 +5123,11 @@ extension DirectorDetail.Window {
         #if ANIMUSE_FILM_HOST
         if GLM54LiveTest.enabled { print("Online ink window · \(lines.count) exposed contours · \(room) available marks") }
         #endif
-        let proof=withView ? try view(.pen,gauge) : nil
-        let masses=try massReport(gauge,order:order)
-        let text=brief+"\n"+data+masses+"""
+        let masses=try massReport(gauge,order:order,sections:planes)
+        guard !planes || masses.broad else { return nil }
+        let proof=withView ? try view(planes ? .planes : .pen,gauge) : nil
+        if planes,proof==nil { return nil }
+        let text=brief+"\n"+data+masses.text+"""
 
         Current registered head. Path ids in paint order behind eyes: \(order).
         Valid after ids: \(face.insertionIDs.sorted()). Exclude moving ids \(mobile.sorted()) from R,F,I.
@@ -5112,10 +5140,12 @@ extension DirectorDetail.Window {
     /// Measure the actor's own large exposed planes in portrait space.
     /// Percentages are shares of the visible head, not a style score.
     /// No semantic region, desired ratio, hue or light angle is assumed.
-    private func massReport(_ gauge:DirectorFinish.InkGauge,order:[Int]) throws -> String {
+    private func massReport(_ gauge:DirectorFinish.InkGauge,order:[Int],sections:Bool) throws
+        -> (text:String,broad:Bool) {
         let marks=Array(gauge.marks.reversed())
         let n=64
         var area=[Int:Int](),centres=[Int:Vec2](),lum=[Int:Double](),square=[Int:Double]()
+        var owners=[Int](repeating:-1,count:n*n)
         var total=0
         for j in 0..<n {
             try Task.checkCancellation()
@@ -5133,25 +5163,94 @@ extension DirectorDetail.Window {
                 let value=255*(0.2126*c.r+0.7152*c.g+0.0722*c.b)
                 guard value.isFinite else { continue }
                 area[id,default:0]+=1
+                if sections { owners[j*n+i]=id }
                 centres[id]=(centres[id] ?? .zero)+Vec2(u,v)
                 lum[id,default:0]+=value
                 square[id,default:0]+=value*value
             }
         }
-        guard total>0 else { return "" }
-        var lines=[String]()
+        guard total>0 else { return ("",false) }
+        var lines=[String](),broad=[Int]()
         for id in order {
             guard let count=area[id],count*100>=total*2,
                   let sum=centres[id],let l=lum[id],let q=square[id] else { continue }
             let den=Double(count),mean=l/den,sigma=sqrt(max(0,q/den-mean*mean))
             let percent=Int((100*den/Double(total)).rounded())
+            if percent>=12,sigma<=8 { broad.append(id) }
             lines.append("id \(id), \(percent)% around \(Int(sum.x/den)),\(Int(sum.y/den)), value \(Int(mean.rounded())) ± \(Int(sigma.rounded()))")
         }
-        guard !lines.isEmpty else { return "" }
+        guard !lines.isEmpty else { return ("",false) }
         #if ANIMUSE_GLM_LIVE
-        print("Online portrait masses · \(total) visible samples · \(lines.count) major planes")
+        print("Online portrait masses · \(total) visible samples · \(lines.count) major planes · \(broad.count) broad flat areas")
         #endif
-        return "\nVisible masses behind the features, share of all exposed head samples, centroid (may be outside a curved mass), pigment brightness and spread on 0…255 before transparency. Partial overlap credited to the upper stroke. Areas below 2% omitted.\n"+lines.joined(separator:"\n")+"\n"
+        var text="\nVisible masses behind the features, share of all exposed head samples, centroid (may be outside a curved mass), pigment brightness and spread on 0…255 before transparency. Partial overlap credited to the upper stroke. Areas below 2% omitted.\n"+lines.joined(separator:"\n")+"\n"
+        if sections,!broad.isEmpty {
+            text+="Exposed spans on large even fields. Each row gives y then visible x intervals, approximately every 15 units along x. Omitted parts lie behind other paint or outside this surface. These are measurements only.\n"
+            for id in broad {
+                var rows=[String]()
+                for j in stride(from:1,to:n,by:3) {
+                    var left:Int?,intervals=[String]()
+                    for i in 0...n {
+                        if i<n,owners[j*n+i]==id {
+                            if left==nil { left=i }
+                        } else if let x=left {
+                            if x+1<i { intervals.append("\(x*15)…\(i*15)") }
+                            left=nil
+                        }
+                    }
+                    if !intervals.isEmpty {
+                        rows.append("\(j*15+7) "+intervals.joined(separator:","))
+                    }
+                }
+                text+="id \(id)\n"+rows.joined(separator:"\n")+"\n"
+            }
+        }
+        return (text,!broad.isEmpty)
+    }
+
+    /// Evaluate a plane after masks, moving elements at rest, pigment
+    /// and overpaint. Remove only the proposed insertions in the second
+    /// accumulator to measure the actual difference on the same grid.
+    func checkPlanes(_ result:DirectorDetail,subject:Subject,initial:Int) throws {
+        guard result.paths.count>initial else { return }
+        guard let order=result.stackOrder,let (art,_)=try portrait(result,subject) else { throw DirectorInk.required }
+        let entries=subject.pieces.map { ($0.part,$0.paths,$0.cel,$0.washes) }
+        let gauge=try DirectorFinish.InkGauge(entries,closed:subject.mouths.first,visibleHead:art)
+        let fields=Array(gauge.marks.reversed())
+        var changed=0,exposed=0
+        for j in 0..<96 {
+            try Task.checkCancellation()
+            let y=Double(j*10+5)*toStage.scale+toStage.dy
+            let strip=fields.filter { $0.box.minY<=y && y<=$0.box.maxY && $0.field.opacity>0.01 }
+            for i in 0..<96 {
+                let p=Vec2(Double(i*10+5)*toStage.scale+toStage.dx,y)
+                var next=SIMD3<Double>.zero,prior=next,a=1.0,b=1.0,cover=false
+                for mark in strip where mark.field.contains(p) {
+                    let c=mark.field.color(p),rgb=SIMD3(c.r,c.g,c.b)
+                    let alpha=min(1,max(0,mark.field.opacity*c.a))
+                    next+=rgb*(a*alpha)
+                    a*=1-alpha
+                    if mark.layer==index,order.indices.contains(mark.row),order[mark.row]>=initial {
+                        cover=true
+                    } else {
+                        prior+=rgb*(b*alpha)
+                        b*=1-alpha
+                    }
+                    if b<0.001 { break }
+                }
+                if cover {
+                    exposed+=1
+                    let d=next-prior
+                    if max(abs(d.x),abs(d.y),abs(d.z),abs(a-b))*255>=3 { changed+=1 }
+                }
+            }
+        }
+        #if ANIMUSE_GLM_LIVE
+        print("Online new portrait paint · \(exposed) exposed samples · \(changed) with measured change on 96x96")
+        #endif
+        guard changed>0 else {
+            throw DirectionFailure("新色面在 96×96 抽样中露出 \(exposed) 格，没有可辨色差。核对 after、遮罩、受光面和色值。若原设计无需分面请交空 strokes。")
+        }
     }
 }
 
@@ -9280,7 +9379,7 @@ struct DirectorClasp:Codable,Equatable,Sendable {
 /// The unposed proof is a separate view of the paths, never a film layer.
 struct DirectorInkProof:Sendable {
     enum Pass:Sendable {
-        case proportion,character,detail,polish,pen,form,set,object,posture,grip,clasp
+        case proportion,character,detail,polish,planes,pen,form,set,object,posture,grip,clasp
     }
     let pass:Pass
     let png:Data
@@ -9294,9 +9393,70 @@ struct DirectorInkProof:Sendable {
         self.height=height
     }
 
-    /// Use the very same flattened Béziers and pigment evaluator as
-    /// the numerical readback. Composite in authored painter order with
-    /// nonzero winding. No reconstructed silhouettes or invented strokes.
+    /// Keep the numerical readback's pigment evaluator and the artist's
+    /// original curves. Measure flatness in proof pixels. A character's
+    /// tiny eye can occupy half a close-up, even at the same ink scale.
+    private static func projectedLines(_ commands:[PathCommand],scale:Double,
+                                       budget:inout Int) throws -> [[Vec2]]? {
+        let error=0.15/scale
+        var output=[[Vec2]](),run=[Vec2](),here=Vec2.zero,start=Vec2.zero
+        func spend() throws -> Bool {
+            if budget%512==0 { try Task.checkCancellation() }
+            guard budget>0 else { return false }
+            budget-=1
+            return true
+        }
+        func push(_ point:Vec2) throws -> Bool {
+            guard point.x.isFinite,point.y.isFinite else { return false }
+            if point != run.last {
+                guard try spend() else { return false }
+                run.append(point)
+            }
+            return true
+        }
+        func flatten(_ p:Vec2,_ a:Vec2,_ b:Vec2,_ q:Vec2,_ depth:Int) throws -> Bool {
+            if a.distanceToSegment(p,q)<=error,b.distanceToSegment(p,q)<=error {
+                return try push(q)
+            }
+            guard depth<16 else { return false }
+            let (left,right)=PointEditing.splitCubic(p,a,b,q,0.5)
+            guard try flatten(p,left.0,left.1,left.2,depth+1) else { return false }
+            return try flatten(left.2,right.0,right.1,q,depth+1)
+        }
+        func close() throws -> Bool {
+            if run.count>=3 {
+                guard try push(start) else { return false }
+                output.append(run)
+            }
+            run=[]
+            return true
+        }
+        for command in commands {
+            switch command {
+            case .move(let point):
+                guard try close(),try push(point) else { return nil }
+                start=point
+                here=point
+            case .close:
+                guard try close() else { return nil }
+                here=start
+            case .line(let point):
+                guard try push(here),try push(point) else { return nil }
+                here=point
+            case .quad(let c,let q):
+                guard try push(here),try flatten(here,here.lerp(c,2.0/3),q.lerp(c,2.0/3),q,0) else { return nil }
+                here=q
+            case .cubic(let a,let b,let q):
+                guard try push(here),try flatten(here,a,b,q,0) else { return nil }
+                here=q
+            }
+        }
+        // Filling an open subpath implicitly closes it in the native renderer.
+        guard try close() else { return nil }
+        return output
+    }
+
+    /// Composite in authored painter order with nonzero winding.
     fileprivate struct Plate {
         let paint:[DirectorScenery.ProductionContour]
         let holes:[DirectorScenery.ProductionContour]
@@ -9328,6 +9488,11 @@ struct DirectorInkProof:Sendable {
             }
         }
         var touched=false,work=0
+        let projectionLimit=160_000
+        var remaining=projectionLimit
+        #if ANIMUSE_GLM_LIVE
+        var surveyed=0
+        #endif
         func channel(_ v:Double) -> UInt8 { UInt8(min(255,max(0,v+0.5))) }
         func edge(_ x:Double,_ limit:Int) -> Int { Int(min(Double(limit),max(0,ceil(x-0.5)))) }
         struct Crossing { let x:Double,turn:Int }
@@ -9337,8 +9502,12 @@ struct DirectorInkProof:Sendable {
             let first=edge((field.bounds.minY-view.minY)*s,sh)
             let last=edge((field.bounds.maxY-view.minY)*s,sh)
             guard left<right,first<last else { return true }
+            guard let projected=try projectedLines(field.commands,scale:scale,budget:&remaining) else { return false }
+            #if ANIMUSE_GLM_LIVE
+            surveyed+=field.points
+            #endif
             var rows=[[Crossing]](repeating:[],count:last-first)
-            for path in field.lines where path.count>=3 {
+            for path in projected where path.count>=3 {
                 for (a,b) in zip(path,path.dropFirst()) where a.y != b.y {
                     let start=max(first,edge((min(a.y,b.y)-view.minY)*s,sh))
                     let stop=min(last,edge((max(a.y,b.y)-view.minY)*s,sh))
@@ -9418,6 +9587,9 @@ struct DirectorInkProof:Sendable {
             }
         }
         guard let image=APNGEncoder.previewRGB(rgb,width:width,height:height) else { return nil }
+        #if ANIMUSE_GLM_LIVE
+        print("Online proof subdivision · \(pass) · \(projectionLimit-remaining) projected points · \(surveyed) survey points · 0.15 px tolerance")
+        #endif
         let bounds=[view.minX,view.minY,view.minX+Double(width)/scale,view.minY+Double(height)/scale]
         let framing=crop==nil ? "Bounds [left,top,right,bottom] "+bounds.map(DirectorInk.coordinate).joined(separator:" ") : ""
         let backing=background==nil ? "The uniform grey backing is only an inspection surface." : "The base colour is yours."

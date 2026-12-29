@@ -1624,7 +1624,7 @@ struct DirectorDrawing:Decodable {
             }
         }
 
-        mutating func bridgeInk(_ marks:[String],anchor:Vec2?) throws {
+        mutating func bridgeInk(_ marks:[String],anchor:Vec2?,layer:Int,source:[String]) throws {
             guard ["躯干","近臂","远臂","近腿","远腿"].contains(part),
                   directPaths,!paths.isEmpty,inkMovement==nil,inkFailure==nil,
                   eyeGroups==nil || eyeGroups?.isEmpty==true,(1...4).contains(marks.count),
@@ -1640,13 +1640,21 @@ struct DirectorDrawing:Decodable {
             // route to existing paint in either order, preserving all ink.
             let rings=ink.shapes.map { LiveCloth.polygon($0) }
             let limit=site.box
+            guard rings.count==source.count else { throw DirectorInk.required }
+            var faults=[DirectorLineFault]()
             for (i,ring) in rings.enumerated() {
                 let box=Rect.bounding(points:ring)
-                guard !box.isEmpty,box.minX>=limit.minX,box.minY>=limit.minY,
-                      box.maxX<=limit.maxX,box.maxY<=limit.maxY else {
-                    let extent=[box.minX,box.minY,box.maxX,box.maxY].map { Int($0.rounded()) }
-                    throw DirectionFailure(part+" 接缝第 \(i+1) 笔边界 \(extent)，允许的原稿范围 \(site.limits)。")
+                if box.isEmpty || box.minX<limit.minX || box.minY<limit.minY ||
+                    box.maxX>limit.maxX || box.maxY>limit.maxY {
+                    let extent=[box.minX,box.minY,box.maxX,box.maxY].map(DirectorInk.coordinate)
+                    let why=part+" 接缝第 \(i+1) 笔外边界 ["+extent.joined(separator:", ")+"]，允许的原稿范围 \(site.limits)。按笔宽留出边距，与原有底色相接。"
+                    faults.append(.init("seams.\(layer).paths",source,i,why,part+" 原稿 [左,上,右,下] \(site.limits)"))
                 }
+            }
+            if !faults.isEmpty {
+                var problem=DirectionFailure(faults.map(\.reason).joined(separator:"\n"))
+                problem.seamBrush=faults
+                throw problem
             }
             func intersects(_ ring:[Vec2],_ filled:(Vec2)->Bool) -> Bool {
                 guard var a=ring.last else { return false }
@@ -7650,6 +7658,7 @@ extension DirectorScenery {
     struct ProductionContour {
         let bounds:Rect
         let lines:[[Vec2]]
+        let commands:[PathCommand]
         let opacity:Double
         let base:HexColor.RGBA
         let end:HexColor.RGBA?
@@ -7667,7 +7676,8 @@ extension DirectorScenery {
             radius=shape.gradient?.radius ?? 0.5
             opacity=shape.opacity
             bounds=VectorArt.computeBounds([shape])
-            lines=HTMExport.flatten(shape.commands)
+            commands=shape.commands
+            lines=HTMExport.flatten(commands)
             base=HexColor.parse(shape.gradient?.fromHex ?? shape.fillHex)
             end=shape.gradient.map { HexColor.parse($0.toHex) }
             radial=shape.gradient?.isRadial == true

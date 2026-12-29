@@ -2,6 +2,9 @@ import Foundation
 #if canImport(FoundationNetworking)
 import FoundationNetworking
 #endif
+#if canImport(zlib)
+import zlib
+#endif
 
 // Public model/host interfaces only. Linux substitutes independent SVG rendering,
 // WAV decoding and FFmpeg for Metal/AVFoundation, never the actual runner.
@@ -11,8 +14,48 @@ enum PlannerKind { case builtin, onDevice, cloud }
 actor GLM54LiveTest {
     static let enabled=Array(CommandLine.arguments.dropFirst())==["--glm54-live"]
     static let ownInk=enabled && ProcessInfo.processInfo.environment["ANIMUSE_GLM54_REVIEW_OWN_INK"]=="1"
-    static let proofStages:Set<String>=["character","proportion","detail","polish","portraitInk","figureForm","finish","posture","gripInk","claspInk"]
+    static let proofStages:Set<String>=["character","proportion","detail","polish","portraitPlanes","portraitInk","figureForm","finish","posture","gripInk","claspInk"]
     private var proofCount=0
+    #if canImport(zlib)
+    /// Decode independently from the writer. Only the single opaque
+    /// RGB image produced for this request may travel in an ink review.
+    private static func readProof(_ data:Data,width:Int,height:Int) throws -> Int {
+        let bytes=Array(data)
+        func word(_ i:Int) -> Int { bytes[i..<(i+4)].reduce(0) { $0*256+Int($1) } }
+        var offset=8
+        func chunk(_ name:String) throws -> [UInt8] {
+            let pos=offset+8
+            guard pos+4<=bytes.count else { throw FilmRequestError.badResponse }
+            let size=word(offset),last=pos+size
+            guard last+4<=bytes.count,
+                  String(decoding:bytes[(pos-4)..<pos],as:UTF8.self)==name else { throw FilmRequestError.badResponse }
+            let checked=Array(bytes[(pos-4)..<last])
+            guard crc32(0,checked,uInt(checked.count))==uLong(word(last)) else { throw FilmRequestError.badResponse }
+            offset=last+4
+            return Array(bytes[pos..<last])
+        }
+        let header=try chunk("IHDR")
+        guard header.count==13,header.suffix(5).elementsEqual([8,2,0,0,0]) else { throw FilmRequestError.badResponse }
+        let payload=try chunk("IDAT")
+        guard !payload.isEmpty,try chunk("IEND").isEmpty,offset==bytes.count else { throw FilmRequestError.badResponse }
+        let pitch=1+3*width
+        var pixels=[UInt8](repeating:0,count:pitch*height)
+        var length=uLong(pixels.count),used=uLong(payload.count)
+        guard uncompress2(&pixels,&length,payload,&used)==Z_OK,
+              length==pixels.count,used==payload.count else { throw FilmRequestError.badResponse }
+        var distinct=0
+        for y in 0..<height {
+            let row=y*pitch
+            guard pixels[row]==0 else { throw FilmRequestError.badResponse }
+            for x in 0..<width {
+                let i=row+3*x
+                if pixels[i+1] != pixels[1] || pixels[i+2] != pixels[2] || pixels[i+3] != pixels[3] { distinct+=1 }
+            }
+        }
+        return distinct
+    }
+    #endif
+
     /// Confirm the exact Messages payload before starting the transfer.
     /// No request headers, decoded provider data or credentials are logged.
     static func proofMessage(_ body:Data?,stage:String?,png:Data) throws -> String {
@@ -32,6 +75,10 @@ actor GLM54LiveTest {
         let w=png[16..<20].reduce(0) { $0*256+Int($1) }
         let h=png[20..<24].reduce(0) { $0*256+Int($1) }
         guard (1...480).contains(w),(1...480).contains(h) else { throw FilmRequestError.badResponse }
+        #if canImport(zlib)
+        let distinct=try readProof(png,width:w,height:h)
+        print("Online image decode · \(stage) · exact RGB stream and checksums · \(distinct) pixels differ from the top left")
+        #endif
         print("Online image payload · \(stage) · \(w)x\(h) · \(png.count) bytes · exact PNG in Messages")
         return question
     }
@@ -86,7 +133,7 @@ actor GLM54LiveTest {
         if prompt.hasPrefix("PERSPECTIVE PAINT.") || prompt.contains("FULL HUMAN FIGURE") {
             return "preset"
         }
-        if let artStage,["finish","gestures","detail","polish","portraitInk","figureForm","figureRough","proportion","insert","rehearsal","reach","balance","camera","handling","expression","gripInk","claspInk","contactPass","posture","embrace","meeting","eyePass","objectLinks"].contains(artStage) || DirectorInk(rawValue:artStage) != nil { return artStage }
+        if let artStage,["finish","gestures","detail","polish","portraitPlanes","portraitInk","figureForm","figureRough","proportion","insert","rehearsal","reach","balance","camera","handling","expression","gripInk","claspInk","contactPass","posture","embrace","meeting","eyePass","objectLinks"].contains(artStage) || DirectorInk(rawValue:artStage) != nil { return artStage }
         if prompt.contains("CONTACT CONTINUITY.") { return "contactRuns" }
         if prompt.contains("Adapt these ordered events") { return "adaptation" }
         if prompt.contains("continuity editor") { return "review" }
@@ -221,11 +268,12 @@ actor GLM54LiveTest {
                 }
             }
         }
-        if stage=="portraitInk" {
+        if stage=="portraitInk" || stage=="portraitPlanes" {
+            planeRequest=stage=="portraitPlanes"
             penBytes=nil
             if let text=try? CloudWire.extractText(provider:.anthropic,data:data),
                let a=text.firstIndex(of:"{"),let b=text.lastIndex(of:"}"),a<b {
-                penBytes=Data(text[a...b].utf8)
+                penChain=Array((penChain+[Data(text[a...b].utf8)]).suffix(4))
             }
         }
         if stage=="proportion" {
@@ -470,25 +518,34 @@ actor GLM54LiveTest {
         let bad=FilmRequestError.failed
         guard let data=roughBytes,sheet.discrepancy==nil else { throw bad }
         let draft=try JSONDecoder().decode(DirectorRough.self,from:data)
-        let masses=draft.masses,head=sheet.source.head
-        guard masses.count==sheet.compiled.count,masses.count==sheet.source.masses.count,
-              masses.indices.contains(head),sheet.source.masses[head].part=="头",sheet.source.intent==draft.intent else { throw bad }
-        var changes=[Int:DirectorRough.Proportion.Contour]()
+        let head=sheet.source.head
+        var masses=draft.masses,order=Array(masses.indices)
+        guard sheet.compiled.count==sheet.source.masses.count,
+              sheet.source.masses.indices.contains(head),sheet.source.masses[head].part=="头",
+              sheet.source.intent==draft.intent else { throw bad }
         if reviewed {
             guard let raw=proportionBytes else { throw bad }
             let patch=try JSONDecoder().decode(DirectorRough.Proportion.self,from:raw)
-            guard patch.head==head,patch.heads==sheet.source.heads else { throw bad }
+            guard patch.heads==sheet.source.heads else { throw bad }
+            var changed=Set<Int>()
             for item in patch.redraw {
-                guard masses.indices.contains(item.id),changes.updateValue(item,forKey:item.id)==nil else { throw bad }
+                guard masses.indices.contains(item.id),changed.insert(item.id).inserted else { throw bad }
+                masses[item.id] = .init(part:item.part ?? masses[item.id].part,path:item.path)
             }
-            print("Online rough receipt · \(changes.count) edits · \(masses.count-changes.count) other contours locked")
+            let extra=patch.add ?? []
+            masses+=extra
+            order=patch.order ?? Array(masses.indices)
+            guard extra.count<=8,masses.count<=24,order.count==masses.count,
+                  Set(order)==Set(masses.indices),order.indices.contains(head),order[head]==patch.head else { throw bad }
+            print("Online rough receipt · \(changed.count) edits · \(draft.masses.count-changed.count) other contours locked")
+            print("Online rough stacking · \(extra.count) new masses · \(order==Array(masses.indices) ? "original" : "reordered") · all IDs verified")
         } else { guard draft==sheet.source else { throw bad } }
+        guard order.count==sheet.compiled.count else { throw bad }
         var original=[VectorShape]()
-        for (i,mass) in masses.enumerated() {
-            let stroke=changes[i]?.path ?? mass.path
-            let part=changes[i]?.part ?? mass.part
-            guard part==sheet.source.masses[i].part,stroke==sheet.source.masses[i].path,
-                  try DirectorInk.character.compile(stroke)==sheet.compiled[i],
+        for (i,id) in order.enumerated() {
+            let mass=masses[id]
+            guard mass==sheet.source.masses[i],
+                  try DirectorInk.character.compile(mass.path)==sheet.compiled[i],
                   let mark=DirectorPart("",0,0,sheet.compiled[i]).art.shapes.first else { throw bad }
             original.append(mark)
         }
@@ -717,7 +774,16 @@ actor GLM54LiveTest {
                     return new
                 }
             }
-            if let back=value["accents"] as? [String],var changes=value["fixes"] as? [String:String] {
+            if var ink=value["strokes"] as? [[String:Any]] {
+                for i in ink.indices {
+                    let key="strokes#"+String(i)
+                    guard let replacement=pending.removeValue(forKey:key) else { continue }
+                    guard let old=ink[i]["path"] as? String,old != replacement else { throw bad }
+                    ink[i]["path"]=replacement
+                }
+                value["strokes"]=ink
+                print("Online local pen lines · \(updates.count) replacements · all insertion IDs locked")
+            } else if let back=value["accents"] as? [String],var changes=value["fixes"] as? [String:String] {
                 for (name,line) in changes {
                     if let replacement=pending.removeValue(forKey:name) {
                         guard line != replacement else { throw bad }
@@ -1023,9 +1089,19 @@ actor GLM54LiveTest {
     }
 
     private var penBytes:Data?
-    func confirmPen(_ plan:DirectorDetail.Inking,submitted:DirectorDetail,room:Int) throws {
+    private var penChain=[Data]()
+    func confirmPenChain(_ receipts:[Data],lines:DirectorDetail.Inking) throws {
+        let data=try localReceipt(receipts,penChain)
+        guard try JSONDecoder().decode(DirectorDetail.Inking.self,from:data)==lines else {
+            throw FilmRequestError.failed
+        }
+        penBytes=data
+        penChain=[]
+    }
+    private var planeRequest=false
+    func confirmPen(_ plan:DirectorDetail.Inking,submitted:DirectorDetail,room:Int,planes:Bool) throws {
         let bad=FilmRequestError.failed
-        guard let data=penBytes,var exact=approvedDetail,
+        guard planes==planeRequest,let data=penBytes,var exact=approvedDetail,
               try JSONDecoder().decode(DirectorDetail.Inking.self,from:data)==plan,
               let raw=try JSONSerialization.jsonObject(with:data) as? [String:Any],
               raw.count==1,let items=raw["strokes"] as? [[String:Any]],
@@ -1047,7 +1123,8 @@ actor GLM54LiveTest {
         }
         if !items.isEmpty { exact.stackOrder=painted }
         guard submitted==exact else { throw bad }
-        print("Online portrait ink · \(items.count) verified lines · \(arcs) arcs · \(curves) pressure curves · previous order and bindings retained")
+        let stage=planes ? "planes" : "ink"
+        print("Online portrait \(stage) · \(items.count) verified lines · \(arcs) arcs · \(curves) pressure curves · previous order and bindings retained")
         approvedDetail=exact
         penBytes=nil
     }
