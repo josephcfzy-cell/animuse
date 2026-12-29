@@ -1023,7 +1023,11 @@ struct DirectorFinish:Decodable,Sendable,Equatable {
                                 let terms=(cut ?? words.count)-2
                                 let sizes=cut.map { words.count-$0-1 } ?? 0
                                 let rgb=words[0].first=="#" ? words[0].count-1 : words[0].count
-                                print("Online pressure fields · colour length \(rgb) · W \(cut != nil) · coordinates \(terms) · widths \(sizes) · closed \(words.last=="Z")")
+                                let types=words.dropFirst(2).map { token -> String in
+                                    if DirectorInk.brushNumber(token) != nil { return "#" }
+                                    return ["M","L","Q","C","W","Z","T","K"].contains(token) ? String(token) : "?"
+                                }.prefix(64).joined()
+                                print("Online pressure fields · colour length \(rgb) · W \(cut != nil) · coordinates \(terms) · widths \(sizes) · closed \(words.last=="Z") · \(types)")
                             }
                         }
                         #endif
@@ -1898,20 +1902,34 @@ struct DirectorDetail:Decodable,Sendable,Equatable {
     // computation. Resolve I/R/F/D on the submitted canvas first, then
     // move complete marks and their bindings together for compositing.
     var stackOrder:[Int]?=nil
+    // Omission is decided only in the model's revision. The original
+    // command remains in the ID space as a possible clipping boundary.
+    // Never renumber a source used by R, I, F or D during compilation.
+    var withdrawn=Set<Int>()
+    var paintOrder:[Int] {
+        (stackOrder ?? Array(paths.indices)).filter { !withdrawn.contains($0) }
+    }
+    fileprivate var fixedSupport:Set<Int> {
+        motionSources.union(faceSurface ?? [])
+    }
 
     func placed(_ compiled:inout [String]) throws -> DirectorDetail {
-        guard let order=stackOrder else { return self }
+        guard stackOrder != nil || !withdrawn.isEmpty else { return self }
+        let order=paintOrder
         let invalid=DirectionFailure("accentAfter 须按原稿 paths 笔号安排，不能插断已经绑定的连续发束。").reviewing("accentAfter")
-        guard order.count==paths.count,Set(order)==Set(paths.indices),compiled.count==paths.count else { throw invalid }
-        var reverse=Array(repeating:0,count:order.count)
+        let source=stackOrder ?? Array(paths.indices)
+        guard source.count==paths.count,Set(source)==Set(paths.indices),compiled.count==paths.count,
+              withdrawn.isDisjoint(with:fixedSupport),withdrawn.isSubset(of:Set(paths.indices)),!order.isEmpty else { throw invalid }
+        var reverse=Array(repeating:-1,count:paths.count)
         for (to,from) in order.enumerated() { reverse[from]=to }
         func mapped(_ rows:[Int]?) throws -> [Int]? {
             guard let rows else { return nil }
-            guard rows.allSatisfy(reverse.indices.contains) else { throw invalid }
+            guard rows.allSatisfy({ reverse.indices.contains($0) && reverse[$0]>=0 }) else { throw invalid }
             return rows.map { reverse[$0] }
         }
         var copy=self
         copy.stackOrder=nil
+        copy.withdrawn=[]
         copy.paths=order.map { paths[$0] }
         copy.faceSurface=try mapped(faceSurface)
         copy.jawInk=try mapped(jawInk)
@@ -1919,7 +1937,7 @@ struct DirectorDetail:Decodable,Sendable,Equatable {
             var revised=[[Int]]()
             for var row in hair {
                 guard row.count==7,reverse.indices.contains(row[0]),(1...5).contains(row[1]),
-                      row[1]<=order.count-row[0] else { throw invalid }
+                      row[1]<=reverse.count-row[0],reverse[row[0]]>=0 else { throw invalid }
                 let first=reverse[row[0]]
                 guard (0..<row[1]).allSatisfy({ reverse[row[0]+$0]==first+$0 }) else { throw invalid }
                 row[0]=first
@@ -1932,7 +1950,7 @@ struct DirectorDetail:Decodable,Sendable,Equatable {
             for (address,paint) in pigment {
                 var label=address
                 if address.hasPrefix("paths#") {
-                    guard let i=Int(address.dropFirst(6)),reverse.indices.contains(i) else { throw invalid }
+                    guard let i=Int(address.dropFirst(6)),reverse.indices.contains(i),reverse[i]>=0 else { throw invalid }
                     label="paths#"+String(reverse[i])
                 }
                 guard bands.updateValue(paint,forKey:label)==nil else { throw invalid }
@@ -2216,7 +2234,7 @@ struct DirectorDetail:Decodable,Sendable,Equatable {
             }
             return """
             CLOSE DRAWING. You are the artist who drew the rough full figure. Redraw the entire visible head layer and its registered features as a finished, animation-ready drawing for the closest shot. Other layers remain fixed. Work only from the actual draft, chosen style and source text. Design the anatomy and every contour yourself. Preserve identity, view, expression at rest, head size, asymmetric details, hair silhouette, clothes and the direction of the key light. Never add a genre motif or invent a visible eye on a hidden face.
-            Local drawing space is square with x 0…960, y \(upper)…960 increasing down. Use ONLY this coordinate system for every point and handle. The reference extent gives the previous [left, top, right, bottom]. Keep within roughly the same extent. The pivot is the neck joint. Paint across it so the head still overlaps the visible neck or collar of the torso. Do not repaint the fixed surrounding layers. Draw actual overlapping shapes through to their joins. Avoid isolated strokes floating over bare skin.
+            Local drawing space is square with x 0…960, y \(upper)…960 increasing down. Use ONLY this coordinate system for every point and handle. The reference extent gives the previous [left, top, right, bottom]. Keep within roughly the same extent. The pivot is the neck joint. Maintain overlap through the head turn. The surrounding torso and costume will still be visible after this pass. Locate the existing support and its width first. Decide where the moving jaw ends. Leave the continuation on its existing layer. Do not paint a second neck, collar or copy of the lip line inside the head. Keep the moving lips in their own group. Do not repaint the fixed surrounding layers. Draw actual overlapping shapes through to their joins. Avoid isolated strokes floating over bare skin.
             Construct a specific person. Decide where the skull turns, which planes face the light and how the gesture of the jaw, mouth, brow and eyelids carries this beat. Use long and short arcs with different rates of turn. Give crossing contours a real overlap and follow the direction of growth through the hair. Place secondary accents inside forms you have already designed. An isolated shiny spot, equal-width stripes and a row of round symbols can flatten the acting. Choose your own proportions, shapes and edge language. Preserve proportion, age, anatomy and expression. Carry the approved drawing language and actual material response through the close shot. Keep the volume readable after occlusion. Let overlapping forms describe depth. Use edge weight and contrast deliberately at the final scale. No text.
             Return only one JSON object with paths, faceSurface, eyes and mouths. Your entire head budget is \(limit) painted shapes including eyes, brows, foreground and any permanent mouth. Reserve enough for the turning planes, individual silhouette, overlaps and the edges you choose. Spend the space where it changes the image at the closest scale. Use "paths" for ALL fresh head shapes in back-to-front order except the separately listed eyes, brows and lips. Each string is a 6-digit RGB hex colour and a space followed by M x y then any number of L x y, Q cx cy x y or C cx cy cx cy x y, ending Z. An ellipse can instead use E cx cy rx ry with radii 1…\(radius). A tapered brush can use B x0 y0 cx cy x1 y1 width (width 1…\(widthLimit), control projects between ends, width no greater than endpoint distance). E and B use no Z.
             \(DirectorInk.joinedFillContract)
@@ -2360,7 +2378,7 @@ extension DirectorDetail.Window {
             throw DirectionFailure(form+"保留头部与眼眉，单独重交嘴部。",close:source.isSilent ? .restMouth : .mouths)
         }
         let lipCount=source.isSilent ? issue.mouths.first?.count ?? 0 : 0
-        let total=issue.eyes.reduce(issue.paths.count+lipCount+issue.foreground.count){ $0+$1.fixed.count+$1.iris.count+$1.brow.count }
+        let total=issue.eyes.reduce(issue.paintOrder.count+lipCount+issue.foreground.count){ $0+$1.fixed.count+$1.iris.count+$1.brow.count }
         guard issue.eyes.count==openEyes,!issue.paths.isEmpty,total<=limit else {
             throw DirectionFailure("保留已核准的 \(openEyes) 组眼眉。头部含眼眉和永久口线总共不超过 \(limit) 笔。")
         }
@@ -4640,8 +4658,9 @@ extension DirectorDetail {
 
     struct Polish:Decodable,Equatable {
         enum CodingKeys:String,CodingKey,CaseIterable {
-            case fixes,accents,foreground,intentional,eyeInk,glaze,flatten,cels,accentAfter,eyeLayout
+            case fixes,accents,foreground,intentional,eyeInk,glaze,flatten,cels,accentAfter,eyeLayout,withdraw
         }
+        var withdraw:[Int]?
         var fixes:[String:String]
         var accents:[String]
         var accentAfter:[Int]?
@@ -4748,10 +4767,11 @@ extension DirectorDetail {
         var added:Int { accents.count+(foreground?.count ?? 0)+eyeMarks+timedInk.count }
 
         func review(_ targets:[String]) throws {
-            let held=intentional ?? [],keep=Set(held),required=Set(targets),changes=Set(fixes.keys)
+            let omitted=Set((withdraw ?? []).map { "paths#"+String($0) })
+            let held=intentional ?? [],keep=Set(held),required=Set(targets),changes=Set(fixes.keys).union(omitted)
             guard keep.count==held.count,keep.isSubset(of:required),keep.isDisjoint(with:changes),
                   required.isSubset(of:keep.union(changes)) else {
-                throw DirectionFailure("请逐个确认要求复核的笔号。改画的放入 fixes，刻意保留的列入 intentional。复核清单 "+targets.joined(separator:", "))
+                throw DirectionFailure("请逐个确认要求复核的笔号。改画的放入 fixes，刻意保留的列入 intentional。撤回静态笔画用 withdraw。复核清单 "+targets.joined(separator:", "))
             }
         }
         static let prompt="""
@@ -4759,6 +4779,7 @@ extension DirectorDetail {
         Read the actual face cross sections. Follow the silhouette through the temple, cheek and jaw. Compare the two lid edges, the visible iris, the brow and the corners of the mouth with the turn you intended. Look for a mechanical stare, a rigid mask, a neck cutting across the chin or highlights detached from the form. Keep deliberate stylisation. If the face feels generic, improve its main contours with fixes before adding decoration. No default face or ideal proportion.
         Study the measured colour transitions and the silhouette of each exposed plane. Reconsider any flat disk, hard island of light, doubled contour, broken strand, tangency, or region of uniform thickness that obscures the turn of this particular form. The shape of a light or shadow follows the surface and the light source. Inspect the joins from cheek to jaw and ear, the eye rims under the brows, the direction of hair volume, and the change of planes around the mouth. Preserve intentional graphic design. Use selective lost edges and variable width where appropriate. No stock motifs.
         Return an object with "fixes" (dictionary of existing stroke address to complete replacement string), "accents" (array of new strokes on the skull BEHIND the moving eyes), and optionally "foreground" (array of new strokes IN FRONT of eyes and brows but still below the mouth). Choose depth deliberately. A foreground stroke follows the head, not the iris. Keep the moving pupils readable at all times. These arrays may overlap freely within the allotted budget. When a lock passes in front of the face, draw its exact overlap. Keep existing brow and lip identities. When nothing would improve the drawing you may send {"fixes":{},"accents":[]}. Use at most 16 replacements. Replacements keep their original indices and attached gradients. Use exact zero-based stroke addresses. Untouched paint stays locked.
+        Inspect the lower edge against the locked body. The whole head turns about its pivot while the chest stays underneath. In particular, check for two necks or two collars, a displaced wedge, an exposed hinge or a contour carried across a feature. Keep enough overlap through the turn. Draw a single coherent transition. Optional "withdraw" is a list of up to 8 existing integer paths IDs to remove if redundant. Use only the allowed IDs. The path disappears with its wash but remains an addressable construction boundary for earlier dependencies. Remove or revise a dependent line too if needed. All other IDs stay fixed. Each required review is satisfied either by a complete fix, by intentional retention, or by withdrawal. Never both. You may not withdraw any acting, moving or supporting contour.
         Depth inside the head is also yours. Optional "accentAfter" has one integer per new accents entry. Each is the ORIGINAL paths index immediately behind this new mark. -1 places it beneath the whole head. Equal indices retain your order. Omit to put all accents above the skull and below the eyes. A hair lock is a continuous range, put paint behind or above the range, never inside it. Existing paint addresses are stable. I, R, D and F use the original path numbers plus earlier submitted accents, irrespective of final depth. Use this when a join, a cast shadow or fine contour should vanish naturally under a later form.
         Review the measured width, height, lid sweep and iris coverage of each eye in the actual projection. Account for head yaw, expression, overlapping hair and intentional asymmetry. Use eyeLayout when an ENTIRE eye group needs repositioning or scaling. Supply optional "eyeLayout" as one integer row per affected eye [index,cx,cy,widthPercent,heightPercent,clockwiseDegrees,dx,dy]. Pick your local pivot cx,cy in 0...960. Width and height scale independently about that pivot, 40...220 with 100 unchanged. Rotation follows scaling, -45 to 45. Final offsets dx,dy each -300...300, y down. This moves the eye's fixed contours, iris stack and brows together including additions. Supply all stroke edits for that group BEFORE this transform. Keep the result on the face surface and compatible with the established view. Never just mirror an eye.
         You may add articulated marks using "eyeInk", an array of {index,rim,iris}. One item per eye you choose to refine. Index is the zero-based position in eyes, never a guessed side. Both rim and iris are optional arrays of complete path strings in the same head coordinates. Rim moves with the lid just BEFORE the existing white. Iris appends paint INSIDE the existing mobile iris and follows the gaze, clipped by the white. Study each enlargement for the hierarchy of lights and darks, the cut of the lid across the iris, reflected colour and the acting. Decide which marks serve this shot. Use fixes for existing strokes including an opening or the base iris itself. Do not duplicate those shapes. Final fixed + iris at most 16 marks per eye, of which up to 9 may move. Preserve brow clearance. The engine retains all linked pigment. Empty areas are allowed. The new-mark budget is shared by accents, foreground, eyeInk and cels.
@@ -4770,7 +4791,7 @@ extension DirectorDetail {
         \(DirectorDetail.edgeContract)
         A rim added by eyeInk[i].rim is inserted before the white in fixed, so it can refer to that opening with last. A stroke drawn entirely inside that later fill is hidden. Use the measured stations and gaps. Review lost or detached lid lines and choose whether to redraw their exact addresses or retain deliberate breaks.
         When light or shade accidentally breaks the silhouette, you can change its shape or use I on that stroke to confine the new paint to a specific earlier support. Decide whether the support itself should change. Do not clip an intended protrusion.
-        Treat the measured arc ranges as locations on the ORIGINAL source stroke. R traces even the parts of that contour that later paint hides. A hidden contour can accidentally outline the back of a form through a nearer face plane. For every address in REQUIRED REVIEW, either redraw that mark in fixes or explicitly list the address in "intentional" when the visible overlap is part of your design. No other addresses in intentional. Omit intentional if none. You may also revise any other mark you choose. Consider separating a trace into shorter intervals and putting additional strokes in accents. No automatic removal or shortening will occur.
+        Treat the measured arc ranges as locations on the ORIGINAL source stroke. R traces even the parts of that contour that later paint hides. A hidden contour can accidentally outline the back of a form through a nearer face plane. For every address in REQUIRED REVIEW, redraw that mark in fixes, withdraw an eligible redundant stroke, or explicitly list the address in "intentional" when the visible overlap is part of your design. No other addresses in intentional. Omit intentional if none. You may also revise any other mark you choose. Consider separating a trace into shorter intervals and putting additional strokes in accents. No automatic removal or shortening will occur.
         \(DirectorInk.joinedFillContract)
         Use local drawing coordinates only. Each mark is a single string beginning with six RGB hex digits and a space. M x y then L/Q/C and Z draws a closed silhouette. T x0 y0 x1 y1 W w0 w1 draws a pressure stroke through 2–12 pairs of coordinates followed by W and one full width per point. A tip may be zero, but not both tips if only two points. R index startPercent endPercent width0 widthMiddle width1 follows part of an earlier contour in the same array, useful for precise tapering. K x0 y0 ax ay bx by x1 y1 width0 widthMid width1 draws an exact cubic pressure stroke. K x0 y0 cx cy x1 y1 width0 widthMid width1 draws a quadratic. Use the colour, pressure, direction and edge selection you judge appropriate.
         """
@@ -4849,6 +4870,21 @@ extension DirectorDetail {
             }
             next.cels=cels
             try applyNewPaint(&next,original:original)
+            if let withdraw,!withdraw.isEmpty {
+                let ids=Set(withdraw)
+                let unavailable=original.fixedSupport
+                let names=Set(ids.map { "paths#"+String($0) })
+                guard ids.count==withdraw.count,ids.count<=8,ids.count<original.paths.count,
+                      ids.isSubset(of:Set(original.paths.indices)),ids.isDisjoint(with:unavailable),
+                      names.isDisjoint(with:fixes.keys),names.isDisjoint(with:intentional ?? []),
+                      names.isDisjoint(with:(glaze ?? [:]).keys),names.isDisjoint(with:flatten ?? []),
+                      ids.isDisjoint(with:accentAfter ?? []) else {
+                    throw DirectionFailure("withdraw 最多 8 个不重复的 paths 编号，不能与改笔、保留、渐变、插入点、脸面、下颌或发束冲突。").reviewing("withdraw")
+                }
+                next.withdrawn=ids
+                for key in names { next.pigment?.removeValue(forKey:key) }
+                if next.pigment?.isEmpty==true { next.pigment=nil }
+            }
             return next
         }
     }
@@ -4870,10 +4906,10 @@ extension DirectorDetail.Window {
     /// between a disconnected strand of hair and the silhouette.
     func loosePaint(_ face:DirectorDetail,_ subject:Subject) throws -> [LoosePaint] {
         guard let head=subject.pieces.first(where:{ $0.part=="头" }) else { throw DirectorInk.required }
-        let order=face.stackOrder ?? Array(face.paths.indices)
-        let start=face.paths.count+face.eyes.reduce(0) { $0+$1.fixed.count+$1.iris.count+$1.brow.count }
+        let order=face.paintOrder
+        let start=order.count+face.eyes.reduce(0) { $0+$1.fixed.count+$1.iris.count+$1.brow.count }
         let stop=start+face.foreground.count
-        guard order.count==face.paths.count,head.paths.count>=stop else { throw DirectorInk.required }
+        guard order.count+face.withdrawn.count==face.paths.count,head.paths.count>=stop else { throw DirectorInk.required }
         let slots=Array(order.indices)+Array(start..<stop)
         let labels=order.map { "paths#\($0)" }+face.foreground.indices.map { "foreground#\($0)" }
         guard !slots.isEmpty,slots.count==labels.count else { return [] }
@@ -4919,14 +4955,16 @@ extension DirectorDetail.Window {
         let skull=subject.pieces[index]
         let lips=subject.mouths.first ?? []
         var art=DirectorPart("",0,0,(skull.paths+lips).joined(separator:"\n")).art
-        var labels=original.pigmentAddresses
+        let order=original.paintOrder
+        var labels=order.map { "paths#"+String($0) }
+        labels+=original.pigmentAddresses.dropFirst(original.paths.count)
         labels+=(original.mouths.first ?? []).indices.map { "mouths[0]#"+String($0) }
         guard labels.count==art.shapes.count else { return nil }
         for band in skull.washes ?? [] {
             guard band.count==1,art.shapes.indices.contains(band.first) else { return nil }
             try band.wash.paint(&art.shapes[band.first])
         }
-        var run=original.paths.count,irises=[Range<Int>]()
+        var run=order.count,irises=[Range<Int>]()
         for eye in original.eyes {
             let start=run+eye.fixed.count
             irises.append(start..<(start+eye.iris.count))
@@ -4940,6 +4978,94 @@ extension DirectorDetail.Window {
         return (art,labels)
     }
 
+    /// Compare two independently painted layers in the authored poses.
+    /// Contact alone cannot distinguish a sound overlap from a second
+    /// edge that appears beside it. Flag a pair for the artist, never
+    /// infer a body part from colour or withdraw a mark automatically.
+    private func overlaps(_ issue:DirectorDetail,_ gauge:DirectorFinish.InkGauge,
+                          labels:[String],pivot:Vec2) throws -> (text:String,check:[String]) {
+        guard let top=gauge.head else { return ("",[]) }
+        let head=gauge.marks.reversed().filter { $0.layer==top && $0.field.opacity>=0.4 }
+        let torso=gauge.marks.reversed().filter { gauge.layers[$0.layer]=="躯干" && $0.field.opacity>=0.4 }
+        func name(_ mark:DirectorFinish.InkGauge.Mark) -> String {
+            if mark.layer==top,labels.indices.contains(mark.row) { return labels[mark.row] }
+            return gauge.layers[mark.layer]+"#"+String(mark.row)
+        }
+        func bounds(_ rect:Rect) -> String {
+            let xs=[rect.minX,rect.minY,rect.maxX,rect.maxY].enumerated().map { i,v in
+                Int((v*toLocal.scale+(i%2==0 ? toLocal.dx : toLocal.dy)).rounded())
+            }
+            return String(describing:xs)
+        }
+        func similar(_ a:HexColor.RGBA,_ b:HexColor.RGBA) -> Bool {
+            max(abs(a.r-b.r),abs(a.g-b.g),abs(a.b-b.b))*255<46
+        }
+        let size=max(box.width,box.height)
+        let supported=issue.fixedSupport
+        let angles=Set([0,turns.min() ?? 0,turns.max() ?? 0]).sorted()
+        let rotations=angles.map { DirectorEmbrace.Posture.around(pivot,Double($0)) }
+        let bases=head.filter { labels.indices.contains($0.row) && name($0).hasPrefix("paths#") && !supported.contains($0.row) }
+        let lips=head.filter { name($0).hasPrefix("mouths[0]#") || $0.row<0 }
+        var neck=[String](),mouth=[String](),notes=[String]()
+        for mark in bases {
+            try Task.checkCancellation()
+            let b=mark.box
+            guard b.width>0,b.height>0 else { continue }
+            let id=name(mark)
+            // Compare compact, exposed strokes just around the model's
+            // own rest lips. A coincident line can be intentional.
+            if mouth.count<2,let lip=lips.first(where:{ lip in
+                let w=lip.box.width
+                return w>0 && abs(lip.box.center.x-b.center.x)<w*0.6 &&
+                    abs(lip.box.center.y-b.center.y)<max(lip.box.height*2.25,w*0.38) &&
+                    (0.35...1.85).contains(b.width/w) && b.height<=max(w*0.55,lip.box.height*2) &&
+                    similar(lip.field.color(lip.box.center),mark.field.color(b.center))
+            }) {
+                var seen=0
+                for y in 0..<6 {
+                    for x in 0..<16 {
+                        let p=Vec2(b.minX+b.width*(Double(x)+0.5)/16,b.minY+b.height*(Double(y)+0.5)/6)
+                        if let front=head.first(where:{ $0.field.contains(p) }),front.row==mark.row { seen+=1 }
+                    }
+                }
+                if seen>=3 {
+                    mouth.append(id)
+                    notes.append("\(id) \(bounds(b)) has a similar hue and sits next to resting mouth \(bounds(lip.box)). Both groups remain drawn. Verify the actual expression and any secondary lip, contour or cast shadow. Resolve pasted-on or repeated features.")
+                }
+            }
+            guard !torso.isEmpty,neck.count<3,b.maxY>=pivot.y-size*0.10,b.minY<=pivot.y+size*0.24,
+                  abs(b.center.x-pivot.x)<=size*0.28,b.width<=size*0.58,b.height<=size*0.54 else { continue }
+            var shared=[Int:[Int]](),seen=0
+            for y in 0..<12 {
+                for x in 0..<12 {
+                    let p=Vec2(b.minX+b.width*(Double(x)+0.5)/12,b.minY+b.height*(Double(y)+0.5)/12)
+                    guard let front=head.first(where:{ $0.field.contains(p) }),front.row==mark.row else { continue }
+                    seen+=1
+                    let c=mark.field.color(p)
+                    for (j,r) in rotations.enumerated() {
+                        let q=r.apply(p)
+                        guard let body=torso.first(where:{ $0.field.contains(q) }),
+                              similar(c,body.field.color(q)) else { continue }
+                        shared[body.row,default:Array(repeating:0,count:angles.count)][j]+=1
+                    }
+                }
+            }
+            guard seen>=6 else { continue }
+            for k in shared.keys.sorted() {
+                guard let counts=shared[k],let peak=counts.max(),peak>=4,peak*4>=seen,
+                      let body=torso.first(where:{ $0.row==k }) else { continue }
+                neck.append(id)
+                notes.append("\(id) \(bounds(b)) and \(name(body)) \(bounds(body.box)) have similar pigment at the head joint. At head angles \(angles)°, \(counts) of \(seen) exposed moving samples also land on that torso mark. Compare widths at the actual turn. If these are two competing constructions of the same volume, keep one continuous silhouette and clear the doubled edges. Preserve the connection and any purposeful cast shadow.")
+                break
+            }
+        }
+        #if ANIMUSE_GLM_LIVE
+        print("Online layered feature survey · \(neck.count) moving/fixed pairs at \(angles.count) angles · \(mouth.count) near resting lips")
+        #endif
+        guard !notes.isEmpty else { return ("",[]) }
+        return ("\nReview these measured overlaps [left,top,right,bottom] on the local board. Torso is locked. Overlap can be necessary.\n"+notes.joined(separator:"\n")+"\n",neck+mouth)
+    }
+
     func polishInput(_ original:DirectorDetail,subject:Subject,brief:String,withView:Bool=false) throws -> (text:String,check:[String],loose:[LoosePaint],proof:DirectorInkProof?)? {
         guard let data=DirectorDetail.Section.surface.sample(original) else { return nil }
         let skull=subject.pieces[index]
@@ -4950,8 +5076,10 @@ extension DirectorDetail.Window {
         let joint=try gauge.junction(at:Vec2(Double(skull.x),Double(skull.y)),scale:max(box.width,box.height),
                                      fit:toLocal,labels:labels)
         let loose=try loosePaint(original,subject)
-        let targets=Array(Set(inspection.check+joint.masked+loose.map(\.root))).sorted()
-        var text=brief+data+"\n"+inspection.text+joint.text
+        let survey=try overlaps(original,gauge,labels:labels,pivot:Vec2(Double(skull.x),Double(skull.y)))
+        let reviewed=inspection.check+joint.masked+loose.map(\.root)
+        let targets=Array(Set(reviewed+survey.check)).sorted()
+        var text=brief+data+"\n"+inspection.text+joint.text+survey.text
         text+=try gauge.attachments(turns,at:Vec2(Double(skull.x),Double(skull.y)),
                                     scale:max(box.width,box.height),fit:toLocal,labels:labels)
         if !loose.isEmpty {
@@ -4964,7 +5092,9 @@ extension DirectorDetail.Window {
         var pivots=[String:Vec2]()
         for p in subject.pieces { pivots[p.part]=Vec2(Double(p.x),Double(p.y)) }
         text+=try gauge.stature(pivots,faceRows:skull.faceMap?.faceSurface,fit:toLocal)
-        text+="\nREQUIRED REVIEW (fixes or intentional): "+(targets.isEmpty ? "none" : targets.joined(separator:", "))
+        let optional=Set(original.paths.indices).subtracting(original.fixedSupport)
+        text+="\nExisting paths eligible for optional withdrawal: \(optional.sorted())."
+        text+="\nREQUIRED REVIEW (fixes, intentional or withdraw): "+(targets.isEmpty ? "none" : targets.joined(separator:", "))
         text+="\nCoordinates x 0…960 and y \(upper)…960. At most \(accentRoom(subject)) new strokes shared between accents, foreground, eyeInk and cels."
         let stack=subject.pieces.map(\.part)
         text+="\nAdditional timed cels available: \(celCapacity(subject)). Already used names: \(stack). Valid after names, back to front: \(Array(stack.dropFirst(index)))."
@@ -5015,7 +5145,7 @@ extension DirectorDetail {
             if strokes.isEmpty { return source }
             let order=source.stackOrder ?? Array(source.paths.indices)
             guard order.count==source.paths.count,Set(order)==Set(source.paths.indices) else { throw DirectorInk.required }
-            let locked=source.motionSources
+            let locked=source.motionSources.union(source.withdrawn)
             var seen=Set(source.paths+source.foreground)
             var additions=[Int:[Int]]()
             var issues=[DirectorLineFault]()
@@ -5057,7 +5187,7 @@ extension DirectorDetail {
         return result
     }
     fileprivate var insertionIDs:Set<Int> {
-        var result=Set(paths.indices)
+        var result=Set(paths.indices).subtracting(withdrawn)
         for row in hair ?? [] where row.count==7 && paths.indices.contains(row[0])
             && (2...5).contains(row[1]) && row[1]<=paths.count-row[0] {
             result.subtract(row[0]..<(row[0]+row[1]-1))
@@ -5077,15 +5207,15 @@ extension DirectorDetail.Window {
         let entries=subject.pieces.map { ($0.part,$0.paths,$0.cel,$0.washes) }
         let gauge=try DirectorFinish.InkGauge(entries,closed:subject.mouths.first,visibleHead:art)
         let marks=art.shapes.map(DirectorScenery.ProductionContour.init)
-        let order=face.stackOrder ?? Array(face.paths.indices)
-        let mobile=face.motionSources
+        let order=face.paintOrder
+        let mobile=face.motionSources.union(face.withdrawn)
         var source=[String]()
         for stroke in face.paths {
             let paint=try DirectorInk.character.resolve(stroke,over:source,magnification:toLocal.scale)
             source.append(paint)
         }
         let original=DirectorPart("",0,0,source.joined(separator:"\n")).art
-        guard original.shapes.count==source.count,order.count==source.count else { return nil }
+        guard original.shapes.count==source.count,order.count+face.withdrawn.count==source.count else { return nil }
         var lines=[String]()
         for (slot,id) in order.enumerated() {
             try Task.checkCancellation()
@@ -5213,7 +5343,8 @@ extension DirectorDetail.Window {
     /// accumulator to measure the actual difference on the same grid.
     func checkPlanes(_ result:DirectorDetail,subject:Subject,initial:Int) throws {
         guard result.paths.count>initial else { return }
-        guard let order=result.stackOrder,let (art,_)=try portrait(result,subject) else { throw DirectorInk.required }
+        let order=result.paintOrder
+        guard let (art,_)=try portrait(result,subject) else { throw DirectorInk.required }
         let entries=subject.pieces.map { ($0.part,$0.paths,$0.cel,$0.washes) }
         let gauge=try DirectorFinish.InkGauge(entries,closed:subject.mouths.first,visibleHead:art)
         let fields=Array(gauge.marks.reversed())

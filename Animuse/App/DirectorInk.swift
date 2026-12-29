@@ -996,8 +996,11 @@ enum DirectorInk:String,Sendable {
         }
         let words=[color]+source.split(whereSeparator:{ $0.isWhitespace || $0=="," })
         guard words.count>=2 else { throw DirectionFailure("六位 RGB 后缺少绘画指令和坐标。") }
-        if words[1]=="T" { return try pressure(Self.pressureColumns(words),limit:zoom*32) }
-        if words[1]=="K" { return try Self.bezierInk(Self.pressureColumns(words),limit:zoom*32) }
+        if words[1]=="T" || words[1]=="K" {
+            let stroke=try Self.pressureColumns(words)
+            if stroke[1]=="K" { return try Self.bezierInk(stroke,limit:zoom*32) }
+            return try pressure(stroke,limit:zoom*32)
+        }
         guard ["B","P","A","S","E"].contains(words[1]) else {
             throw DirectionFailure("每笔需要位于颜色后的标准轮廓指令。单个形状可改画成 M 起笔、Z 闭合的曲线。")
         }
@@ -1142,8 +1145,39 @@ enum DirectorInk:String,Sendable {
     /// An explicit W separates coordinate pairs from the width profile.
     /// A single width means uniform pressure. Without the marker the
     /// original ordered triples and old K commands retain their meaning.
-    static func pressureColumns(_ row:[Substring]) throws -> [Substring] {
-        guard row.count>=3,row[1]=="T" || row[1]=="K",let cut=row.firstIndex(of:"W") else { return row }
+    static func pressureColumns(_ source:[Substring]) throws -> [Substring] {
+        guard source.count>=3,source[1]=="T" || source[1]=="K",let marker=source.firstIndex(of:"W") else { return source }
+        // Accept explicit station separators and single Bézier
+        // centrelines. A Q/C handle is never a pressure station.
+        // Never guess which number an ill-formed row is missing.
+        var row=source
+        if marker>2,source[2..<marker].contains(where:{ ["M","L","Q","C"].contains($0) }) {
+            let start=source[2]=="M" ? 3 : 2
+            let invalid=DirectionFailure("T 用坐标对，或每两点间明确写 L。若有控制点只写一段 Q 或 C，W 后给起中收三个宽度或一个等宽值。不要混写。")
+            guard start+3<=marker else { throw invalid }
+            let command=source[start+2]
+            if command=="Q" || command=="C" {
+                let n=command=="Q" ? 4 : 6
+                guard start+3+n==marker else { throw invalid }
+                row=[source[0],"K",source[start],source[start+1]]
+                row.append(contentsOf:source[(start+3)...])
+            } else if command=="L" {
+                guard source[1]=="T",(marker-start-2).isMultiple(of:3),(marker-start-2)/3<=11 else { throw invalid }
+                row=[source[0],"T",source[start],source[start+1]]
+                for i in stride(from:start+2,to:marker,by:3) {
+                    guard source[i]=="L" else { throw invalid }
+                    row.append(source[i+1])
+                    row.append(source[i+2])
+                }
+                row.append(contentsOf:source[marker...])
+            } else if start==3 {
+                row.remove(at:2)
+            } else { throw invalid }
+            #if ANIMUSE_GLM_LIVE
+            print("Online labelled centreline · \(row[1]) · \(marker-start) input terms · explicit \(command=="L" ? "stations" : command=="C" || command=="Q" ? "curve" : "move")")
+            #endif
+        }
+        guard let cut=row.firstIndex(of:"W") else { throw Self.required }
         let widths=Array(row.dropFirst(cut+1)),terms=cut-2
         guard terms>=4,terms.isMultiple(of:2),!widths.contains("W") else {
             throw DirectionFailure("W 前只列坐标对，之后只列笔宽。当前 W 前有 \(terms) 项。")

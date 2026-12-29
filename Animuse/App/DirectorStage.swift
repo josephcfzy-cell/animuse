@@ -12091,6 +12091,7 @@ enum DirectorStage {
                         Double(frame)/24,&p,screenFacing:directions[i])
                 }
             }
+            finishStageLap("pose keys")
             for i in rigs.indices where (!sharedCarry || board.issuedContacts==true) && DirectorBoard.isWalk(shot.moves[i]) && end[i] != from[i] {
                 guard case .drawing = sources[i],passage[i] == nil,
                       shot.originalPerformance?.contains(where:{$0.actor==i}) != true else { continue }
@@ -12319,6 +12320,7 @@ enum DirectorStage {
             }
             // Keep the blocking and all IK results. Only commissioned
             // channels are writable, even when a free action spans a walk.
+            finishStageLap("contact keys")
             for performance in shot.freePerformance ?? [] {
                 let actor=performance.actor
                 let channels=shot.openJoints(actor,holding:possessions.values.contains(where:{ $0.owner==actor }) || shot.prop != nil,authoredGrip:board.issuedBindings==true)
@@ -12447,6 +12449,7 @@ enum DirectorStage {
                 }
             }
             let stop = Double(cut.upperBound-1)/24
+            finishStageLap("performance keys")
             exitDirections.append(directions)
             exitCamera.append((p.camera.x.value(at:stop),p.camera.y.value(at:stop),p.camera.zoom.value(at:stop)))
         }
@@ -12460,6 +12463,7 @@ enum DirectorStage {
             }
             p.layers[rigs[walk.actor].base].tags.append("director:continuous-drawn-walk:\(walk.shots.lowerBound+1):\(walk.shots.upperBound+1)")
         }
+        finishStageLap("linked walks")
         var fastener:DirectorFigure.Fastening?
         for (actor,rig) in rigs.enumerated() {
             if case .drawing(let parts) = sources[actor] {

@@ -4444,7 +4444,7 @@ enum EvaluatedFraming {
             let rest:[UUID:AffineTransform]
             let lengths:[UUID:Double]
             init?(_ p:Project,layers:[Layer]) {
-                guard layers.contains(where:{ $0.boundBoneIDs.count>1 && $0.art?.hasInk==true }),
+                guard layers.contains(where:{ $0.kind == .vector && $0.boundBoneIDs.count>1 && $0.art != nil }),
                       p.actionInstanceList.isEmpty,!p.linkedSceneList.contains(where:{ $0.actionPlayback != nil }) else {
                     return nil
                 }
@@ -4539,7 +4539,7 @@ enum EvaluatedFraming {
             init?(_ layer:Layer,ink:Bool=false,bind:BindPose?=nil) {
                 guard layer.kind == .vector,let art=layer.art,!art.isEmpty,
                       art.shapes.count<=512,art.shapes.reduce(0,{ $0+$1.commands.count })<=8192,
-                      !layer.hasSmartPaint,ink || !layer.hasSmartShapes,!layer.hasCurvers,!layer.hasPaintKeys,
+                      !layer.hasSmartPaint,!layer.hasCurvers,!layer.hasPaintKeys,
                       !art.hasArtTracks,!art.hasRadiusKeys,art.hasInk==ink,!art.hasBucketRegions,
                       !art.hasLiquidShapes,layer.pinOverlayCount==nil,layer.jointPatch==nil,
                       !layer.tags.contains(LiveCloth.enabled) || layer.tags.contains(LiveCloth.paused) else { return nil }
@@ -4563,7 +4563,7 @@ enum EvaluatedFraming {
                 rest=guide.map(\.position)
                 if elastic.isEmpty { self.flexible=nil }
                 else {
-                    guard ink,let bind,let mesh=Flexible(layer,bind:bind,bones:bones,count:flexible,
+                    guard let bind,let mesh=Flexible(layer,bind:bind,bones:bones,count:flexible,
                                                          points:rest,indices:elastic) else { return nil }
                     self.flexible=mesh
                 }
@@ -4612,9 +4612,22 @@ enum EvaluatedFraming {
             func bounds(_ id:UUID,pose:Pose) -> Rect? {
                 guard pose.depthPlanes==nil,pose.time.isFinite,pose.switchDrawings[id]==nil,
                       let world=pose.layerTransform[id],world.array.allSatisfy(\.isFinite) else { return nil }
+                var all=Extent()
+                // Plain filled shapes and pressure strokes share the
+                // exact same deformation before the pen is expanded.
+                // Evaluate the shape dials and the mesh in local space.
+                if flexible != nil || !corrections.isEmpty {
+                    guard let points=boundPoints(in:pose) else { return nil }
+                    for point in points {
+                        guard VectorPointAnimation.valid(point) else { return nil }
+                        let v=world.apply(point)
+                        guard v.x.isFinite,v.y.isFinite else { return nil }
+                        all.add(v)
+                    }
+                    return all.box(pad)
+                }
                 let points=track?.positions(at:pose.time) ?? rest
                 guard points.count==rest.count else { return nil }
-                var all=Extent()
                 for group in binding {
                     var local=AffineTransform.identity
                     if let bone=group.bone {
@@ -4639,9 +4652,11 @@ enum EvaluatedFraming {
             let bind=BindPose(project,layers:layers)
             var remaining=200_000
             for layer in project.layers where remaining>0 && ids.contains(layer.id) {
-                if let part=Part(layer),part.rest.count<=remaining {
+                if let part=Part(layer,bind:bind) {
+                    let cost=part.rest.count+(part.flexible?.taps.count ?? 0)
+                    guard cost<=remaining else { continue }
                     plans[layer.id]=part
-                    remaining-=part.rest.count
+                    remaining-=cost
                 } else if let pen=Outlined(layer,bind:bind) {
                     let taps=pen.direct?.flexible?.taps.count ?? 0
                     let cost=pen.art.shapes.reduce(taps) { $0+3*$1.commands.count }
@@ -4655,9 +4670,13 @@ enum EvaluatedFraming {
         }
         #if ANIMUSE_FILM_HOST
         func boundInk(_ id:UUID) -> Bool { ink[id]?.direct != nil }
-        func boundMesh(_ id:UUID) -> Bool { ink[id]?.direct?.flexible != nil }
+        func boundPaint(_ id:UUID) -> Bool {
+            guard let plan=parts[id] else { return false }
+            return plan.flexible != nil || !plan.corrections.isEmpty
+        }
+        func boundMesh(_ id:UUID) -> Bool { parts[id]?.flexible != nil || ink[id]?.direct?.flexible != nil }
         func linkedPositions(_ id:UUID,in pose:Pose) -> [Vec2]? {
-            ink[id]?.direct?.boundPoints(in:pose)
+            parts[id]?.boundPoints(in:pose) ?? ink[id]?.direct?.boundPoints(in:pose)
         }
         #endif
         func bounds(_ id:UUID,pose:Pose) -> Rect? {

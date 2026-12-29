@@ -8721,7 +8721,7 @@ extension DirectorService {
                 #if ANIMUSE_GLM_LIVE
                 try await GLM54LiveTest.shared.confirmPolish(review,room:room,submitted:selected,targets:report.check)
                 #endif
-                let change="模型特写复核 · 修订 \(review.fixes.count) 笔，底层 \(review.accents.count) 笔，前景 \(review.foreground?.count ?? 0) 笔，眉眼 \(review.eyeMarks) 笔"
+                let change="模型特写复核 · 修订 \(review.fixes.count) 笔，撤回 \(review.withdraw?.count ?? 0) 笔，底层 \(review.accents.count) 笔，前景 \(review.foreground?.count ?? 0) 笔，眉眼 \(review.eyeMarks) 笔"
                 trace.step(change)
                 await inkReport?(change)
                 if let layers=review.cels,!layers.isEmpty {

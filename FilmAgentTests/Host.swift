@@ -643,7 +643,7 @@ actor GLM54LiveTest {
             }
             if let revision=raw["review"] as? [String:Any],value["accents"] != nil,value["fixes"] != nil {
                 guard revision.count==1,let (field,submitted)=revision.first,
-                      ["accents","fixes","foreground","eyeInk","intentional","glaze","flatten","cels","accentAfter"].contains(field),
+                      Set(DirectorDetail.Polish.CodingKeys.allCases.map(\.rawValue)).contains(field),
                       value[field] != nil,!(submitted is NSNull) else { throw bad }
                 value[field]=submitted
                 print("Online review receipt · \(field) · \(value.count-1) other fields preserved")
@@ -1071,6 +1071,25 @@ actor GLM54LiveTest {
             }
             old.stackOrder=order
         }
+        let withdrawn=change.withdraw ?? []
+        let labels=withdrawn.map { "paths#"+String($0) }
+        if !withdrawn.isEmpty {
+            var moving=Set(before.jawInk ?? [])
+            for group in before.hair ?? [] {
+                guard group.count==7,group[0]>=0,group[0]<before.paths.count,
+                      group[1]>0,group[1]<=before.paths.count-group[0] else { throw FilmRequestError.failed }
+                moving.formUnion(group[0]..<(group[0]+group[1]))
+            }
+            guard Set(withdrawn).count==withdrawn.count,withdrawn.count<=8,
+                  withdrawn.allSatisfy(before.paths.indices.contains),moving.isDisjoint(with:withdrawn),
+                  Set(before.faceSurface ?? []).isDisjoint(with:withdrawn),claimed.isDisjoint(with:labels),
+                  Set(labels).isDisjoint(with:tint.keys),Set(labels).isDisjoint(with:remove),
+                  Set(withdrawn).isDisjoint(with:change.accentAfter ?? []) else { throw FilmRequestError.failed }
+            old.withdrawn=Set(withdrawn)
+            for key in labels { old.pigment?.removeValue(forKey:key) }
+            if old.pigment?.isEmpty==true { old.pigment=nil }
+            print("Online portrait withdrawal · \(withdrawn.count) static marks by ID · face, motion and other paint locked")
+        }
         let timed=(change.cels ?? []).reduce(0) { $0+$1.paths.count }
         let count=change.accents.count+(change.foreground?.count ?? 0)+rimCount+movingCount+timed
         guard count<=room,count==change.added,claimed==Set(change.fixes.keys),old==submitted else {
@@ -1080,9 +1099,10 @@ actor GLM54LiveTest {
             print("Online eye revisions · \(touched.count) groups · \(rimCount) lid · \(movingCount) mobile · aperture pigments verified")
         }
         let held=change.intentional ?? []
-        guard Set(held).count==held.count,Set(held).isSubset(of:Set(targets)),Set(held).isDisjoint(with:claimed),
-              targets.allSatisfy({ held.contains($0) || claimed.contains($0) }) else { throw FilmRequestError.failed }
-        print("Online occlusion decisions · \(targets.count) addresses · \(held.count) retained by artist · \(targets.count-held.count) redrawn")
+        let resolved=claimed.union(labels)
+        guard Set(held).count==held.count,Set(held).isSubset(of:Set(targets)),Set(held).isDisjoint(with:resolved),
+              targets.allSatisfy({ held.contains($0) || resolved.contains($0) }) else { throw FilmRequestError.failed }
+        print("Online occlusion decisions · \(targets.count) addresses · \(held.count) retained by artist · \(targets.count-held.count) revised")
         print("Online polish match · \(claimed.count) revisions · \(change.accents.count) back · \(change.foreground?.count ?? 0) front · all other commands locked")
         confirmedReview=nil
         approvedDetail=old
@@ -1196,7 +1216,7 @@ actor GLM54LiveTest {
               final.registration==nil,computed.pieces.map(\.paths)==final.rows,computed.mouths==final.mouths,
               final.rows.count==base.rows.count+layers.count,final.rows.indices.contains(area.index),
               area.source.pieces[area.index].part=="头",stack[area.index]=="头",
-              final.rows[area.index].count==issue.eyes.reduce(issue.paths.count+lipCount+issue.foreground.count,{ $0+$1.fixed.count+$1.iris.count+$1.brow.count }) else {
+              final.rows[area.index].count==issue.eyes.reduce(issue.paths.count-issue.withdrawn.count+lipCount+issue.foreground.count,{ $0+$1.fixed.count+$1.iris.count+$1.brow.count }) else {
             print("Online close drawing · registration mismatch")
             throw FilmRequestError.failed
         }
@@ -1258,10 +1278,14 @@ actor GLM54LiveTest {
         }
         if underpainting>0 { print("Online underlying strokes · \(underpainting) forward references matched isolated contour") }
         let rawHead=try DirectorInk.character.layer(issue.paths,magnification:area.toLocal.scale).map(area.toStage.path)
-        let order=issue.stackOrder ?? Array(rawHead.indices)
+        var order=issue.stackOrder ?? Array(rawHead.indices)
         guard order.count==rawHead.count,Set(order)==Set(rawHead.indices) else { throw FilmRequestError.failed }
+        for id in issue.withdrawn.sorted() {
+            guard let j=order.firstIndex(of:id) else { throw FilmRequestError.failed }
+            order.remove(at:j)
+        }
         let head=order.map { rawHead[$0] }
-        if issue.stackOrder != nil {
+        if issue.stackOrder != nil || !issue.withdrawn.isEmpty {
             let marks=issue.faceSurface ?? []
             let translated=marks.compactMap { order.firstIndex(of:$0) }
             guard translated.count==marks.count,final.faceMap?.faceSurface==translated else { throw FilmRequestError.failed }
@@ -3063,7 +3087,7 @@ actor GLM54LiveTest {
     /// before applying the independently checked projection and clip.
     private static func nibStations(_ line:String) throws -> ([Vec2],[Vec2],[Double]) {
         let bad=FilmRequestError.failed
-        let words=line.split { $0.isWhitespace || $0=="," }
+        let words=try pressureTerms(line)
         guard words.count>=3 else { throw bad }
         let points:[Vec2],directions:[Vec2],diameters:[Double]
         let numbers=words.dropFirst(2).compactMap { Double($0) }
@@ -3117,7 +3141,7 @@ actor GLM54LiveTest {
         let radians=(tip.angle ?? 0)*Angle.deg2rad
         var peak=0.0,probes=0
         for (i,line) in run.paths.enumerated() {
-            let words=line.split { $0.isWhitespace || $0=="," }
+            let words=try pressureTerms(line)
             if words.count<2 || words[1] != "K" {
                 guard ink.curveRows[i]==nil else { throw bad }
                 continue
@@ -3201,11 +3225,38 @@ actor GLM54LiveTest {
         print("Online soft pressure · \(probes) edge samples · max drift \(peak) · max alpha error \(delta)%")
     }
 
+    /// Read labelled centreline verbs independently from the artist's
+    /// command. Keep the raw string for the actual drawing and compare
+    /// coordinates, widths and tangents on that drawing below.
+    private static func pressureTerms(_ raw:String) throws -> [Substring] {
+        let fields=raw.split { $0.isWhitespace || $0=="," }
+        guard fields.count>=3,fields[1]=="T" || fields[1]=="K",let w=fields.firstIndex(of:"W"),w>2 else { return fields }
+        var stations=Array(fields[2..<w])
+        if stations.first=="M" { stations.removeFirst() }
+        let tags=stations.indices.filter { Double(stations[$0])==nil }
+        var verb=fields[1]
+        if let first=tags.first {
+            guard first==2 else { throw FilmRequestError.failed }
+            switch stations[first] {
+            case "Q","C":
+                guard tags.count==1,stations.count==(stations[first]=="Q" ? 7 : 9) else { throw FilmRequestError.failed }
+                verb="K"
+            case "L":
+                guard verb=="T",tags.allSatisfy({ stations[$0]=="L" }),
+                      tags==Array(stride(from:2,to:stations.count,by:3)),
+                      stations.count==tags.count*3+2 else { throw FilmRequestError.failed }
+            default: throw FilmRequestError.failed
+            }
+            for i in tags.reversed() { stations.remove(at:i) }
+        }
+        return [fields[0],verb]+stations+Array(fields[w...])
+    }
+
     private static func checkBezierInk(_ commands:[String],medium:DirectorInk) throws {
         var count=0,quadratic=0,peak=0.0
         var separated=0,stations=0,maxDiameterError=0.0
         for raw in commands {
-            let words=raw.split(whereSeparator:{ $0.isWhitespace || $0=="," })
+            let words=try pressureTerms(raw)
             guard words.count>=2 else { continue }
             if words[1]=="T",let marker=words.firstIndex(of:"W") {
                 // Independently recover both ink edges at each submitted
@@ -11376,7 +11427,7 @@ actor GLM54LiveTest {
         let layers=p.layers.filter { $0.kind == .vector && $0.tags.contains { $0.hasPrefix("director:body:") } }
         let scan=EvaluatedFraming.Scan(p,layers:layers)
         var checks=0,keyed=0,skipped=0,pens=0,present=0
-        var linked=0,linkedKeys=0
+        var linked=0,linkedKeys=0,paints=0
         var mesh=0,controls=0,keys=0,adjusted=0
         var baked:UInt64=0,flexible:UInt64=0
         var windowed:UInt64=0,standard:UInt64=0
@@ -11433,7 +11484,8 @@ actor GLM54LiveTest {
                     let finish=DispatchTime.now().uptimeNanoseconds
                     full+=finish-after
                     swift+=after-begin
-                    if scan.boundInk(layer.id) {
+                    if scan.boundInk(layer.id) || scan.boundPaint(layer.id) {
+                        if scan.boundPaint(layer.id) { paints+=1 }
                         linked+=1
                         if layer.hasPointKeys { linkedKeys+=1 }
                         windowed+=after-begin
@@ -11473,7 +11525,7 @@ actor GLM54LiveTest {
         if linked>0 {
             print("Online mesh windows · \(mesh) passes · \(keys) keyed · \(Double(flexible)/1e6) to \(Double(baked)/1e6) ms")
             print("Online skin points · \(controls) exact · \(adjusted) active shape corrections")
-            print("Online ink windows · \(linked) matches · \(linkedKeys) keyed · \(Double(standard)/1e6) to \(Double(windowed)/1e6) ms")
+            print("Online binding windows · \(linked) matches · \(paints) filled · \(linkedKeys) keyed · \(Double(standard)/1e6) to \(Double(windowed)/1e6) ms")
         }
         if strokes>0 {
             print("Online solid pen · \(strokes) matched paths · \(commands) commands · \(ribbon) to \(solid) ms")
@@ -12002,7 +12054,11 @@ final class AppModel {
         if GLM54LiveTest.enabled {
             // Use the same service-level choices as the application.
             // The story and all artistic choices still enter as prose.
-            let standard=ProcessInfo.processInfo.environment["ANIMUSE_GLM_STANDARD"]=="1"
+            // Opted-in visual runs use the app's initial reasoning
+            // selection. Full plates keep the production time limit.
+            // Explicit 0/1 still selects fast/standard for comparisons.
+            let selection=ProcessInfo.processInfo.environment["ANIMUSE_GLM_STANDARD"]
+            let standard=selection.map { $0=="1" } ?? GLM54LiveTest.ownInk
             return .init(reasoning:standard ? .standard : .fast,requiredMaxTokens:CloudWire.GLM54Messages.outputBudget)
         }
         return .init(requiredMaxTokens:64000)

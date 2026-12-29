@@ -597,3 +597,12 @@ GLM‑5.4 读取两人实际画稿的肩位、髋位、胸肩间距和接触范�
 - [排练厅](../FilmAgentTests/sets/glm54-silence.json)本轮 32 次回复，有 7 次带图。[布景](glm54-ink-rehearsal-9-finish.png)由 61 笔增加到 104 笔。起稿第 8 号轮廓越出画板，修正后直接进入[全身稿](glm54-ink-rehearsal-18-character.png)，此前未能用图复核。对比[全身稿头部](glm54-ink-rehearsal-20-detail.png)和[精绘](glm54-ink-rehearsal-24-polish.png)，眼睑、下颌和侧脸暗部更明确。
 - [分面前](glm54-ink-rehearsal-25-portraitPlanes.png)有三处大块平涂，模型仅在颈部增加一笔，实测改变 34 格。[用笔前](glm54-ink-rehearsal-26-portraitInk.png)仍有三处。第 26 次回复中 18 笔需要修正，第 27 次全部重交。[全身复核](glm54-ink-rehearsal-28-figureForm.png)后重画 5 条轮廓并保留另外 3 条，最终人物 99 笔。3 镜 288 帧，16 张预演和 9 张时间轴抽样。工程回读一致。台式机 GPU 检查帧差，跳过重号的第 0 帧。
 - [远景](glm54-ink-rehearsal-47.png)里钢琴和散页能辨认。[中景](glm54-ink-rehearsal-143.png)里双腿的根部没有明确的承重结构，袖缝处露底。[近景](glm54-ink-rehearsal-239.png)里眼下、下巴有几条生硬的深色短线，头发块面单一。[末帧](glm54-ink-rehearsal-287.png)里原文的笑意也不够明显。
+
+## 跨镜检查需要核对实际动作
+
+特写复核会追踪头颈在原有角度下的同色重叠和嘴边相似的笔画。模型可以逐笔确认、改画或撤回静态装饰。脸面、口型、发束和控制动画的笔画受到保护。取景扫描与实际变形共用绑定采样，另行核对计算的范围。在线回看按应用初始的标准档发起。
+
+- [候车室原文](../FilmAgentTests/sets/glm54-heartbeat.json)收到 27 次 GLM‑5.4 回复，其中 5 次带图。6 镜 288 帧，归档核对 85 笔角色画稿。台式机 RTX 4070 Ti SUPER 检查了 28 张可区分的预演和 18 张时间轴样本。不同阶段都写作第 0 帧的两张预演未混入比较。
+- [起稿](glm54-ink-heart-11-proportion.png)的第一次复核、[特写底稿](glm54-ink-heart-16-detail.png)的两次精绘、口线及动作复核的首次回复共 5 次达到 16384 令牌上限。精绘失败后保留模型之前已提交的脸。[全身形体](glm54-ink-heart-18-figureForm.png)复核重画 4 个轮廓，保留 6 个。最终口线 4 姿势、17 个键，170 个点的投影误差为零。
+- 本轮动作不合格。[第 23 帧](glm54-ink-heart-23.png)能看到候车室。[第 125 帧](glm54-ink-heart-125.png)到[第 192 帧](glm54-ink-heart-192.png)之间的特写切换前后，手依旧举在身体外侧，没按住自己的胸口。[第 158 帧](glm54-ink-heart-158.png)眼部缺少湿润变化，[末帧](glm54-ink-heart-287.png)笑意不清楚。预演完成与故事动作成立需要分开验收。
+- [飞艇原文](../FilmAgentTests/sets/glm54-airship.json)取得 11 次回复，主景从 9.28 格增加到 45.04 格，明暗变化仍只有 7 格。布景未通过，没有可供检查的预演。
