@@ -10,6 +10,53 @@ enum PlannerKind { case builtin, onDevice, cloud }
 /// Explicit network smoke test. The ordinary suite never reads a key.
 actor GLM54LiveTest {
     static let enabled=Array(CommandLine.arguments.dropFirst())==["--glm54-live"]
+    static let ownInk=enabled && ProcessInfo.processInfo.environment["ANIMUSE_GLM54_REVIEW_OWN_INK"]=="1"
+    static let proofStages:Set<String>=["character","proportion","detail","polish","figureForm","finish"]
+    private var proofCount=0
+    /// Confirm the exact Messages payload before starting the transfer.
+    /// No request headers, decoded provider data or credentials are logged.
+    static func proofMessage(_ body:Data?,stage:String?,png:Data) throws -> String {
+        guard Self.ownInk,let stage,Self.proofStages.contains(stage),let body,
+              let json=try JSONSerialization.jsonObject(with:body) as? [String:Any],
+              json["model"] as? String==CloudWire.GLM54Messages.model,
+              let items=json["messages"] as? [[String:Any]],items.count==1,items[0]["role"] as? String=="user",
+              let content=items[0]["content"] as? [[String:Any]],content.count==2,
+              content[0]["type"] as? String=="text",let question=content[0]["text"] as? String,
+              question.contains("VISUAL PROOF."),content[1]["type"] as? String=="image",
+              let source=content[1]["source"] as? [String:String],source["type"]=="base64",
+              source["media_type"]=="image/png",let payload=source["data"],Data(base64Encoded:payload)==png,
+              (64...768*1024).contains(png.count),Array(png.prefix(8))==[137,80,78,71,13,10,26,10],
+              String(decoding:png[12..<16],as:UTF8.self)=="IHDR",png[24]==8,png[25]==2 else {
+            throw FilmRequestError.notConfigured
+        }
+        let w=png[16..<20].reduce(0) { $0*256+Int($1) }
+        let h=png[20..<24].reduce(0) { $0*256+Int($1) }
+        guard (1...480).contains(w),(1...480).contains(h) else { throw FilmRequestError.badResponse }
+        print("Online image payload · \(stage) · \(w)x\(h) · \(png.count) bytes · exact PNG in Messages")
+        return question
+    }
+    func confirmImage(_ image:Data,stage:String) throws {
+        guard Self.ownInk,Self.proofStages.contains(stage) else { throw FilmRequestError.notConfigured }
+        proofCount+=1
+        if let path=ProcessInfo.processInfo.environment["ANIMUSE_GLM54_PREVIEWS"],!path.isEmpty {
+            let packet=URL(fileURLWithPath:path,isDirectory:true).appendingPathComponent("proofs",isDirectory:true)
+            try FileManager.default.createDirectory(at:packet,withIntermediateDirectories:true)
+            let sample=packet.appendingPathComponent("review-\(replies)-\(stage).png")
+            try image.write(to:sample,options:.withoutOverwriting)
+        }
+        print("Online image response · \(replies) · glm-5.4 · \(stage)")
+    }
+    func requireReview() throws {
+        guard Self.ownInk else {
+            guard proofCount==0 else { throw FilmRequestError.failed }
+            return
+        }
+        guard proofCount>0 else {
+            print("Online image review missing")
+            throw FilmRequestError.failed
+        }
+        print("Online image receipts · \(proofCount) verified responses for illustrated requests")
+    }
     static let shared=GLM54LiveTest()
     private var replies=0
     private var stages=Set<String>()
@@ -39,7 +86,7 @@ actor GLM54LiveTest {
         if prompt.hasPrefix("PERSPECTIVE PAINT.") || prompt.contains("FULL HUMAN FIGURE") {
             return "preset"
         }
-        if let artStage,["finish","gestures","detail","polish","portraitInk","figureForm","figureRough","insert","rehearsal","reach","balance","camera","handling","expression","gripInk","claspInk","contactPass","posture","embrace","meeting","eyePass","objectLinks"].contains(artStage) || DirectorInk(rawValue:artStage) != nil { return artStage }
+        if let artStage,["finish","gestures","detail","polish","portraitInk","figureForm","figureRough","proportion","insert","rehearsal","reach","balance","camera","handling","expression","gripInk","claspInk","contactPass","posture","embrace","meeting","eyePass","objectLinks"].contains(artStage) || DirectorInk(rawValue:artStage) != nil { return artStage }
         if prompt.contains("CONTACT CONTINUITY.") { return "contactRuns" }
         if prompt.contains("Adapt these ordered events") { return "adaptation" }
         if prompt.contains("continuity editor") { return "review" }
@@ -181,7 +228,16 @@ actor GLM54LiveTest {
                 penBytes=Data(text[a...b].utf8)
             }
         }
+        if stage=="proportion" {
+            proportionBytes=nil
+            if let text=try? CloudWire.extractText(provider:.anthropic,data:data),
+               let a=text.firstIndex(of:"{"),let b=text.lastIndex(of:"}"),a<b {
+                proportionBytes=Data(text[a...b].utf8)
+            }
+        }
         if stage=="figureRough" {
+            approvedRough=nil
+            proportionBytes=nil
             roughBytes=nil
             if let text=try? CloudWire.extractText(provider:.anthropic,data:data),
                let a=text.firstIndex(of:"{"),let b=text.lastIndex(of:"}"),a<b {
@@ -375,6 +431,26 @@ actor GLM54LiveTest {
     }
     private var contactRunBytes:Data?
     private var contactCitations:[DirectorNovelAdaptation.Link]?
+    func verifyReleases(_ links:[DirectorNovelAdaptation.Link],in board:DirectorBoard,
+                        runs:DirectorNovelAdaptation.Runs?) throws {
+        guard links.contains(where:{ $0.release != nil }) else { return }
+        guard links==contactCitations else { throw FilmRequestError.failed }
+        var next=0
+        for group in try runs?.grouped(links) ?? links.map({ [$0] }) {
+            guard let link=group.first,
+                  let i=board.shots.indices.dropFirst(next).first(where:{ link.kind.binds(board.shots[$0]) }) else {
+                throw FilmRequestError.failed
+            }
+            next=i+1
+            guard let release=group.compactMap(\.release).first else { continue }
+            guard let rows=board.shots[i].linkKeys,rows.last==[100,0,0,0,0],
+                  let full=rows.last(where:{ $0.dropFirst().contains(100) })?.first,full<=92,
+                  let pose=board.shots[i].inkEmbrace?.bodies,pose.keys.last==[100,0,0,0,0] else {
+                throw FilmRequestError.failed
+            }
+            print("Online release receipt · original events \(link.event) to \(release.event) · shot \(i+1) · \(100-full)% after last contact · all four hands and poses released")
+        }
+    }
     func verifyContactRuns(_ runs:DirectorNovelAdaptation.Runs,links:[DirectorNovelAdaptation.Link]) throws {
         guard let bytes=contactRunBytes,links==contactCitations,
               try JSONDecoder().decode(DirectorNovelAdaptation.Runs.self,from:bytes)==runs,
@@ -388,20 +464,37 @@ actor GLM54LiveTest {
     }
 
     private var roughBytes:Data?
+    private var proportionBytes:Data?
+    private var approvedRough:DirectorRough?
     func confirmRough(_ sheet:DirectorRough.Sheet) throws {
         let bad=FilmRequestError.failed
-        guard let data=roughBytes,try JSONDecoder().decode(DirectorRough.self,from:data)==sheet.source,
-              let raw=try JSONSerialization.jsonObject(with:data) as? [String:Any],
-              let masses=raw["masses"] as? [[String:String]],masses.count==sheet.compiled.count,
-              let head=raw["head"] as? Int,masses.indices.contains(head),masses[head]["part"]=="头" else { throw bad }
+        guard let data=roughBytes,sheet.discrepancy==nil else { throw bad }
+        let draft=try JSONDecoder().decode(DirectorRough.self,from:data)
+        let masses=draft.masses,head=sheet.source.head
+        guard masses.count==sheet.compiled.count,masses.count==sheet.source.masses.count,
+              masses.indices.contains(head),sheet.source.masses[head].part=="头",sheet.source.intent==draft.intent else { throw bad }
+        var changes=[Int:DirectorRough.Proportion.Contour]()
+        if let raw=proportionBytes {
+            let patch=try JSONDecoder().decode(DirectorRough.Proportion.self,from:raw)
+            guard patch.head==head,patch.heads==sheet.source.heads else { throw bad }
+            for item in patch.redraw {
+                guard masses.indices.contains(item.id),changes.updateValue(item,forKey:item.id)==nil else { throw bad }
+            }
+            print("Online rough receipt · \(changes.count) edits · \(masses.count-changes.count) other contours locked")
+        } else { guard draft==sheet.source else { throw bad } }
         var original=[VectorShape]()
-        for (i,brush) in masses.enumerated() {
-            guard let stroke=brush["path"],try DirectorInk.character.compile(stroke)==sheet.compiled[i],
+        for (i,mass) in masses.enumerated() {
+            let stroke=changes[i]?.path ?? mass.path
+            let part=changes[i]?.part ?? mass.part
+            guard part==sheet.source.masses[i].part,stroke==sheet.source.masses[i].path,
+                  try DirectorInk.character.compile(stroke)==sheet.compiled[i],
                   let mark=DirectorPart("",0,0,sheet.compiled[i]).art.shapes.first else { throw bad }
             original.append(mark)
         }
         let total=DirectorInk.paintBox(original).height,unit=DirectorInk.paintBox([original[head]]).height
-        guard total>0,unit>0 else { throw bad }
+        let intended=total/sheet.source.heads
+        guard total>0,unit>0,abs(unit-intended)<=max(3,intended*0.14) else { throw bad }
+        approvedRough=sheet.source
         print("Online rough source · \(masses.count) contours · \(sheet.source.heads) planned heads · \(DirectorInk.coordinate(total/unit)) measured · exact response")
     }
 
@@ -3978,7 +4071,7 @@ actor GLM54LiveTest {
                     refs.append(source)
                 }
                 if !refs.isEmpty {
-                    guard let data=roughBytes,try JSONDecoder().decode(DirectorRough.self,from:data)==sheet.source else {
+                    guard approvedRough==sheet.source else {
                         throw FilmRequestError.failed
                     }
                     print("Online rough trace · layer \(i) · \(refs) exact silhouettes and chosen colours")
@@ -11543,7 +11636,13 @@ actor GLM54LiveTest {
         vm.cloudModel=CloudWire.GLM54Messages.model
         vm.cloudAPIKey=key
         defer { vm.cloudAPIKey="" }
-        await vm.runConversationFilm(.init(brief:brief),assets:.init(previewOnly:true))
+        var request=DirectorRequest(brief:brief)
+        if Self.ownInk {
+            guard requested==nil,!DirectorVisualConsent.split(brief).enabled else { throw FilmRequestError.notConfigured }
+            request.inkReviewConfiguration=vm.filmConfigurationID
+            print("Online proof consent · newly issued ink only · no attached material")
+        }
+        await vm.runConversationFilm(request,assets:.init(previewOnly:true))
         if let failure=vm.filmAgent.failure {
             let stages=["读取故事","改编小说事件","分镜","搭建场景","绘制原创场景","绘制原创道具",
                         "绘制角色","角色预览","编排动作","校对角色三视图","检查镜头"]
@@ -11552,6 +11651,7 @@ actor GLM54LiveTest {
             rejection(failure)
             throw FilmRequestError.failed
         }
+        try await shared.requireReview()
         let chosen=await shared.selectedStyle()
         guard let expected=requested?.rawValue ?? chosen,vm.filmAgent.steps.contains("原画风格 · "+expected) else {
             print("Online style · no verified choice")

@@ -864,8 +864,12 @@ extension AppModel {
             let speechPreview = !inChat && FilmAgentStory.needsSpeechPreview(filmText)
             if inChat || agentFilm != nil || speechPreview {
                 trace.step(previewOnly ? "路由 · 对话预演" : "路由 · 对话制作")
-                let request = DirectorRequest(brief:filmText,localOnly:localOnly,
+                var request = DirectorRequest(brief:filmText,localOnly:localOnly,
                                               requiresModelAPI:!localOnly,trace:trace)
+                if inChat,!localOnly,agentFilm==nil,DirectorVisualConsent.split(filmText).enabled,
+                   let ticket=standaloneReviewConfiguration,ticket==filmConfigurationID {
+                    request.inkReviewConfiguration=ticket
+                }
                 await runConversationFilm(request,assets:.init(previewOnly:previewOnly,draft:raw))
             } else {
                 trace.step("路由 · 动画导演 · 等待审片")

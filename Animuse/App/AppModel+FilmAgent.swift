@@ -1037,6 +1037,7 @@ extension AppModel {
         }
         if let links=saved.adaptation?.links {
             try DirectorNovelAdaptation.Link.verify(links,in:saved.board,runs:saved.adaptation?.runs)
+            try await GLM54LiveTest.shared.verifyReleases(links,in:saved.board,runs:saved.adaptation?.runs)
             if let runs=saved.adaptation?.runs {
                 try await GLM54LiveTest.shared.verifyContactRuns(runs,links:links)
             }
@@ -2190,6 +2191,14 @@ extension AppModel {
                 }
                 var adjusted = resume?.adjusted ?? 0
                 var reservations = false
+                // A prose marker alone never opts a draft into image feedback.
+                // Exclude inherited and attached artwork before commissioning.
+                let freshInk = prose && refinedArt && request.inkReviewConfiguration==configuration &&
+                    !request.localOnly && resume==nil && saved==nil && dubbing==nil &&
+                    assets.source==nil && assets.basketID==nil && assets.decorate==nil &&
+                    assets.linkedProps==nil && !assets.hasBackdrop && assets.continuing==nil &&
+                    CloudWire.GLM54Messages.matches(provider,address,model)
+                if freshInk { self.filmAgent.steps.append("GLM‑5.4 回看本次新画的角色原画") }
                 let client = DirectorService(provider:provider,url:address,key:key,model:model,trace:trace, generation:cloudGeneration(for:model),
                                              authorize:{ try check() },protocolClass:protocolClass,
                                              activity:cloudActivity,boardRepair:{ adjusted = $0 },
@@ -2203,7 +2212,7 @@ extension AppModel {
                                                  guard !shots.isEmpty else { return }
                                                  self.filmAgent.steps.append("镜头 " + shots.map(String.init).joined(separator: "、")
                                                      + " · 本机省略原创表演（这段曲线在它那一镜用不上，镜头动作保留）")
-                                             },inkReport:{ self.filmAgent.steps.append($0) })
+                                             },inkReport:{ self.filmAgent.steps.append($0) },inspectOwnInk:freshInk)
                 phase = "分镜"
                 update(resume == nil ? "云端编排分镜" : "恢复已通过的分镜",0.05,"已读取创意 · \(seconds) 秒")
                 // Release the prompt, validation closures and candidate board
@@ -2451,6 +2460,9 @@ extension AppModel {
                         if !contacts.isEmpty {
                             instruction+="\n"+DirectorNovelAdaptation.Contact.description
                             instruction+="\nStage each cited physical contact in the data, in order. A beat description alone will not move the hands. Choose the composition, timing and gesture. Verify the moves actually bind both participants."
+                            if contacts.contains(where:{ $0.release != nil }) {
+                                instruction+="\nFor any cited release show both contact and separation in one continuous action. The last full hand weight must be no later than 92 percent, closing with [100,0,0,0,0] in linkKeys. Honour the described speed and pause even if this is the last shot."
+                            }
                             let citations=try JSONEncoder().encode(contacts)
                             actorData+="Original contact citations (story data, event is before edits): "+String(decoding:citations,as:UTF8.self)+"\n"
                             if let runs {

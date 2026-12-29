@@ -177,6 +177,24 @@ public enum APNGEncoder {
 
     static var trailer: Data { chunk("IEND", []) }
 
+    /// A single opaque RGB proof with no animation or metadata.
+    /// Bound even a stored (uncompressed) deflate stream before allocation.
+    static func previewRGB(_ rgb:[UInt8],width:Int,height:Int) -> Data? {
+        guard (1...480).contains(width),(1...480).contains(height),rgb.count==3*width*height else { return nil }
+        let stride=3*width
+        var rows=[UInt8]()
+        rows.reserveCapacity((stride+1)*height)
+        for y in 0..<height {
+            rows.append(0)
+            rows.append(contentsOf:rgb[(y*stride)..<((y+1)*stride)])
+        }
+        var out=Data([137,80,78,71,13,10,26,10])
+        out.append(chunk("IHDR",be32(width)+be32(height)+[8,2,0,0,0]))
+        out.append(chunk("IDAT",zlib(rows)))
+        out.append(trailer)
+        return out.count<=768*1024 ? out : nil
+    }
+
     static func frameData(_ f: Frame, index i: Int) -> Data? {
         let w = f.width, h = f.height
         guard w > 0, h > 0, w <= Int.max / 4 / h, f.rgba.count == w * h * 4 else { return nil }

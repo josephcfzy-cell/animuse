@@ -4141,6 +4141,13 @@ struct DirectorNovelAdaptation: Decodable {
         let event:Int
         let words:String
         let kind:Contact
+        struct Release:Codable,Hashable,Sendable {
+            let event:Int
+            let words:String
+        }
+        // A separate verb in a later sentence can end this same contact.
+        // Preserve the citation even if the writer merges the sentences.
+        var release:Release?=nil
 
         static func verify(_ links:[Link],in board:DirectorBoard,runs:Runs?=nil) throws {
             var next=0
@@ -4150,6 +4157,15 @@ struct DirectorNovelAdaptation: Decodable {
                 guard let i=board.shots.indices.dropFirst(next).first(where:{ link.kind.binds(board.shots[$0]) }) else {
                     let title=link.event>0 ? "原始事件 \(link.event)" : "原文"
                     throw DirectionFailure("\(title) 的 \(link.kind.rawValue) 缺少对应的实际接触指令。按原文顺序在 moves 及必要的几何字段中落实，核对双方前镜就位、镜位与间距。仅写 beat、抬手或静候不会发生接触。")
+                }
+                if link.kind == .torso,let end=group.compactMap(\.release).first {
+                    do {
+                        let weights=try DirectorContactWeights(board.shots[i].linkKeys,channels:4)
+                        try weights.requireExit()
+                    } catch let invalid as DirectionFailure {
+                        throw DirectionFailure("原始事件 \(end.event) 已写明解除接触，需在第 \(i+1) 镜内演完。"+invalid.message,
+                                               redraw:.fields(.links(i)))
+                    }
                 }
                 next=i+1
             }
@@ -4198,6 +4214,7 @@ struct DirectorNovelAdaptation: Decodable {
 
     \(Contact.description)
     Include a required links array alongside edits, even when edits is empty. For each contact give {event,words,kind}. Use the original one-based event and 1 to 32 consecutive characters from that event naming the action verbatim. Up to eight. Return [] when there is no such contact.
+    For a torso contact, read through the end of the passage. If the participants also let go in the text, give an additional "release" inside this same link, with just {event,words} citing the release verbatim from its original event, again 1–32 characters. This can be in the onset event or in a later event. Omit release if the end of contact is not stated. Do not invent a release for the cut or use a second link for a release.
     """
     static let castInstructions="""
 
@@ -4569,7 +4586,8 @@ struct DirectorNovelAdaptation: Decodable {
             }
             if let links=plan.links {
                 let input=baseline.rows.filter { $0.beat != nil }
-                guard links.count<=8,Set(links).count==links.count,
+                let sources=links.map { Link(event:$0.event,words:$0.words,kind:$0.kind) }
+                guard links.count<=8,Set(sources).count==links.count,
                       zip(links,links.dropFirst()).allSatisfy({ $0.event<=$1.event }),
                       links.allSatisfy({ link in
                           (1...32).contains(link.words.count) && !link.words.trimmingCharacters(in:.whitespacesAndNewlines).isEmpty &&
@@ -4577,6 +4595,14 @@ struct DirectorNovelAdaptation: Decodable {
                           input[link.event-1].text.range(of:link.words,options:.literal) != nil
                       }) else {
                     throw DirectionFailure("links 按原始事件先后逐项写 event、kind 和从此事件逐字引用的 words。一次持续接触只需一项。")
+                }
+                for link in links {
+                    guard let end=link.release else { continue }
+                    guard link.kind == .torso,(link.event...input.count).contains(end.event),
+                          (1...32).contains(end.words.count),!end.words.trimmingCharacters(in:.whitespacesAndNewlines).isEmpty,
+                          input[end.event-1].text.range(of:end.words,options:.literal) != nil else {
+                        throw DirectionFailure("release 仅用于 torso。请从相同或更晚的原始事件中逐字引用解除接触的文字，写 event 和 words。未发生则省略。")
+                    }
                 }
             }
             return .init(text:text,source:spans,held:plan.held,players:plan.players,links:plan.links)

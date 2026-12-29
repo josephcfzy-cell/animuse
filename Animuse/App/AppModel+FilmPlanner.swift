@@ -59,7 +59,9 @@ enum FilmCloudPlanner {
         let messages = CloudWire.GLM54Messages.matches(input.provider,input.baseURL,input.model)
         #if ANIMUSE_FILM_HOST
         if GLM54LiveTest.enabled {
-            guard messages,protocolClass==nil,input.reviewPNGs.isEmpty else { throw FilmRequestError.notConfigured }
+            guard messages,protocolClass==nil,input.reviewPNGs.isEmpty ||
+                  (GLM54LiveTest.ownInk && input.reviewPNGs.count==1 &&
+                   GLM54LiveTest.proofStages.contains(artStage ?? "")) else { throw FilmRequestError.notConfigured }
         }
         #endif
         // A complete nine-shot board can take the Messages gateway
@@ -116,6 +118,10 @@ enum FilmCloudPlanner {
         }
         #if ANIMUSE_FILM_HOST
         let started=ProcessInfo.processInfo.systemUptime
+        var proofText:String?
+        if GLM54LiveTest.enabled,let image=input.reviewPNGs.first {
+            proofText=try GLM54LiveTest.proofMessage(request.httpBody,stage:artStage,png:image)
+        }
         #endif
         let data = try await transfer(request)
         #if ANIMUSE_FILM_HOST
@@ -126,10 +132,13 @@ enum FilmCloudPlanner {
             let low=(json?["output_config"] as? [String:Any])?["effort"] as? String == "low"
             print("Online transfer · \(stage) · \(ms) ms · low effort requested \(low)")
             try await GLM54LiveTest.shared.record(data,stage:stage)
+            if let image=input.reviewPNGs.first {
+                try await GLM54LiveTest.shared.confirmImage(image,stage:stage)
+            }
             #if ANIMUSE_GLM_LIVE
             if artStage==DirectorInk.character.rawValue {
                 let messages=json?["messages"] as? [[String:Any]]
-                try await GLM54LiveTest.shared.confirmSurround(messages?.last?["content"] as? String)
+                try await GLM54LiveTest.shared.confirmSurround(proofText ?? (messages?.last?["content"] as? String))
             }
             #endif
         }

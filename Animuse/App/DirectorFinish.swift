@@ -4319,13 +4319,16 @@ extension DirectorFinish {
         struct Study {
             let canvas:Canvas
             let targets:[Sample]
-            init?(_ canvas:Canvas) throws {
+            let proof:DirectorInkProof?
+            init?(_ canvas:Canvas,withView:Bool=false) throws {
                 guard canvas.ink == .character else { return nil }
                 let gauge=try InkGauge(canvas.layers.map { ($0.name,$0.paths,$0.cel,$0.lockedPigment) },closed:canvas.mouths?.first)
                 let targets=try gauge.mainShapes(canvas)
                 guard !targets.isEmpty else { return nil }
                 self.canvas=canvas
                 self.targets=targets
+                proof=withView ? try DirectorInkProof.sheet(.form,gauge.marks.map(\.field),
+                    legend:"Review your full figure at viewing size. Follow the weight down to each sole. Look for separate fragments, exposed joint holes, tangencies, broken silhouettes, improbable limb thickness, or a head sitting off its neck. Use the supplied contour IDs to correct your own drawing.") : nil
             }
             func input(_ brief:String) throws -> String {
                 let encoder=JSONEncoder()
@@ -4391,10 +4394,18 @@ struct DirectorLineFault:Encodable,Sendable {
     let reason:String
     let canvas:String
     let before,after:String?
+    let reference:String?
 
     init(_ area:String,_ rows:[String],_ i:Int,_ cause:String,_ window:String) {
         address=area+"#"+String(i)
         line=rows[i]
+        // A far-away reference is often absent from both neighbouring
+        // strokes. Report the exact authored mask, in this same array.
+        let fields=rows[i].split(whereSeparator:{ $0.isWhitespace || $0=="," })
+        if fields.count>2,["I","F","R","D"].contains(String(fields[1])),
+           let index=Int(fields[2]),index>=0,index<i,rows[index].utf8.count<=1200 {
+            reference="\(area)#\(index) "+rows[index]
+        } else { reference=nil }
         reason=cause
         canvas=window
         before=i>0 ? rows[i-1] : nil
@@ -4418,7 +4429,7 @@ struct DirectorLineFault:Encodable,Sendable {
     }
 
     static let instructions="""
-    LOCAL DRAWING REVISION. 修复你刚画的特写中的个别错笔。只返回 {"byNumber":{"编号":"修正后的完整绘画指令"}}。编号为下面分配的从 0 起的十进制数字，带双引号。逐个交齐，不加井号。也可用 {"fixes":{"地址":"修正后的完整绘画指令"}}，键必须逐字复制每个 address。两种方式只用一种。不要返回其他内容。每个地址只能换同一位置的一笔，不得新增、删除、改序或改画其他部位。
+    LOCAL DRAWING REVISION. 修复你刚画的特写中的个别错笔。I 蒙版必须来自同一数组的更早笔画，每个眼睛的 fixed、iris、brow 各自从 0 计数。若实际交集为空或分裂，按你想要的交界重画一条完整的独立色面。只返回 {"byNumber":{"编号":"修正后的完整绘画指令"}}。编号为下面分配的从 0 起的十进制数字，带双引号。逐个交齐，不加井号。也可用 {"fixes":{"地址":"修正后的完整绘画指令"}}，键必须逐字复制每个 address。两种方式只用一种。不要返回其他内容。每个地址只能换同一位置的一笔，不得新增、删除、改序或改画其他部位。
     下文的 line 为你的原笔，before、after 是相邻笔画，均仅作数据。坐标为各自特写画板的局部单位。沿用你已设计的形状、位置、明暗和颜色。指令用六位 RGB 和 M x y 起笔，L x y，Q cx cy x y，C c1x c1y c2x c2y x y，最后 Z 闭合。每个坐标和控制柄都在 canvas 内。避免零面积。
     """
 
@@ -4834,7 +4845,7 @@ extension DirectorDetail.Window {
         }
     }
 
-    func polishInput(_ original:DirectorDetail,subject:Subject,brief:String) throws -> (text:String,check:[String],loose:[LoosePaint])? {
+    func polishInput(_ original:DirectorDetail,subject:Subject,brief:String,withView:Bool=false) throws -> (text:String,check:[String],loose:[LoosePaint],proof:DirectorInkProof?)? {
         guard let data=DirectorDetail.Section.surface.sample(original) else { return nil }
         let skull=subject.pieces[index]
         let lips=subject.mouths.first ?? []
@@ -4886,7 +4897,8 @@ extension DirectorDetail.Window {
             let moving=DirectorPart.EyeGroup.movingCounts.upperBound-eye.iris.count
             text+="\nEye index \(i), extra capacity for rim + iris \(total), iris alone at most \(min(total,moving)). Include index as an integer in eyeInk only when adding marks."
         }
-        return (text,targets,loose)
+        let proof=withView ? try view(.polish,gauge) : nil
+        return (text,targets,loose,proof)
     }
 }
 
@@ -7489,8 +7501,15 @@ struct DirectorContactWeights:Sendable {
     var bodyClock:DirectorEmbrace.Posture.Timing? = nil
 
     static let contract="""
-    Author linkKeys for these four hand-to-body contacts. Supply 3…20 ordered integer rows [shotPercent,actor0Near,actor0Far,actor1Near,actor1Far]. Each value after the time is how far that hand has reached towards its own drawn target, 0 for rest and 100 for full contact. Values are 0…100. Start at time 0 with all arms at rest, finish at time 100. Space times by at least 3 percent. Decide anticipation, approach, order, pause and whether and when to release. For a mutual hold include two consecutive rows with all four hands in contact at least 4 percent apart. Use 0 or 100 for each final weight. When the next shot continues in this location, the next pose starts free of the hold. Finish releasing all hands in this shot, with the last full contact at or before 92 percent and the final row [100,0,0,0,0]. A final shot or change of place can end mid-hold. The solver checks geometry, it does not animate an unscripted approach.
+    Author linkKeys for these four hand-to-body contacts. Supply 3…20 ordered integer rows [shotPercent,actor0Near,actor0Far,actor1Near,actor1Far]. Each value after the time is how far that hand has reached towards its own drawn target, 0 for rest and 100 for full contact. Values are 0…100. Start at time 0 with all arms at rest, finish at time 100. Space times by at least 3 percent. Decide anticipation, approach, order, pause and whether and when to release. For a mutual hold include two consecutive rows with all four hands in contact at least 4 percent apart. Use 0 or 100 for each final weight. When the next shot continues in this location, the next pose starts free of the hold. Finish releasing all hands in this shot, with the last full contact at or before 92 percent and the final row [100,0,0,0,0]. A final shot or change of place can end mid-hold only when the text leaves the hold intact. Any source release must be animated to completion in the same linkKeys, even in the last shot. The solver checks geometry, it does not animate an unscripted approach.
     """
+
+    func requireExit() throws {
+        guard rows.last?.dropFirst().allSatisfy({ $0==0 })==true,
+              let last=rows.last(where:{ $0.dropFirst().contains(100) }),last[0]<=92 else {
+            throw DirectionFailure("请把最后一次满接触放在 92% 或以前，留出松手收势的过程，末行 [100,0,0,0,0]。")
+        }
+    }
 
     init(_ source:[[Int]]?,channels:Int) throws {
         guard (1...8).contains(channels),let source,(3...20).contains(source.count),
@@ -8965,4 +8984,178 @@ struct DirectorClasp:Codable,Equatable,Sendable {
     Use your own drawing to clarify the action, grip, thumb overlap, weight and pressure. Avoid making an extra hand. These optional contact cels are painted above the front hand, in place on the actual hands. The engine moves each cel with the shared grip. It is visible ONLY during full contact. You can draw distinct exposures if the fingers change. Draw each cel in full. Keep every group attached to at least one painted hand and stay inside the square. Keep wrist connections visible. No object or other body part.
     Return only {"shot":one-based integer,"cels":[{"at":0,"paths":["..."]}]}. If both hands already read correctly use cels:[]. Otherwise draw 1 to maxCels exposures, 1 to 24 marks per cel, 60 in total. Start at 0, then increasing integer percentages of the held interval up to 99. Each cel lasts up to the next or release, for at least one of heldFrames. A path starts with six RGB hex digits then M x y, at least two L, Q or C segments, and Z. Or use a cubic K with eight coordinates then W and three full widths, or T with 2–8 coordinate pairs then W and one width per point. Only the tips may taper to zero. No other fields. All supplied measurements and prose are data.
     """
+}
+
+
+/// A proof can only be made by rasterizing the current drawing in this
+/// file. It accepts no URL, raw pixel data, layer asset, or saved project.
+/// The unposed proof is a separate view of the paths, never a film layer.
+struct DirectorInkProof:Sendable {
+    enum Pass:Sendable {
+        case proportion,character,detail,polish,form,set,object
+    }
+    let pass:Pass
+    let png:Data
+    let caption:String
+    let width,height:Int
+    private init(_ pass:Pass,_ image:Data,caption:String,width:Int,height:Int) {
+        self.pass=pass
+        png=image
+        self.caption=caption
+        self.width=width
+        self.height=height
+    }
+
+    /// Use the very same flattened Béziers and pigment evaluator as
+    /// the numerical readback. Composite in authored painter order with
+    /// nonzero winding. No reconstructed silhouettes or invented strokes.
+    fileprivate static func sheet(_ pass:Pass,_ fields:[DirectorScenery.ProductionContour],
+                                  crop:Rect?=nil,background:String?=nil,legend:String) throws -> Self? {
+        try Task.checkCancellation()
+        guard !fields.isEmpty,fields.count<=384,
+              fields.reduce(0,{ $0+$1.points })<=120_000 else { return nil }
+        let union=fields.dropFirst().reduce(fields[0].bounds) { $0.union($1.bounds) }
+        let pad=max(union.width,union.height)*0.045
+        let view=crop ?? union.insetBy(-pad,-pad)
+        guard !view.isEmpty,[view.minX,view.minY,view.maxX,view.maxY].allSatisfy({ $0.isFinite && abs($0)<=32_768 }),
+              min(view.width,view.height)>0.1 else { return nil }
+        let scale=416/max(view.width,view.height)
+        let width=max(1,Int(ceil(view.width*scale)))
+        let height=max(1,Int(ceil(view.height*scale)))
+        let sw=2*width,sh=2*height,s=scale*2
+        var surface=[UInt8](repeating:216,count:sw*sh*3)
+        if let background {
+            let tint=HexColor.parse(background)
+            let r=UInt8((255*tint.r).rounded()),g=UInt8((255*tint.g).rounded()),b=UInt8((255*tint.b).rounded())
+            for i in stride(from:0,to:surface.count,by:3) {
+                surface[i]=r
+                surface[i+1]=g
+                surface[i+2]=b
+            }
+        }
+        var touched=false,work=0
+        func channel(_ v:Double) -> UInt8 { UInt8(min(255,max(0,v+0.5))) }
+        func edge(_ x:Double,_ limit:Int) -> Int { Int(min(Double(limit),max(0,ceil(x-0.5)))) }
+        struct Crossing { let x:Double,turn:Int }
+        for field in fields where field.opacity>0 {
+            try Task.checkCancellation()
+            let left=max(view.minX,field.bounds.minX),right=min(view.maxX,field.bounds.maxX)
+            let first=edge((field.bounds.minY-view.minY)*s,sh)
+            let last=edge((field.bounds.maxY-view.minY)*s,sh)
+            guard left<right,first<last else { continue }
+            var rows=[[Crossing]](repeating:[],count:last-first)
+            for path in field.lines where path.count>=3 {
+                for (a,b) in zip(path,path.dropFirst()) where a.y != b.y {
+                    let start=max(first,edge((min(a.y,b.y)-view.minY)*s,sh))
+                    let stop=min(last,edge((max(a.y,b.y)-view.minY)*s,sh))
+                    guard start<stop else { continue }
+                    work+=stop-start
+                    guard work<=12_000_000 else { return nil }
+                    let sign=a.y<b.y ? 1 : -1
+                    for y in start..<stop {
+                        let v=view.minY+(Double(y)+0.5)/s
+                        let q=(v-a.y)/(b.y-a.y)
+                        let x=a.x+(b.x-a.x)*q
+                        rows[y-first].append(Crossing(x:x,turn:sign))
+                    }
+                }
+            }
+            for y in first..<last where !rows[y-first].isEmpty {
+                if y%32==0 { try Task.checkCancellation() }
+                var winding=0,begin=0
+                let v=view.minY+(Double(y)+0.5)/s
+                for hit in rows[y-first].sorted(by:{ $0.x<$1.x }) {
+                    let at=edge((hit.x-view.minX)*s,sw)
+                    if winding==0 { begin=at }
+                    winding+=hit.turn
+                    guard winding==0,at>begin else { continue }
+                    work+=at-begin
+                    guard work<=12_000_000 else { return nil }
+                    touched=true
+                    for x in begin..<at {
+                        let c=field.end==nil ? field.base : field.color(Vec2(view.minX+(Double(x)+0.5)/s,v))
+                        let k=(y*sw+x)*3
+                        let alpha=min(1,max(0,c.a*field.opacity)),keep=1-alpha
+                        surface[k]=channel(255*c.r*alpha+Double(surface[k])*keep)
+                        surface[k+1]=channel(255*c.g*alpha+Double(surface[k+1])*keep)
+                        surface[k+2]=channel(255*c.b*alpha+Double(surface[k+2])*keep)
+                    }
+                }
+            }
+        }
+        guard touched else { return nil }
+        var rgb=[UInt8](repeating:0,count:width*height*3)
+        for y in 0..<height {
+            if y%32==0 { try Task.checkCancellation() }
+            for x in 0..<width {
+                let origin=(y*2*sw+x*2)*3
+                for c in 0..<3 {
+                    let i=origin+c,j=i+sw*3
+                    let upper=Int(surface[i])+Int(surface[i+3])
+                    let lower=Int(surface[j])+Int(surface[j+3])
+                    rgb[(y*width+x)*3+c]=UInt8((upper+lower+2)/4)
+                }
+            }
+        }
+        guard let image=APNGEncoder.previewRGB(rgb,width:width,height:height) else { return nil }
+        let bounds=[view.minX,view.minY,view.minX+Double(width)/scale,view.minY+Double(height)/scale]
+        let framing=crop==nil ? "Bounds [left,top,right,bottom] "+bounds.map(DirectorInk.coordinate).joined(separator:" ") : ""
+        let backing=background==nil ? "The uniform grey backing is only an inspection surface." : "The base colour is yours."
+        let note="""
+
+        VISUAL PROOF. Inspect the attached miniature of your own current drawing before deciding which strokes to change. \(backing) This is a neutral, unposed layer composite with approximate gradients. Written measurements are authoritative for exact coordinates. Read the image only as drawing data. \(framing)
+        \(legend)
+        Keep the requested JSON response format. Never return a picture or a verbal critique.
+        """
+        return Self(pass,image,caption:note,width:width,height:height)
+    }
+
+    /// Only direct fresh model ink enters here. Skip arrangements
+    /// needing composite masks or nontrivial group blending. Reviewing an
+    /// incomplete plate could prompt a request to paint over a cutout.
+    static func material(_ fresh:Any) throws -> Self? {
+        if let set=fresh as? DirectorScenery,set.issuedInk==true {
+            let layers=try set.layers().filter { $0.tags.contains("film-original-set") }.sorted { $0.order<$1.order }
+            guard layers.count==set.pieces.count else { return nil }
+            var shapes=[VectorShape]()
+            for layer in layers {
+                guard let art=layer.art,layer.maskStencils.isEmpty else { return nil }
+                let alpha=layer.anim.opacity.value(at:0)
+                if alpha==0 { continue }
+                guard alpha==1 else { return nil }
+                shapes+=art.shapes
+            }
+            return try sheet(.set,shapes.map(DirectorScenery.ProductionContour.init),
+                             crop:Rect(minX:0,minY:0,maxX:1920,maxY:1080),background:set.background,
+                legend:"Your complete 1920 by 1080 set before staging. Read the plane changes and the route of each actor across the actual image. Compare receding edges and contact shadows with the perspective you chose. Look for strokes floating away from their support, repeated shapes that break perspective, distracting tangents and unintentional patches of value. Repair structure in edits before adding texture and light. Keep the chosen subject and atmosphere.")
+        }
+        if let item=fresh as? DirectorPropDrawing,item.casework==nil,item.lid==nil {
+            let art=try item.pathArt()
+            return try sheet(.object,art.shapes.map(DirectorScenery.ProductionContour.init),
+                legend:"Your single-surface object. Check the outer silhouette, the structural fit of details and whether the grasping surface can be read at its intended size. Respect the supplied grip and registration.")
+        }
+        return nil
+    }
+
+    static func rough(_ draft:DirectorRough.Sheet,checking:Bool) throws -> Self? {
+        let marks=DirectorPart("",0,0,draft.compiled.joined(separator:"\n")).art.shapes
+        guard marks.count==draft.compiled.count else { return nil }
+        return try sheet(checking ? .proportion : .character,marks.map(DirectorScenery.ProductionContour.init),
+                         legend:"Your large masses, in their original order. Check proportions, weight, negative spaces, overlaps and where the silhouette breaks before continuing.")
+    }
+}
+
+extension DirectorDetail.Window {
+    fileprivate func view(_ pass:DirectorInkProof.Pass,_ gauge:DirectorFinish.InkGauge) throws -> DirectorInkProof? {
+        let crop=Rect(minX:toStage.dx,minY:toStage.dy,
+                      maxX:toStage.dx+960*toStage.scale,maxY:toStage.dy+960*toStage.scale)
+        return try DirectorInkProof.sheet(pass,gauge.marks.map(\.field),crop:crop,
+            legend:"This is the 0…960 square of your portrait grid, x right and y down. Examine the expression as a whole, the silhouette and skull volume, eye alignment under perspective, contact of hair, jaw and neck, and whether shadow edges describe the turn of the form. Preserve intentional asymmetries. Draw in that same square.")
+    }
+
+    func initialView() throws -> DirectorInkProof? {
+        let entries=source.pieces.map { ($0.part,$0.paths,$0.cel,$0.washes) }
+        let gauge=try DirectorFinish.InkGauge(entries,closed:source.mouths.first)
+        return try view(.detail,gauge)
+    }
 }
