@@ -5586,6 +5586,7 @@ struct DirectorService {
             }
             return result
         }
+        var truncatedArtwork=false
         for attempt in 1...(attempts+(layoutRepair ? 24 : drawing ? 4+maxContinuations : (acting ? 2 : (finishing ? 1 : 0)))) {
             guard attempt<=attempts else { break }
             try Task.checkCancellation()
@@ -5604,11 +5605,13 @@ struct DirectorService {
             if heldStrokes?.faults.first?.address.hasPrefix("seams.")==true { request.user+=reference }
             request.generation = generation
             request.drawingJSON = drawing || finishing || detail || pen || retouch || rough || form
-            // Full plates can exceed the drawing timeout at high reasoning
-            // levels. A single registered head, its local corrections,
-            // or a grip can use the selected effort, including fast.
-            let focusedArt=glm && (type==DirectorDetail.self || polish || pen || retouch || rough || handInk)
-            if artwork,!focusedArt,let level=generation.reasoning,level != .fast {
+            // All GLM creative decisions, including full figures, keep
+            // the chosen reasoning level. Only a known token overflow
+            // justifies reserving more of the same ceiling for drawing.
+            if glm,truncatedArtwork,generation.reasoning == .standard {
+                request.generation.reasoning = .fast
+                trace.step("\(stage) · 上一稿超出输出上限，本次留出更多空间写完笔画")
+            } else if !glm,artwork,let level=generation.reasoning,level != .fast {
                 request.generation.reasoning = .fast
                 trace.step("\(stage) · 思考档位 \(level.title) → 快速 · 绘画不做长推理")
             }
@@ -5674,6 +5677,7 @@ struct DirectorService {
                 if let failure = error as? FilmRequestError, case .cutOff = failure,
                    attempt<paintLimit,attempt<standardAttempts || correction?.metadataOnly==true,
                    attempt==1 || (glm && (drawing || scenery)) || boardRetry {
+                    truncatedArtwork=artwork || gestures || expression
                     trace.step("\(stage) · 回答在输出上限处被截断 · 重新求一次完整 JSON",failed:true)
                     let truncated="\nYour previous answer was cut off at the output limit before its JSON was complete. Return the whole JSON and nothing else."
                     if !hint.contains(truncated) {
@@ -5914,14 +5918,15 @@ struct DirectorService {
                 if proportion {
                     guard document.count<=36_000,
                           let raw=try JSONSerialization.jsonObject(with:document) as? [String:Any],
-                          Set(raw.keys).isSubset(of:["heads","head","redraw","keep","add","order"]),
-                      raw["keep"] is [Int],
+                          Set(raw.keys).isSubset(of:["heads","head","redraw","keep","moves","add","order"]),
+                      let retained=raw["keep"] as? [Int],retained.count<=24,
+                      raw["moves"]==nil || (raw["moves"] as? [[Int]])?.allSatisfy({ (3...26).contains($0.count) })==true,
                           raw["heads"] != nil,raw["head"] != nil,
                           let edits=raw["redraw"] as? [[String:Any]],edits.count<=24,
                           edits.allSatisfy({ Set($0.keys)==["id","path"] || Set($0.keys)==["id","path","part"] }),
                           raw["order"]==nil || raw["order"] is [Int],
                           raw["add"]==nil || ((raw["add"] as? [[String:Any]])?.allSatisfy { Set($0.keys)==["part","path"] })==true else {
-                        throw DirectionFailure("起稿比例修订交 heads、head、keep、redraw。keep 列保留的原笔编号。redraw 每项含 id 和 path，层名有误时可加 part。补笔 add 每项含 part 和 path。可选 order 列出全部编号。")
+                        throw DirectionFailure("起稿比例修订交 heads、head、keep、redraw。keep 列保留的原笔编号。成组平移放在 moves，每组 [dx,dy,原笔编号…]。redraw 每项含 id 和 path，层名有误时可加 part。补笔 add 每项含 part 和 path。可选 order 列出全部编号。")
                     }
                 } else if rough {
                     guard document.count<=36_000,
@@ -8683,6 +8688,7 @@ extension DirectorService {
                 let next=try plan.drawing(face,room:room)
                 do {
                     let result=try area.applied(next)
+                    try area.checkActingCopies(next,subject:result,pen:plan,initial:face.paths.count)
                     if planes {
                         try area.checkPlanes(next,subject:result,initial:face.paths.count,targets:study.fields,keep:plan.keep ?? [])
                     }
@@ -8730,6 +8736,7 @@ extension DirectorService {
                     let pen=try proposal.applied(to:decision)
                     let checked=try pen.drawing(face,room:room)
                     let subject=try area.applied(checked)
+                    try area.checkActingCopies(checked,subject:subject,pen:pen,initial:face.paths.count)
                     try area.checkJoins(checked,subject:subject,approved:previous)
                     try validate(subject.originalType(T.self))
                 } catch let error as DirectionFailure {

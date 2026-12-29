@@ -588,8 +588,32 @@ actor GLM54LiveTest {
                 guard masses.indices.contains(item.id),changed.insert(item.id).inserted else { throw bad }
                 masses[item.id] = .init(part:item.part ?? masses[item.id].part,path:item.path)
             }
+            var moved=Set<Int>(),registered=0
+            for row in patch.moves ?? [] {
+                guard row.count>=3 else { throw bad }
+                let shift=Vec2(Double(row[0]),Double(row[1]))
+                for id in row.dropFirst(2) {
+                    guard draft.masses.indices.contains(id),!changed.contains(id),moved.insert(id).inserted,
+                          let slot=(patch.order ?? order).firstIndex(of:id),sheet.compiled.indices.contains(slot) else { throw bad }
+                    let from=try DirectorInk.character.compile(draft.masses[id].path)
+                    let to=sheet.compiled[slot]
+                    let p=DirectorPart("",0,0,from).art,q=DirectorPart("",0,0,to).art
+                    guard sheet.source.masses[slot].part==draft.masses[id].part,
+                          from.prefix(6)==to.prefix(6),p.pointTopology==q.pointTopology else { throw bad }
+                    let a=PointEditing.points(in:p),b=PointEditing.points(in:q)
+                    guard a.count==b.count,!a.isEmpty else { throw bad }
+                    for (u,v) in zip(a,b) {
+                        guard (u.position+shift).distance(to:v.position)<0.00001 else { throw bad }
+                        registered+=1
+                    }
+                    masses[id]=sheet.source.masses[slot]
+                }
+            }
+            if !moved.isEmpty {
+                print("Online translated masses · \(moved.count) paths · \(registered) points match issued translations")
+            }
             let kept=Set(patch.keep)
-            guard kept.count==patch.keep.count,kept==Set(draft.masses.indices).subtracting(changed),
+            guard kept.count==patch.keep.count,kept==Set(draft.masses.indices).subtracting(changed).subtracting(moved),
                   kept.allSatisfy({ masses[$0]==draft.masses[$0] }) else { throw bad }
             print("Online silhouette votes · \(kept.count) retained · \(changed.count) changed · all original ids accounted for")
             let extra=patch.add ?? []
@@ -597,7 +621,7 @@ actor GLM54LiveTest {
             order=patch.order ?? Array(masses.indices)
             guard extra.count<=8,masses.count<=24,order.count==masses.count,
                   Set(order)==Set(masses.indices),order.indices.contains(head),order[head]==patch.head else { throw bad }
-            print("Online rough receipt · \(changed.count) edits · \(draft.masses.count-changed.count) other contours locked")
+            print("Online rough receipt · \(changed.count) edits · \(kept.count) other contours locked")
             print("Online rough stacking · \(extra.count) new masses · \(order==Array(masses.indices) ? "original" : "reordered") · all IDs verified")
         } else { guard draft==sheet.source else { throw bad } }
         guard order.count==sheet.compiled.count else { throw bad }
@@ -841,8 +865,11 @@ actor GLM54LiveTest {
                     guard let old=ink[i]["path"] as? String,old != replacement else { throw bad }
                     ink[i]["path"]=replacement
                 }
-                value["strokes"]=ink
-                print("Online local pen lines · \(updates.count) replacements · all insertion IDs locked")
+                let remaining=ink.filter { $0["path"] as? String != "DROP" }
+                let retired=updates.values.filter { $0=="DROP" }.count
+                guard remaining.count+retired==ink.count else { throw bad }
+                value["strokes"]=remaining
+                print("Online local pen lines · \(updates.count-retired) replacements · \(retired) explicitly removed · all insertion IDs locked")
             } else if let back=value["accents"] as? [String],var changes=value["fixes"] as? [String:String] {
                 for (name,line) in changes {
                     if let replacement=pending.removeValue(forKey:name) {

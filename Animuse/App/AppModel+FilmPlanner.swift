@@ -68,7 +68,7 @@ enum FilmCloudPlanner {
         // beyond five minutes before the first byte. Extend just this
         // request, without retrying a potentially billable timeout.
         let boardWait:TimeInterval = 420
-        let wait = messages ? (directorBoard ? boardWait : Budget.artwork.total) : budget.idle
+        let wait = messages ? (directorBoard || budget == .artwork ? boardWait : Budget.artwork.total) : budget.idle
         config.timeoutIntervalForRequest = thorough ? max(wait,180) : wait
         config.timeoutIntervalForResource = thorough ? max(budget.total,600) : max(budget.total,wait)
         let session = URLSession(configuration: config)
@@ -86,16 +86,6 @@ enum FilmCloudPlanner {
             guard let code = Int(status) else { throw FilmRequestError.badResponse }
             throw FilmRequestError.status(code)
         }
-        // On this Messages endpoint, standard without a capability
-        // list leaves effort unspecified. An illustrated correction
-        // and even a single portrait then used all 16,384 tokens
-        // before the drawing was complete. Keep the output budget for
-        // strokes and curves. Leave the story, board, explicit deeper
-        // modes and actual provider capability lists unchanged.
-        let reserveDrawing = messages && artStage != nil && !directorBoard &&
-            modelInput.generation.reasoning == .standard &&
-            modelInput.generation.modelInfo?.efforts == nil
-        if reserveDrawing { modelInput.generation.reasoning = .fast }
         var request = CloudWire.chatRequest(modelInput)
         guard request.url == url, request.httpBody != nil else { throw FilmRequestError.notConfigured }
         request.timeoutInterval = config.timeoutIntervalForRequest
@@ -140,11 +130,14 @@ enum FilmCloudPlanner {
             let ms=Int((ProcessInfo.processInfo.systemUptime-started)*1000)
             let json=request.httpBody.flatMap { try? JSONSerialization.jsonObject(with:$0) as? [String:Any] }
             let low=(json?["output_config"] as? [String:Any])?["effort"] as? String == "low"
-            if reserveDrawing {
-                guard low,let limit=json?["max_tokens"] as? Int,limit==modelInput.generation.maxTokens else {
+            if messages,artStage != nil,let capacity=modelInput.generation.maxTokens {
+                guard let limit=json?["max_tokens"] as? Int,limit==capacity else {
                     throw FilmRequestError.notConfigured
                 }
-                print("Online drawing budget · \(stage) · low effort with original limit \(limit)")
+                if input.generation.reasoning == .standard,modelInput.generation.modelInfo?.efforts==nil,low {
+                    throw FilmRequestError.notConfigured
+                }
+                print("Online drawing budget · \(stage) · original limit \(limit) · selected effort preserved")
             }
             print("Online transfer · \(stage) · \(ms) ms · low effort requested \(low)")
             try await GLM54LiveTest.shared.record(data,stage:stage)

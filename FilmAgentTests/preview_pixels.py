@@ -3,7 +3,11 @@
 Give pairs in chronological order, or use --sequence with frame-N.png
 samples, or --live to read a Linux GLM preview folder. --optics
 compares the issued still and the overscanned raster of the same
-frame, reporting changes near the edge and in the interior. Send only
+frame, reporting changes near the edge and in the interior. --proofs
+accepts matching pairs of small RGB previews made from the same camera
+window. --pen-panels reads the actual before/after pairs inside issued
+retouch sheets. Compare pixel changes without resizing either drawing.
+Send only
 the checker, numeric indices and PNG bytes to the named SSH host over
 stdin. Use --local for an offline comparison with NumPy and Pillow.
 Keep raw one-frame peaks, with an independent pan and scale check derived
@@ -156,10 +160,38 @@ def worker(local=False):
         if not 0 < length <= LIMIT:
             raise ValueError("Invalid preview length")
         with Image.open(io.BytesIO(stream.read(length)), formats=["PNG"]) as image:
-            if image.size != SIZE:
+            if mode in (3, 4):
+                w, h = image.size
+                if image.mode != "RGB" or not (1 <= w <= 480 and 1 <= h <= 480):
+                    raise ValueError("Expected an RGB drawing proof of at most 480 x 480")
+                if mode == 4 and (w != 480 or h not in (240, 480)):
+                    raise ValueError("Expected a paired retouch sheet")
+            elif image.size != SIZE:
                 raise ValueError("Expected a full HD Animuse preview")
             pixels = np.array(image.convert("RGB"))
         return index, as_float(upload(pixels))
+
+    def compare_paint(a, b, pair, panel=None):
+        if a.shape != b.shape:
+            raise ValueError("The two proof windows must match")
+        diff = max_delta(a, b)
+        mask = diff >= 10
+        if local:
+            ys, xs = np.nonzero(mask)
+        else:
+            ys, xs = mask.nonzero(as_tuple=True)
+        box = [int(xs.min()), int(ys.min()), int(xs.max()) + 1, int(ys.max()) + 1] if len(xs) else None
+        # Coordinates are half-open in unscaled proof space. These are
+        # differences in paint, never a grade or a preference for detail.
+        print(json.dumps({
+            "pair": pair,
+            **({"panel": panel} if panel is not None else {}),
+            "size": [int(diff.shape[1]), int(diff.shape[0])],
+            "changed_at_10": len(xs),
+            "bounds_at_10": box,
+            "changed_at_64": int((diff >= 64).sum()),
+            "mean_max_delta": round(float(diff.mean()), 4),
+        }), flush=True)
 
     print(json.dumps({"device": name}), flush=True)
     # Compare actual pixels at symmetric points about the optical axis.
@@ -175,7 +207,7 @@ def worker(local=False):
 
     x, y = map(indices, SIZE)
     mode, count = struct.unpack(">BI", stream.read(5))
-    if mode not in (0, 1, 2):
+    if mode not in (0, 1, 2, 3, 4):
         raise ValueError("Unknown comparison")
     sequence = mode == 1
     if not 1 <= count <= 255 or (not sequence and count > 128):
@@ -185,7 +217,15 @@ def worker(local=False):
         history = None
         for pair in range(count):
             left, a = previous if previous is not None else read_png()
+            if mode == 4:
+                for top in range(0, a.shape[0], 240):
+                    compare_paint(a[top:top + 240, :240], a[top:top + 240, 240:], pair + 1,
+                                  "portrait" if top == 0 else "detail")
+                continue
             right, b = read_png()
+            if mode == 3:
+                compare_paint(a, b, pair + 1)
+                continue
             if sequence:
                 previous = right, b
             diff = max_delta(a, b)
@@ -306,6 +346,10 @@ def submit():
                       help="Compare one directory of original GLM SVG samples on Linux")
     mode.add_argument("--optics", action="store_true",
                       help="Compare one original Linux preview directory to its optics subdirectory")
+    mode.add_argument("--proofs", action="store_true",
+                      help="Compare pairs of RGB drawing proofs, same crop and dimensions, up to 480 x 480")
+    mode.add_argument("--pen-panels", action="store_true",
+                      help="Compare each row of the engine's before/after pen sheets")
     mode.add_argument("--sequence", action="store_true",
                       help="Sort by final frame number and compare neighbours, transmitting each PNG once")
     parser.add_argument("frames", type=Path, nargs="+")
@@ -334,9 +378,13 @@ def submit():
             subprocess.run(["cc", "-std=c11", "-Wall", "-Wextra", str(source), "-o", str(renderer),
                             "-l:librsvg-2.so.2", "-l:libcairo.so.2", "-l:libgobject-2.0.so.0"], check=True)
             return send(args, numbered, renderer)
-    if not 2 <= len(args.frames) <= 256 or (not args.sequence and len(args.frames) % 2):
+    if args.pen_panels:
+        if not 1 <= len(args.frames) <= 128:
+            parser.error("Supply 1 to 128 pen sheets")
+    elif not 2 <= len(args.frames) <= 256 or (not args.sequence and len(args.frames) % 2):
         parser.error("Supply 1 to 128 pairs, or 2 to 256 frames with --sequence")
     numbered = []
+    pair_size = None
     for path in args.frames:
         index = 0
         if args.sequence:
@@ -348,7 +396,19 @@ def submit():
         if path.suffix.lower() != ".png" or not path.is_file() or not 0 < path.stat().st_size <= LIMIT:
             parser.error("Expected a PNG of at most 12 MiB per frame")
         with path.open("rb") as file:
-            if file.read(24) != b"\x89PNG\r\n\x1a\n\x00\x00\x00\rIHDR" + struct.pack(">II", *SIZE):
+            header = file.read(26)
+            if len(header) != 26 or header[:16] != b"\x89PNG\r\n\x1a\n\x00\x00\x00\rIHDR":
+                parser.error("Expected a PNG preview")
+            size = struct.unpack(">II", header[16:24])
+            if args.proofs or args.pen_panels:
+                if header[24:26] != b"\x08\x02" or not 1 <= min(size) <= max(size) <= 480:
+                    parser.error("Expected a small 8-bit RGB proof")
+                if args.pen_panels and size not in ((480, 240), (480, 480)):
+                    parser.error("Expected a 480-wide pen sheet")
+                if args.proofs and len(numbered) % 2 == 0 and pair_size != size:
+                    parser.error("The two proof windows must match")
+                pair_size = size
+            elif size != SIZE:
                 parser.error("Expected a 1920 x 1080 PNG")
 
     if args.sequence:
@@ -373,7 +433,10 @@ def send(args, numbered, renderer=None):
             with process.stdin as sink:
                 sink.write(script)
                 count = len(numbered) - 1 if sequence else len(numbered) // 2
-                sink.write(struct.pack(">BI", 2 if args.optics else int(sequence), count))
+                mode = 4 if args.pen_panels else 3 if args.proofs else 2 if args.optics else int(sequence)
+                if args.pen_panels:
+                    count = len(numbered)
+                sink.write(struct.pack(">BI", mode, count))
                 for index, path in numbered:
                     if renderer:
                         with path.open("rb") as svg:

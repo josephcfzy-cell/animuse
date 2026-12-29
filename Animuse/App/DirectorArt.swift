@@ -8124,6 +8124,7 @@ extension DirectorScenery {
             let label:String
         }
         var notes=[Finding](),samples=0
+        var contacts=[(length:Double,plane:Int,stroke:Int,source:Int,a:Vec2,b:Vec2)]()
         for (i,j,source) in candidates.prefix(96) {
             try Task.checkCancellation()
             let mark=plates[i].ink[j]
@@ -8141,6 +8142,20 @@ extension DirectorScenery {
                 }
             }
             guard length>=12,length.isFinite else { continue }
+            // Examine a dominant shallow edge near the underside of
+            // each actual shape. An edge facing the canvas can belong
+            // to a suspended form as well as a missing connection.
+            let bottom=mark.bounds.maxY
+            var best=36.0,chosen:(Vec2,Vec2)?
+            for segment in edges {
+                let a=segment.a,b=segment.b,span=abs(b.x-a.x)
+                if span>best,abs(b.y-a.y)<0.30*span,
+                   min(a.y,b.y)>=bottom-max(6,0.22*mark.bounds.height) {
+                    best=span
+                    chosen=(a,b)
+                }
+            }
+            if let (a,b)=chosen { contacts.append((best,i,j,source,a,b)) }
             var n=0,outer=0,edge=0
             var weakest=Double.infinity,near=Vec2.zero
             var low=[Vec2]()
@@ -8173,13 +8188,55 @@ extension DirectorScenery {
             print("Online edge readback · \(samples) visible boundary pairs · \(min(12,notes.count)) weak edge notes")
         }
         #endif
-        guard !notes.isEmpty else { return [] }
+        var intervals=[String]()
+        let order=contacts.sorted {
+            if $0.length != $1.length { return $0.length>$1.length }
+            return $0.plane==$1.plane ? $0.stroke<$1.stroke : $0.plane<$1.plane
+        }
+        let names=Dictionary(candidates.map { ($0.plane,$0.source) },uniquingKeysWith:{ a,_ in a })
+        func label(_ value:BoundarySample) -> String {
+            guard let layer=names[value.plate] else { return "base" }
+            return "\(layer)#\(value.stroke)"
+        }
+        for c in order.prefix(36) where intervals.count<8 {
+            try Task.checkCancellation()
+            var distances=[String]()
+            for fraction in [0.25,0.50,0.75] {
+                let p=c.a.lerp(c.b,fraction)
+                guard p.x>0,p.x<1920,p.y>0,p.y<1074 else { continue }
+                let top=sample(p-Vec2(0,1)),support=sample(p+Vec2(0,1))
+                guard top.plate==c.plane,top.stroke==c.stroke,
+                      support.plate != c.plane || support.stroke != c.stroke else { continue }
+                for d in stride(from:3,through:144,by:3) {
+                    guard p.y+Double(d)<1080 else { break }
+                    let lower=sample(p+Vec2(0,Double(d)))
+                    if lower.plate != support.plate || lower.stroke != support.stroke {
+                        if d>=9 {
+                            distances.append("[\(Int(p.x.rounded())),\(Int(p.y.rounded()))] \(label(support)) \(d)→\(label(lower))")
+                        }
+                        break
+                    }
+                }
+            }
+            if distances.count>=2 {
+                intervals.append("\(c.source)#\(c.stroke) "+distances.joined(separator:", "))
+            }
+        }
+        #if ANIMUSE_GLM_LIVE
+        print("Online lower edges · \(contacts.count) candidates · \(intervals.count) visible intervals")
+        #endif
+        var result=[String]()
+        if !intervals.isEmpty {
+            result.append("Layer#path lower edge samples. [x,y] underlying layer#path, then pixels down to the next visible layer#path. Check the actual picture. Which solids touch a supporting plane, overlap it or cast a shadow across it? Correct gaps and tangencies that contradict your design. Preserve actual suspension, open air, perspective and intentional omissions.")
+            result+=intervals
+        }
+        guard !notes.isEmpty else { return result }
         let ranked=notes.sorted {
             if $0.fraction != $1.fraction { return $0.fraction>$1.fraction }
             if $0.length != $1.length { return $0.length>$1.length }
             return $0.label<$1.label
         }
-        return ["Boundary samples on your photographed or moving layers. Weak means the largest RGB change was under 18/255 across the painted edge. Minimum value and point use canvas coordinates. Keep intended lost edges. Check whether important forms or connections accidentally vanish. The decision and any edit are yours."]+ranked.prefix(12).map(\.label)
+        return result+["Boundary samples on your visible, photographed or moving layers. Weak means the largest RGB change was under 18/255 across the painted edge. Minimum value and point use canvas coordinates. Keep intended lost edges. Check whether important forms or connections accidentally vanish. The decision and any edit are yours."]+ranked.prefix(12).map(\.label)
     }
 
     /// Inspect visible paint relative to the author's *earlier* supporting
@@ -8898,7 +8955,7 @@ extension DirectorScenery {
             guard map.updateValue(i,forKey:piece.name)==nil else { throw DirectionFailure("请为每个景层指定不同的名称。") }
         }
         var sampled=0,reports=0
-        var focusEdges=[(plane:Int,row:Int,source:Int)](),otherEdges=focusEdges
+        var focusEdges=[(plane:Int,row:Int,source:Int)](),otherEdges=focusEdges,still=focusEdges
         for (i,layer) in plates.enumerated() {
             try Task.checkCancellation()
             guard let id=map[layer.name] else { continue }
@@ -8924,7 +8981,10 @@ extension DirectorScenery {
                 let read=Self.readFocus(run,in:i,plates:plates)
                 note(read,"shot \(row[0]) paths \(a)…\(run.upperBound-1)")
             }
-            guard !selected.isEmpty || pieces[id].movement != nil else { continue }
+            if selected.isEmpty,pieces[id].movement==nil {
+                for j in layer.ink.indices { still.append((i,j,id)) }
+                continue
+            }
             for j in layer.ink.indices {
                 if selected.contains(j) { focusEdges.append((i,j,id)) }
                 else { otherEdges.append((i,j,id)) }
@@ -8937,8 +8997,7 @@ extension DirectorScenery {
                 reports+=1
             }
         }
-        report+=try Self.boundaryNotes(plates,base:base,candidates:focusEdges+otherEdges)
-        var values=[String](),grid=[[SurfaceSample]]()
+        var values=[String](),grid=[[SurfaceSample]](),area=[String:Int]()
         for y in 0..<27 {
             try Task.checkCancellation()
             var line="",samples=[SurfaceSample]()
@@ -8959,10 +9018,39 @@ extension DirectorScenery {
                 let c=rgb.x*0.21+rgb.y*0.72+rgb.z*0.07
                 line+=String(max(0,min(9,Int(c*10))))
                 samples.append(.init(address:owner,rgb:rgb))
+                area[owner,default:0]+=1
             }
             grid.append(samples)
             values.append(line)
         }
+        // Static sets without inserts or movement used to skip all
+        // boundary tests. Give their most visible forms a share of
+        // the existing budget. Preserve priority for directed inserts.
+        func cells(_ id:Int,_ row:Int) -> Int { area["layer \(id) path \(row)"] ?? 0 }
+        let ordered=still.sorted { a,b in
+            let first=cells(a.source,a.row),second=cells(b.source,b.row)
+            if first != second { return first>second }
+            return a.source==b.source ? a.row<b.row : a.source<b.source
+        }
+        let candidates=focusEdges+otherEdges+ordered
+        for item in ordered.prefix(64) where sampled<192 && reports<18 {
+            try Task.checkCancellation()
+            let j=item.row
+            let read=Self.readFocus(j..<(j+1),in:item.plane,plates:plates,coarse:true)
+            sampled+=1
+            guard read.samples>=5,read.exposed*4<=read.samples*3 else { continue }
+            var text="Layer \(item.source) path \(j) exposed \(read.exposed)/\(read.samples)"
+            if let k=read.obstruction,let blocker=map[plates[k].name] {
+                text+=" behind layer \(blocker)"
+                if let r=read.stroke,r>=0 { text+=" path \(r)" }
+            }
+            report.append(text)
+            reports+=1
+        }
+        #if ANIMUSE_GLM_LIVE
+        print("Online static scene edges · \(ordered.count) static paths · \(min(96,candidates.count)) total paths to inspect")
+        #endif
+        report+=try Self.boundaryNotes(plates,base:base,candidates:candidates)
         report+=try Self.coverageMap(grid)
         let planes=try convergence()
         if !planes.isEmpty { report.append(planes) }

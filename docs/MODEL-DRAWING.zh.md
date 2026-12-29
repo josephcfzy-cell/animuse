@@ -623,3 +623,12 @@ GLM‑5.4 读取两人实际画稿的肩位、髋位、胸肩间距和接触范�
 - [花田与飞艇](../FilmAgentTests/sets/glm54-airship.json)共 45 次回复，9 次带图，4 镜 288 帧。[起稿](glm54-ink-sheet-air-19-proportion.png)、[补色前](glm54-ink-sheet-air-29-portraitPlanes.png)、[补色后](glm54-ink-sheet-air-31-portraitInk.png)、[收笔复看](glm54-ink-sheet-air-32-penReview.png)。补色新增两条与原唇线同色的静态轮廓，收笔复看保留了其后 16 笔。[分层图](glm54-ink-sheet-air-33-figureForm.png)中整身部分 58,240 像素与独立投影一致。[第 45 帧](glm54-ink-sheet-air-45.png)飞艇和云混在一起，[第 189 帧](glm54-ink-sheet-air-189.png)颈部过长。[第 251 帧](glm54-ink-sheet-air-251.png)头层 30、31 号和 44、45 号轮廓各成一张嘴，[末帧](glm54-ink-sheet-air-287.png)仍能看到重复的嘴。人物稿不合格。
 - 桌面端 RTX 4070 Ti SUPER 分别检查旧校舍 14 张预演和 15 张相邻帧、飞艇 20 张预演和 12 张相邻帧。只用于运动和像素读数。
 - [排练厅](../FilmAgentTests/sets/glm54-silence.json)取得 19 次回复，3 次带图。[拆层](glm54-ink-sheet-12-proportion.png)整身部分 61,568 像素与独立投影相符，[复核后](glm54-ink-sheet-13-character.png)头部仍未接上。后续交稿未通过眼组校验，只有布景预演。这三轮没能验证说话停顿。
+
+## 精描前后逐稿对照
+
+GLM 可以成组移动起稿里已有的笔画。引擎逐点检查移动量，原笔号必须完整分配。布景读数标出可见的硬切边与遮挡。特写新增的固定线迹会和眼、眉、嘴的表演层对照。绘画首次请求沿用所选思考档位，出现输出上限后再在原预算内请求较短回答。
+
+- [飞艇原文](../FilmAgentTests/sets/glm54-airship.json)收到了 28 次 GLM‑5.4 回复，5 次带图。模型自选雾紫银灰的椭圆弧线水粉。3 镜 288 帧，15 张预演，桌面 GPU 另查 9 张时间轴样本。[场景](glm54-ink-risk-air-9-finish.png)、[人物起稿](glm54-ink-risk-air-12-proportion.png)、[改后](glm54-ink-risk-air-14-character.png)、[头部底稿](glm54-ink-risk-air-17-detail.png)与[形体复核](glm54-ink-risk-air-20-figureForm.png)均为原始请求图。[F47](glm54-ink-risk-air-47.png)和 [F143](glm54-ink-risk-air-143.png)能看见下摆粘连和花田齐切。[F239](glm54-ink-risk-air-239.png)眼睛压在头发上，底稿已有眉唇，后来又新增了位置接近的线。精绘稿的活动图层没通过，最后沿用了底稿。[F287](glm54-ink-risk-air-287.png)仍是这版。此轮通过来源和预演检查，人物造型不合格。
+- [排练厅原文](../FilmAgentTests/sets/glm54-silence.json)收到了 42 次 GLM‑5.4 回复，9 次带图。保留了[场景](glm54-ink-risk-piano-12-finish.png)、[布景预演](glm54-ink-risk-piano-f0.png)、[起稿](glm54-ink-risk-piano-19-proportion.png)、[比例复核后](glm54-ink-risk-piano-21-character.png)、[特写底稿](glm54-ink-risk-piano-25-detail.png)和[全身拆层](glm54-ink-risk-piano-36-figureForm.png)。第二镜有对白，本轮停在镜头布局校验。只生成一张布景预演，没有通过整片验证。
+- 排练厅的[改脸前](glm54-ink-risk-piano-28-polish.png)与[改后](glm54-ink-risk-piano-30-portraitPlanes.png)有 36 个像素在至少一个 RGB 通道相差 10 级以上，全在眼睑附近。眼下的尖线和另一侧脸颊的白斑仍在。[分面后](glm54-ink-risk-piano-32-portraitInk.png)到[最后加笔](glm54-ink-risk-piano-34-penReview.png)同一指标为 8,246 像素，右侧脸颊多出蓝灰色块和白带。第一次复看修改未通过，第二次回复达到输出上限。这两轮暴露出短回答预算、底稿复用和复看失去上张图的问题。
+- 用 `python3 FilmAgentTests/preview_pixels.py --ssh qwen-pc --python python.exe --proofs` 后接同窗口的原始 PNG 对，可对照缩略图。加笔前后合在一张图里时改用 `--pen-panels`。坐标范围不含右边界和下边界。只在原分辨率读像素，变化量不能说明画得更好。

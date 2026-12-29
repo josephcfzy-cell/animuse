@@ -1290,23 +1290,42 @@ struct DirectorRough:Decodable,Equatable,Sendable {
         let order:[Int]?
 
         let keep:[Int]
+        let moves:[[Int]]?
 
         static let instructions="""
         SILHOUETTE CORRECTION. You are the key animator, looking at your own draft. Trace a continuous action from skull through the rib cage and pelvis to the loaded foot. Read the negative spaces and foreshortening at the story angle. Does the silhouette show your particular character and how they carry weight?
         Work directly on the existing masses. Check the width samples against the visible picture. A straight taper can erase the knee, calf, wrist or clothing break. A moving form with little exposure can disappear. Resolve weak shapes in the actual contour. Preserve purposeful overlap and stylisation. A correct head ratio alone does not approve the figure.
-        Return compact JSON only. Decide every ORIGINAL id once, either in "keep" (array of integer ids) or in "redraw" (array of {"id":integer,"path":"RRGGBB M ... Z"}). Use full absolute L/Q/C segments, x -240…240 and y -520…0 including handles. Correct all listed errors. A redraw retains its part unless you also give the corrected "part". Give "head" (id of one complete head mass) and "heads" (final silhouette height divided by that head height). No other prose.
+        Return compact JSON only. Decide every ORIGINAL id exactly once across "keep" (array of integer ids), "redraw" (array of {"id":integer,"path":"RRGGBB M ... Z"}) and optional "moves" (array of integer rows [dx,dy,id,...]). Always give keep and redraw, even if empty. Use full absolute L/Q/C segments, x -240…240 and y -520…0 including handles. Correct all listed errors. A redraw retains its part unless you also give the corrected "part". Give "head" (id of one complete head mass) and "heads" (final silhouette height divided by that head height). No other prose.
+        Study the disconnected groups. Check whether the main masses physically overlap enough to turn together. For a misplaced group with good contours, translate every related id together using one moves row. Supply your own dx and dy, each -240…240. All anchors and handles must stay inside the board. A missing structural turn or joint needs a drawn continuation on the appropriate moving layer. Keep intentional separation.
         Only if needed, "add" accepts up to eight new {"part":layer,"path":"RRGGBB M ... Z"} masses, 24 total. Use 头, 躯干, 远腿, 近腿, 远臂, 近臂, 尾, 衣带 or 饰物. New ids follow existing ones. Optional "order" contains all ids once, rear to front. All other references use ids BEFORE reordering.
         """
 
         func summary(_ source:DirectorRough) -> String {
-            "模型复核起稿 · 重画 \(redraw.count) 笔，补画 \(add?.count ?? 0) 笔，保留 \(source.masses.count-redraw.count) 笔"
+            "模型复核起稿 · 重画 \(redraw.count) 笔，平移 \(moves?.count ?? 0) 组，补画 \(add?.count ?? 0) 笔，保留 \(keep.count) 笔"
         }
 
         func applying(to plan:DirectorRough) throws -> DirectorRough {
             var masses=plan.masses
-            let choices=keep+redraw.map(\.id)
+            let shifts=moves ?? []
+            guard shifts.count<=masses.count else { throw DirectorInk.required }
+            let moved=shifts.flatMap { $0.dropFirst(2) }
+            let choices=keep+redraw.map(\.id)+moved
             guard choices.count==masses.count,Set(choices)==Set(masses.indices) else {
-                throw DirectionFailure("请把原稿 0…\(masses.count-1) 每笔分到 keep 或 redraw 一次。新增笔画单列在 add。")
+                let missing=Set(masses.indices).subtracting(choices).sorted()
+                let repeats=Set(choices.filter { id in choices.filter { $0==id }.count>1 }).sorted()
+                throw DirectionFailure("把原稿 0…\(masses.count-1) 每笔分到 keep、redraw 或 moves 中一次。漏写 \(missing)，重复 \(repeats.prefix(24))。新笔放 add。")
+            }
+            for row in shifts {
+                guard row.count>=3,(-240...240).contains(row[0]),(-240...240).contains(row[1]),
+                      row[0] != 0 || row[1] != 0 else {
+                    throw DirectionFailure("moves 每组 [dx,dy,原笔编号…]，位移各在 ±240 内。没有移动的笔画编号只放在 keep。")
+                }
+                let shift=DirectorInk.Registration(scale:1,dx:Double(row[0]),dy:Double(row[1]))
+                for id in row.dropFirst(2) {
+                    let old=masses[id]
+                    let path=try DirectorInk.character.compile(old.path)
+                    masses[id]=Mass(part:old.part,path:shift.path(path))
+                }
             }
             for item in redraw {
                 guard masses.indices.contains(item.id) else {
@@ -1598,17 +1617,32 @@ struct DirectorRough:Decodable,Equatable,Sendable {
             }
             cuts.append("\(i) "+(down ? "y" : "x")+" "+sections.joined(separator:" "))
         }
+        var joints=[String]()
+        for link in try DirectorPropDrawing.Mount.connections(art.shapes) {
+            let group=link.gap
+            guard group.gap>=0.5 else { continue }
+            let volume=DirectorInk.paintBox(group.members.map { art.shapes[$0] })
+            guard volume.width*volume.height>=max(4,bounds.height*bounds.height*0.0001) else { continue }
+            let members=group.members.map { "\($0) \(masses[$0].part)" }.joined(separator:",")
+            let from=group.nearestOnGroup.map(DirectorInk.coordinate).joined(separator:",")
+            let to=group.nearestOnBody.map(DirectorInk.coordinate).joined(separator:",")
+            joints.append("group [\(members)] gap \(DirectorInk.coordinate(group.gap)) from id \(link.detached) (\(from)) to body id \(link.attached) (\(to))")
+        }
+        let separation=joints.isEmpty ? "" : "\nDisconnected ink in the full rough. Closest points in actor coordinates. Check which components should physically meet in the moving drawing.\n"+joints.joined(separator:"\n")
+        #if ANIMUSE_GLM_LIVE
+        print("Online detached masses · \(joints.count) separate groups on the full figure")
+        #endif
         let readings="""
 
         Your rough. \(intent)
         Submitted \(heads) heads, actual \(height)/\(unit) = \(data), head ID \(head).
         Long contours. ID, axis, then thickness at 10%,20%,…90% of its bounds down y or right along x. A/B means A inked units, B exposed. A alone is fully exposed.
         """+"\n"+cuts.joined(separator:"\n")
-        let review=readings+"\nApproximate edge lengths by ID and part, hidden/similar pigment across parts/contrast across parts/open air.\n"+border.joined(separator:"\n")+"\nOriginal ID, part, [left,top,right,bottom], path, back to front.\n"+measures.joined(separator:"\n")
+        let review=readings+separation+"\nApproximate edge lengths by ID and part, hidden/similar pigment across parts/contrast across parts/open air.\n"+border.joined(separator:"\n")+"\nOriginal ID, part, [left,top,right,bottom], path, back to front.\n"+measures.joined(separator:"\n")
         #if ANIMUSE_GLM_LIVE
         print("Online silhouette slices · \(cuts.count) long contours · \(cuts.count*9) cross sections · \(review.utf8.count) review bytes vs \(note.utf8.count) full")
         #endif
-        return Sheet(source:self,compiled:lines,note:note,review:review,discrepancy:discrepancy)
+        return Sheet(source:self,compiled:lines,note:note+separation,review:review,discrepancy:discrepancy)
     }
 }
 

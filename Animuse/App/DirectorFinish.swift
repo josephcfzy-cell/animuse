@@ -4523,6 +4523,9 @@ struct DirectorLineFault:Encodable,Sendable {
             payload=reduced
         }
         var text="\nLocal drawing data. Replace only these addresses.\n"+String(decoding:payload,as:UTF8.self)
+        if rows.allSatisfy({ $0.address.hasPrefix("strokes#") }) {
+            text+="\n这些编号都属于最后一批独立补笔。只在要撤回指定错笔时，该项的替换值可给单独字符串 DROP。不可撤回其他笔画。"
+        }
         if numbered {
             let map=rows.enumerated().map { "\($0.offset) = \($0.element.address)" }
             text+="\nbyNumber keys, one for each fault in this request:\n"+map.joined(separator:"\n")
@@ -4557,8 +4560,9 @@ struct DirectorLineFault:Encodable,Sendable {
         if let request=draft as? DirectorDetail.Inking {
             var strokes=request.strokes.map(\.path)
             try update("strokes",&strokes)
-            let lines=request.strokes.indices.map { i in
-                DirectorDetail.Inking.Line(after:request.strokes[i].after,path:strokes[i])
+            let lines=request.strokes.indices.compactMap { i -> DirectorDetail.Inking.Line? in
+                if strokes[i]=="DROP",fixes["strokes#"+String(i)]=="DROP" { return nil }
+                return DirectorDetail.Inking.Line(after:request.strokes[i].after,path:strokes[i])
             }
             if covered.count==fixes.count,let result=DirectorDetail.Inking(strokes:lines,keep:request.keep) as? T { return result }
             throw invalid
@@ -5295,10 +5299,74 @@ extension DirectorDetail.Window {
 
         Current registered head. Path ids in paint order behind eyes: \(order).
         Valid after ids: \(face.insertionIDs.sorted()). Exclude moving ids \(mobile.sorted()) from R,F,I.
+        Mouths and eyes already have their own moving groups. Any second copy painted here will remain behind when they move. Preserve the single projection of every feature. Shade the surrounding volume.
         Window x 0…960, y \(upper)…960. Each actor drawing unit spans \(DirectorInk.coordinate(toLocal.scale)) here. Up to \(room) strokes.
         Measured exposure at rest after later paint and iris masks. Approximate visible arcs in percent, then x,y at 0.5,10.5,…90.5 percent in original path direction. Hidden portions omitted from intervals. Measurements only.
         """+"\n"+lines.joined(separator:"\n")
         return (text,proof,planes ? masses.fields : [])
+    }
+
+    /// A static translated copy of animated lip or eye paint would
+    /// remain on the face during an exposure change. Compare the
+    /// artist's actual masks in their own tight boxes. Only question
+    /// newly inserted, exposed paint with matching shape and pigment.
+    func checkActingCopies(_ face:DirectorDetail,subject:Subject,pen:DirectorDetail.Inking,
+                           initial:Int) throws {
+        guard !pen.strokes.isEmpty,initial+pen.strokes.count==face.paths.count,
+              let (art,names)=try portrait(face,subject) else { return }
+        let marks=art.shapes.map(DirectorScenery.ProductionContour.init)
+        let boxes=art.shapes.map { DirectorInk.paintBox([$0]) }
+        let order=face.paintOrder
+        var expressions=Set<String>()
+        for (i,eye) in face.eyes.enumerated() where !eye.fixed.isEmpty {
+            expressions.insert("eyes[\(i)].fixed#\(eye.fixed.count-1)")
+            if !eye.iris.isEmpty { expressions.insert("eyes[\(i)].iris#0") }
+        }
+        let registered=names.indices.filter { names[$0].hasPrefix("mouths[0]#") || expressions.contains(names[$0]) }
+        var issues=[DirectorLineFault]()
+        for (k,line) in pen.strokes.enumerated() {
+            try Task.checkCancellation()
+            guard let j=order.firstIndex(of:initial+k),names.indices.contains(j),
+                  marks[j].opacity>0.4 else { continue }
+            let b=boxes[j],ink=marks[j]
+            guard !b.isEmpty,b.width>0,b.height>0 else { continue }
+            for i in registered {
+                let a=boxes[i],base=marks[i]
+                guard !a.isEmpty,a.width>0,a.height>0,base.opacity>0.4,
+                      (0.76...1.32).contains(b.width/a.width),(0.62...1.60).contains(b.height/a.height) else { continue }
+                let span=max(a.width,a.height)
+                let distance=b.center.distance(to:a.center)/span
+                guard (0.42...1.85).contains(distance) else { continue }
+                let c=base.color(a.center),d=ink.color(b.center)
+                guard max(abs(c.r-d.r),abs(c.g-d.g),abs(c.b-d.b))*255<=16 else { continue }
+                var same=0,total=0,shown=0
+                for y in 0..<12 {
+                    for x in 0..<24 {
+                        let u=(Double(x)+0.5)/24,v=(Double(y)+0.5)/12
+                        let p=Vec2(a.minX+a.width*u,a.minY+a.height*v)
+                        let q=Vec2(b.minX+b.width*u,b.minY+b.height*v)
+                        let old=base.contains(p),added=ink.contains(q)
+                        if old || added { total+=1 }
+                        if old && added {
+                            same+=1
+                            if !marks.indices.dropFirst(j+1).contains(where:{ marks[$0].opacity>0.4 && marks[$0].contains(q) }) {
+                                shown+=1
+                            }
+                        }
+                    }
+                }
+                guard same>=18,same*100>=total*68,shown>=max(8,same/3) else { continue }
+                let shift=[Int(((b.center.x-a.center.x)*toLocal.scale).rounded()),
+                           Int(((b.center.y-a.center.y)*toLocal.scale).rounded())]
+                let reason="这条固定笔迹与活动的 \(names[i]) 同色，轮廓采样 \(same)/\(total) 重合，偏移 \(shift)。重复的五官不会跟随表演。只改这笔，或明确用 DROP 撤回它。"
+                issues.append(pen.fault(k,reason))
+                #if ANIMUSE_GLM_LIVE
+                print("Online feature copy · \(names[i]) · \(same)/\(total) similar samples · \(shown) visible · stroke \(k) after \(line.after)")
+                #endif
+                break
+            }
+        }
+        if !issues.isEmpty { throw DirectorLineFault.rejection(issues) }
     }
 
     /// Show the first composite with final pen accents. Measure the
