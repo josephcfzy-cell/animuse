@@ -2876,8 +2876,16 @@ extension DirectorInk {
                 }
                 guard let data=try? JSONEncoder().encode(rows),data.count<=104_000 else { return nil }
                 let demanded=labels.map { "\""+$0+"\"" }.joined(separator:", ")
-                return "\nOnly reply with glazes. Exact required keys INSIDE glazes: "+demanded +
-                    ".\nDATA. Retain all non-listed entries.\n"+String(decoding:data,as:UTF8.self)
+                let choices=set.lightChoices(labels)
+                var message="\nEditable keys: "+demanded+". All other records are locked."
+                if !choices.isEmpty {
+                    message+="\nDuplicate groups on a SINGLE path each: \(choices)."
+                    message+="\nTo keep one existing gradient per group, reply only with selectLights, a flat array with ONE exact label from each group in order. No light objects, amendments or other keys."
+                    if choices.flatMap({ $0 }).count<labels.count {
+                        message+=" Address other faults separately after this selection or use glazes."
+                    }
+                } else { message+=" Use glazes to change the listed entries." }
+                return message+"\nDATA. Existing strokes and lighting.\n"+String(decoding:data,as:UTF8.self)
             }
             if case .planes=self {
                 guard let scene=source as? DirectorScenery,scene.issuedInk==true else { return nil }
@@ -3125,7 +3133,7 @@ extension DirectorInk {
                 """
             case .lightRows:
                 return """
-                Repair your lighting only. Reply with {"glazes":{...}}. Its keys are ALL requested layer#light labels copied verbatim. Both numbers are zero based. The second is the index in lights, not a stroke number. For a local correction set the value to {"amend":{...}} containing ONLY the fields you want to change. An omitted field inside amend retains its previous value, null removes that optional field. Give ramp as the complete list of interior keys only, never at 0 or 100. If a stop belongs at the end, put its final colour in to. To replace a whole record instead, give a complete light with path (an existing path index), to (six RGB hex digits), angle (0–360). Optionally use alpha or end in 0…100, and ramp with nondecreasing intermediate at 1…99, rgb and optional alpha. For an axis [x0,y0,x1,y1] in set coordinates or radial [cx,cy,radius] in local percent use angle 0. No field, paint or paths. To withdraw a redundant light, explicitly give null for its label. Keep a single light per path. Preserve the intended material and illumination.
+                Repair your lighting only. If duplicate groups are listed, you can respond with {"selectLights":["label",...]} choosing one of your existing labels per group. This keeps the selected gradients unchanged and explicitly withdraws the competing entries in those groups. Alternatively, to change paths, stops or colors, reply with {"glazes":{...}}. Give ONLY entries to be changed or withdrawn, using editable layer#light labels copied verbatim. Omitted labels keep their exact previous values. Never combine these two response formats. Both numbers are zero based. The second is the index in lights, not a stroke number. For a local correction set the value to {"amend":{...}} containing ONLY the fields you want to change. An omitted field inside amend retains its previous value, null removes that optional field. Give ramp as the complete list of interior keys only, never at 0 or 100. If a stop belongs at the end, put its final colour in to. To replace a whole record instead, give a complete light with path (an existing path index), to (six RGB hex digits), angle (0–360). Optionally use alpha or end in 0…100, and ramp with nondecreasing intermediate at 1…99, rgb and optional alpha. For an axis [x0,y0,x1,y1] in set coordinates or radial [cx,cy,radius] in local percent use angle 0. No field, paint or paths. To withdraw a redundant light, explicitly give null for its label. Keep a single light per path. Preserve the intended material and illumination.
                 """
             case .planes:
                 return """
@@ -3780,15 +3788,28 @@ extension DirectorInk {
                     #if ANIMUSE_GLM_LIVE
                     print("Online light revision · \(problem.prefix(164))")
                     #endif
-                    return DirectionFailure(problem+" 仅交 glazes，键为指定的层号#色阶序号。局部字段改动放在每条的 amend 对象内。",redraw:self)
+                    return DirectionFailure(problem+" 选择重复项用 selectLights，修改记录才用 glazes。只交一种。",redraw:self)
                 }
                 guard var set=draft as? DirectorScenery,set.issuedInk==true,data.count<=32_000 else { throw bad }
-                guard Set(raw.keys)==["glazes"],let table=raw["glazes"] as? [String:Any] else {
-                    throw rejected("顶层只允许 glazes 一个对象，不能用数组。")
+                if Set(raw.keys)==["selectLights"] {
+                    let groups=set.lightChoices(labels)
+                    guard !groups.isEmpty,let chosen=raw["selectLights"] as? [String],
+                          chosen.count==groups.count,zip(groups,chosen).allSatisfy({ $0.contains($1) }) else {
+                        throw rejected("请按组序为 \(groups) 中的每一组各选一个保留的标签，用一维字符串数组。")
+                    }
+                    let removed=Set(groups.flatMap { $0 }).subtracting(chosen)
+                    for i in set.pieces.indices {
+                        guard let old=set.pieces[i].lights else { continue }
+                        set.pieces[i].lights=old.enumerated().compactMap { j,value in
+                            removed.contains("\(i)#\(j)") ? nil : value
+                        }
+                    }
+                    guard let result=set as? T else { throw bad }
+                    return result
                 }
-                guard Set(table.keys)==Set(labels) else {
-                    let missing=Set(labels).subtracting(table.keys).sorted()
-                    throw rejected("少交 \(missing)，多交 \(Set(table.keys).subtracting(labels).count) 条。按 DATA 中从零起算的层号及 lights 序号。")
+                guard Set(raw.keys)==["glazes"],let table=raw["glazes"] as? [String:Any],
+                      !table.isEmpty,Set(table.keys).isSubset(of:Set(labels)) else {
+                    throw rejected("glazes 只填要改动的标签，限 \(labels)。撤回某一条时值直接写 null。")
                 }
                 let fields:Set<String>=["path","to","angle","alpha","end","ramp","axis","radial"]
                 var changed=false
@@ -3803,7 +3824,7 @@ extension DirectorInk {
                             throw rejected(address+" 需为对象或 null。")
                         }
                         if let amendment=value["amend"] as? [String:Any] {
-                            guard value.count==1,!amendment.isEmpty,Set(amendment.keys).isSubset(of:fields),
+                            guard value.count==1,Set(amendment.keys).isSubset(of:fields),
                                   var inherited=try JSONSerialization.jsonObject(with:JSONEncoder().encode(item)) as? [String:Any] else {
                                 throw rejected(address+" 的 amend 只允许 path、to、angle、alpha、end、ramp、axis 或 radial。")
                             }
@@ -3825,7 +3846,7 @@ extension DirectorInk {
                     }
                     set.pieces[i].lights=retained
                 }
-                guard changed,let result=set as? T else { throw rejected("没有更改任何一条冲突记录。") }
+                guard changed,let result=set as? T else { throw rejected("没有更改冲突记录。若是同一笔的多条渐变，请在 selectLights 数组中只填每组要保留的那一个标签。") }
                 return result
             case .planes:
                 guard var set=draft as? DirectorScenery,set.issuedInk==true else { throw bad }

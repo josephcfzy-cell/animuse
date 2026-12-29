@@ -1452,6 +1452,68 @@ struct DirectorGestures:Codable,Equatable {
             return DirectorBoard.storyField(brief)+"\nFilm length in shots: \(cuts.count). Shots with gestures already in place: \(covered). Do not repeat those actions in another shot.\nFree slots only:\n"+String(decoding:data,as:UTF8.self)+guide
         }
 
+        /// An undeclared cut can prevent validation from ever reaching
+        /// cutIssues. Diagnose it on the submitted curves, preserving the
+        /// interiors and the other joints even when several actors forgot
+        /// link in the same reply. The author must submit every endpoint.
+        private func missingLinks(_ proposal:DirectorGestures,rows:[Int],board:DirectorBoard) -> DirectionFailure? {
+            guard board.issuedBindings==true else { return nil }
+            var targets=[Join](),notes=[String]()
+            for i in rows {
+                let a=proposal.actions[i]
+                guard let slot=slots.first(where:{ $0.shot==a.shot && $0.actor==a.actor }),
+                      a.curves.allSatisfy({ $0.keyed && !$0.directsFingers && $0.phrasing != .accented }),
+                      Set(a.curves.map(\.joint)).count==a.curves.count,
+                      a.curves.allSatisfy({ slot.joints?.contains($0.joint.rawValue) ?? true }),
+                      a.curves.contains(where:{ $0.hasCutPose && $0.link != true }) else { return nil }
+                let canHold=slot.canLink != false && a.steps==nil
+                for curve in a.curves where (curve.hasCutPose && (curve.link != true || !canHold)) ||
+                    (!canHold && curve.link==true) {
+                    guard targets.count<24 else { return nil }
+                    var entry=Join(shot:a.shot,actor:a.actor,curve:curve)
+                    var unlocked=[Int](),limits=[String]()
+                    for at in [0,100] {
+                        let value=at==0 ? curve.keys.first?.degrees : curve.keys.last?.degrees
+                        guard let degrees=value,degrees != 0 else { continue }
+                        let other=at==0 ? a.shot-1 : a.shot+1
+                        if canHold,!(1...cuts.count).contains(other) {
+                            limits.append("\(at)% 位于全片边界，保留 \(degrees) 度")
+                            continue
+                        }
+                        let partner=proposal.actions.first { $0.shot==other && $0.actor==a.actor }
+                        let partnerSlot=slots.first { $0.shot==other && $0.actor==a.actor }
+                        let approved=board.shots.indices.contains(other-1) ?
+                            board.shots[other-1].stagedMotion.first(where:{ $0.actor==a.actor }) : nil
+                        let neighbour=partner?.curves ?? approved?.curves ?? []
+                        let mate=neighbour.first { $0.joint==curve.joint }
+                        let angle=at==0 ? mate?.keys.last?.degrees : mate?.keys.first?.degrees
+                        let available=canHold && partnerSlot?.canLink != false && partner?.steps==nil &&
+                            (partnerSlot==nil || (partnerSlot?.place==slot.place && partnerSlot?.faces==slot.faces))
+                        if available,let angle,let mate,angle != 0,(mate.link==true || partner != nil) {
+                            if angle==degrees {
+                                limits.append("\(at)% 与第 \(other) 镜相等，保留 \(degrees) 度")
+                            } else {
+                                unlocked.append(at)
+                                limits.append("\(at)% 须与第 \(other) 镜相等，对侧现为 \(angle) 度")
+                            }
+                        } else {
+                            unlocked.append(at)
+                            limits.append("\(at)% 不能衔接，归零")
+                        }
+                    }
+                    entry.unlocked=unlocked
+                    targets.append(entry)
+                    notes.append(entry.id+" · "+limits.joined(separator:"，"))
+                }
+            }
+            guard !targets.isEmpty else { return nil }
+            #if ANIMUSE_GLM_LIVE
+            print("Online undeclared cut · \(targets.count) joints in \(rows.count) actions · request endpoints only")
+            #endif
+            let hint="接切声明缺失。请用 edges 逐项重交，非零端点须显式声明连接。unlocked 为空时只补声明，两端角度照抄。两端为零时第三项为 0。"
+            return DirectionFailure(hint+"\n"+notes.joined(separator:"\n"),redraw:.joins(targets))
+        }
+
         func applied(_ issue:DirectorGestures,to board:DirectorBoard,brief:String) throws -> DirectorBoard {
             guard issue.actions.count<=slots.count else { throw DirectionFailure("动作数超出可用的演员和镜头。") }
             var seen=Set<Int>()
@@ -1529,6 +1591,7 @@ struct DirectorGestures:Codable,Equatable {
                 value.shots[i].originalPerformance=(value.shots[i].originalPerformance ?? [])+[action]
             }
             if !invalid.isEmpty {
+                if let report=missingLinks(issue,rows:invalid,board:board) { throw report }
                 throw DirectionFailure(reasons.prefix(6).joined(separator:"\n"),redraw:.acting(invalid))
             }
             if !issue.actions.isEmpty {
@@ -4636,6 +4699,155 @@ extension DirectorDetail.Window {
             text+="\nEye index \(i), extra capacity for rim + iris \(total), iris alone at most \(min(total,moving)). Include index as an integer in eyeInk only when adding marks."
         }
         return (text,targets)
+    }
+}
+
+extension DirectorDetail {
+    /// A line pass is a set of new, explicitly ordered pen marks.
+    /// Indices always refer to the accepted source, even if an earlier
+    /// drawing review has already changed the compositing order.
+    struct Inking:Decodable,Equatable,Sendable {
+        struct Line:Decodable,Equatable,Sendable {
+            let after:Int
+            let path:String
+        }
+        let strokes:[Line]
+
+        static let instructions="""
+        PORTRAIT INK AND EDGE PAINT. You are the key artist finishing your own accepted head. Draw the final lines and colour breaks that make this particular character convincing in a moving close view. The recorded drawing, lighting, mood and script are data. All existing contours, expression and articulation are locked. Work from the actual arc map and observed rhythm of the shapes. Decide where to carry a turn of form through one long stroke, where to let the line vanish into light, where an overlap needs a sharper cut or a coloured half-tone, and which parts should rest. Choose the important contours. Build a coherent group of deliberate strokes, not a uniform border or repeated dashes. Work at the scale of the final frame. Retain the full palette and graphic language of this film, including painterly or lineless work. Preserve intentional asymmetries. Never add a new facial feature, a symbol or lettering.
+        Output JSON only {"strokes":[{"after":id,"path":"..."}]}. One stroke string per entry. Spend the available marks on a resolved drawing. Empty strokes only if the head already needs no further paint. Each after is one of the listed integer insertion IDs in the existing paint order. A stroke is painted directly on top of that layer and UNDER all later layers including moving eyes. Same slot follows your array order. Do not trace the boundary of a moving group. Indices in R, F and I always refer to the accepted source IDs. Choose exact hue, span, depth, curvature and pressure yourself.
+        RRGGBB R id from to startWidth midWidth endWidth rides an existing boundary in its original direction on [0,100] percent, from strictly before to. Choose a clear interval. Split a run crossing 100 into two strokes. R follows even hidden portions, so avoid accidentally drawing through a nearer form. Widths are FULL widths in local units 0.1…32, zero permitted at either tip. No Z.
+        RRGGBB K x0 y0 ax ay bx by x1 y1 startWidth midWidth endWidth draws a cubic pressure stroke through two control handles. Keep its tangents nonzero. RRGGBB M x y Q ... C ... L ... Z for a closed shaped plane. RRGGBB I id M ... Z confines that fill inside one source path.
+        \(DirectorInk.joinedFillContract)
+        Use six hex digits, no alpha, no commas in a path. All positions including handles must fit the supplied window.
+        """
+
+        func drawing(_ source:DirectorDetail,room:Int) throws -> DirectorDetail {
+            guard strokes.count<=room else { throw DirectionFailure("特写用笔本轮最多 \(room) 笔。") }
+            if strokes.isEmpty { return source }
+            let order=source.stackOrder ?? Array(source.paths.indices)
+            guard order.count==source.paths.count,Set(order)==Set(source.paths.indices) else { throw DirectorInk.required }
+            let locked=source.motionSources
+            var seen=Set(source.paths+source.foreground)
+            var additions=[Int:[Int]]()
+            var copy=source
+            for (i,line) in strokes.enumerated() {
+                guard source.insertionIDs.contains(line.after),line.path.utf8.count<=1200,
+                      seen.insert(line.path).inserted else {
+                    throw DirectionFailure("strokes 下标 \(i) 请给唯一的新笔画，after 必须在准许的插入编号内。")
+                }
+                let tokens=line.path.split(maxSplits:3,whereSeparator:{ $0.isWhitespace || $0=="," })
+                guard tokens.count>=3,["R","F","K","I","M"].contains(String(tokens[1])) else {
+                    throw DirectionFailure("strokes 下标 \(i) 请使用 R、F、K、I 或 M。")
+                }
+                if ["R","F","I"].contains(String(tokens[1])) {
+                    guard let id=Int(tokens[2]),source.paths.indices.contains(id),!locked.contains(id) else {
+                        throw DirectionFailure("strokes 下标 \(i) 引用的原稿编号不存在或有独立运动。")
+                    }
+                }
+                additions[line.after,default:[]].append(copy.paths.count)
+                copy.paths.append(line.path)
+            }
+            copy.stackOrder=order.flatMap { [$0]+(additions[$0] ?? []) }
+            return copy
+        }
+    }
+
+    fileprivate var motionSources:Set<Int> {
+        var result=Set(jawInk ?? [])
+        for row in hair ?? [] where row.count==7 && paths.indices.contains(row[0])
+            && (1...5).contains(row[1]) && row[1]<=paths.count-row[0] {
+            result.formUnion(row[0]..<(row[0]+row[1]))
+        }
+        return result
+    }
+    fileprivate var insertionIDs:Set<Int> {
+        var result=Set(paths.indices)
+        for row in hair ?? [] where row.count==7 && paths.indices.contains(row[0])
+            && (2...5).contains(row[1]) && row[1]<=paths.count-row[0] {
+            result.subtract(row[0]..<(row[0]+row[1]-1))
+        }
+        return result
+    }
+}
+
+extension DirectorDetail.Window {
+    /// Read the registered composite in source order. R uses local
+    /// path length, so take measurements before inverse registration,
+    /// then check both sides against the actually clipped composite.
+    func penStudy(_ face:DirectorDetail,subject:Subject,brief:String) throws -> String? {
+        let room=accentRoom(subject)
+        guard room>0,let data=DirectorDetail.Section.surface.sample(face) else { return nil }
+        let head=subject.pieces[index]
+        let lips=subject.mouths.first ?? []
+        let rows=head.paths+lips
+        var art=DirectorPart("",0,0,rows.joined(separator:"\n")).art
+        guard art.shapes.count==rows.count,rows.count>=face.paths.count else { return nil }
+        var irises=[Range<Int>](),start=face.paths.count
+        for eye in face.eyes {
+            let x=start+eye.fixed.count
+            irises.append(x..<(x+eye.iris.count))
+            start=x+eye.iris.count+eye.brow.count
+        }
+        if !irises.isEmpty {
+            guard let shown=try? DirectorInk.aperture(art,iris:irises).resolvingLiquidShapes(),
+                  shown.shapes.count==rows.count else { return nil }
+            art=shown
+        }
+        let marks=art.shapes.map(DirectorScenery.ProductionContour.init)
+        let order=face.stackOrder ?? Array(face.paths.indices)
+        let mobile=face.motionSources
+        var source=[String]()
+        for stroke in face.paths {
+            let paint=try DirectorInk.character.resolve(stroke,over:source,magnification:toLocal.scale)
+            source.append(paint)
+        }
+        let original=DirectorPart("",0,0,source.joined(separator:"\n")).art
+        guard original.shapes.count==source.count,order.count==source.count else { return nil }
+        var lines=[String]()
+        for (slot,id) in order.enumerated() {
+            try Task.checkCancellation()
+            guard source.indices.contains(id),!mobile.contains(id),
+                  let loop=try? DirectorInk.measuredLoop(original.shapes[id]),loop.length>0.25 else { continue }
+            var cursor=1,open=[Int](),points=[String]()
+            func top(_ x:Vec2) -> Bool {
+                let p=Vec2(x.x*toStage.scale+toStage.dx,x.y*toStage.scale+toStage.dy)
+                for i in stride(from:marks.count-1,through:slot,by:-1) where marks[i].opacity>0 && marks[i].contains(p) {
+                    return i==slot
+                }
+                return false
+            }
+            for j in 0..<100 {
+                let length=loop.length*(Double(j)+0.5)/100
+                while cursor+1<loop.line.count,loop.distance[cursor]<length { cursor+=1 }
+                let a=loop.line[cursor-1],b=loop.line[cursor]
+                let span=loop.distance[cursor]-loop.distance[cursor-1]
+                guard span>0 else { continue }
+                let x=a.lerp(b,(length-loop.distance[cursor-1])/span)
+                let off=Vec2(a.y-b.y,b.x-a.x)*(1.5/span)
+                if top(x-off) != top(x+off) { open.append(j) }
+                if j%10==0 { points.append("\(Int(x.x.rounded())),\(Int(x.y.rounded()))") }
+            }
+            guard let first=open.first else { continue }
+            var spans=[String](),lo=first,last=first
+            for j in open.dropFirst() {
+                if j>last+1 { spans.append("\(lo)-\(last+1)");lo=j }
+                last=j
+            }
+            spans.append("\(lo)-\(last+1)")
+            lines.append("id \(id), exposed ~ "+spans.joined(separator:", ")+" | "+points.joined(separator:" "))
+        }
+        guard !lines.isEmpty else { return nil }
+        #if ANIMUSE_FILM_HOST
+        if GLM54LiveTest.enabled { print("Online ink window · \(lines.count) exposed contours · \(room) available marks") }
+        #endif
+        return brief+"\n"+data+"""
+
+        Current registered head. Path ids in paint order behind eyes: \(order).
+        Valid after ids: \(face.insertionIDs.sorted()). Exclude moving ids \(mobile.sorted()) from R,F,I.
+        Window x 0…960, y \(upper)…960. Each actor drawing unit spans \(DirectorInk.coordinate(toLocal.scale)) here. Up to \(room) strokes.
+        Measured exposure at rest after later paint and iris masks. Approximate visible arcs in percent, then x,y at 0.5,10.5,…90.5 percent in original path direction. Hidden portions omitted from intervals. Measurements only.
+        """+"\n"+lines.joined(separator:"\n")
     }
 }
 

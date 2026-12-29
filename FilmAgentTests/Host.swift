@@ -39,7 +39,8 @@ actor GLM54LiveTest {
         if prompt.hasPrefix("PERSPECTIVE PAINT.") || prompt.contains("FULL HUMAN FIGURE") {
             return "preset"
         }
-        if let artStage,["finish","gestures","detail","polish","figureForm","insert","rehearsal","reach","balance","camera","handling","expression","gripInk","contactPass","posture","embrace","meeting","eyePass"].contains(artStage) || DirectorInk(rawValue:artStage) != nil { return artStage }
+        if let artStage,["finish","gestures","detail","polish","portraitInk","figureForm","insert","rehearsal","reach","balance","camera","handling","expression","gripInk","contactPass","posture","embrace","meeting","eyePass","objectLinks"].contains(artStage) || DirectorInk(rawValue:artStage) != nil { return artStage }
+        if prompt.contains("CONTACT CONTINUITY.") { return "contactRuns" }
         if prompt.contains("Adapt these ordered events") { return "adaptation" }
         if prompt.contains("continuity editor") { return "review" }
         if prompt.hasPrefix("DIRECTOR FIELD REVISION.") { return "field-repair" }
@@ -65,11 +66,19 @@ actor GLM54LiveTest {
                 issuedBoardBytes=Data(text[a...b].utf8)
             }
         }
+        if stage=="contactRuns" {
+            contactRunBytes=nil
+            if let text=try? CloudWire.extractText(provider:.anthropic,data:data),
+               let a=text.firstIndex(of:"{"),let b=text.lastIndex(of:"}"),a<b {
+                contactRunBytes=Data(text[a...b].utf8)
+            }
+        }
         if stage=="adaptation",let reply=try? CloudWire.extractText(provider:.anthropic,data:data),
            let a=reply.firstIndex(of:"{"),let b=reply.lastIndex(of:"}"),a<b,
            let plan=try? JSONDecoder().decode(DirectorNovelAdaptation.self,from:Data(reply[a...b].utf8)) {
             print("Online edit · \(plan.edits.count) changes · \(plan.edits.filter { $0.operation == .split }.count) splits")
             if let links=plan.links,links.count<=8 {
+                contactCitations=links
                 print("Online source contacts · \(links.map { $0.kind.rawValue }) · original events \(links.map(\.event))")
             }
             if let actors=plan.players,actors.count<=3 {
@@ -165,6 +174,13 @@ actor GLM54LiveTest {
                 }
             }
         }
+        if stage=="portraitInk" {
+            penBytes=nil
+            if let text=try? CloudWire.extractText(provider:.anthropic,data:data),
+               let a=text.firstIndex(of:"{"),let b=text.lastIndex(of:"}"),a<b {
+                penBytes=Data(text[a...b].utf8)
+            }
+        }
         if stage=="figureForm" {
             figureBytes=nil
             if let text=try? CloudWire.extractText(provider:.anthropic,data:data),
@@ -249,6 +265,13 @@ actor GLM54LiveTest {
                let a=text.firstIndex(of:"{"),let b=text.lastIndex(of:"}"),a<b {
                 cameraHistory.append(Data(text[a...b].utf8))
                 if cameraHistory.count>6 { cameraHistory.removeFirst() }
+            }
+        }
+        if stage=="objectLinks" {
+            mountBytes=nil
+            if let text=try? CloudWire.extractText(provider:.anthropic,data:data),
+               let a=text.firstIndex(of:"{"),let b=text.lastIndex(of:"}"),a<b {
+                mountBytes=Data(text[a...b].utf8)
             }
         }
         if stage=="posture" {
@@ -336,6 +359,20 @@ actor GLM54LiveTest {
         let limit=CloudWire.stoppedAtLimit(provider:.anthropic,data:data)
         print("Online reply \(replies) · \(CloudWire.GLM54Messages.model) · \(stage)" + (limit ? " · output-limit" : ""))
     }
+    private var contactRunBytes:Data?
+    private var contactCitations:[DirectorNovelAdaptation.Link]?
+    func verifyContactRuns(_ runs:DirectorNovelAdaptation.Runs,links:[DirectorNovelAdaptation.Link]) throws {
+        guard let bytes=contactRunBytes,links==contactCitations,
+              try JSONDecoder().decode(DirectorNovelAdaptation.Runs.self,from:bytes)==runs,
+              !runs.groups.isEmpty,runs.groups.allSatisfy({ !$0.isEmpty }),
+              runs.groups.flatMap({ $0 })==links.indices.map({ $0+1 }) else { throw FilmRequestError.failed }
+        for group in runs.groups {
+            let types=Set(group.map { links[$0-1].kind })
+            guard types.count==1 else { throw FilmRequestError.failed }
+        }
+        print("Online contact runs · \(links.count) full citations · \(runs.groups.count) distinct contacts · exact response")
+    }
+
     private var figureBytes:Data?
     func verifyForm(_ decision:DirectorFinish.Form,study:DirectorFinish.Form.Study,
                     base:DirectorInk.Proof,final:DirectorInk.Proof) throws {
@@ -859,6 +896,36 @@ actor GLM54LiveTest {
         approvedDetail=old
     }
 
+    private var penBytes:Data?
+    func confirmPen(_ plan:DirectorDetail.Inking,submitted:DirectorDetail,room:Int) throws {
+        let bad=FilmRequestError.failed
+        guard let data=penBytes,var exact=approvedDetail,
+              try JSONDecoder().decode(DirectorDetail.Inking.self,from:data)==plan,
+              let raw=try JSONSerialization.jsonObject(with:data) as? [String:Any],
+              raw.count==1,let items=raw["strokes"] as? [[String:Any]],
+              items.count==plan.strokes.count,items.count<=room else { throw bad }
+        let order=exact.stackOrder ?? Array(exact.paths.indices),first=exact.paths.count
+        var painted=order
+        var arcs=0,curves=0
+        for (i,item) in items.enumerated() {
+            guard Set(item.keys)==["after","path"],let slot=item["after"] as? Int,
+                  let stroke=item["path"] as? String,order.contains(slot) else { throw bad }
+            let command=stroke.split(whereSeparator:{ $0.isWhitespace || $0=="," }).dropFirst().first
+            if command=="R" { arcs+=1 }
+            if command=="K" { curves+=1 }
+            exact.paths.append(stroke)
+            guard let target=painted.firstIndex(of:slot) else { throw bad }
+            var position=target+1
+            while position<painted.count,painted[position]>=first { position+=1 }
+            painted.insert(first+i,at:position)
+        }
+        if !items.isEmpty { exact.stackOrder=painted }
+        guard submitted==exact else { throw bad }
+        print("Online portrait ink · \(items.count) verified lines · \(arcs) arcs · \(curves) pressure curves · previous order and bindings retained")
+        approvedDetail=exact
+        penBytes=nil
+    }
+
     private var approvedDetail:DirectorDetail?
 
     func confirmDetail(_ documents:[Data],detail:DirectorDetail) throws {
@@ -1301,6 +1368,51 @@ actor GLM54LiveTest {
 
     private var gestureHistory=[Data]()
     private var keyProvenance=[Data:Data]()
+    private var mountBytes:Data?
+
+    func confirmMount(_ proposal:DirectorPropDrawing.Mount,base:DirectorPropDrawing,final:DirectorPropDrawing) throws {
+        let bad=FilmRequestError.failed
+        guard let data=mountBytes,try JSONDecoder().decode(DirectorPropDrawing.Mount.self,from:data)==proposal,
+              let raw=try JSONSerialization.jsonObject(with:data) as? [String:Any],Set(raw.keys)==["links"],
+              let commands=raw["links"] as? [[String:Any]],commands.count==proposal.links.count,
+              !base.operates,!final.operates,base.grasp==final.grasp,base.grips==final.grips,
+              base.exposure==final.exposure,base.contact==final.contact,base.washes==final.washes,
+              accepted[.prop]?.contains(where:{ $0.rows==[base.paths] && $0.grasp==base.grasp && $0.grips==base.grips &&
+                  $0.contact==base.contact && $0.washes==[base.washes] && $0.exposure==base.exposure })==true else { throw bad }
+        var slots=Set<Int>(),expected=base.paths,unchanged=0,adjusted=0
+        for command in commands {
+            guard let group=command["members"] as? [Int],!group.isEmpty,command.count==2,
+                  group.allSatisfy(base.paths.indices.contains),Set(group).count==group.count,
+                  slots.isDisjoint(with:group) else { throw bad }
+            slots.formUnion(group)
+            if let d=command["by"] as? [Double],d.count==2 {
+                for index in group {
+                    let source=base.paths[index].split(separator:" ").map(String.init)
+                    guard index<final.paths.count else { throw bad }
+                    let target=final.paths[index].split(separator:" ").map(String.init)
+                    guard source.count==target.count,source.first==target.first else { throw bad }
+                    var n=0
+                    for i in source.indices.dropFirst() {
+                        if let x=Double(source[i]) {
+                            guard let y=Double(target[i]),abs(y-x-d[n%2])<=0.00051 else { throw bad }
+                            n+=1
+                        } else if source[i] != target[i] { throw bad }
+                    }
+                    guard n>0,n%2==0 else { throw bad }
+                    adjusted+=1
+                    expected[index]=final.paths[index]
+                }
+            } else if let lines=command["add"] as? [String],(1...4).contains(lines.count) {
+                expected+=try DirectorInk.prop.layer(lines)
+            } else if command["separate"] as? Bool==true { unchanged+=1 }
+            else { throw bad }
+        }
+        guard expected==final.paths else { throw bad }
+        accepted[.prop,default:[]].append(try DirectorInk.prop.proof(final))
+        mountBytes=nil
+        print("Online object connections · \(adjusted) paths moved · \(final.paths.count-base.paths.count) added · \(unchanged) intentionally separate groups · grip and lighting locked")
+    }
+
     private var reachBytes:Data?
 
     func confirmGrip(_ controls:DirectorGripRevision,base:DirectorPropDrawing,final:DirectorPropDrawing) throws {
@@ -3386,6 +3498,30 @@ actor GLM54LiveTest {
                     print("Online target correction · \(shots) inserts · \(glances) gaze references · all paths retained")
                     continue
                 }
+                if Set(change.keys)==["selectLights"] {
+                    guard medium == .scenery,let choices=change["selectLights"] as? [String],!choices.isEmpty,
+                          Set(choices).count==choices.count else { throw FilmRequestError.failed }
+                    var used=Set<String>(),replaced=0
+                    for i in groups.indices {
+                        guard let original=groups[i]["lights"] as? [[String:Any]] else { continue }
+                        var kept=[Int:Int]()
+                        for j in original.indices where choices.contains("\(i)#\(j)") {
+                            guard let id=original[j]["path"] as? Int,
+                                  original.filter({ $0["path"] as? Int==id }).count>1,
+                                  kept.updateValue(j,forKey:id)==nil else { throw FilmRequestError.failed }
+                            used.insert("\(i)#\(j)")
+                        }
+                        var output=[[String:Any]]()
+                        for (j,entry) in original.enumerated() {
+                            if let path=entry["path"] as? Int,let pick=kept[path],j != pick { replaced+=1;continue }
+                            output.append(entry)
+                        }
+                        groups[i]["lights"]=output
+                    }
+                    guard used==Set(choices),replaced>=used.count else { throw FilmRequestError.failed }
+                    print("Online light choice · \(choices.count) signed · \(replaced) competing entries withdrawn · original colours retained")
+                    continue
+                }
                 if Set(change.keys)==["glazes"] {
                     guard medium == .scenery,let table=change["glazes"] as? [String:Any],!table.isEmpty else {
                         throw FilmRequestError.failed
@@ -3401,7 +3537,7 @@ actor GLM54LiveTest {
                             if correction is NSNull { continue }
                             guard let new=correction as? [String:Any] else { throw FilmRequestError.failed }
                             if let fields=new["amend"] as? [String:Any] {
-                                guard new.count==1,!fields.isEmpty else { throw FilmRequestError.failed }
+                                guard new.count==1 else { throw FilmRequestError.failed }
                                 let accepted=entry.merging(fields) { _,b in b }.filter { !($0.value is NSNull) }
                                 revised.append(accepted)
                                 print("Online light amendment · \(key) · \(fields.count) fields · other fields retained")

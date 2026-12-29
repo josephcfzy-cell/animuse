@@ -4134,7 +4134,7 @@ struct DirectorNovelAdaptation: Decodable {
         }
 
         static let description="""
-        Identify essential physical constraints in chronological order. kind is one of palms (two people's hands meet, both 握手 with palmPath), torso (two people holding each other's bodies, both 拥抱), shared (supporting the same object by two grips, 共同抬举/共同推拉/共同搬运), ground (one person supporting weight on both hands against the floor, 双掌支撑), transfer (an object passes hand to hand, handoff give), flight (thrown and caught object, flight). Only report actions actually taking place. Exclude wishes, aborted gestures before contact, memories mentioned in passing, figurative language and unsupported types. A continuous contact even across multiple movements is one constraint. Independent repeats are separate.
+        Identify essential physical constraints in chronological order. kind is one of palms (two people's hands meet, both 握手 with palmPath), torso (two people holding each other's bodies, both 拥抱), shared (supporting the same object by two grips, 共同抬举/共同推拉/共同搬运), ground (one person supporting weight on both hands against the floor, 双掌支撑), transfer (an object passes hand to hand, handoff give), flight (thrown and caught object, flight). Only report actions actually taking place. Exclude wishes, aborted gestures before contact, memories mentioned in passing, figurative language and unsupported types. A continuous contact even across multiple movements is one constraint. Cite its onset once. A held pose, easing out of contact or withdrawing the hands without a new onset does not require an additional meeting. Independent repeats are separate.
         """
     }
     struct Link:Codable,Hashable,Sendable {
@@ -4142,15 +4142,55 @@ struct DirectorNovelAdaptation: Decodable {
         let words:String
         let kind:Contact
 
-        static func verify(_ links:[Link],in board:DirectorBoard) throws {
+        static func verify(_ links:[Link],in board:DirectorBoard,runs:Runs?=nil) throws {
             var next=0
-            for link in links {
+            let groups=try runs?.grouped(links) ?? links.map { [$0] }
+            for group in groups {
+                guard let link=group.first else { throw DirectionFailure("接触分组不能为空。") }
                 guard let i=board.shots.indices.dropFirst(next).first(where:{ link.kind.binds(board.shots[$0]) }) else {
                     let title=link.event>0 ? "原始事件 \(link.event)" : "原文"
                     throw DirectionFailure("\(title) 的 \(link.kind.rawValue) 缺少对应的实际接触指令。按原文顺序在 moves 及必要的几何字段中落实，核对双方前镜就位、镜位与间距。仅写 beat、抬手或静候不会发生接触。")
                 }
                 next=i+1
             }
+        }
+    }
+    /// The writer can cite several phases of the same contact. Keep
+    /// the source untouched and commission a separate, explicit grouping.
+    /// In the absence of an approved grouping every citation still needs
+    /// its own motion. Old projects keep their original interpretation.
+    struct Runs:Codable,Equatable,Sendable {
+        let groups:[[Int]]
+
+        func grouped(_ links:[Link]) throws -> [[Link]] {
+            let required=links.indices.map { $0+1 }
+            let bad=DirectionFailure("groups 请按引用编号 \(required) 依次分组，各用一次。仅连续、同种且同一次接触的描述可以放在同组。")
+            guard (1...8).contains(links.count),groups.count<=links.count,
+                  groups.flatMap({ $0 })==required else { throw bad }
+            var result=[[Link]]()
+            for group in groups {
+                guard let first=group.first else { throw bad }
+                let rows=group.map { links[$0-1] }
+                guard rows.allSatisfy({ $0.kind==links[first-1].kind }) else { throw bad }
+                result.append(rows)
+            }
+            return result
+        }
+
+        static let instructions="""
+        CONTACT CONTINUITY. Read the original ordered story and your contact citations as data. Decide which citations describe ONE uninterrupted physical interaction. Starting contact, maintaining it and letting go can be phases of a single interaction, even across sentences. Separate encounters, new onsets after release, different participants or objects, and different contact kinds require different groups. Never combine merely to fit fewer shots. Keep uncertain instances separate. Return only {"groups":[...]}. Each group is a nonempty array of one-based CITATION numbers, not event numbers. Include ALL citation numbers in their exact original order, each once. No edits or additions to the story.
+        """
+
+        static func input(_ links:[Link],story:String) throws -> String? {
+            guard zip(links,links.dropFirst()).contains(where:{ $0.kind==$1.kind }) else { return nil }
+            let encoder=JSONEncoder()
+            encoder.outputFormatting=[.sortedKeys,.withoutEscapingSlashes]
+            var rows=[String]()
+            for (i,link) in links.enumerated() {
+                let data=try encoder.encode(link)
+                rows.append("citation \(i+1) "+String(decoding:data,as:UTF8.self))
+            }
+            return story+"\nOriginal citations in order:\n"+rows.joined(separator:"\n")
         }
     }
     var links:[Link]? = nil
@@ -4321,6 +4361,7 @@ struct DirectorNovelAdaptation: Decodable {
         var held:HeldSequence? = nil
         var players:[Player]? = nil
         var links:[Link]? = nil
+        var runs:Runs? = nil
     }
 
     struct Source {

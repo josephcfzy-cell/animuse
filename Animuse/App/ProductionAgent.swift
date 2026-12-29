@@ -1081,9 +1081,14 @@ struct DirectorBoard: Codable, Equatable {
                 Self(joint:joint,keys:revised,phrasing:phrasing,link:link)
             }
             var valid:Bool {
-                let minimum=link==true && hasCutPose ? 2 : 3
+                (!hasCutPose || link==true) && keyed
+            }
+            /// For a rejection report only: distinguish a missing cut
+            /// declaration from bad keys. This never authorizes playback.
+            var keyed:Bool {
+                let minimum=hasCutPose ? 2 : 3
                 guard (minimum...9).contains(keys.count),keys.first?.at==0,keys.last?.at==100,
-                      !hasCutPose || (link==true && phrasing != .accented),
+                      !hasCutPose || phrasing != .accented,
                       keys.last?.ease==nil,keys.allSatisfy({ $0.hasTiming }),
                       phrasing != .accented || keys.allSatisfy({ $0.ease==nil }),
                       keys.allSatisfy({(0...100).contains($0.at) && (-joint.limit...joint.limit).contains($0.degrees)}),
@@ -5304,6 +5309,7 @@ struct DirectorService {
         let meeting=type == DirectorMeeting.self
         let embrace=type == DirectorEmbrace.self
         let posture=type == DirectorEmbrace.Posture.self
+        let mount=type == DirectorPropDrawing.Mount.self
         let handInk=type == DirectorGripInk.self
         let expression=type == DirectorExpression.self
         let eyePass=type == DirectorEyePass.self
@@ -5317,6 +5323,7 @@ struct DirectorService {
         let finishing=type == DirectorFinish.self
         let insert=type == DirectorInsertDrawing.self
         let polish=type == DirectorDetail.Polish.self
+        let pen=type == DirectorDetail.Inking.self
         let form=type == DirectorFinish.Form.self
         let detail=type == DirectorDetail.self || insert || polish
         // These stages are commissioned only over a verified board,
@@ -5324,15 +5331,15 @@ struct DirectorService {
         // Rejected by keeping that exact base. Required choreography,
         // including a contact point, camera and weight-bearing keys, is
         // outside this set. No network retry or synthetic key is implied.
-        let additive=finishing || gestures || detail || form
-        let artwork = visual || handInk || detail || form || finishing || scenery || prop || type == DirectorDrawing.self || type == DirectorDrawing.Speaking.self
+        let additive=finishing || gestures || detail || pen || form || mount
+        let artwork = visual || handInk || detail || pen || form || mount || finishing || scenery || prop || type == DirectorDrawing.self || type == DirectorDrawing.Speaking.self
         let budget:FilmCloudPlanner.Budget = artwork ? .artwork : .storyboard
-        let stage = form ? "人物形体复核" : meeting ? "双掌接触落点" : posture ? "双人重心与头部" : embrace ? "四手接触原画" : eyePass ? "实测眉眼表演" : contactPass ? "实测关节接触" : handInk ? "持物手部近景原画" : expression ? "口部表演原画" : handling ? "实测持物比例与转角" : framing ? "原画构图与运镜" : balance ? "重心与脚步复核" : polish ? "原画特写复核" : gripReview ? "共同握点复核" : insert ? "布景特写精绘" : detail ? "特写精绘" : gestures ? (rehearsal ? "动作复核" : "动作原画") : finishing ? "原画精描" : visual ? "视觉审片" : type == DirectorStoryReview.self ? "剧情语义审查" : scenery ? "原创场景绘制" : prop ? "原创道具绘制" : artwork ? "角色绘制" : "分镜"
+        let stage = mount ? "持物轮廓连接" : form ? "人物形体复核" : meeting ? "双掌接触落点" : posture ? "双人重心与头部" : embrace ? "四手接触原画" : eyePass ? "实测眉眼表演" : contactPass ? "实测关节接触" : handInk ? "持物手部近景原画" : expression ? "口部表演原画" : handling ? "实测持物比例与转角" : framing ? "原画构图与运镜" : balance ? "重心与脚步复核" : pen ? "特写用笔" : polish ? "原画特写复核" : gripReview ? "共同握点复核" : insert ? "布景特写精绘" : detail ? "特写精绘" : gestures ? (rehearsal ? "动作复核" : "动作原画") : finishing ? "原画精描" : visual ? "视觉审片" : type == DirectorStoryReview.self ? "剧情语义审查" : scenery ? "原创场景绘制" : prop ? "原创道具绘制" : artwork ? "角色绘制" : "分镜"
         var hint = ""
         let drawing = type == DirectorDrawing.self || type == DirectorDrawing.Speaking.self
         let glm=CloudWire.GLM54Messages.matches(wire,url,model)
         let ink=DirectorInk.medium(for:type)
-        let standardAttempts = type == DirectorBoard.self || ink != nil || balance || framing || handling || (glm && (contactPass || posture || embrace || meeting || handInk)) ? 3 : 2
+        let standardAttempts = type == DirectorBoard.self || ink != nil || balance || framing || handling || (glm && (contactPass || posture || embrace || meeting || handInk || mount)) ? 3 : 2
         // A successful movement repair can expose an independent framing
         // issue. Permit only short metadata corrections beyond the usual
         // three attempts. No additional full drawing can be requested.
@@ -5459,11 +5466,11 @@ struct DirectorService {
                                                system:contract+(reviewDraft?.contract ?? "")+hint,
                                                user:input+(reviewDraft?.input ?? keyDraft?.input ?? heldStrokes?.input ?? reference))
             request.generation = generation
-            request.drawingJSON = drawing || finishing || detail || form
+            request.drawingJSON = drawing || finishing || detail || pen || form
             // Full plates can exceed the drawing timeout at high reasoning
             // levels. A single registered head, its local corrections,
             // or a grip can use the selected effort, including fast.
-            let focusedArt=glm && (type==DirectorDetail.self || polish || handInk)
+            let focusedArt=glm && (type==DirectorDetail.self || polish || pen || handInk)
             if artwork,!focusedArt,let level=generation.reasoning,level != .fast {
                 request.generation.reasoning = .fast
                 trace.step("\(stage) · 思考档位 \(level.title) → 快速 · 绘画不做长推理")
@@ -5489,7 +5496,7 @@ struct DirectorService {
             do {
                 raw = try await FilmCloudPlanner.text(request,budget:pondered ? .artwork : budget,
                                                       protocolClass:protocolClass,directorBoard:type == DirectorBoard.self,
-                                                      artStage:form ? "figureForm" : meeting ? "meeting" : posture ? "posture" : embrace ? "embrace" : eyePass ? "eyePass" : contactPass ? "contactPass" : handInk ? "gripInk" : expression ? "expression" : handling ? "handling" : framing ? "camera" : balance ? "balance" : polish ? "polish" : gripReview ? "reach" : insert ? "insert" : detail ? "detail" : gestures ? (rehearsal ? "rehearsal" : "gestures") : finishing ? "finish" : ink?.rawValue)
+                                                      artStage:mount ? "objectLinks" : form ? "figureForm" : meeting ? "meeting" : posture ? "posture" : embrace ? "embrace" : eyePass ? "eyePass" : contactPass ? "contactPass" : handInk ? "gripInk" : expression ? "expression" : handling ? "handling" : framing ? "camera" : balance ? "balance" : pen ? "portraitInk" : polish ? "polish" : gripReview ? "reach" : insert ? "insert" : detail ? "detail" : gestures ? (rehearsal ? "rehearsal" : "gestures") : finishing ? "finish" : ink?.rawValue)
                 await activity?(nil)
             }
             catch {
@@ -5625,6 +5632,17 @@ struct DirectorService {
                         throw DirectionFailure("握手只交 shot、center、elbowSides，需修改时另交 palmAngles 或 offsets。")
                     }
                 }
+                if mount {
+                    guard document.count<=36_000,
+                          let root=try JSONSerialization.jsonObject(with:document) as? [String:Any],
+                          Set(root.keys)==["links"],let rows=root["links"] as? [[String:Any]],
+                          (1...47).contains(rows.count),rows.allSatisfy({ entry in
+                              entry.count==2 && entry["members"] != nil &&
+                                  Set(entry.keys).isSubset(of:["members","by","add","separate"])
+                          }) else {
+                        throw DirectionFailure("请只交 links，每项 members 加 by、add、separate 其中一种。")
+                    }
+                }
                 if posture {
                     guard document.count<=4000,
                           let raw=try JSONSerialization.jsonObject(with:document) as? [String:Any],
@@ -5709,11 +5727,26 @@ struct DirectorService {
                     else { throw DirectionFailure("运镜只交 camera 数组，逐行填写 shot 及 keys 或 window。") }
                 }
                 var value:T
+                if type==DirectorNovelAdaptation.Runs.self {
+                    guard document.count<=1024,
+                          let raw=try JSONSerialization.jsonObject(with:document) as? [String:Any],
+                          Set(raw.keys)==["groups"] else {
+                        throw DirectionFailure("接触关系只交 groups，按顺序列出全部引用序号。")
+                    }
+                }
                 if form {
                     guard let raw=try JSONSerialization.jsonObject(with:document) as? [String:Any],
                           Set(raw.keys)==["redraw","keep"],let rows=raw["redraw"] as? [[String:Any]],rows.count<=10,
                           rows.allSatisfy({ Set($0.keys)==["id","path"] }) else {
                         throw DirectionFailure("人物形体复核只交 redraw 和 keep。redraw 中每项只写 id 和 path。")
+                    }
+                }
+                if pen {
+                    guard document.count<=36_000,
+                          let raw=try JSONSerialization.jsonObject(with:document) as? [String:Any],
+                          Set(raw.keys)==["strokes"],let rows=raw["strokes"] as? [[String:Any]],
+                          rows.count<=24,rows.allSatisfy({ Set($0.keys)==["after","path"] }) else {
+                        throw DirectionFailure("特写用笔只交 strokes，逐笔指定 after 与 path。")
                     }
                 }
                 if polish,correction==nil {
@@ -8296,6 +8329,51 @@ extension DirectorService {
         return (next,verified)
     }
 
+    private func penPass<T:Decodable>(_ face:DirectorDetail,area:DirectorDetail.Window,brief:String,
+                                      accepted:T,validate:@MainActor (T)throws -> Void)
+    async throws -> (DirectorDetail,T)? {
+        let subject=try area.applied(face)
+        guard let study=try area.penStudy(face,subject:subject,brief:brief) else { return nil }
+        let room=area.accentRoom(subject)
+        let decision:DirectorDetail.Inking
+        do {
+            decision=try await ask(DirectorDetail.Inking.self,system:DirectorDetail.Inking.instructions,input:study) { plan in
+                let next=try plan.drawing(face,room:room)
+                do {
+                    let result=try area.applied(next)
+                    try validate(result.originalType(T.self))
+                } catch let failure as DirectionFailure {
+                    if case let .localLines(lines)?=failure.correction {
+                        let bad=lines.compactMap { line -> String? in
+                            guard let i=plan.strokes.firstIndex(where:{ $0.path==line.line }) else { return nil }
+                            return "strokes[\(i)] · "+line.reason
+                        }
+                        if !bad.isEmpty { throw DirectionFailure(bad.joined(separator:"\n")) }
+                    }
+                    throw DirectionFailure(failure.message)
+                }
+            }
+        } catch let rejected as DirectorFinish.Rejected {
+            try Task.checkCancellation()
+            try await authorize?()
+            try await validate(accepted)
+            let text="特写用笔未通过，保留已核准的画稿 · "+rejected.note
+            trace.step(text,failed:true)
+            await inkReport?(text)
+            return nil
+        }
+        try Task.checkCancellation()
+        let next=try decision.drawing(face,room:room)
+        #if ANIMUSE_GLM_LIVE
+        try await GLM54LiveTest.shared.confirmPen(decision,submitted:next,room:room)
+        #endif
+        let revised=try area.applied(next)
+        let note="模型特写用笔 · \(decision.strokes.count) 笔，保留已有轮廓和表演"
+        trace.step(note)
+        await inkReport?(note)
+        return (next,try revised.originalType(T.self))
+    }
+
     private func detailPass<T:Decodable>(_ base:T,area:DirectorDetail.Window,input:String,
                                          proof:DirectorInk.Proof,validate:@MainActor (T)throws -> Void)
         async throws -> (T,DirectorInk.Proof)? {
@@ -8359,6 +8437,10 @@ extension DirectorService {
                 trace.step(note,failed:true)
                 await inkReport?(note)
             }
+        }
+        if let finalInk=try await penPass(selected,area:area,brief:input,accepted:revised,validate:validate) {
+            selected=finalInk.0
+            revised=finalInk.1
         }
         let updated=try DirectorInk.character.proof(revised)
         #if ANIMUSE_GLM_LIVE
@@ -8447,6 +8529,43 @@ extension DirectorService {
         try await GLM54LiveTest.shared.confirmMeeting(plan,before:board,after:addressed)
         #endif
         return addressed
+    }
+
+    func reviewObject(_ original:DirectorPropDrawing,name:String,board:DirectorBoard,
+                      brief:String) async throws -> DirectorPropDrawing {
+        guard board.novelLayout==true,board.originalLook != nil else { return original }
+        let reports=try DirectorPropDrawing.Mount.reports(original)
+        #if ANIMUSE_GLM_LIVE
+        if !original.operates,original.grasp != nil || original.grips != nil {
+            print("Online object islands · \(reports.count) detached · gaps \(reports.map(\.gap)) · \(original.paths.count) contours")
+        }
+        #endif
+        guard !reports.isEmpty else { return original }
+        let plan:DirectorPropDrawing.Mount
+        do {
+            let sheet=try DirectorPropDrawing.Mount.input(original,groups:reports,brief:brief,name:name)
+            plan=try await ask(DirectorPropDrawing.Mount.self,system:DirectorPropDrawing.Mount.instructions,
+                               input:sheet) { command in
+                _=try command.resolved(original,reports,name:name,board:board)
+            }
+        } catch let failure as DirectorFinish.Rejected {
+            try Task.checkCancellation()
+            try await authorize?()
+            let note="持物分离轮廓未完成复核，保留原稿 · "+failure.note
+            trace.step(note,failed:true)
+            await inkReport?(note)
+            return original
+        }
+        try Task.checkCancellation()
+        let final=try plan.resolved(original,reports,name:name,board:board)
+        #if ANIMUSE_GLM_LIVE
+        try await GLM54LiveTest.shared.confirmMount(plan,base:original,final:final)
+        #endif
+        let kept=plan.links.filter { $0.separate==true }.count
+        let note="道具轮廓 · 模型连接 \(reports.count-kept) 组，有意分离 \(kept) 组"
+        trace.step(note)
+        await inkReport?(note)
+        return final
     }
 
     func directEmbrace(_ board:DirectorBoard,index:Int,parts:[[DirectorPart]],

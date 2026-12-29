@@ -6888,6 +6888,24 @@ struct DirectorScenery: Codable, Sendable {
     // Each path already has one editable gradient slot. A cap on the
     // number of paths bounds both memory and shader work. Independent
     // surfaces need not compete for an arbitrary first eight places.
+    // A path can carry only one editable gradient. Let the artist select
+    // the record to keep in a duplicate group. The engine never chooses
+    // one by position or by colour, even when the records look identical.
+    func lightChoices(_ requested:[String]) -> [[String]] {
+        let keys=Set(requested)
+        var result=[[String]]()
+        for (i,piece) in pieces.enumerated() {
+            guard let lights=piece.lights else { continue }
+            let offsets=Dictionary(grouping:lights.indices,by:{ lights[$0].path })
+            for path in offsets.keys.sorted() {
+                guard let ids=offsets[path],ids.count>1,piece.paths.indices.contains(path) else { continue }
+                let labels=ids.map { "\(i)#\($0)" }
+                if Set(labels).isSubset(of:keys) { result.append(labels) }
+            }
+        }
+        return result
+    }
+
     private func checkLightRows() throws {
         var failed=[String](),reasons=[String]()
         for (layer,piece) in pieces.enumerated() {
@@ -10332,6 +10350,200 @@ struct DirectorPropDrawing: Codable, Sendable {
     static let originalArtInstructions = """
     For this original art subject, paint the same physical prop as a solid readable silhouette. Give it broad visible light and shadow surfaces shaped for the material you designed. Use the supplied original look as tonal reference. Keep both broad, connected planes directly touching along a visible edge on the main silhouette, even after painting the details. Leave at least a tenth of the subject in each, with strong lightness separation. Detached bright chips, scattered texture and outlines alone cannot establish volume. Leave the grip and contact faces smooth; do not add unrelated objects, floor, annotations or a backdrop.
     """
+
+    /// The tonal grid can cover a very thin gap. Check the final painted
+    /// object, after the finishing pass, against the actual contour edges.
+    /// An independent glint or a separated part requires a decision by the
+    /// artist, never a connector drawn by the renderer.
+    struct Mount:Decodable,Equatable,Sendable {
+        struct Decision:Decodable,Equatable,Sendable {
+            let members:[Int]
+            let by:[Double]?
+            let add:[String]?
+            let separate:Bool?
+        }
+        let links:[Decision]
+
+        struct Report:Encodable,Sendable {
+            let members:[Int]
+            let nearestOnGroup,nearestOnBody:[Double]
+            let gap:Double
+            let containsGrip:Bool
+        }
+        struct Separation {
+            var a,b:Vec2
+            var squared:Double
+            mutating func test(_ point:Vec2,_ u:Vec2,_ v:Vec2,reverse:Bool) {
+                let d=v-u
+                let t=max(0,min(1,(point-u).dot(d)/max(1e-16,d.dot(d))))
+                let edge=u+d*t,w=point-edge,n=w.dot(w)
+                if n<squared { self=Separation(a:reverse ? edge : point,b:reverse ? point : edge,squared:n) }
+            }
+            static func lower(_ a:Rect,_ b:Rect) -> Double {
+                let dx=max(0,a.minX-b.maxX,b.minX-a.maxX),dy=max(0,a.minY-b.maxY,b.minY-a.maxY)
+                return dx*dx+dy*dy
+            }
+            static func best(_ a:DirectorScenery.ProductionContour,_ b:DirectorScenery.ProductionContour,
+                             limit:Double) throws -> Separation? {
+                guard lower(a.bounds,b.bounds)<limit else { return nil }
+                var best=Separation(a:.zero,b:.zero,squared:limit)
+                for loop in a.lines {
+                    if let q=loop.first,b.contains(q) { return .init(a:q,b:q,squared:0) }
+                }
+                for loop in b.lines {
+                    if let q=loop.first,a.contains(q) { return .init(a:q,b:q,squared:0) }
+                }
+                var visited=0
+                for loop in a.lines {
+                    for (p,q) in zip(loop,loop.dropFirst()) {
+                        if visited%16==0 { try Task.checkCancellation() }
+                        visited+=1
+                        let r=q-p
+                        let minX=min(p.x,q.x),minY=min(p.y,q.y)
+                        let maxX=max(p.x,q.x),maxY=max(p.y,q.y)
+                        for other in b.lines {
+                            for (u,v) in zip(other,other.dropFirst()) {
+                                let dx=max(0,minX-max(u.x,v.x),min(u.x,v.x)-maxX)
+                                let dy=max(0,minY-max(u.y,v.y),min(u.y,v.y)-maxY)
+                                if dx*dx+dy*dy>=best.squared { continue }
+                                let d=v-u,w=u-p
+                                let cross=r.x*d.y-r.y*d.x
+                                if abs(cross)>1e-12 {
+                                    let s=(w.x*d.y-w.y*d.x)/cross,t=(w.x*r.y-w.y*r.x)/cross
+                                    if (0...1).contains(s),(0...1).contains(t) {
+                                        let x=p+r*s
+                                        return .init(a:x,b:x,squared:0)
+                                    }
+                                }
+                                best.test(p,u,v,reverse:false)
+                                best.test(q,u,v,reverse:false)
+                                best.test(u,p,q,reverse:true)
+                                best.test(v,p,q,reverse:true)
+                                if best.squared==0 { return best }
+                            }
+                        }
+                    }
+                }
+                return best.squared<limit ? best : nil
+            }
+        }
+
+        static func reports(_ item:DirectorPropDrawing) throws -> [Report] {
+            guard !item.operates,item.grasp != nil || item.grips != nil else { return [] }
+            let art=try item.pathArt()
+            guard art.shapes.count==item.paths.count,art.shapes.count<=48 else { throw DirectorInk.required }
+            let outlines=art.shapes.map(DirectorScenery.ProductionContour.init)
+            let active=outlines.indices.filter { outlines[$0].opacity>0.01 && !outlines[$0].bounds.isEmpty }
+            guard let first=active.first else { return [] }
+            // The same flattening tolerance as native fill hit-testing.
+            // Union intersecting, nested or abutting shapes. Skip all later
+            // pair checks once two islands are known to be one component.
+            let tolerance=0.125
+            var component=Array(outlines.indices)
+            for i in active {
+                try Task.checkCancellation()
+                for j in active where j<i && component[i] != component[j] {
+                    if try Separation.best(outlines[i],outlines[j],limit:tolerance*tolerance) != nil {
+                        let from=max(component[i],component[j]),to=min(component[i],component[j])
+                        for slot in active where component[slot]==from { component[slot]=to }
+                    }
+                }
+            }
+            let sets=Dictionary(grouping:active,by:{ component[$0] })
+            guard sets.count>1 else { return [] }
+            var contact=[Vec2]()
+            if let point=try item.palmBinding(art)?.point { contact.append(point) }
+            if item.grips != nil { contact=try item.sharedBinding(art).points }
+            var main=component[first],weight=0.0
+            for id in sets.keys.sorted() {
+                guard let indices=sets[id] else { continue }
+                let score=indices.reduce(0.0) { total,i in
+                    let area=outlines[i].bounds
+                    return total+area.width*area.height
+                }
+                if score>weight { main=id;weight=score }
+            }
+            guard let root=sets[main] else { throw DirectorInk.required }
+            var result=[Report]()
+            func xy(_ p:Vec2) -> [Double] { [p.x,p.y].map { ($0*1000).rounded()/1000 } }
+            for id in sets.keys.sorted() where id != main {
+                guard let ids=sets[id] else { continue }
+                var near:Separation?
+                for i in ids {
+                    let box=outlines[i].bounds
+                    let sorted=root.sorted {
+                        Separation.lower(box,outlines[$0].bounds)<Separation.lower(box,outlines[$1].bounds)
+                    }
+                    for j in sorted {
+                        let limit=near?.squared ?? Double.infinity
+                        if Separation.lower(box,outlines[j].bounds)>=limit { break }
+                        if let closer=try Separation.best(outlines[i],outlines[j],limit:limit) { near=closer }
+                    }
+                }
+                guard let found=near else { throw DirectorInk.required }
+                let grip=contact.contains { q in ids.contains { outlines[$0].contains(q) } }
+                result.append(.init(members:ids,nearestOnGroup:xy(found.a),nearestOnBody:xy(found.b),
+                                    gap:(sqrt(found.squared)*1000).rounded()/1000,containsGrip:grip))
+            }
+            return result
+        }
+
+        static let instructions="""
+        Inspect the disconnected parts of your own finished handheld drawing in light of the story. The measurements list separate groups of paths and the two closest points on their actual outlines. Decide whether they belong to the object's silhouette. Keep the design, weight and grasp. Return exactly {"links":[...]} with one decision per listed group in order. Copy its zero-based members array. Give exactly one additional key per decision. "by":[dx,dy] translates every contour of that group, including its reflections. Make it touch or slightly overlap the intended edge. Each component within ±240, decimals allowed. A group containing a grip cannot move. Or "add":[path strings] for one to four complete new contours you draw to bridge the gap, under the existing path limit. They appear above all prior strokes. Each path begins with six RGB digits and uses absolute M,L,Q,C and closes with Z. Or "separate":true only for deliberately detached accents, shine or independent parts. You are responsible for the appearance. Do not move the original body, grip or other paths. Units are object coordinates, x right and y down, ±240. No new lighting or movement commands.
+        """
+
+        static func input(_ item:DirectorPropDrawing,groups:[Report],brief:String,name:String) throws -> String {
+            struct Sheet:Encodable {
+                let name:String
+                let paths:[String]
+                let grasp,grips:[Int]?
+                let disconnected:[Report]
+                let remainingPaths:Int
+            }
+            let sheet=Sheet(name:name,paths:item.paths,grasp:item.grasp,grips:item.grips,
+                            disconnected:groups,remainingPaths:48-item.paths.count)
+            let data=try JSONEncoder().encode(sheet)
+            guard data.count<=120_000 else { throw DirectorInk.required }
+            return DirectorBoard.storyField(brief)+"\nDrawing data:\n"+String(decoding:data,as:UTF8.self)
+        }
+
+        func resolved(_ item:DirectorPropDrawing,_ groups:[Report],name:String,board:DirectorBoard) throws -> DirectorPropDrawing {
+            guard links.map(\.members)==groups.map(\.members),!groups.isEmpty else {
+                throw DirectionFailure("links 顺序与 disconnected 一致。每一项照抄完整 members，并给 by、add、separate 中的一种。")
+            }
+            var next=item,retained=Set<Int>()
+            for (decision,group) in zip(links,groups) {
+                let id=group.members
+                if let offset=decision.by,decision.add==nil,decision.separate==nil {
+                    guard !group.containsGrip,offset.count==2,offset.allSatisfy({ $0.isFinite && abs($0)<=240 }) else {
+                        throw DirectionFailure("错位组 \(id) 只能在不带握点时整组移动。by 需 [dx,dy]，各在 ±240 内。")
+                    }
+                    let shift=DirectorInk.Registration(scale:1,dx:offset[0],dy:offset[1])
+                    for n in id { next.paths[n]=shift.path(item.paths[n]) }
+                } else if let ink=decision.add,decision.by==nil,decision.separate==nil {
+                    guard (1...4).contains(ink.count),next.paths.count+ink.count<=48 else {
+                        throw DirectionFailure("一次连接补 1…4 笔，道具总计不超过 48 笔。")
+                    }
+                    for row in ink {
+                        let fields=row.split(whereSeparator:{ $0.isWhitespace || $0=="," })
+                        guard row.utf8.count<=1500,fields.count>=3,fields[1]=="M" else {
+                            throw DirectionFailure("连接笔须在六位 RGB 后给 M 开头的独立绝对路径。")
+                        }
+                        next.paths.append(try DirectorInk.prop.compile(row))
+                    }
+                } else if decision.separate==true,decision.by==nil,decision.add==nil {
+                    retained.formUnion(id)
+                } else { throw DirectionFailure("每个分离组只允许一种决定，分离请明确写 separate:true。") }
+            }
+            try next.checkMechanism(name:name,board:board,fresh:true)
+            _=try next.checkedArt(requireVolume:true)
+            let remaining=try Self.reports(next)
+            if let group=remaining.first(where:{ !Set($0.members).isSubset(of:retained) }) {
+                throw DirectionFailure("组 \(group.members) 仍未接上主体，距离 \(group.gap)。结合初稿的两处最近点调整，重交所有组的决定。")
+            }
+            return next
+        }
+    }
 
     /// Measure the finished painted stack, not the number of submitted paths
     /// or the count of declared colors. This is a coverage check, not an art rating.

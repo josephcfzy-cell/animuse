@@ -1036,7 +1036,10 @@ extension AppModel {
             print("Online saved case · \(n) actions · \(hands) dial hands")
         }
         if let links=saved.adaptation?.links {
-            try DirectorNovelAdaptation.Link.verify(links,in:saved.board)
+            try DirectorNovelAdaptation.Link.verify(links,in:saved.board,runs:saved.adaptation?.runs)
+            if let runs=saved.adaptation?.runs {
+                try await GLM54LiveTest.shared.verifyContactRuns(runs,links:links)
+            }
             print("Online saved contacts · \(links.map { $0.kind.rawValue }) · moves checked")
         }
         if let players=saved.adaptation?.players,!players.isEmpty {
@@ -2022,6 +2025,21 @@ extension AppModel {
                         }
                         try check()
                         adaptation = try plan.apply(edit,ink:prose)
+                        if examine,let links=edit.links,
+                           let study=try DirectorNovelAdaptation.Runs.input(links,story:plan.prompt) {
+                            do {
+                                let grouping=try await client.ask(DirectorNovelAdaptation.Runs.self,
+                                    system:DirectorNovelAdaptation.Runs.instructions,input:study) { result in
+                                    _=try result.grouped(links)
+                                }
+                                try check()
+                                adaptation?.runs=grouping
+                                filmAgent.steps.append("模型核对原文接触 · \(links.count) 处引用，\(grouping.groups.count) 次接触")
+                            } catch {
+                                try check()
+                                filmAgent.steps.append("接触分组未通过，保留原文的全部独立接触要求。")
+                            }
+                        }
                         if let adaptation { raw = adaptation.text }
                     } catch {
                         try check()
@@ -2429,11 +2447,17 @@ extension AppModel {
                             }
                         }
                         let contacts:[DirectorNovelAdaptation.Link]=prose && refinedArt && !isEpisode ? (adaptation?.links ?? []) : []
+                        let runs=contacts.isEmpty ? nil : adaptation?.runs
                         if !contacts.isEmpty {
                             instruction+="\n"+DirectorNovelAdaptation.Contact.description
                             instruction+="\nStage each cited physical contact in the data, in order. A beat description alone will not move the hands. Choose the composition, timing and gesture. Verify the moves actually bind both participants."
                             let citations=try JSONEncoder().encode(contacts)
                             actorData+="Original contact citations (story data, event is before edits): "+String(decoding:citations,as:UTF8.self)+"\n"
+                            if let runs {
+                                _=try runs.grouped(contacts)
+                                instruction+="\nThe supplied citation groups are your continuity decisions. Each group is ONE contact. Stage all phases in it, including release if present. Each separate group requires a distinct contact in chronological order."
+                                actorData+="Groups of one-based citation numbers (not event numbers): \(runs.groups)\n"
+                            }
                         }
                         let context=(isEpisode ? "" : taskReference(history)) + episode + linked + actorData
                         if paragraph,!coverage.isEmpty {
@@ -2448,7 +2472,7 @@ extension AppModel {
                             continuity:assets.episodeContext,novelLayout:prose,citations:prose ? actorData : "",
                             requiredRows:paragraph ? coverage.count : nil,cuts:clock) { board in
                                 if prose || !players.isEmpty { try board.verifyCast(players) }
-                                try DirectorNovelAdaptation.Link.verify(contacts,in:board)
+                                try DirectorNovelAdaptation.Link.verify(contacts,in:board,runs:runs)
                                 try validate(board)
                                 try validateContinuity(board)
                                 try held?.check(board)
@@ -2701,12 +2725,13 @@ extension AppModel {
                             filmAgent.steps.append("复用布景地标 · " + name)
                         } else {
                             let commission=DirectorPropDrawing.commission(name:name,board:board)
-                            drawing = try await client.ask(DirectorPropDrawing.self,system:commission,
+                            let submitted = try await client.ask(DirectorPropDrawing.self,system:commission,
                                 input:DirectorPropDrawing.input(name:name,brief:brief,board:board),
                                 finishInk:board.originalLook != nil && board.needsPropDetail(name)) {
                                     try $0.checkMechanism(name:name,board:board,fresh:true)
                                     _ = try $0.checkedArt(requireVolume:board.originalLook != nil)
                                 }
+                            drawing=try await client.reviewObject(submitted,name:name,board:board,brief:brief)
                             if board.requiresSharedGrips(name) { freshCommonObjects.insert(name) }
                             if board.requiresGrasp(name),drawing.lid==nil,drawing.casework==nil { freshGrips.insert(name) }
                             filmAgent.steps.append("原创道具 · " + name)
