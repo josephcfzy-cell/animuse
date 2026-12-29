@@ -19,10 +19,14 @@ actor GLM54LiveTest {
     private var previousLimit=false
     private var previousProof:(String,Data)?
     private var repeatedStage:String?
-    func recheckPreview(_ image:Data) throws {
-        guard Self.ownInk,previousLimit,let (stage,prior)=previousProof,
+    private var previousSerial=0
+    private var repeatCause=""
+    func recheckPreview(_ image:Data,invalid:Bool) throws {
+        guard Self.ownInk,previousLimit || invalid,let (stage,prior)=previousProof,
+              previousSerial==replies,repeatCause.isEmpty,
               image==prior,repeatedStage==nil else { throw FilmRequestError.failed }
         repeatedStage=stage
+        repeatCause=invalid ? "invalid answer" : "truncated answer"
     }
     #if canImport(zlib)
     /// Decode independently from the writer. Only the single opaque
@@ -127,6 +131,13 @@ actor GLM54LiveTest {
                 guard h==416,w>212 else { throw FilmRequestError.badResponse }
             }
         }
+        if stage=="penReview" {
+            guard question.contains("previously exposed face paint") else { throw FilmRequestError.badResponse }
+            if question.contains("Last pen group. Left BEFORE, right AFTER.") {
+                guard w==480,(h==240 || h==480),
+                      (h==480)==question.contains("Lower pair magnifies the same region") else { throw FilmRequestError.badResponse }
+            }
+        }
         if stage=="portraitSelect" {
             guard w==480,(h==240 || h==480),
                   question.contains("Portrait candidates in matching crops"),
@@ -153,10 +164,15 @@ actor GLM54LiveTest {
         guard Self.ownInk,Self.proofStages.contains(stage) else { throw FilmRequestError.notConfigured }
         if let expected=repeatedStage {
             guard expected==stage,previousProof?.1==image else { throw FilmRequestError.failed }
-            print("Online proof retained · \(stage) · byte-identical after truncated answer")
+            guard previousSerial+1==replies,!repeatCause.isEmpty else { throw FilmRequestError.failed }
+            print("Online proof retained · \(stage) · byte-identical after \(repeatCause)")
             repeatedStage=nil
+            repeatCause=""
+            previousProof=nil
+        } else {
+            previousProof=(stage,image)
+            previousSerial=replies
         }
-        previousProof=(stage,image)
         proofCount+=1
         if let path=ProcessInfo.processInfo.environment["ANIMUSE_GLM54_PREVIEWS"],!path.isEmpty {
             let packet=URL(fileURLWithPath:path,isDirectory:true).appendingPathComponent("proofs",isDirectory:true)

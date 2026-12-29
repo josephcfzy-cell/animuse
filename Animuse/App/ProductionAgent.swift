@@ -5595,6 +5595,7 @@ struct DirectorService {
         }
         var truncatedArtwork=false
         var repeatInk=false
+        var repeatAfterInvalid=false
         for attempt in 1...(attempts+(layoutRepair ? 24 : drawing ? 4+maxContinuations : (acting ? 2 : (finishing ? 1 : 0)))) {
             guard attempt<=attempts else { break }
             try Task.checkCancellation()
@@ -5643,16 +5644,19 @@ struct DirectorService {
             // Once per fresh prop, the first pigment-only correction
             // can inspect the occlusion which triggered it. No material
             // from a different generation or an attachment is eligible.
-            // An output-limit response is a fresh Messages call with no
-            // memory of its predecessor. Keep exactly the original proof
-            // for its one immediate retry, never for a later correction.
-            var proof=(attempt==1 || repeatInk) ? inkView : nil
+            // A new Messages call cannot see a previous image. Retain it
+            // once on an immediate full retry. A local correction uses
+            // a different subject or set of IDs and must never inherit it.
+            let sameProof=attempt==2 && repeatInk && correction==nil && reviewDraft==nil &&
+                keyDraft==nil && heldStrokes==nil && reference.isEmpty
+            var proof=(attempt==1 || sameProof) ? inkView : nil
             #if ANIMUSE_GLM_LIVE
-            if repeatInk,let proof,GLM54LiveTest.enabled {
-                try await GLM54LiveTest.shared.recheckPreview(proof.png)
+            if sameProof,let proof,GLM54LiveTest.enabled {
+                try await GLM54LiveTest.shared.recheckPreview(proof.png,invalid:repeatAfterInvalid)
             }
             #endif
             repeatInk=false
+            repeatAfterInvalid=false
             if glm,prop,inspectOwnInk,protocolClass==nil,reviewPNGs.isEmpty,
                inkView==nil,!objectSeen,attempt>1,heldStrokes==nil,
                case .objectTones?=correction,let object=previous as? DirectorPropDrawing,
@@ -6594,6 +6598,11 @@ struct DirectorService {
                 guard attempt<standardAttempts else {
                     if additive { throw rejectedPass(reason) }
                     throw DirectionFailure(reason)
+                }
+                if attempt==1,inkView != nil,correction==nil,heldStrokes==nil,reviewDraft==nil,
+                   keyDraft==nil,reference.isEmpty,error is DecodingError || error is DirectionFailure {
+                    repeatInk=true
+                    repeatAfterInvalid=true
                 }
                 if ink != nil || finishing,error is DecodingError || reason.contains("JSON") {
                     hint += "\n严格输出完整的单个 JSON 对象。每条路径只写在一个双引号字符串内。对象之间、路径之间必须有英文逗号，最后一项不要多写逗号，不要省略号或注释。"
@@ -8777,7 +8786,7 @@ extension DirectorService {
         let result=try revised.originalType(T.self)
         guard inspectOwnInk,!planes,!decision.strokes.isEmpty,
               let (page,picture)=try area.retouchSheet(next,subject:revised,pen:decision,
-                                                       initial:face.paths.count,brief:brief) else { return (next,result) }
+                                                       base:face,brief:brief) else { return (next,result) }
         do {
             let review=try await ask(DirectorDetail.Inking.Review.self,system:DirectorDetail.Inking.Review.instructions,
                                      input:page,inkView:picture) { proposal in
@@ -8789,6 +8798,9 @@ extension DirectorService {
                     try area.checkJoins(checked,subject:subject,approved:previous)
                     try validate(subject.originalType(T.self))
                 } catch let error as DirectionFailure {
+                    #if ANIMUSE_GLM_LIVE
+                    print("Online pen review issue · \(error.site)")
+                    #endif
                     throw DirectionFailure(error.message)
                 }
             }

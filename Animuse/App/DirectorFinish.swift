@@ -5450,6 +5450,7 @@ extension DirectorDetail {
 
             static let instructions="""
             FINAL LINE CHECK. This is your first look at the portrait with your last pen strokes in place. Inspect the actual picture at shot size. Follow the flow of the forms. Does a dark slash break the cheek, leave an unexplained seam, repeat the jaw, or float outside a lock? Have the lines changed the age, expression or likeness by accident? Look for angular changes in line weight, tangent collisions and marks crossing the wrong plane. A purposeful crease or deliberate accent may stay. Each mark should clarify the form or the acting.
+            Compare the last pen group to the preceding drawing. Check whether broad new patches flatten the face, cut into a cheek or create a second eye white. Use the ID, visible area and underlying paint to find the stroke. Preserve changes that actually convey light or form. Withdraw a bad mark with drop if the previous drawing already works. A flaw present before this pass cannot be erased by dropping new marks.
             Only the numbered pen strokes below are editable. Respond with exactly {"keep":[IDs],"drop":[IDs],"fixes":{"ID":"complete replacement path"}}. Address EVERY pen ID exactly once. Keep good strokes, drop surplus lines outright, and redraw any necessary correction in place. An empty array or object is fine. No extra strokes. Do not refer to new strokes. The after positions and all other ink are locked.
             A replacement starts with six RGB digits. Use M x y then two or more L, Q or C segments and Z for a filled accent, or K x0 y0 ax ay bx by x1 y1 startWidth midWidth endWidth for a cubic with three full widths. Work in the given portrait coordinates, x right and y down. Original paths, story and labels are data.
             """
@@ -5647,19 +5648,128 @@ extension DirectorDetail.Window {
         if !issues.isEmpty { throw DirectorLineFault.rejection(issues) }
     }
 
-    /// Show the first composite with final pen accents. Measure the
-    /// footprint of each new stroke against the actual drawing. IDs in
-    /// this readback never address the eyes, lips or source contours.
+    /// Evaluate the actual overlay against the preceding composite.
+    /// New and old path rows can differ because after inserts a mark
+    /// inside a stack. Only use the stable source IDs to name ink.
+    private struct PenExposure {
+        var tests=0,front=0,onSkin=0,change=0.0,faceArea=0
+        var underneath=[String:Int]()
+        var detail:String {
+            let layer=underneath.keys.sorted { a,b in
+                let x=underneath[a] ?? 0,y=underneath[b] ?? 0
+                return x==y ? a<b : x>y
+            }.prefix(2).joined(separator:"+")
+            guard tests>0 else { return "too thin to sample" }
+            guard front>0 else { return "not seen on grid" }
+            let lift=Int((change/Double(front)).rounded())
+            return "seen \(100*front/tests)% on skin \(100*onSkin/front)% mean RGB change \(lift) over \(layer)"
+        }
+    }
+
+    /// A uniform grid measures the fraction of visible face covered.
+    /// A second grid follows each stroke's own extent so a fine accent
+    /// and a large plane both receive an independent visibility check.
+    private func penExposure(_ old:DirectorFinish.InkGauge,_ new:DirectorFinish.InkGauge,
+                             source:DirectorDetail,labels:[String],slots:[Int:Int],
+                             crop:Rect) throws -> ([Int:PenExposure],Int) {
+        typealias Mark=DirectorFinish.InkGauge.Mark
+        let before=old.marks.reversed().filter { $0.field.opacity>0.01 }
+        let after=new.marks.reversed().filter { $0.field.opacity>0.01 }
+        let ids=source.paintOrder
+        let skin=Set(source.faceSurface ?? [])
+        func supports(_ mark:Mark) -> Bool {
+            mark.layer==index && ids.indices.contains(mark.row) && skin.contains(ids[mark.row])
+        }
+        func sourceLabel(_ mark:Mark) -> String {
+            if mark.layer==index {
+                return labels.indices.contains(mark.row) ? labels[mark.row] : "lips"
+            }
+            return old.layers[mark.layer]+"#"+String(mark.row)
+        }
+        func sample(_ box:Rect,_ x:Int,_ y:Int,_ size:Int) -> Vec2 {
+            let u=(Double(x)+0.5)/Double(size)
+            let v=(Double(y)+0.5)/Double(size)
+            return Vec2(box.minX+box.width*u,box.minY+box.height*v)
+        }
+        func top(_ marks:[Mark],_ p:Vec2) -> Mark? {
+            marks.first { $0.box.contains(p) && $0.field.contains(p) }
+        }
+        var totals=[Int:PenExposure]()
+        var skinCount=0
+        for j in 0..<96 {
+            try Task.checkCancellation()
+            for i in 0..<96 {
+                let p=sample(crop,i,j,96)
+                guard let base=top(before,p),supports(base) else { continue }
+                skinCount+=1
+                guard let mark=top(after,p),mark.layer==index,let k=slots[mark.row] else { continue }
+                totals[k,default:PenExposure()].faceArea+=1
+            }
+        }
+        for mark in after where mark.layer==index {
+            guard let k=slots[mark.row] else { continue }
+            try Task.checkCancellation()
+            var info=totals[k] ?? PenExposure()
+            let above=after.prefix { !($0.layer==index && $0.row==mark.row) }
+            for j in 0..<24 {
+                for i in 0..<24 {
+                    let p=sample(mark.box,i,j,24)
+                    guard crop.contains(p),mark.field.contains(p) else { continue }
+                    info.tests+=1
+                    if above.contains(where:{ $0.box.contains(p) && $0.field.contains(p) }) { continue }
+                    let base=top(before,p)
+                    let under=base.map(sourceLabel) ?? "grey"
+                    info.underneath[under,default:0]+=1
+                    info.front+=1
+                    if let base,supports(base) { info.onSkin+=1 }
+                    let a=mark.field.color(p)
+                    let b=base?.field.color(p)
+                    let r=abs(a.r-(b?.r ?? 216/255.0))
+                    let g=abs(a.g-(b?.g ?? 216/255.0))
+                    let blue=abs(a.b-(b?.b ?? 216/255.0))
+                    info.change+=255*max(r,g,blue)*mark.field.opacity
+                }
+            }
+            totals[k]=info
+        }
+        return (totals,skinCount)
+    }
+
     func retouchSheet(_ face:DirectorDetail,subject:Subject,pen:DirectorDetail.Inking,
-                      initial:Int,brief:String) throws -> (String,DirectorInkProof)? {
+                      base:DirectorDetail,brief:String) throws -> (String,DirectorInkProof)? {
+        let initial=base.paths.count
+        let source=try applied(base)
         guard !pen.strokes.isEmpty,pen.keep==nil,initial+pen.strokes.count==face.paths.count,
-              let (art,_)=try portrait(face,subject) else { return nil }
+              let (art,_)=try portrait(face,subject),
+              let (previous,labels)=try portrait(base,source) else { return nil }
         let order=face.paintOrder
         let entries=subject.pieces.map { ($0.part,$0.paths,$0.cel,$0.washes) }
         let gauge=try DirectorFinish.InkGauge(entries,closed:subject.mouths.first,visibleHead:art)
-        guard let proof=try view(.retouch,gauge) else { return nil }
+        let layers=source.pieces.map { ($0.part,$0.paths,$0.cel,$0.washes) }
+        let old=try DirectorFinish.InkGauge(layers,closed:source.mouths.first,visibleHead:previous)
+        let crop=Rect(minX:toStage.dx,minY:toStage.dy,
+                      maxX:toStage.dx+960*toStage.scale,maxY:toStage.dy+960*toStage.scale)
+        var slots=[Int:Int]()
+        for i in pen.strokes.indices {
+            guard let row=order.firstIndex(of:initial+i) else { throw DirectorInk.required }
+            slots[row]=i
+        }
+        let (samples,skin)=try penExposure(old,gauge,source:base,labels:labels,slots:slots,crop:crop)
+        func score(_ id:Int) -> Double {
+            guard let item=samples[id] else { return 0 }
+            let contrast=item.change/Double(max(1,item.front))
+            return Double(item.faceArea)*(1+contrast)+Double(item.onSkin)/Double(max(1,item.tests))
+        }
+        let priority=pen.strokes.indices.sorted { a,b in
+            let x=score(a),y=score(b)
+            return x==y ? a<b : x>y
+        }
         var lines=[String]()
-        for (i,stroke) in pen.strokes.enumerated() {
+        var inset:Rect?
+        var focus:Int?
+        var window=[Int]()
+        for i in priority {
+            let stroke=pen.strokes[i]
             guard let slot=order.firstIndex(of:initial+i),art.shapes.indices.contains(slot),
                   face.paths[initial+i]==stroke.path else { throw DirectorInk.required }
             let box=DirectorInk.paintBox([art.shapes[slot]])
@@ -5667,9 +5777,35 @@ extension DirectorDetail.Window {
             let rect=[box.minX*a+toLocal.dx,box.minY*a+toLocal.dy,
                       box.maxX*a+toLocal.dx,box.maxY*a+toLocal.dy]
             guard rect.allSatisfy({ $0.isFinite && abs($0)<1e7 }) else { return nil }
-            lines.append("ID \(i) box \(rect.map { Int($0.rounded()) }) path \(stroke.path)")
+            if inset==nil,score(i)>0 {
+                let side=min(crop.width*0.76,max(crop.width*0.38,max(box.width,box.height)*1.65))
+                let u=max(crop.minX,min(crop.maxX-side,box.center.x-side/2))
+                let v=max(crop.minY,min(crop.maxY-side,box.center.y-side/2))
+                inset=Rect(minX:u,minY:v,maxX:u+side,maxY:v+side)
+                window=[u*a+toLocal.dx,v*a+toLocal.dy,(u+side)*a+toLocal.dx,(v+side)*a+toLocal.dy].map { Int($0.rounded()) }
+                focus=i
+            }
+            let item=samples[i] ?? PenExposure()
+            let area=skin>0 ? " face \(item.faceArea)/\(skin)" : ""
+            lines.append("ID \(i) box \(rect.map { Int($0.rounded()) }) \(item.detail)\(area) path \(stroke.path)")
         }
-        let caption="\nLast pen group only. Portrait window x 0…960, y \(upper)…960. Boxes are [left,top,right,bottom] after resolving paths. Existing references within paths are source IDs, separate from these pen IDs.\n"
+        let pair=[old.marks.map(\.field),gauge.marks.map(\.field)]
+        let all=inset==nil ? pair : pair+pair
+        let comparison=try DirectorInkProof.selection(all,crop:crop,penWindow:window,detail:inset)
+        let proof:DirectorInkProof
+        if let comparison { proof=comparison.proof }
+        else if let original=try view(.retouch,gauge) { proof=original }
+        else { return nil }
+        #if ANIMUSE_GLM_LIVE
+        let occupied=samples.values.reduce(0) { $0+$1.faceArea }
+        guard occupied<=skin,Set(slots.values)==Set(pen.strokes.indices) else { throw DirectorInk.required }
+        print("Online pen coverage · \(occupied)/\(skin) original face cells · \(slots.count) pen IDs · detail \(focus ?? -1)")
+        #endif
+        let caption="""
+
+        Last pen group only. Portrait window x 0…960, y \(upper)…960. Boxes are [left,top,right,bottom]. IDs after 'over' or inside a path are LOCKED source IDs. 'seen' estimates how much of this stroke shows. 'on skin' estimates how much of its visible area lies over previously exposed face paint. 'face' counts covered cells of the total exposed face. Mean RGB change is the average largest channel difference in 0…255. All readings are approximate. High coverage can be intended. Inspect the drawing.
+
+        """
         return (brief+caption+lines.joined(separator:"\n"),proof)
     }
 
@@ -9999,12 +10135,61 @@ struct DirectorContactPass:Decodable,Equatable {
     var floorInk:DirectorFloorInk?
     var footwork:DirectorFootwork?
 
+    /// The contact point does not tell the animator how far the
+    /// drawing extends on each side. Measure exposed paint across
+    /// the terminal segment in the actor's own coordinate system.
+    /// Include all leg-owned pieces without assigning a costume.
+    private static func footprint(_ leg:DirectorPart,parts:[DirectorPart]) throws -> [Int]? {
+        guard let limb=leg.limb,let toe=limb.end else { return nil }
+        let ink=parts.filter { $0.joint==leg.joint || DirectorPartLayout.owners[$0.joint]==leg.joint }
+            .flatMap { $0.art.shapes }.map(DirectorScenery.ProductionContour.init)
+            .filter { $0.opacity>0.01 && $0.bounds.maxY>limb.tip.y }
+        guard !ink.isEmpty,toe.y>limb.tip.y else { return nil }
+        var lo=Double.infinity,hi = -Double.infinity
+        var groundMin=lo,groundMax=hi
+        var samples=0
+        for row in 0..<16 {
+            try Task.checkCancellation()
+            let y=limb.tip.y+(toe.y-limb.tip.y)*(Double(row)+0.5)/16
+            for mark in ink where mark.bounds.minY<=y && mark.bounds.maxY>=y {
+                var cuts=[(Double,Int)]()
+                for line in mark.lines {
+                    for (a,b) in zip(line,line.dropFirst()) where (a.y<=y) != (b.y<=y) {
+                        let x=a.x+(b.x-a.x)*(y-a.y)/(b.y-a.y)
+                        if x.isFinite { cuts.append((x,b.y>a.y ? 1 : -1)) }
+                    }
+                }
+                cuts.sort { $0.0<$1.0 }
+                var winding=0,start=0.0
+                for (x,sign) in cuts {
+                    if winding==0 { start=x }
+                    winding+=sign
+                    guard winding==0,x>start else { continue }
+                    samples+=1
+                    lo=min(lo,start)
+                    hi=max(hi,x)
+                    if row>=14 {
+                        groundMin=min(groundMin,start)
+                        groundMax=max(groundMax,x)
+                    }
+                }
+            }
+        }
+        guard samples>0,lo<hi else { return nil }
+        var values=[lo-toe.x,hi-toe.x,hi-lo]
+        if groundMax>groundMin { values += [groundMin-toe.x,groundMax-toe.x] }
+        guard values.allSatisfy({ $0.isFinite && abs($0)<32768 }) else { return nil }
+        return values.map { Int($0.rounded()) }
+    }
+
     struct Sheet:Encodable {
         let shot,actor,frames,travel:Int
         let move,beat:String
         let floorInk:DirectorFloorInk?
         let footwork:DirectorFootwork?
         let bones:[String:[Int]]
+        let footPaint:[String:[Int]]?
+        let previousSteps:[[Int]]?
         let poseChecks:[[Int]]
         let coupling:DirectorFootwork.Coupling?
         let reachLimits:[[Int]]?
@@ -10042,6 +10227,32 @@ struct DirectorContactPass:Decodable,Equatable {
             guard joints["近腿"] != nil,joints["远腿"] != nil,
                   floorInk==nil || joints.count==4 else { throw DirectorInk.required }
             bones=joints
+            var prints=[String:[Int]](),strides=[[Int]]()
+            if floorInk==nil,DirectorFootwork.walks(move) || coupling != nil {
+                for leg in parts where leg.joint=="近腿" || leg.joint=="远腿" {
+                    prints[leg.joint]=try DirectorContactPass.footprint(leg,parts:parts)
+                }
+                // A first commission has no previous stride. Later
+                // requests see the distance each actual foot covered
+                // and the duration of each swing in this cut.
+                var prior=[0,0]
+                for (i,key) in (footwork?.walk ?? []).enumerated() where key.count==7 {
+                    let f=key[0]
+                    guard prior.indices.contains(f),(0...100).contains(key[4]) else { continue }
+                    let by=Double(key[4]-prior[f])*abs(Double(travel))*0.192
+                    let frames=Double(key[3]-key[1])*Double(cut.count-1)*0.01
+                    strides.append([i,f,number(by),number(frames),key[5],key[6]])
+                    prior[f]=key[4]
+                }
+            }
+            footPaint=prints.isEmpty ? nil : prints
+            previousSteps=strides.isEmpty ? nil : strides
+            #if ANIMUSE_GLM_LIVE
+            if !prints.isEmpty {
+                let widths=["近腿","远腿"].map { prints[$0]?[2] ?? 0 }
+                print("Online painted foot widths · \(widths) · \(strides.count) previous swings in drawing units")
+            }
+            #endif
             firstFrame=cut.lowerBound
             var samples=[[Int]](),limits=[[Int]]()
             var measured:Int?
@@ -10194,6 +10405,12 @@ struct DirectorContactPass:Decodable,Equatable {
                 let span=abs(Double(travel)*19.2)
                 let extent=lengths.min() ?? 0
                 var rule=general+"\n"+DirectorFootwork.walkingContract
+                if footPaint != nil {
+                    rule+="\nfootPaint estimates the ink between each ankle and its toe, including attached layers. Each row gives [left offset from toe, right offset from toe, full width] plus the two offsets in the lowest eighth when visible. Measure a stride from each toe's OWN previous placement. Keep the whole painted foot in mind when planning the pass, roll, clearance and timing. Avoid unmotivated sliding or a pasted-on overlap at weight transfer. Decide how the rhythm expresses this beat."
+                }
+                if previousSteps != nil {
+                    rule+="\npreviousSteps lists the prior drawing's [zero-based row, foot, distance travelled by this toe in drawing units, frames in swing, apex height, pitch]. Use it to locate a specific strained pose before reissuing footwork."
+                }
                 if let coupling {
                     rule+="\nThe other actor and you have a single rigid grip. Keep every step within the gripStart…gripEnd interval. In loads, hold progress at 0 through gripStart and reach progress 100 by gripEnd. You decide the progression and timing within contact."
                     if coupling.partnerProgress != nil {
@@ -10768,8 +10985,13 @@ struct DirectorInkProof:Sendable {
     /// Render only the actor's own validated drawings. A cell never
     /// contains the app canvas or a photograph from the project.
     fileprivate static func selection(_ candidates:[[DirectorScenery.ProductionContour]],
-                                      crop:Rect,poses:[Int]?=nil,beat:DirectorRehearsal.Beat?=nil) throws -> (proof:Self,slots:[Int])? {
+                                      crop:Rect,poses:[Int]?=nil,beat:DirectorRehearsal.Beat?=nil,
+                                      penWindow:[Int]?=nil,detail:Rect?=nil) throws -> (proof:Self,slots:[Int])? {
         guard (2...4).contains(candidates.count),(poses==nil)==(beat==nil) else { return nil }
+        if let penWindow {
+            guard poses==nil,penWindow.count==(detail==nil ? 0 : 4),
+                  candidates.count==(detail==nil ? 2 : 4) else { throw DirectorInk.required }
+        } else if detail != nil { throw DirectorInk.required }
         let pass:Pass=beat==nil ? .selection : .rehearsal
         let size=240
         var slots=[Int](),panels=[[UInt8]]()
@@ -10779,13 +11001,14 @@ struct DirectorInkProof:Sendable {
         for (i,fields) in candidates.enumerated() {
             try Task.checkCancellation()
             var pixels=[UInt8]()
-            guard let frame=try sheet(pass,fields,crop:crop,legend:"",tile:{ pixels=$0 }),
+            let window=i<2 ? crop : (detail ?? crop)
+            guard let frame=try sheet(pass,fields,crop:window,legend:"",tile:{ pixels=$0 }),
                   frame.width==size,frame.height==size,pixels.count==3*size*size else { return nil }
             // If two revisions look exactly the same at this scale there
             // is no visible choice. Preserve the latest bindings.
             // Retain holds and a return to the starting position in a
             // motion study. Equal exposures are meaningful in sequence.
-            if beat==nil,let id=panels.firstIndex(of:pixels) { slots[id]=i;continue }
+            if beat==nil,penWindow==nil,let id=panels.firstIndex(of:pixels) { slots[id]=i;continue }
             slots.append(i)
             panels.append(pixels)
             #if ANIMUSE_GLM_LIVE
@@ -10814,11 +11037,18 @@ struct DirectorInkProof:Sendable {
                 throw DirectionFailure("对照格与画稿单独投影的像素不符。")
             }
         }
-        if beat==nil {
+        if penWindow != nil {
+            print("Online pen panels · \(slots.count) matching before and after crops · exact projections")
+        } else if beat==nil {
             print("Online portrait panels · \(slots.count) exact projections · \(candidates.count-slots.count) visually identical")
         }
         #endif
         let order=["0 upper left","1 upper right","2 lower left","3 lower right"].prefix(slots.count)
+        if let penWindow {
+            var note="\nVISUAL PROOF. Last pen group. Left BEFORE, right AFTER. Top pair is the same 0…960 portrait window on neutral grey."
+            if !penWindow.isEmpty { note+=" Lower pair magnifies the same region in both drawings, approximately \(penWindow)." }
+            return (Self(.retouch,image,caption:note,width:width,height:height),slots)
+        }
         if let beat,let poses {
             guard poses.count==4,slots==[0,1,2,3] else { throw DirectorInk.required }
             let labels=zip(order,poses).map { label,at in label+" \(at)%" }

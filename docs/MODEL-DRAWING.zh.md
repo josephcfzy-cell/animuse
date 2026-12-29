@@ -648,3 +648,13 @@ GLM 可以成组移动起稿里已有的笔画。引擎逐点检查移动量，�
 * [布景复看](glm54-ink-pass-bench-9-setForm.png)中模型重画 2 个轮廓，保留 3 个，另 69 个未动。[精描前](glm54-ink-pass-bench-10-finish.png)和[精描后](glm54-ink-pass-bench-f0.png)窗框左边都能看见延伸到墙面的水纹。
 * [粗稿](glm54-ink-pass-bench-12-proportion.png)、[比例改稿](glm54-ink-pass-bench-13-character.png)、[初次精绘前](glm54-ink-pass-bench-19-detail.png)、[精绘后](glm54-ink-pass-bench-20-polish.png)、[复核后](glm54-ink-pass-bench-21-portraitPlanes.png)、[用笔前](glm54-ink-pass-bench-23-portraitInk.png)和[选稿](glm54-ink-pass-bench-25-portraitSelect.png)均为原样发送的图。分面返修和眼周笔触未通过，GLM 从剩下两版里选了较早的稿。随后[整身](glm54-ink-pass-bench-26-figureForm.png)改动 5 个轮廓，另 57 个未列入改动。[局部复看](glm54-ink-pass-bench-27-finish.png)之后在 62 笔上加 34 笔。
 * [动作四格](glm54-ink-pass-bench-34-rehearsal.png)里抬起的是躯干后面的手臂。8 个动作段各有 42 个可达解。两次修改先后在落点、关节曲线校验处失败，沿用原动作。[119 帧](glm54-ink-pass-bench-119.png)到 [215 帧](glm54-ink-pass-bench-215.png)手到了脸旁，未演出按胸。[263 帧](glm54-ink-pass-bench-263.png)可见眼睛与泪滴，泪滴其实从第 11 帧就已显示。[359 帧](glm54-ink-pass-bench-359.png)仍有偏离衣领的方形颈底。这些问题在程序检查通过后依然存在。
+
+## 看图返修与落脚前的测量
+
+同一轮原画的首次完整答复若格式错误或几何不成立，下一次原样重试会带回同一张缩略图。仅改一笔或某个字段时不带上图中已经失效的笔号。用笔完成后，模型可以核对同一范围内加笔前后的全貌和局部，再决定是否撤下或重画。落脚前按实际踝点和鞋底测宽，复核下一步时给出前段摆脚距离。
+
+[比赛结束后握手的小说](../FilmAgentTests/sets/glm54-accord.json)只含原文。本轮 53 个 glm-5.4 回复，18 个含当次原画的图像请求。保留下列中间证据。会话中断时正在合成动作，尚未回读到最终握手镜头，没有完成整片验证。
+
+* [布景复看](glm54-ink-revisit-accord-11-setForm.png)改了 4 个轮廓，[精描前](glm54-ink-revisit-accord-12-finish.png)到[布景预演](glm54-ink-revisit-accord-f0.png)从 107 笔加到 195 笔。[第一位演员站位](glm54-ink-revisit-accord-cast.png)里屋顶和道路交界有突兀的斜切，衣裤和手仍显得平。
+* 沈安的[轮廓复核](glm54-ink-revisit-accord-16-proportion.png)、[改动后](glm54-ink-revisit-accord-17-character.png)、[精绘前](glm54-ink-revisit-accord-21-detail.png)、[精绘后](glm54-ink-revisit-accord-22-polish.png)、[调整后](glm54-ink-revisit-accord-23-portraitPlanes.png)都由模型签发。台式机上按任一通道差至少 10 比对两次头部改动，416×416 的画面中分别有 19,572 和 373 个像素达到门槛。第 23、24 个请求和第 26、27 个请求分别核对了缩略图逐字节相同。[眼部用笔](glm54-ink-revisit-accord-26-portraitInk.png)仍未通过覆盖检查，因此这一轮没有进入加笔前后的局部对照。模型在[选稿](glm54-ink-revisit-accord-28-portraitSelect.png)时选了第二张，随后[整身](glm54-ink-revisit-accord-29-figureForm.png)复看和[精描](glm54-ink-revisit-accord-30-finish.png)保留了狭长的掌部轮廓，转面仍不统一。
+* 许峰的[粗稿](glm54-ink-revisit-accord-33-proportion.png)和[改稿](glm54-ink-revisit-accord-34-character.png)暴露了手臂和脚的宽度差。精绘请求返回 20 个头部色面、15 笔眼部细节。修一处交集后，整稿未通过位置或尺寸检查。[原头部](glm54-ink-revisit-accord-40-detail.png)一直留到[整身复核](glm54-ink-revisit-accord-42-figureForm.png)和[精描前](glm54-ink-revisit-accord-43-finish.png)，双眼仍像圆片。两次足部回读分别量到鞋底宽 49、51 和 48、31 个绘画单位。双方握点有两条可行区间，接触位置和肘弯方向由 GLM 自选。这个结果只能证明几何可达。
