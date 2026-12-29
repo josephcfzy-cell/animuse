@@ -1297,6 +1297,10 @@ struct DirectorRough:Decodable,Equatable,Sendable {
         If a necessary mass or plane is missing, draw it in optional "add", up to eight new objects each with part and a complete path as above. At most 24 contours total. New IDs start at the original count, in add order. Optional "order" lists EACH original and new ID exactly once from rear to front if you need different overlaps. If omitted, additions go above existing ink. Use the ID before reordering for head and redraw. Never replace, drop or duplicate a sound stroke to move it.
         """
 
+        func summary(_ source:DirectorRough) -> String {
+            "模型复核起稿 · 重画 \(redraw.count) 笔，补画 \(add?.count ?? 0) 笔，保留 \(source.masses.count-redraw.count) 笔"
+        }
+
         func applying(to plan:DirectorRough) throws -> DirectorRough {
             var masses=plan.masses
             guard Set(redraw.map(\.id)).count==redraw.count else {
@@ -3501,7 +3505,7 @@ extension DirectorInk {
             case .localLines: return DirectorLineFault.instructions
             case .objectTones:
                 return """
-                Revise only the pigment on your existing drawing. Return exactly {"shading":[{"first":zeroBasedPathIndex,"count":numberOfConsecutivePaths,"wash":{"to":"RRGGBB","angle":degrees}}]}. Supply the complete new list of 1–8 disjoint ranges, including any previously correct shading you keep. All paths, stacking, placement, grip, exposure and movement are locked. Each path starts with its original pigment. Choose your own fully opaque end colour to and signed angle in integer degrees between -360 and 360. Optionally add a middle colour via and its integer peak from 1 to 99. Keep visible lighting coherent with the material and scene. Inspect actual coverage after overlap. A continuous change on a broad exposed surface must have enough room for distinct light and shade. Preserve the design and palette. No paths or comments.
+                Revise only the pigment on your existing drawing. Return exactly {"shading":[{"first":zeroBasedPathIndex,"count":numberOfConsecutivePaths,"wash":{"to":"RRGGBB","angle":degrees}}]}. Supply the complete new list of 1–8 disjoint ranges, including any previously correct shading you keep. All paths, stacking, placement, grip, exposure and movement are locked. Each path starts with its original pigment. Choose your own fully opaque end colour to and signed angle in integer degrees between -360 and 360. Optionally add a middle colour via and its integer peak from 1 to 99, or instead set ramp to 1–6 {"at":integerPercent,"rgb":"RRGGBB"} keys at increasing 1…99 positions. If measured positions are given out of 1000, divide by ten to obtain percentages. Luma is 0.2126R + 0.7152G + 0.0722B. Keep visible lighting coherent with the material and scene. Inspect actual coverage after overlap. A continuous change on a broad exposed surface must have enough room for distinct light and shade. Preserve the design and palette. No paths or comments.
                 """
             case let .legAxes(seats):
                 let rows=seats.keys.sorted().map { key in key+" "+String(describing:seats[key] ?? []) }

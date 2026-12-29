@@ -3226,6 +3226,7 @@ struct DirectorDrawing:Decodable {
         var difference=0
         var crossings=0
         var accepted=false
+        var lower=0,upper=0
     }
 
     fileprivate static func rampEvidence<Ink>(_ grid:[Ink?],surface:[Int],side:Int,minimum:Int,
@@ -3292,7 +3293,7 @@ struct DirectorDrawing:Decodable {
                 }
             }
             let valid=difference>=separation && distinct(dark,light) && edges>=4*scale
-            let found=RampEvidence(path:path,area:cells.count,difference:max(0,difference),crossings:edges,accepted:valid)
+            let found=RampEvidence(path:path,area:cells.count,difference:max(0,difference),crossings:edges,accepted:valid,lower:luma[a],upper:luma[b])
             if valid { return found }
             if found.area>best.area { best=found }
         }
@@ -10597,6 +10598,45 @@ struct DirectorPropDrawing: Codable, Sendable {
         }
     }
 
+    /// On the actual uncovered component, report where each end of
+    /// a linear wash can occupy a *connected* area. Use the same flood
+    /// as acceptance, here on projected coordinates, without trying
+    /// colours or inserting a wash into the artist's document.
+    private static func washSpan(_ slot:Int,shape:VectorShape,top:[Int],side:Int,
+                                 box:Rect,total:Int,minimum:Int) throws -> String {
+        let field=DirectorInk.paintBox([shape])
+        guard !field.isEmpty,field.width>0,field.height>0,
+              top.count==side*side else { return "" }
+        let visible=top.indices.filter { top[$0]==slot }
+        guard visible.count*100>=30*total else { return "" }
+        var spans=[String]()
+        let surface=top.map { $0==slot ? slot : -1 }
+        for angle in [0,45,90,135] {
+            try Task.checkCancellation()
+            let dir=Vec2(cos(Double(angle)*Angle.deg2rad),sin(Double(angle)*Angle.deg2rad))
+            var amounts=[Int?](repeating:nil,count:top.count)
+            for i in visible {
+                let p=Vec2(box.minX+(Double(i%side)+0.5)*box.width/Double(side),
+                           box.minY+(Double(i/side)+0.5)*box.height/Double(side))
+                let offset=Vec2((p.x-field.minX)/field.width-0.5,(p.y-field.minY)/field.height-0.5)
+                amounts[i]=Int((1000*max(0,min(1,0.5+offset.dot(dir)))).rounded())
+            }
+            // A sentinel separation outside [0,1000] asks for the
+            // largest component's thresholds, never an acceptance.
+            let limits=DirectorDrawing.rampEvidence(amounts,surface:surface,side:side,minimum:minimum,
+                visible:total,scale:1,separation:1001,lightness:{ $0 },distinct:{ _,_ in false })
+            guard limits.area>0,limits.upper>limits.lower else { continue }
+            let range=limits.upper-limits.lower
+            let delta=(38_000+range-1)/range
+            spans.append("[\(angle),\(limits.area),\(limits.lower),\(limits.upper),\(delta)]")
+        }
+        #if ANIMUSE_GLM_LIVE
+        print("Online object axis · #\(slot) · \(spans.joined(separator:" "))")
+        #endif
+        guard !spans.isEmpty else { return "" }
+        return "\nPath #\(slot) after overlap. Rows [angle degrees, connected cells, low-axis position, high-axis position, estimated minimum endpoint luma difference for a plain linear blend]. Positions on a 0 to 1000 scale delimit two connected zones of at least \(minimum) cells. Reverse direction with 180 degrees. A luma difference over 255 cannot be obtained by a plain linear wash. You can move the intermediate stops inside the visible interval. \(spans.joined(separator:" "))"
+    }
+
     /// Measure the finished painted stack, not the number of submitted paths
     /// or the count of declared colors. This is a coverage check, not an art rating.
     func checkedArt(requireVolume:Bool) throws -> VectorArt {
@@ -10669,7 +10709,8 @@ struct DirectorPropDrawing: Codable, Sendable {
         // A disconnected object needs new geometry. For a connected
         // one, show the artist the *visible* area per contour so pigment
         // alone can be revised without moving the working grip or pivot.
-        func modelling(_ message:String) -> DirectionFailure {
+        var observed=""
+        func modelling(_ message:String) throws -> DirectionFailure {
             guard !operates,drawing.shapes.count==paths.count,
                   proof.largest*100>=total*72 else { return DirectionFailure(message) }
             var areas=Array(repeating:0,count:paths.count)
@@ -10685,10 +10726,12 @@ struct DirectorPropDrawing: Codable, Sendable {
             #if ANIMUSE_GLM_LIVE
             print("Online object values · \(ids.count) surfaces · \(areas[lead])/\(total) on #\(lead) · span \(high-low) · linked \(proof.largest)")
             #endif
-            return DirectionFailure(message,redraw:.objectTones(chart))
+            let range=try Self.washSpan(lead,shape:drawing.shapes[lead],top:painted,side:grid,
+                                        box:box,total:total,minimum:minimum)
+            return DirectionFailure(message,redraw:.objectTones(chart+observed+range))
         }
         guard high-low>=38 else {
-            throw modelling(report+"请给道具主体画出可见的相接明暗面，单体物件可在大面积的原笔上用 shading。保留原有造型和握点。")
+            throw try modelling(report+"请给道具主体画出可见的相接明暗面，单体物件可在大面积的原笔上用 shading。保留原有造型和握点。")
         }
         var adjacent=proof.adjoining
         if !adjacent,surface.contains(where:{ $0>=0 }) {
@@ -10696,6 +10739,9 @@ struct DirectorPropDrawing: Codable, Sendable {
                                                     visible:total,scale:grid/24,separation:38,
                                                     lightness:{ $0 },distinct:{ abs($0-$1)>=38 })
             adjacent=ramp.accepted
+            if ramp.path>=0 {
+                observed="\nExisting wash on #\(ramp.path) has \(ramp.area) connected visible cells. The actual connected light and shadow differ by \(ramp.difference) luma units (minimum 38), with \(ramp.crossings) gradual transitions (minimum \(4*(grid/24))). A large range over the whole object alone cannot prove modelling."
+            }
             #if ANIMUSE_FILM_HOST
             if GLM54LiveTest.enabled {
                 print("Online object ramp · slot \(ramp.path) · \(ramp.area)/\(total) · contrast \(ramp.difference) · \(ramp.crossings) cross sections · accepted \(ramp.accepted)")
@@ -10703,7 +10749,7 @@ struct DirectorPropDrawing: Codable, Sendable {
             #endif
         }
         guard proof.largest*100>=total*72,adjacent else {
-            throw modelling(report+"道具主体需要连贯轮廓和沿同一条边相接的大块亮暗面。请把高光和阴影画在主体上，去掉孤立色片和碎点。")
+            throw try modelling(report+"道具主体需要连贯轮廓和沿同一条边相接的大块亮暗面。请把高光和阴影画在主体上，去掉孤立色片和碎点。")
         }
         return drawing
     }

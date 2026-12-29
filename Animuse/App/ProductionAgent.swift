@@ -5556,6 +5556,7 @@ struct DirectorService {
         var lineRequests=0
         var bindingOffered=false,footOffered=false,legRequests=0,graded=[String:Int](),bridged=Set<String>()
         var facialChecks=0
+        var objectSeen=false
         var previous:T?
         var reference=""
         #if ANIMUSE_GLM_LIVE
@@ -5622,11 +5623,20 @@ struct DirectorService {
                 trace.step("分镜 · 前两次不合规范 · 最后一次让模型自行决定思考深度")
             }
             request.reviewPNGs = reviewPNGs
-            // A correction request may already refer to newer ink. Never
-            // resend a stale proof or charge for a second copy on retry.
-            if attempt==1,let inkView {
-                request.user+=inkView.caption
-                request.reviewPNGs=[inkView.png]
+            // Once per fresh prop, the first pigment-only correction
+            // can inspect the occlusion which triggered it. No material
+            // from a different generation or an attachment is eligible.
+            var proof=attempt==1 ? inkView : nil
+            if glm,prop,inspectOwnInk,protocolClass==nil,reviewPNGs.isEmpty,
+               inkView==nil,!objectSeen,attempt>1,heldStrokes==nil,
+               case .objectTones?=correction,let object=previous as? DirectorPropDrawing,
+               !object.operates,let page=try DirectorInkProof.material(object),page.pass == .object {
+                proof=page
+                objectSeen=true
+            }
+            if let proof {
+                request.user+=proof.caption
+                request.reviewPNGs=[proof.png]
             }
             let raw:String
             do {
@@ -5634,8 +5644,8 @@ struct DirectorService {
                                                       protocolClass:protocolClass,directorBoard:type == DirectorBoard.self,
                                                       artStage:mount ? "objectLinks" : rough ? (proportion ? "proportion" : "figureRough") : form ? "figureForm" : meeting ? "meeting" : posture ? "posture" : embrace ? "embrace" : eyePass ? "eyePass" : contactPass ? "contactPass" : handInk ? (clasp ? "claspInk" : "gripInk") : expression ? "expression" : handling ? "handling" : framing ? "camera" : balance ? "balance" : pen ? (planes ? "portraitPlanes" : "portraitInk") : polish ? "polish" : gripReview ? "reach" : insert ? "insert" : detail ? "detail" : gestures ? (rehearsal ? "rehearsal" : "gestures") : finishing ? "finish" : ink?.rawValue)
                 await activity?(nil)
-                if attempt==1,let inkView {
-                    let log="GLM‑5.4 已回复看图请求 · \(stage) · \(inkView.width)×\(inkView.height)"
+                if let proof {
+                    let log="GLM‑5.4 已回复看图请求 · \(stage) · \(proof.width)×\(proof.height)"
                     trace.step(log)
                     await inkReport?(log)
                 }
@@ -5917,9 +5927,10 @@ struct DirectorService {
                 if pen,correction==nil {
                     guard document.count<=36_000,
                           let raw=try JSONSerialization.jsonObject(with:document) as? [String:Any],
-                          Set(raw.keys)==["strokes"],let rows=raw["strokes"] as? [[String:Any]],
+                          (Set(raw.keys)==["strokes"] || (planes && Set(raw.keys)==["strokes","keep"] && raw["keep"] is [Int])),
+                          let rows=raw["strokes"] as? [[String:Any]],
                           rows.count<=24,rows.allSatisfy({ Set($0.keys)==["after","path"] }) else {
-                        throw DirectionFailure("特写用笔只交 strokes，逐笔指定 after 与 path。")
+                        throw DirectionFailure(planes ? "特写分面交 keep 整数数组与 strokes。每笔含 after 与 path。" : "特写用笔只交 strokes，逐笔指定 after 与 path。")
                     }
                 }
                 if polish,correction==nil {
@@ -8547,6 +8558,7 @@ extension DirectorService {
     /// complete figure commission and all its artwork checks in place.
     private func roughSheet(_ input:String) async throws -> DirectorRough.Sheet? {
         let plan:DirectorRough
+        var needsSilhouette=false
         #if ANIMUSE_GLM_LIVE
         var reviewed=false
         #endif
@@ -8567,11 +8579,11 @@ extension DirectorService {
                         _=try proposal.applying(to:draft).study()
                     }
                     plan=try patch.applying(to:draft)
+                    needsSilhouette=inspectOwnInk && result.sheet==nil
                     #if ANIMUSE_GLM_LIVE
                     reviewed=true
                     #endif
-                    let count=patch.redraw.count
-                    trace.step("模型复核起稿 · 重画 \(count) 个轮廓，保留 \(plan.masses.count-count) 个轮廓")
+                    trace.step(patch.summary(draft))
                 } catch let rejected as DirectorFinish.Rejected {
                     guard result.revision==nil else { throw rejected }
                     try Task.checkCancellation()
@@ -8591,11 +8603,32 @@ extension DirectorService {
             return nil
         }
         try Task.checkCancellation()
-        let sheet=try plan.study()
+        var sheet=try plan.study()
         #if ANIMUSE_GLM_LIVE
         try await GLM54LiveTest.shared.confirmRough(sheet,reviewed:reviewed)
         #endif
-        let note="人物起稿 · \(sheet.compiled.count) 笔轮廓，模型指定 \(DirectorInk.coordinate(plan.heads)) 头身"
+        // An out-of-range contour is not drawable yet. A text repair
+        // of it must not consume the one silhouette proof. Number the
+        // artist's repaired masses again after any preceding reordering.
+        if needsSilhouette,let proof=try DirectorInkProof.rough(sheet,checking:true) {
+            do {
+                let patch=try await ask(DirectorRough.Proportion.self,system:DirectorRough.Proportion.instructions,
+                                        input:input+sheet.note,inkView:proof) { proposal in
+                    _=try proposal.applying(to:plan).study()
+                }
+                let revision=try patch.applying(to:plan).study()
+                #if ANIMUSE_GLM_LIVE
+                try await GLM54LiveTest.shared.confirmRough(revision,reviewed:true,prior:plan)
+                #endif
+                sheet=revision
+                trace.step(patch.summary(plan))
+            } catch let rejected as DirectorFinish.Rejected {
+                try Task.checkCancellation()
+                try await authorize?()
+                trace.step("轮廓回看未通过，保留已校正的起稿 · "+rejected.note,failed:true)
+            }
+        }
+        let note="人物起稿 · \(sheet.compiled.count) 笔轮廓，模型指定 \(DirectorInk.coordinate(sheet.source.heads)) 头身"
         trace.step(note)
         await inkReport?(note)
         return sheet
@@ -8634,7 +8667,9 @@ extension DirectorService {
                 let next=try plan.drawing(face,room:room)
                 do {
                     let result=try area.applied(next)
-                    if planes { try area.checkPlanes(next,subject:result,initial:face.paths.count) }
+                    if planes {
+                        try area.checkPlanes(next,subject:result,initial:face.paths.count,targets:study.fields,keep:plan.keep ?? [])
+                    }
                     try area.checkJoins(next,subject:result,approved:previous)
                     try validate(result.originalType(T.self))
                 } catch let failure as DirectionFailure {
@@ -8662,7 +8697,7 @@ extension DirectorService {
         try Task.checkCancellation()
         let next=try decision.drawing(face,room:room)
         #if ANIMUSE_GLM_LIVE
-        try await GLM54LiveTest.shared.confirmPen(decision,submitted:next,room:room,planes:planes)
+        try await GLM54LiveTest.shared.confirmPen(decision,submitted:next,room:room,planes:planes,targets:study.fields)
         #endif
         let revised=try area.applied(next)
         let note="模型\(stage) · \(decision.strokes.count) 笔，保留已有轮廓和表演"

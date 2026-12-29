@@ -14,7 +14,7 @@ enum PlannerKind { case builtin, onDevice, cloud }
 actor GLM54LiveTest {
     static let enabled=Array(CommandLine.arguments.dropFirst())==["--glm54-live"]
     static let ownInk=enabled && ProcessInfo.processInfo.environment["ANIMUSE_GLM54_REVIEW_OWN_INK"]=="1"
-    static let proofStages:Set<String>=["character","proportion","detail","polish","portraitPlanes","portraitInk","figureForm","finish","posture","gripInk","claspInk"]
+    static let proofStages:Set<String>=["prop","character","proportion","detail","polish","portraitPlanes","portraitInk","figureForm","finish","posture","gripInk","claspInk"]
     private var proofCount=0
     #if canImport(zlib)
     /// Decode independently from the writer. Only the single opaque
@@ -71,6 +71,10 @@ actor GLM54LiveTest {
               (64...768*1024).contains(png.count),Array(png.prefix(8))==[137,80,78,71,13,10,26,10],
               String(decoding:png[12..<16],as:UTF8.self)=="IHDR",png[24]==8,png[25]==2 else {
             throw FilmRequestError.notConfigured
+        }
+        if stage=="prop" {
+            guard question.contains("Visible object cells"),question.contains("locked paths and current pigment"),
+                  question.contains("single-surface object") else { throw FilmRequestError.badResponse }
         }
         let w=png[16..<20].reduce(0) { $0*256+Int($1) }
         let h=png[20..<24].reduce(0) { $0*256+Int($1) }
@@ -514,10 +518,17 @@ actor GLM54LiveTest {
     private var roughBytes:Data?
     private var proportionBytes:Data?
     private var approvedRough:DirectorRough?
-    func confirmRough(_ sheet:DirectorRough.Sheet,reviewed:Bool) throws {
+    func confirmRough(_ sheet:DirectorRough.Sheet,reviewed:Bool,prior:DirectorRough?=nil) throws {
         let bad=FilmRequestError.failed
         guard let data=roughBytes,sheet.discrepancy==nil else { throw bad }
-        let draft=try JSONDecoder().decode(DirectorRough.self,from:data)
+        let draft:DirectorRough
+        if let prior {
+            guard reviewed,prior==approvedRough else { throw bad }
+            draft=prior
+            print("Online rough image after contour repair · verified incoming IDs")
+        } else {
+            draft=try JSONDecoder().decode(DirectorRough.self,from:data)
+        }
         let head=sheet.source.head
         var masses=draft.masses,order=Array(masses.indices)
         guard sheet.compiled.count==sheet.source.masses.count,
@@ -1119,12 +1130,15 @@ actor GLM54LiveTest {
         penChain=[]
     }
     private var planeRequest=false
-    func confirmPen(_ plan:DirectorDetail.Inking,submitted:DirectorDetail,room:Int,planes:Bool) throws {
+    func confirmPen(_ plan:DirectorDetail.Inking,submitted:DirectorDetail,room:Int,planes:Bool,targets:Set<Int>) throws {
         let bad=FilmRequestError.failed
         guard planes==planeRequest,let data=penBytes,var exact=approvedDetail,
               try JSONDecoder().decode(DirectorDetail.Inking.self,from:data)==plan,
               let raw=try JSONSerialization.jsonObject(with:data) as? [String:Any],
-              raw.count==1,let items=raw["strokes"] as? [[String:Any]],
+              raw.count==(plan.keep==nil ? 1 : 2),plan.keep==nil || planes,
+              (raw["keep"] as? [Int])==plan.keep,
+              (plan.keep ?? []).allSatisfy({ targets.contains($0) }),
+              let items=raw["strokes"] as? [[String:Any]],
               items.count==plan.strokes.count,items.count<=room else { throw bad }
         let order=exact.stackOrder ?? Array(exact.paths.indices),first=exact.paths.count
         var painted=order
@@ -11428,6 +11442,8 @@ actor GLM54LiveTest {
         let scan=EvaluatedFraming.Scan(p,layers:layers)
         var checks=0,keyed=0,skipped=0,pens=0,present=0
         var linked=0,linkedKeys=0,paints=0
+        var bends=0,samples=0
+        var beforeSkin=0.0,afterSkin=0.0,sourcePeak=0.0,paintPeak=0.0,restError=0.0
         var mesh=0,controls=0,keys=0,adjusted=0
         var baked:UInt64=0,flexible:UInt64=0
         var windowed:UInt64=0,standard:UInt64=0
@@ -11501,7 +11517,19 @@ actor GLM54LiveTest {
                         // uses the reference mesh and PointRef lookup.
                         guard let positions=scan.linkedPositions(layer.id,in:pose),
                               let reference=VectorPointPose.reference(layer,in:pose) else { throw FilmRequestError.failed }
-                        let check=PointEditing.points(in:reference.posed)
+                        let check=PointEditing.points(in:reference.paintSurface)
+                        if scan.curved(layer.id) {
+                            guard let audit=try reference.inspectCurve(),layer.samplesVectorGeometry else {
+                                throw FilmRequestError.failed
+                            }
+                            bends+=1
+                            samples+=audit.count
+                            beforeSkin+=audit.source
+                            afterSkin+=audit.curved
+                            sourcePeak=max(sourcePeak,audit.originalPeak)
+                            paintPeak=max(paintPeak,audit.curvedPeak)
+                            restError=max(restError,audit.rest)
+                        }
                         guard check.count==positions.count else { throw FilmRequestError.failed }
                         for j in positions.indices where positions[j] != check[j].position {
                             print("Online skin mismatch · F\(middle) · sample \(t) · point \(j) · mesh \(scan.boundMesh(layer.id))")
@@ -11521,6 +11549,10 @@ actor GLM54LiveTest {
                     if ink { pens+=1 }
                 }
             }
+        }
+        if samples>0 {
+            let x=sqrt(beforeSkin/Double(samples)),y=sqrt(afterSkin/Double(samples))
+            print("Online curved skin · \(bends) layers · \(samples) positions · rest \(restError) · RMS \(x) to \(y) · peak \(sourcePeak) to \(paintPeak) local px")
         }
         if linked>0 {
             print("Online mesh windows · \(mesh) passes · \(keys) keyed · \(Double(flexible)/1e6) to \(Double(baked)/1e6) ms")

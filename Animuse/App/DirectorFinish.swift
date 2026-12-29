@@ -4559,7 +4559,7 @@ struct DirectorLineFault:Encodable,Sendable {
             let lines=request.strokes.indices.map { i in
                 DirectorDetail.Inking.Line(after:request.strokes[i].after,path:strokes[i])
             }
-            if covered.count==fixes.count,let result=DirectorDetail.Inking(strokes:lines) as? T { return result }
+            if covered.count==fixes.count,let result=DirectorDetail.Inking(strokes:lines,keep:request.keep) as? T { return result }
             throw invalid
         }
         if var review=draft as? DirectorDetail.Polish {
@@ -5118,11 +5118,12 @@ extension DirectorDetail {
             let path:String
         }
         let strokes:[Line]
+        let keep:[Int]?
 
         static let planes="""
         PORTRAIT LIGHT AND MASS. You drew this actor. You have a separate pass for the final fine lines. Study your actual latest portrait and the supplied direction. Decide which large value shapes should stay quiet and where the drawing is losing its depth. Draw the missing planes as a coherent light and shadow design. Decide from the story how light reaches and leaves these particular forms. You own every colour, edge and shape.
         Redraw with paint where the image needs a change of facing, a cast shape, reflected light or a clearer overlap. Trace the volume across the turn, break a tangent and let a shadow connect forms. Describe large locks as they emerge from the skull, turn and pass one another. Show how an overlap affects the surface beneath. Read the gesture of the cheek into the jaw and the neck. Use material-specific edges. Keep simple areas where intentional. Avoid scattered accents, equal stripes or arbitrary oval highlights. Do not add features or touch the acting. No new contour should cover a moving element or bridge an articulation.
-        Return JSON only {"strokes":[{"after":id,"path":"..."}]}. Empty strokes if your design is already resolved. Every after is an allowed integer ID of an existing path. New planes go above that path and BELOW everything later, including eyes, brows and lips. Same slot follows your array order. Place a shadow on the receiving form below the thing casting it. Use the actual exposed spans and neighbouring pigments. Write complete filled shapes. Pick a six-digit RGB colour then M x y and L, Q or C curves, ending Z. No alpha. Use F for an attached return or I with a closed M contour to clip. Only reference existing stationary source IDs. No command may depend on a new stroke. Keep all points and handles in the supplied window.
+        Return JSON only {"keep":[existing IDs],"strokes":[{"after":id,"path":"..."}]}. Review EACH listed broad field on the actual picture. A broad field is a surface, not an insertion address. Draw a visible shape on the parts that need work. Look at the turns of the larger volumes before the small accents. Check the painted result on the surface, including occlusion by later shapes. If a broad field is intentionally left as it is, list its ID once in keep. Use an empty keep array if you are developing every field. If the design is resolved, keep every field and use empty strokes. Every after is an allowed integer ID of an existing path. New planes go above that path and BELOW everything later, including eyes, brows and lips. Same slot follows your array order. Place a shadow on the receiving form below the thing casting it. Use the actual exposed spans and neighbouring pigments. Write complete filled shapes. Pick a six-digit RGB colour then M x y and L, Q or C curves, ending Z. No alpha. Use F for an attached return or I with a closed M contour to clip. Only reference existing stationary source IDs. No command may depend on a new stroke. Keep all points and handles in the supplied window.
         \(DirectorInk.joinedFillContract)
         """
 
@@ -5201,7 +5202,7 @@ extension DirectorDetail.Window {
     /// path length, so take measurements before inverse registration,
     /// then check both sides against the actually clipped composite.
     func penStudy(_ face:DirectorDetail,subject:Subject,brief:String,withView:Bool,
-                  planes:Bool,room:Int) throws -> (text:String,proof:DirectorInkProof?)? {
+                  planes:Bool,room:Int) throws -> (text:String,proof:DirectorInkProof?,fields:Set<Int>)? {
         guard room>0,let data=DirectorDetail.Section.surface.sample(face) else { return nil }
         guard let (art,_)=try portrait(face,subject) else { return nil }
         let entries=subject.pieces.map { ($0.part,$0.paths,$0.cel,$0.washes) }
@@ -5254,7 +5255,7 @@ extension DirectorDetail.Window {
         if GLM54LiveTest.enabled { print("Online ink window · \(lines.count) exposed contours · \(room) available marks") }
         #endif
         let masses=try massReport(gauge,order:order,sections:planes)
-        guard !planes || masses.broad else { return nil }
+        guard !planes || !masses.fields.isEmpty else { return nil }
         let proof=withView ? try view(planes ? .planes : .pen,gauge) : nil
         if planes,proof==nil { return nil }
         let text=brief+"\n"+data+masses.text+"""
@@ -5264,14 +5265,14 @@ extension DirectorDetail.Window {
         Window x 0…960, y \(upper)…960. Each actor drawing unit spans \(DirectorInk.coordinate(toLocal.scale)) here. Up to \(room) strokes.
         Measured exposure at rest after later paint and iris masks. Approximate visible arcs in percent, then x,y at 0.5,10.5,…90.5 percent in original path direction. Hidden portions omitted from intervals. Measurements only.
         """+"\n"+lines.joined(separator:"\n")
-        return (text,proof)
+        return (text,proof,planes ? masses.fields : [])
     }
 
     /// Measure the actor's own large exposed planes in portrait space.
     /// Percentages are shares of the visible head, not a style score.
     /// No semantic region, desired ratio, hue or light angle is assumed.
     private func massReport(_ gauge:DirectorFinish.InkGauge,order:[Int],sections:Bool) throws
-        -> (text:String,broad:Bool) {
+        -> (text:String,fields:Set<Int>) {
         let marks=Array(gauge.marks.reversed())
         let n=64
         var area=[Int:Int](),centres=[Int:Vec2](),lum=[Int:Double](),square=[Int:Double]()
@@ -5299,7 +5300,7 @@ extension DirectorDetail.Window {
                 square[id,default:0]+=value*value
             }
         }
-        guard total>0 else { return ("",false) }
+        guard total>0 else { return ("",[]) }
         var lines=[String](),broad=[Int]()
         for id in order {
             guard let count=area[id],count*100>=total*2,
@@ -5309,12 +5310,13 @@ extension DirectorDetail.Window {
             if percent>=12,sigma<=8 { broad.append(id) }
             lines.append("id \(id), \(percent)% around \(Int(sum.x/den)),\(Int(sum.y/den)), value \(Int(mean.rounded())) ± \(Int(sigma.rounded()))")
         }
-        guard !lines.isEmpty else { return ("",false) }
+        guard !lines.isEmpty else { return ("",[]) }
         #if ANIMUSE_GLM_LIVE
         print("Online portrait masses · \(total) visible samples · \(lines.count) major planes · \(broad.count) broad flat areas")
         #endif
         var text="\nVisible masses behind the features, share of all exposed head samples, centroid (may be outside a curved mass), pigment brightness and spread on 0…255 before transparency. Partial overlap credited to the upper stroke. Areas below 2% omitted.\n"+lines.joined(separator:"\n")+"\n"
         if sections,!broad.isEmpty {
+            text+="Broad field IDs to paint or explicitly keep \(broad). Judge the visible share of each. A small line or edge on a different field does not describe the volume here.\n"
             text+="Exposed spans on large even fields. Each row gives y then visible x intervals, approximately every 15 units along x. Omitted parts lie behind other paint or outside this surface. These are measurements only.\n"
             for id in broad {
                 var rows=[String]()
@@ -5335,20 +5337,34 @@ extension DirectorDetail.Window {
                 text+="id \(id)\n"+rows.joined(separator:"\n")+"\n"
             }
         }
-        return (text,!broad.isEmpty)
+        return (text,Set(broad))
     }
 
     /// Evaluate a plane after masks, moving elements at rest, pigment
     /// and overpaint. Remove only the proposed insertions in the second
     /// accumulator to measure the actual difference on the same grid.
-    func checkPlanes(_ result:DirectorDetail,subject:Subject,initial:Int) throws {
-        guard result.paths.count>initial else { return }
+    func checkPlanes(_ result:DirectorDetail,subject:Subject,initial:Int,targets:Set<Int>,keep:[Int]) throws {
+        let held=Set(keep)
+        guard held.count==keep.count,held.isSubset(of:targets) else {
+            throw DirectionFailure("keep 仅列本轮有意保留的大色面编号。可选 \(targets.sorted())，不重复。")
+        }
+        let required=targets.subtracting(held)
+        guard result.paths.count>initial else {
+            guard required.isEmpty else {
+                throw DirectionFailure("请复核大色面 \(required.sorted())。若有意保留现状请将对应编号列入 keep，否则按可见区绘制明暗面。")
+            }
+            #if ANIMUSE_GLM_LIVE
+            print("Online mass decisions · \(held.count) kept · no additions")
+            #endif
+            return
+        }
         let order=result.paintOrder
         guard let (art,_)=try portrait(result,subject) else { throw DirectorInk.required }
         let entries=subject.pieces.map { ($0.part,$0.paths,$0.cel,$0.washes) }
         let gauge=try DirectorFinish.InkGauge(entries,closed:subject.mouths.first,visibleHead:art)
         let fields=Array(gauge.marks.reversed())
         var changed=0,exposed=0
+        var before=[Int:Int](),painted=[Int:Int]()
         for j in 0..<96 {
             try Task.checkCancellation()
             let y=Double(j*10+5)*toStage.scale+toStage.dy
@@ -5356,6 +5372,7 @@ extension DirectorDetail.Window {
             for i in 0..<96 {
                 let p=Vec2(Double(i*10+5)*toStage.scale+toStage.dx,y)
                 var next=SIMD3<Double>.zero,prior=next,a=1.0,b=1.0,cover=false
+                var owner:Int?
                 for mark in strip where mark.field.contains(p) {
                     let c=mark.field.color(p),rgb=SIMD3(c.r,c.g,c.b)
                     let alpha=min(1,max(0,mark.field.opacity*c.a))
@@ -5364,17 +5381,39 @@ extension DirectorDetail.Window {
                     if mark.layer==index,order.indices.contains(mark.row),order[mark.row]>=initial {
                         cover=true
                     } else {
+                        if owner==nil,alpha>0.01 {
+                            owner=mark.layer==index && order.indices.contains(mark.row) ? order[mark.row] : -1
+                        }
                         prior+=rgb*(b*alpha)
                         b*=1-alpha
                     }
                     if b<0.001 { break }
                 }
+                if let owner { before[owner,default:0]+=1 }
                 if cover {
                     exposed+=1
                     let d=next-prior
-                    if max(abs(d.x),abs(d.y),abs(d.z),abs(a-b))*255>=3 { changed+=1 }
+                    if max(abs(d.x),abs(d.y),abs(d.z),abs(a-b))*255>=3 {
+                        changed+=1
+                        if let owner { painted[owner,default:0]+=1 }
+                    }
                 }
             }
+        }
+        var missing=[String](),samples=[String]()
+        for id in targets.sorted() {
+            let cells=before[id] ?? 0,n=painted[id] ?? 0
+            let report="#\(id) \(n)/\(cells)"
+            samples.append(report)
+            // This is a coverage floor for a declared change to an
+            // entire field. An artist can always keep a flat shape.
+            if required.contains(id),n<max(3,(cells+79)/80) { missing.append(report) }
+        }
+        #if ANIMUSE_GLM_LIVE
+        print("Online mass decisions · \(held.count) kept · \(required.count) developed · \(samples.joined(separator:" "))")
+        #endif
+        guard missing.isEmpty else {
+            throw DirectionFailure("有些大色面未得到可见的分面。实测改变格数/原露出格数 \(missing.joined(separator:"，"))。检查 after、遮挡和轮廓。按可见区重交整组。刻意保留平涂的编号请列入 keep。")
         }
         #if ANIMUSE_GLM_LIVE
         print("Online new portrait paint · \(exposed) exposed samples · \(changed) with measured change on 96x96")
@@ -8655,7 +8694,7 @@ struct DirectorGripInk:Codable,Equatable,Sendable {
                 if let mask=object.maskStencils.first {
                     guard mask.inverted,object.maskStencils.count==1,
                           let subject=p.layer(mask.source),pose.isVisible(subject),
-                          let silhouette=VectorPointPose(layer:subject,pose:pose)?.canvas else {
+                          let silhouette=VectorPointPose(layer:subject,pose:pose)?.paintCanvas else {
                         throw DirectionFailure("第 \(i+1) 镜持物遮挡图层缺失或未经验证。")
                     }
                     foreground=silhouette
@@ -8715,7 +8754,7 @@ struct DirectorGripInk:Codable,Equatable,Sendable {
                 let pose=Pose(project:p,time:Double(frame)/p.frameClock.rate)
                 guard pose.isVisible(arm),pose.isVisible(prop),!pose.inactiveBoneIDs.contains(bone),
                       let layer=pose.layerTransform[arm.id],
-                      let skin=VectorPointPose(layer:arm,pose:pose)?.canvas,
+                      let skin=VectorPointPose(layer:arm,pose:pose)?.paintCanvas,
                       let object=VectorPointPose(layer:prop,pose:pose)?.canvas else { continue }
                 let palmToStage=layer * pose.skinMatrix(forBone:bone) * place.map
                 let local=palmToStage.inverted
@@ -9396,7 +9435,7 @@ struct DirectorClasp:Codable,Equatable,Sendable {
             let inverse=window.inverted
             var reports=[Frame](),planes=[[VectorShape]]()
             for (i,item) in palms.enumerated() {
-                guard let ink=VectorPointPose(layer:item.arm,pose:pose)?.canvas else { return nil }
+                guard let ink=VectorPointPose(layer:item.arm,pose:pose)?.paintCanvas else { return nil }
                 let wrist=inverse.apply(item.matrix.apply(pose.boneHead(item.bone)))
                 let art=ink.transformed(by:inverse)
                 let map=try DirectorGripInk.Map(art)

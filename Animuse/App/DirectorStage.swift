@@ -3633,6 +3633,9 @@ enum DirectorStage {
                         if driver.trail == nil,["近臂","远臂","近腿","远腿"].contains(driver.joint) {
                             let sleeve=piece.name==driver.joint && !piece.repair ? DirectorFigure.Sleeve(driver,head:head) : nil
                             if sleeve != nil { elbows[driver.joint]=limb.hinge }
+                            if driver.inkIndex != nil {
+                                layer.tags.append(LimbCurveSamples.tag)
+                            }
                             bindHingeCorrection(limb,to:&layer,sourceBounds:driver.art.bounds,sleeve:sleeve)
                         }
                     }

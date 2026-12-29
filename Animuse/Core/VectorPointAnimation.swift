@@ -284,6 +284,161 @@ extension Layer {
     }
 }
 
+/// Exact dyadic subdivision of a newly rigged drawing, in bind space.
+/// A long cubic can span a shoulder, an elbow and a wrist. Transforming
+/// just four handles lets its edge leave adjacent short painted details
+/// when the bones turn. Cache the de Casteljau construction, not a frame:
+/// point keys and Smart Shape offsets follow the same splits every time.
+/// The source drawing, its editable point IDs and the rig are untouched.
+struct LimbCurveSamples {
+    static let tag="director:curve-binding:1"
+    private struct Midpoint {
+        let a,b:Int
+    }
+    private let steps:[Midpoint]
+    private let indices:[Int]
+    let art:VectorArt
+    let rest:[Vec2]
+    let original:Int
+    #if ANIMUSE_FILM_HOST
+    private(set) var spans=[Double]()
+    #endif
+
+    static func eligible(_ layer:Layer,_ art:VectorArt) -> Bool {
+        guard layer.tags.contains(tag),layer.bindingMode == .smooth,
+              (2...3).contains(layer.skinBaseIDs.count),
+              (layer.flexibleBoneCount ?? layer.skinBaseIDs.count)>=2,
+              layer.weightOverrides != nil,layer.pinOverlayCount==nil,
+              layer.jointPatch==nil,!layer.hasCurvers,!layer.hasSmartPaint,
+              !layer.hasPaintKeys,!layer.tags.contains(LiveCloth.enabled),
+              !art.hasArtTracks,!art.hasRadiusKeys,!art.hasLiquidShapes,
+              (1...128).contains(art.shapes.count) else { return false }
+        return art.shapes.allSatisfy { shape in
+            shape.ink==nil && shape.pointRig==nil && !shape.hasPointLabels &&
+            shape.motionShade==nil && shape.strokeHex==nil &&
+            (2...512).contains(shape.commands.count)
+        }
+    }
+
+    init?(_ source:VectorArt,points input:[Vec2]) {
+        guard (2...4096).contains(input.count),
+              input.allSatisfy({ VectorPointAnimation.valid($0) }) else { return nil }
+        var points=input,ops=[Midpoint](),order=[Int](),shapes=source.shapes
+        var cursor=0,total=0
+        #if ANIMUSE_FILM_HOST
+        var lengths=[Double]()
+        #endif
+        func mid(_ a:Int,_ b:Int) -> Int {
+            let i=points.count
+            points.append((points[a]+points[b])*0.5)
+            ops.append(.init(a:a,b:b))
+            return i
+        }
+        // The native weighting grid has a nominal pitch of 20. Split
+        // the hull until its length is below that pitch. Include the
+        // implicit straight edge back to the first point of each path.
+        for i in shapes.indices {
+            var run=[PathCommand]()
+            var first:Int?,previous:Int?
+            func line(_ a:Int,_ b:Int,_ depth:Int,_ close:Bool) {
+                if depth<5,points[a].distance(to:points[b])>14 {
+                    let c=mid(a,b)
+                    line(a,c,depth+1,false)
+                    line(c,b,depth+1,close)
+                } else {
+                    #if ANIMUSE_FILM_HOST
+                    lengths.append(1/Double(1<<depth))
+                    #endif
+                    if close { run.append(.close);return }
+                    run.append(.line(points[b]))
+                    order.append(b)
+                }
+            }
+            func quad(_ a:Int,_ b:Int,_ c:Int,_ depth:Int) {
+                if depth<5,points[a].distance(to:points[b])+points[b].distance(to:points[c])>14 {
+                    let p=mid(a,b),q=mid(b,c),m=mid(p,q)
+                    quad(a,p,m,depth+1)
+                    quad(m,q,c,depth+1)
+                } else {
+                    #if ANIMUSE_FILM_HOST
+                    lengths.append(1/Double(1<<depth))
+                    #endif
+                    run.append(.quad(control:points[b],to:points[c]))
+                    order.append(c)
+                    order.append(b)
+                }
+            }
+            func cubic(_ a:Int,_ b:Int,_ c:Int,_ d:Int,_ depth:Int) {
+                let left=points[a].distance(to:points[b]),right=points[c].distance(to:points[d])
+                if depth<5,left+points[b].distance(to:points[c])+right>14 {
+                    let p=mid(a,b),q=mid(b,c),r=mid(c,d)
+                    let u=mid(p,q),v=mid(q,r),m=mid(u,v)
+                    cubic(a,p,u,m,depth+1)
+                    cubic(m,v,r,d,depth+1)
+                } else {
+                    #if ANIMUSE_FILM_HOST
+                    lengths.append(1/Double(1<<depth))
+                    #endif
+                    run.append(.cubic(c1:points[b],c2:points[c],to:points[d]))
+                    order.append(d)
+                    order.append(c)
+                    order.append(b)
+                }
+            }
+            for command in shapes[i].commands {
+                switch command {
+                case .move:
+                    guard input.indices.contains(cursor) else { return nil }
+                    first=cursor
+                    previous=cursor
+                    run.append(.move(points[cursor]))
+                    order.append(cursor)
+                    cursor+=1
+                case .line:
+                    guard let a=previous,input.indices.contains(cursor) else { return nil }
+                    line(a,cursor,0,false)
+                    previous=cursor
+                    cursor+=1
+                case .quad:
+                    guard let a=previous,input.indices.contains(cursor+1) else { return nil }
+                    quad(a,cursor+1,cursor,0)
+                    previous=cursor
+                    cursor+=2
+                case .cubic:
+                    guard let a=previous,input.indices.contains(cursor+2) else { return nil }
+                    cubic(a,cursor+2,cursor+1,cursor,0)
+                    previous=cursor
+                    cursor+=3
+                case .close:
+                    guard let a=previous,let b=first else { return nil }
+                    line(a,b,0,true)
+                    previous=b
+                }
+                guard ops.count<=16_384,order.count<=8192,total+run.count<=8192 else { return nil }
+            }
+            shapes[i].commands=run
+            total+=run.count
+        }
+        guard cursor==input.count,!ops.isEmpty else { return nil }
+        steps=ops
+        indices=order
+        rest=order.map { points[$0] }
+        art=VectorArt(shapes:shapes)
+        original=input.count
+        #if ANIMUSE_FILM_HOST
+        spans=lengths
+        #endif
+    }
+
+    func evaluate(_ input:[Vec2]) -> [Vec2]? {
+        guard input.count==original else { return nil }
+        var points=input
+        points.reserveCapacity(input.count+steps.count)
+        for step in steps { points.append((points[step.a]+points[step.b])*0.5) }
+        return indices.map { points[$0] }
+    }
+}
+
 /// Project the same editable points for Metal, SVG and direct manipulation.
 /// Bone weights are sampled on the *rest* mesh. A moved handle therefore keeps
 /// its binding even if it crosses another limb. Painted weights use the same
@@ -300,11 +455,135 @@ struct VectorPointPose {
     private var slots:[AffineTransform]?
     fileprivate let field: CurverField
 
+    // Stored only for fresh flexible limbs. The control-point tools
+    // and inverse drag operations keep their original addresses. Delay
+    // rebuilding the paint copy until an actual drawing is requested.
+    private typealias Grid=(bounds:Rect,columns:Int,rows:Int,cell:Double)
+    private struct PaintSkin {
+        let mesh:SkinMesh
+        let grid:Grid
+        let transforms:[AffineTransform]
+        let source,corrected:VectorArt
+    }
+    private var paintSkin:PaintSkin?
+    private static func skin(at point:Vec2,grid:Grid,mesh:SkinMesh,transforms:[AffineTransform]) -> AffineTransform {
+        let triangle = MeshBuilder.triangle(at:point,bounds:grid.bounds,columns:grid.columns,rows:grid.rows)
+        var values = Array(repeating: 0.0, count: 6)
+        for (index, factor) in triangle where factor > 0 {
+            let vertex = mesh.vertices[index]
+            var total = 0.0
+            for (i, w) in zip(vertex.boneIndex, vertex.boneWeight) where w > 0 && transforms.indices.contains(i) {
+                let m = transforms[i].array
+                for k in 0..<6 { values[k] += m[k] * w * factor }
+                total += w
+            }
+            if total < 0.001 { values[0] += factor; values[3] += factor }
+        }
+        return AffineTransform(array: values)
+    }
+
+    var paintSurface:VectorArt {
+        guard let skin=paintSkin else { return posed }
+        let base=PointEditing.points(in:skin.source).map(\.position)
+        guard let plan=LimbCurveSamples(skin.source,points:base),
+              let local=plan.evaluate(PointEditing.points(in:skin.corrected).map(\.position)) else { return posed }
+        var output=local
+        for i in output.indices {
+            let m=Self.skin(at:plan.rest[i],grid:skin.grid,mesh:skin.mesh,transforms:skin.transforms)
+            output[i]=m.apply(local[i])
+        }
+        return plan.art.replacingPositions(output) ?? posed
+    }
+
+    var paintCanvas:VectorArt {
+        guard paintSkin != nil else { return canvas }
+        return paintSurface.transformed(by:world)
+    }
+
+
     init?(layer: Layer, pose: Pose) {
         self.init(layer:layer,pose:pose,direct:true)
     }
 
     #if ANIMUSE_FILM_HOST
+    /// Independently evaluate the original polynomial on each subspan.
+    /// The rest curve must be identical. For posed samples, compare both
+    /// approximations with the continuous weighted field at that point.
+    struct EdgeAudit {
+        var count=0
+        var source=0.0,curved=0.0,rest=0.0
+        var originalPeak=0.0,curvedPeak=0.0
+    }
+    func inspectCurve() throws -> EdgeAudit? {
+        guard let skin=paintSkin,
+              let plan=LimbCurveSamples(skin.source,points:PointEditing.points(in:skin.source).map(\.position)) else { return nil }
+        let drawing=paintSurface
+        var audit=EdgeAudit()
+        struct Edge {
+            let a,b:Vec2
+            let p,q:Vec2?
+            func at(_ t:Double) -> Vec2 {
+                let u=1-t
+                if let p,let q {
+                    let first=a*(u*u*u)+p*(3*t*u*u)
+                    let last=q*(3*u*t*t)+b*(t*t*t)
+                    return first+last
+                }
+                if let p { return a*(u*u)+p*(2*t*u)+b*(t*t) }
+                return a*u+b*t
+            }
+        }
+        func edges(_ shape:VectorShape) -> [Edge] {
+            var start=Vec2.zero,v=Vec2.zero,parts=[Edge]()
+            for cmd in shape.commands {
+                switch cmd {
+                case .move(let x): start=x;v=x
+                case .line(let x): parts.append(Edge(a:v,b:x,p:nil,q:nil));v=x
+                case .quad(let p,let x): parts.append(Edge(a:v,b:x,p:p,q:nil));v=x
+                case .cubic(let p,let q,let x): parts.append(Edge(a:v,b:x,p:p,q:q));v=x
+                case .close: parts.append(Edge(a:v,b:start,p:nil,q:nil));v=start
+                }
+            }
+            return parts
+        }
+        var index=0
+        for i in drawing.shapes.indices {
+            let a=edges(skin.source.shapes[i]),b=edges(skin.corrected.shapes[i]),c=edges(posed.shapes[i])
+            let split=edges(plan.art.shapes[i]),surface=edges(drawing.shapes[i])
+            guard a.count==b.count,a.count==c.count,split.count==surface.count else { throw InkError.path }
+            var cursor=0
+            for j in a.indices {
+                var from=0.0
+                while from<1 {
+                    guard plan.spans.indices.contains(index),surface.indices.contains(cursor) else { throw InkError.path }
+                    let length=plan.spans[index]
+                    guard length>0,from+length<=1 else { throw InkError.path }
+                    for t in [0.25,0.5,0.75,1.0] {
+                        let position=from+t*length
+                        let rest=a[j].at(position),sample=b[j].at(position)
+                        let expected=Self.skin(at:rest,grid:skin.grid,mesh:skin.mesh,transforms:skin.transforms).apply(sample)
+                        let old=c[j].at(position).distance(to:expected)
+                        let new=surface[cursor].at(t).distance(to:expected)
+                        let delta=split[cursor].at(t).distance(to:rest)
+                        guard delta<0.000001,old.isFinite,new.isFinite else { throw InkError.path }
+                        audit.count+=1
+                        audit.rest=max(audit.rest,delta)
+                        audit.source+=old*old
+                        audit.curved+=new*new
+                        audit.originalPeak=max(audit.originalPeak,old)
+                        audit.curvedPeak=max(audit.curvedPeak,new)
+                    }
+                    from+=length
+                    index+=1
+                    cursor+=1
+                }
+            }
+            guard cursor==split.count else { throw InkError.path }
+        }
+        guard index==plan.spans.count,audit.count>0 else { throw InkError.path }
+        return audit
+    }
+
     // Compare the two solvers on the live film, including inverse edits.
     static func reference(_ layer:Layer,in pose:Pose) -> VectorPointPose? {
         VectorPointPose(layer:layer,pose:pose,direct:false)
@@ -405,20 +684,7 @@ struct VectorPointPose {
             let u = (point.x - grid.bounds.minX) / max(0.000001, grid.bounds.width)
             let v = (point.y - grid.bounds.minY) / max(0.000001, grid.bounds.height)
             guard u.isFinite, v.isFinite else { return .identity }
-            let triangle = MeshBuilder.triangle(at:point,bounds:grid.bounds,columns:grid.columns,rows:grid.rows)
-            let mesh=meshForSkinning()
-            var values = Array(repeating: 0.0, count: 6)
-            for (index, factor) in triangle where factor > 0 {
-                let vertex = mesh.vertices[index]
-                var total = 0.0
-                for (i, w) in zip(vertex.boneIndex, vertex.boneWeight) where w > 0 && transforms.indices.contains(i) {
-                    let m = transforms[i].array
-                    for k in 0..<6 { values[k] += m[k] * w * factor }
-                    total += w
-                }
-                if total < 0.001 { values[0] += factor; values[3] += factor }
-            }
-            return AffineTransform(array: values)
+            return Self.skin(at:point,grid:grid,mesh:meshForSkinning(),transforms:transforms)
         }
         #if ANIMUSE_FILM_HOST
         if !direct { _=meshForSkinning() }
@@ -438,6 +704,11 @@ struct VectorPointPose {
             }
         }
         bindings = table
+        if tween==nil,pins.entries.isEmpty,flexible.count>=2,
+           LimbCurveSamples.eligible(layer,base),base.pointTopology==sample.pointTopology {
+            paintSkin=PaintSkin(mesh:meshForSkinning(),grid:grid,transforms:transforms,
+                                source:base,corrected:sample)
+        }
         let positions = PointEditing.points(in: sample).map { (table[$0.ref] ?? .identity).apply($0.position) }
         posed = sample.replacingPositions(positions) ?? sample
     }
@@ -534,7 +805,7 @@ extension Layer {
     /// Bound liquid shapes must be composed *after* skinning their source
     /// handles, not by deforming a single pre-composited bitmap.
     var samplesVectorGeometry: Bool {
-        jointPatch?.liveFill == true || hasPointKeys || hasPaintKeys || hasSmartShapes || hasSmartPaint || art?.hasArtTracks == true || hasPointRig || (kind == .vector && (hasPoseOffsets || (!boundBoneIDs.isEmpty && tags.contains("local-rig:weighted")) || hasCurvers || art?.hasInk == true || (!boundBoneIDs.isEmpty && (art?.hasLiquidShapes == true || art?.hasBucketRegions == true))))
+        jointPatch?.liveFill == true || hasPointKeys || hasPaintKeys || hasSmartShapes || hasSmartPaint || art?.hasArtTracks == true || hasPointRig || (kind == .vector && (hasPoseOffsets || (!boundBoneIDs.isEmpty && (tags.contains("local-rig:weighted") || tags.contains(LimbCurveSamples.tag))) || hasCurvers || art?.hasInk == true || (!boundBoneIDs.isEmpty && (art?.hasLiquidShapes == true || art?.hasBucketRegions == true))))
     }
 
     public mutating func setLiquidShape(at index: Int, operation: LiquidOperation, rounding: Double = 0,
@@ -3324,7 +3595,7 @@ extension VectorPointPose {
     }
 
     func renderedSlots(layer: Layer, pose: Pose) throws -> VectorArt.DrawingSlots {
-        var surface=posed
+        var surface=paintSurface
         if layer.hasPointKeys,!layer.hasCurvers,!layer.hasSmartPaint,
            pose.switchDrawings[layer.id]==nil,let rest=layer.art,
            rest.shapes.count==posed.shapes.count,rest.shapes.contains(where:{ $0.motionShade != nil }),
@@ -4534,6 +4805,7 @@ enum EvaluatedFraming {
             let track:VectorPointAnimation?
             let binding:[Binding]
             let flexible:Flexible?
+            let curve:LimbCurveSamples?
             let corrections:[SmartShapeTrack]
             let pad:Double
             init?(_ layer:Layer,ink:Bool=false,bind:BindPose?=nil) {
@@ -4561,10 +4833,14 @@ enum EvaluatedFraming {
                     groups[slot,default:[]].append(i)
                 }
                 rest=guide.map(\.position)
+                curve=LimbCurveSamples.eligible(layer,art) ? LimbCurveSamples(art,points:rest) : nil
                 if elastic.isEmpty { self.flexible=nil }
                 else {
-                    guard let bind,let mesh=Flexible(layer,bind:bind,bones:bones,count:flexible,
-                                                         points:rest,indices:elastic) else { return nil }
+                    let input=curve?.rest ?? rest
+                    let slots=curve==nil ? elastic : Array(input.indices)
+                    guard curve==nil || groups.isEmpty,
+                          let bind,let mesh=Flexible(layer,bind:bind,bones:bones,count:flexible,
+                                                     points:input,indices:slots) else { return nil }
                     self.flexible=mesh
                 }
                 let topology=art.pointTopology
@@ -4598,6 +4874,10 @@ enum EvaluatedFraming {
                         }
                     }
                     for i in points.indices { points[i]+=delta[i] }
+                }
+                if let curve {
+                    guard let expanded=curve.evaluate(points) else { return nil }
+                    points=expanded
                 }
                 flexible?.apply(&points,in:pose)
                 for group in binding {
@@ -4653,7 +4933,7 @@ enum EvaluatedFraming {
             var remaining=200_000
             for layer in project.layers where remaining>0 && ids.contains(layer.id) {
                 if let part=Part(layer,bind:bind) {
-                    let cost=part.rest.count+(part.flexible?.taps.count ?? 0)
+                    let cost=part.rest.count+(part.flexible?.taps.count ?? 0)+(part.curve?.rest.count ?? 0)
                     guard cost<=remaining else { continue }
                     plans[layer.id]=part
                     remaining-=cost
@@ -4670,6 +4950,7 @@ enum EvaluatedFraming {
         }
         #if ANIMUSE_FILM_HOST
         func boundInk(_ id:UUID) -> Bool { ink[id]?.direct != nil }
+        func curved(_ id:UUID) -> Bool { parts[id]?.curve != nil }
         func boundPaint(_ id:UUID) -> Bool {
             guard let plan=parts[id] else { return false }
             return plan.flexible != nil || !plan.corrections.isEmpty
