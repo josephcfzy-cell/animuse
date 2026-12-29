@@ -246,6 +246,7 @@ enum DirectorStage {
     static func stageLocations(_ locations:[String],cuts:[Range<Int>],cinematic:Bool = false,in p:inout Project,
                                originalSets:[String:DirectorScenery]? = nil,productionMarks:[String:[Int]]? = nil,
                                ground:[String:[DirectorScenery.FootProbe]] = [:],
+                               landings:[String:[DirectorScenery.Landing]] = [:],
                                look:DirectorBoard.OriginalLook? = nil,wind:Wind? = nil) throws {
         guard locations.count == cuts.count, !locations.isEmpty,
               let originalSets, Set(originalSets.keys) == Set(locations) else {
@@ -287,6 +288,9 @@ enum DirectorStage {
             if drawing.issuedInk==true { try drawing.checkSetCues(shots:exposures.count) }
             else { try DirectorSetDrawing.animate(drawing,in:&scene.layers,exposures:exposures,clock:p.frameClock,wind:wind) }
             try drawing.animateInk(in:&scene.layers,shots:exposures,clock:p.frameClock)
+            if let sites=landings[name] {
+                try drawing.checkMovingSupport(scene.layers,landings:sites,clock:p.frameClock)
+            }
             // The canvas background cannot switch at cuts. Store the sky in
             // each set so gradients also follow the exposure gates.
             if let gradient = scene.backgroundGradient {
@@ -11204,10 +11208,11 @@ enum DirectorStage {
         if includeScenery {
             checkpoint?("布置场景")
             let registration=board.originalLook==nil ? nil :
-                try DirectorScenery.registration(board:board,places:locations,brief:brief,using:blocking)
+                try DirectorScenery.registration(board:board,places:locations,brief:brief,using:blocking,cuts:cuts)
             try stageLocations(locations,cuts:cuts,
                                cinematic:FilmAgentStory.cinematicSet(brief),in:&p,originalSets:originalSets,
-                               productionMarks:registration?.marks,ground:registration?.feet ?? [:],look:board.originalLook,wind:wind)
+                               productionMarks:registration?.marks,ground:registration?.feet ?? [:],
+                               landings:registration?.landings ?? [:],look:board.originalLook,wind:wind)
         }
         if let originalProps {
             guard Set(originalProps.keys) == Set(board.shots.compactMap(\.prop)) else {

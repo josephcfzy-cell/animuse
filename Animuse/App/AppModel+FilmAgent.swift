@@ -1044,9 +1044,13 @@ extension AppModel {
             let links=saved.board.castLinks ?? []
             let cast=saved.board.cast.map(\.name)
             let citations=players.map(\.name)
-            guard Set(citations).subtracting(cast)==Set(links.map(\.citation)),
-                  links.count==Set(links.map(\.citation)).count else { throw FilmRequestError.failed }
+            let addressed=Set(links.map(\.citation))
+            guard Set(citations).subtracting(cast)==addressed.subtracting(cast),
+                  addressed.isSubset(of:Set(citations)),links.count==addressed.count else { throw FilmRequestError.failed }
             for row in links {
+                if let i=cast.firstIndex(of:row.citation) {
+                    guard row.actor==i,row.status == .samePerson else { throw FilmRequestError.failed }
+                }
                 let valid=row.actor.map { cast.indices.contains($0) } ?? false
                 guard row.status == .samePerson ? valid : row.actor==nil else { throw FilmRequestError.failed }
             }
@@ -2592,7 +2596,7 @@ extension AppModel {
                         let places = try FilmAgentStory.locations(brief,board:board)
                         let focus = DirectorStage.foregroundFocusLocations(brief,board:board,places:places)
                         let requestedLayers = try DirectorStage.focusRequirements(brief,board:board,places:places)
-                        let registration=board.originalLook==nil ? nil : try DirectorScenery.registration(board:board,places:places,brief:brief)
+                        let registration=board.originalLook==nil ? nil : try DirectorScenery.registration(board:board,places:places,brief:brief,cuts:board.cuts(seconds))
                         if isEpisode {
                             progress?.locationDraftVersion=1
                             lockedSets = try FilmEpisodeSetArchive.reuse(authored:authoredLocations,places:places,
@@ -2633,7 +2637,7 @@ extension AppModel {
                                     do {
                                         try existing.checkSetCues(shots:localShots)
                                         try existing.checkSurfaceCues(board,places:places,location:name)
-                                        _ = try existing.productionEvidence(marks:marks,requiresFocusForeground:needsForeground,focus:required,ground:ground)
+                                        _ = try existing.productionEvidence(marks:marks,requiresFocusForeground:needsForeground,focus:required,ground:ground,landings:registration?.landings[name] ?? [])
                                         continue
                                     } catch is CancellationError { throw CancellationError() }
                                     catch {
@@ -2665,13 +2669,13 @@ extension AppModel {
                                         try $0.checkSetCues(shots:localShots,fresh:board.novelLayout==true)
                                         try $0.checkSurfaceCues(board,places:places,location:name)
                                         if let marks {
-                                            _ = try $0.productionEvidence(marks:marks,requiresFocusForeground:needsForeground,focus:required,ground:ground)
+                                            _ = try $0.productionEvidence(marks:marks,requiresFocusForeground:needsForeground,focus:required,ground:ground,landings:registration?.landings[name] ?? [])
                                         } else {
                                             _ = try $0.layers(requiresFocusForeground:needsForeground,focus:required)
                                         }
                                     }
                                 if let marks {
-                                    let proof=try set.productionEvidence(marks:marks,requiresFocusForeground:needsForeground,focus:required,ground:ground)
+                                    let proof=try set.productionEvidence(marks:marks,requiresFocusForeground:needsForeground,focus:required,ground:ground,landings:registration?.landings[name] ?? [])
                                     filmAgent.steps.append("精制布景 · "+name+" · 远/中/近景有效格 \(proof.far)/\(proof.mid)/\(proof.near) · \(proof.markCount) 个站位")
                                 } else { filmAgent.steps.append("原创布景 · " + name) }
                             }
@@ -2828,7 +2832,7 @@ extension AppModel {
                                         let result=try drawing.checked()
                                         let parts=result.parts
                                         try board.requireFaceScale(i,parts:parts,cels:result.poses)
-                                        quality=try board.inspectInk(i,parts:parts,pieces:drawing.pieces,tracking:tracking)
+                                        quality=try board.inspectInk(i,parts:parts,pieces:drawing.pieces,tracking:tracking,cuts:trial.cuts)
                                         if DirectorPartLayout.issuedOrder(parts),board.shots.contains(where:{
                                             $0.stagedMotion.contains(where:{ $0.actor==i }) || $0.avoidActorOverlap==true
                                         }) {
@@ -2858,7 +2862,7 @@ extension AppModel {
                                     validate:{ drawing in
                                         let parts = try drawing.parts()
                                         try board.requireFaceScale(i,parts:parts,cels:[])
-                                        quality=try board.inspectInk(i,parts:parts,pieces:drawing.pieces,tracking:tracking)
+                                        quality=try board.inspectInk(i,parts:parts,pieces:drawing.pieces,tracking:tracking,cuts:trial.cuts)
                                         if DirectorPartLayout.issuedOrder(parts),board.shots.contains(where:{
                                             $0.stagedMotion.contains(where:{ $0.actor==i }) || $0.avoidActorOverlap==true
                                         }) {
@@ -3484,7 +3488,13 @@ extension AppModel {
                         if let edits=issue.replace,!edits.isEmpty {
                             filmAgent.steps.append("模型替换 \(edits.count) 笔掌部旧稿，保留其他原画及绑定")
                         }
-                        filmAgent.steps.append(count==0 ? "模型保留原持握画稿" : "模型按实测握点补画 \(count) 笔手部细节")
+                        if issue.objectOver==true {
+                            filmAgent.steps.append("模型将道具画面移到手部之前，保留原握点")
+                        }
+                        if let rows=issue.reveal,!rows.isEmpty {
+                            filmAgent.steps.append("核对 \(rows.count) 个持物特写的指定细节可见度")
+                        }
+                        filmAgent.steps.append(count==0 ? "模型保留原持握笔画" : "模型按实测握点补画 \(count) 笔手部细节")
                     }
                 }
             }
@@ -3605,7 +3615,7 @@ extension AppModel {
                         var shotRepair=try DirectorShotRepair.plan(findings,board:board,brief:brief)
                         var revisedSources = script.sources
                         var revisedAngles = script.actorAngles
-                        let revised = try await reviewer.repairVisualAssets(findings,brief:brief,board:board,sets:originalSets,props:originalProps,shotRepair:shotRepair,wardrobe:wardrobeByActor,
+                        let revised = try await reviewer.repairVisualAssets(findings,brief:brief,board:board,sets:originalSets,props:originalProps,cuts:board.cuts(seconds),shotRepair:shotRepair,wardrobe:wardrobeByActor,
                             lockedSets:Set(lockedSets.keys),lockedProps:Set(lockedProps.keys),redrawActor:{ i,angle,scope in
                             guard revisedSources.indices.contains(i) else { throw DirectionFailure("找不到需返修的角色原画。") }
                             let savedActor = progress?.actors[i]

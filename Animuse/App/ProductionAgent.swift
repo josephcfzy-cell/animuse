@@ -468,7 +468,7 @@ struct DirectorBoard: Codable, Equatable {
 
     /// An eye group can blink without a pupil, but when the *artist* also
     /// assigned a gaze target, every exposed eye must be able to track it.
-    func inspectInk(_ actor:Int,parts:[DirectorPart],pieces:[DirectorDrawing.Piece],tracking:Bool) throws -> DirectorDrawing.OriginalArtQuality? {
+    func inspectInk(_ actor:Int,parts:[DirectorPart],pieces:[DirectorDrawing.Piece],tracking:Bool,cuts:[Range<Int>] = []) throws -> DirectorDrawing.OriginalArtQuality? {
         var quality:DirectorDrawing.OriginalArtQuality?
         for part in parts {
             if let strip=part.trail {
@@ -528,21 +528,35 @@ struct DirectorBoard: Codable, Equatable {
         }
         if let first=failures.first {
             guard failures.count>1 else { throw first }
+            // Never merge a local registration with a structural patch.
+            // The combined layer list can exceed the repair contract and
+            // would discard accepted contours for a numeric index error.
+            let priority=failures.first { issue in
+                if case .eyeBinding?=issue.correction { return true }
+                return false
+            } ?? failures.first { issue in
+                if case .seams?=issue.correction { return true }
+                return false
+            }
+            if let priority {
+                #if ANIMUSE_GLM_LIVE
+                print("Online sequential repair · \(failures.count) faults · first \(priority.correction?.label ?? "-")")
+                #endif
+                throw priority
+            }
             var names=Set<String>()
             for error in failures {
-                if case .eyeBinding?=error.correction { names.insert("头");continue }
                 if case let .shade(layer,_)?=error.correction { names.insert(layer);continue }
-                if case let .seams(layers)?=error.correction {
-                    names.formUnion(layers)
-                    if layers==["躯干"] { names.insert("头") }
-                    continue
-                }
                 guard case let .parts(chosen)?=error.correction else { throw first }
                 names.formUnion(chosen)
             }
             guard (1...4).contains(names.count) else { throw first }
             let ordered=pieces.map(\.part).filter(names.contains)
             throw DirectionFailure(failures.map(\.message).joined(separator:"\n"),redraw:.parts(ordered))
+        }
+        if measuredStageMotion,parts.contains(where:{ $0.inkMovement != nil }) {
+            guard cuts.count==shots.count else { throw DirectorInk.required }
+            try DirectorDrawing.verifyAttachments(parts,cuts:cuts,offset:DirectorDrawing.stageOffset(pieces.flatMap(\.paths)))
         }
         return quality
     }
@@ -2616,6 +2630,7 @@ struct DirectorBoard: Codable, Equatable {
     }
     var castLinks:[CastLink]? = nil
     var projectedJoints:Bool { (drawingVersion ?? 0)>=1 }
+    var measuredStageMotion:Bool { (drawingVersion ?? 0)>=9 }
     var issuedElbows:Bool { (drawingVersion ?? 0)>=8 }
     var issuedMeetings:Bool { (drawingVersion ?? 0)>=7 }
     var issuedSeries:Bool { (drawingVersion ?? 0)>=6 }
@@ -3339,11 +3354,24 @@ struct DirectorBoard: Codable, Equatable {
         }
         let links=castLinks ?? []
         let scope=DirectorInk.Correction.fields(.citations(required))
-        guard links.count==missing.count,Set(links.map(\.citation))==missing else {
+        // A literal name may be explicitly acknowledged by the model.
+        // Keep the acknowledgement in the signed board only when the
+        // claimed actor is that exact name. Never infer aliases.
+        let references=Set(links.map(\.citation))
+        let redundant=references.intersection(names)
+        guard links.count==references.count,references.isSubset(of:Set(required)),
+              references.subtracting(names)==missing,
+              redundant.isEmpty || measuredStageMotion else {
             let positions=required.indices.filter { missing.contains(required[$0]) }
             throw DirectionFailure("候选提及中尚未用作角色名的下标为 \(positions)，从 0 开始。请逐项按原文判断。确实在场的不同人物要保留，别称、未出场者或非人物请在 castLinks 中逐项说明，不要为凑人数增加演员。",redraw:scope)
         }
         for link in links {
+            if redundant.contains(link.citation) {
+                guard link.status == .samePerson,let i=link.actor,cast.indices.contains(i),
+                      cast[i].name==link.citation else {
+                    throw DirectionFailure("castLinks 中的演员本名须与该演员序号一致，已用作角色名的引用可直接省略。",redraw:scope)
+                }
+            }
             switch link.status {
             case .samePerson:
                 guard let i=link.actor,cast.indices.contains(i) else {
@@ -4565,9 +4593,9 @@ struct DirectorBoard: Codable, Equatable {
         }
     }
 
-    private func checkDrawingCues() throws {
+    func checkDrawingCues() throws {
         guard let movingInk else { return }
-        let bad=DirectionFailure("movingInk 每个角色最多 4 个独立层。同一部件只出现一次。每项给出 actor 序号（从 0 起）、part、event 与需实际运动的 shots 镜号数组（从 1 起，递增）。part 为独立编号层或单独带骨链的衣带、尾。没有需要独立变化的笔墨就交空数组。")
+        let bad=DirectionFailure("movingInk 每个角色最多 4 个独立层。同一部件只出现一次。每项给出 actor 序号（从 0 起）、part、event 与需实际运动的 shots 镜号数组（从 1 起，递增）。part 为独立编号层或单独带骨链的衣带、尾。没有需要独立变化的笔墨就交空数组。",redraw:.fields(.attachments))
         guard movingInk.count<=cast.count*4 else { throw bad }
         var names=[Int:Set<String>]()
         for cue in movingInk {
@@ -5264,7 +5292,7 @@ struct DirectorService {
         let drawing = type == DirectorDrawing.self || type == DirectorDrawing.Speaking.self
         let glm=CloudWire.GLM54Messages.matches(wire,url,model)
         let ink=DirectorInk.medium(for:type)
-        let standardAttempts = type == DirectorBoard.self || ink != nil || balance || framing || handling || (glm && (contactPass || embrace || meeting)) ? 3 : 2
+        let standardAttempts = type == DirectorBoard.self || ink != nil || balance || framing || handling || (glm && (contactPass || embrace || meeting || handInk)) ? 3 : 2
         // A successful movement repair can expose an independent framing
         // issue. Permit only short metadata corrections beyond the usual
         // three attempts. No additional full drawing can be requested.
@@ -5296,7 +5324,15 @@ struct DirectorService {
         // remaining opportunity to repair reach at actual shot speed.
         var keyCredit:Int { keyRequests>0 ? 1 : 0 }
         var exposureCredit=0,gradeCredit=0
-        var paintLimit:Int { regularLimit+extra+submittedCuts.count+keyCredit+exposureCredit+gradeCredit }
+        // Index-only repairs do not consume the opportunity to fix
+        // geometry first measurable after the index has been approved.
+        var registrationReceipts=Set<String>()
+        // Continue scanning a large signed sheet only while the model
+        // has actually cleared a complete batch of different addresses.
+        let maxContinuations=drawing ? 5 : 0
+        var continuations=0
+        var completedRows=Set<String>()
+        var paintLimit:Int { regularLimit+extra+submittedCuts.count+keyCredit+exposureCredit+gradeCredit+registrationReceipts.count+continuations }
         // Facial registration is checked against the final accepted head.
         // Reserve two narrowly scoped revisions even after a long sequence
         // of limb repairs. These cannot request another body or head.
@@ -5363,7 +5399,7 @@ struct DirectorService {
             }
             return result
         }
-        for attempt in 1...(attempts+(layoutRepair ? 24 : (acting || finishing || drawing ? 1 : 0))) {
+        for attempt in 1...(attempts+(layoutRepair ? 24 : drawing ? 3+maxContinuations : (acting || finishing ? 1 : 0))) {
             guard attempt<=attempts else { break }
             try Task.checkCancellation()
             let label=type==DirectorNovelAdaptation.self ? "改编小说" : stage
@@ -5448,11 +5484,17 @@ struct DirectorService {
                 // Do not repeat a paid transport, hide authentication or TLS
                 // failures, or apply anything from a partial response.
                 if additive {
-                    var unavailable=(error as? URLError)?.code == .timedOut
+                    var unavailable=false
+                    switch (error as? URLError)?.code {
+                    case .timedOut,.networkConnectionLost,.cannotConnectToHost,.cannotFindHost,
+                         .notConnectedToInternet,.dnsLookupFailed,.resourceUnavailable:
+                        unavailable=true
+                    default: break
+                    }
                     if let issue=error as? FilmRequestError {
                         switch issue {
                         case .status(let code) where (500...599).contains(code): unavailable=true
-                        case .cutOff: unavailable=true
+                        case .cutOff,.timeout: unavailable=true
                         default: break
                         }
                     }
@@ -5474,6 +5516,7 @@ struct DirectorService {
             var baseAccepted=false
             var decoded=false
             var submitted:Data?
+            var paintedBatch=false
             do {
                 guard let a = raw.firstIndex(of:"{"), let b = raw.lastIndex(of:"}"), a < b else {
                     throw DirectionFailure("模型未返回完整 JSON。")
@@ -5500,8 +5543,13 @@ struct DirectorService {
                     #if ANIMUSE_GLM_LIVE
                     try await GLM54LiveTest.shared.confirmStrokes(draft,reply:response,final:document)
                     #endif
+                    paintedBatch=draft.faults.count==DirectorInk.StrokeDraft.capacity
+                    completedRows.formUnion(draft.faults.map(\.address))
                     heldStrokes=nil
-                } else { document=response }
+                } else {
+                    completedRows.removeAll()
+                    document=response
+                }
                 submitted=document
                 if balance {
                     guard document.count<=12000,
@@ -5568,7 +5616,7 @@ struct DirectorService {
                           let root=try JSONSerialization.jsonObject(with:document) as? [String:Any],
                           Set(root.keys).isSubset(of:names(DirectorGripInk.CodingKeys.self)),
                           root["paths"] != nil,root["split"] != nil else {
-                        throw DirectionFailure("局部只接受 paths、split 和可选 objectOver、extend、replace、under。不能替换角色、道具和持物关系。")
+                        throw DirectionFailure("局部只接受 paths、split 和可选 objectOver、extend、replace、under、reveal。不能替换角色、道具和持物关系。")
                     }
                 }
                 if eyePass,correction==nil {
@@ -5772,7 +5820,7 @@ struct DirectorService {
                     board.issuedWalking=novelLayout ? true : nil
                     board.issuedViews=novelLayout ? true : nil
                     board.issuedContacts=novelLayout ? true : nil
-                    board.drawingVersion=novelLayout ? 8 : nil
+                    board.drawingVersion=novelLayout ? 9 : nil
                     if novelLayout,board.shots.contains(where:{ $0.footwork?.contains(where:{ $0.walk != nil })==true }) {
                         throw DirectionFailure("步行落点要等角色原画完成后按实际腿长提交，本轮请省略 walk。")
                     }
@@ -6004,6 +6052,18 @@ struct DirectorService {
                     default: break
                     }
                 }
+                if drawing,finishInk,decoded {
+                    // At most one credit per kind of prior local repair,
+                    // only after a valid reply and a different next fault.
+                    let latest=(error as? DirectionFailure)?.correction
+                    switch correction {
+                    case .eyeBinding?,.actorMotion?:
+                        if let correction,let latest,correction.label != latest.label {
+                            registrationReceipts.insert(correction.label)
+                        }
+                    default: break
+                    }
+                }
                 if attempt == attempts {
                     if additive { throw rejectedPass(reason) }
                     throw DirectionFailure(reason)
@@ -6014,11 +6074,18 @@ struct DirectorService {
                    layer==again,path==number,graded[layer]==1,let previous,correction?.input(previous) != nil {
                     gradeCredit=1
                 }
-                if (drawing || prop),attempt<paintLimit,let ink,lineRequests<2 {
+                if (drawing || prop),attempt<paintLimit,let ink,lineRequests<2+continuations || paintedBatch {
                     // Keep any enclosing part repair and its reference.
                     // A malformed mini-reply cannot become a new base.
                     let target=heldStrokes ?? submitted.flatMap { DirectorInk.StrokeDraft(ink,$0) }
-                    if let target {
+                    if let target,paintedBatch,continuations<maxContinuations,
+                       completedRows.isDisjoint(with:target.faults.map(\.address)) {
+                        continuations+=1
+                        #if ANIMUSE_GLM_LIVE
+                        print("Online pen continuation · \(completedRows.count) cleared · \(target.faults.count) new rows")
+                        #endif
+                    }
+                    if let target,lineRequests<2+continuations {
                         heldStrokes=target
                         lineRequests+=1
                         hint=lineRequests==1 ? "" : "\n请逐项按地址提交完整笔画。"+reason
@@ -6029,14 +6096,14 @@ struct DirectorService {
                     }
                 }
                 heldStrokes=nil
-                if attempt>=regularLimit+submittedCuts.count+keyCredit {
+                if attempt>=regularLimit+submittedCuts.count+keyCredit+registrationReceipts.count+continuations {
                     let fault=error as? DirectionFailure
                     let action=fault?.correction ?? (decoded ? nil : correction)
                     let canClose=detail && (polish ? action?.addressedLines==true : (fault?.close != nil || action?.localDrawing==true))
                     var canPaint=prop && action?.propOnly==true
                     if drawing {
                         switch action {
-                        case .eyeBinding?,.shade?,.seams?,.mouths?,.faceMap?,.limbs?,.actorMotion?: canPaint=true
+                        case .eyeBinding?,.shade?,.seams?,.mouths?,.faceMap?,.limbs?,.actorMotion?,.actorGround?: canPaint=true
                         case let .parts(names)?:
                             canPaint=names.count==1 || (groundFeet && names.count==2 && Set(names)==Set(["近腿","远腿"]))
                         default: break
@@ -6331,8 +6398,19 @@ struct DirectorService {
             return ("tls","\(stage)未能建立安全连接，请检查模型服务的 HTTPS 配置。")
         default: break
         }
+        if let code=(error as? URLError)?.code {
+            // Numeric public codes only. Some URL implementations put
+            // the entire request in their userInfo and description.
+            return ("connection-\(code.rawValue)","\(stage)的请求未完成，连接状态码 \(code.rawValue)，未自动重试。")
+        }
         if let error = error as? FilmRequestError {
             switch error {
+            case .timeout:
+                return ("timeout","\(stage)请求超时，未自动重试。")
+            case .failed:
+                return ("response-missing","\(stage)未获得可验证的模型响应。")
+            case .stale:
+                return ("configuration","工程或模型设置已变化。")
             case .status(401), .status(403):
                 return ("auth","\(stage)被模型服务拒绝，请核对密钥与模型权限。")
             case .status(429):
@@ -7513,7 +7591,7 @@ extension DirectorService {
     /// character rigs, camera and physical contacts are not silently changed.
     @MainActor
     func repairVisualAssets(_ findings:[DirectorVisualReview.Shot],brief:String,board:DirectorBoard,
-                            sets:[String:DirectorScenery],props:[String:DirectorPropDrawing],
+                            sets:[String:DirectorScenery],props:[String:DirectorPropDrawing],cuts:[Range<Int>]? = nil,
                             shotRepair:DirectorShotRepair? = nil,wardrobe:[Int:[String:String]] = [:],lockedSets:Set<String> = [],
                             lockedProps:Set<String> = [],
                             redrawActor: (@MainActor (Int,DirectorBoard.ActorAngle?,DirectorVisualReview.ArtScope) async throws -> Void)? = nil) async throws
@@ -7578,7 +7656,7 @@ extension DirectorService {
         let focus = DirectorStage.foregroundFocusLocations(brief,board:board,places:locations)
         let requestedLayers = try DirectorStage.focusRequirements(brief,board:board,places:locations)
         let registration=board.originalLook==nil || setNames.isEmpty ? nil :
-            try DirectorScenery.registration(board:board,places:locations,brief:brief)
+            try DirectorScenery.registration(board:board,places:locations,brief:brief,cuts:cuts)
         for name in setNames.sorted() {
             let correction = "\nVisual review rejected this set's appearance or lighting. Redraw this same named location, preserve the story, actor floor and continuity, and improve visual clarity and design. Do not alter cast or props."
             let needsForeground = focus.contains(name)
@@ -7593,7 +7671,7 @@ extension DirectorService {
                 try $0.checkSetCues(shots:locations.filter { $0==name }.count,fresh:board.novelLayout==true)
                 try $0.checkSurfaceCues(board,places:locations,location:name)
                 if let marks {
-                    _ = try $0.productionEvidence(marks:marks,requiresFocusForeground:needsForeground,focus:required,ground:ground)
+                    _ = try $0.productionEvidence(marks:marks,requiresFocusForeground:needsForeground,focus:required,ground:ground,landings:registration?.landings[name] ?? [])
                 } else {
                     _ = try $0.layers(requiresFocusForeground:needsForeground,focus:required)
                 }
@@ -8013,6 +8091,9 @@ extension DirectorService {
                         guard let set=combined as? DirectorScenery,indices.allSatisfy(set.pieces.indices.contains) else { throw issue }
                         names=indices.map { set.pieces[$0].name }
                         count=shots
+                    case let .actorMotion(layers)? where canvas.ink == .character:
+                        names=layers
+                        count=0
                     case let .parts(layers)? where canvas.ink == .character:
                         guard issue.message.contains("movement") else { throw issue }
                         names=layers
@@ -8410,9 +8491,18 @@ extension DirectorService {
 extension DirectorService {
     func directGripInk(_ window:DirectorGripInk.Window,brief:String) async throws -> DirectorGripInk? {
         do {
+            var targets:[[Int]]?
             let ink=try await ask(DirectorGripInk.self,system:DirectorGripInk.instructions,
                                   input:window.input(brief)) { reply in
-                try window.validate(reply)
+                let choice=try window.requestedReading(reply)
+                if let targets,choice != targets {
+                    throw DirectionFailure("已选特写笔号需保留，请仍交 reveal \(targets)，只修订前后关系和手的笔画。")
+                }
+                targets=choice
+                do { try window.validate(reply) }
+                catch let failure as DirectionFailure where !choice.isEmpty {
+                    throw DirectionFailure(failure.message+" 已选 reveal \(choice)，保持不变。")
+                }
             }
             try Task.checkCancellation()
             return ink

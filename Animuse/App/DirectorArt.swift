@@ -1415,6 +1415,12 @@ struct DirectorDrawing:Decodable {
         // A malformed motion payload is the last element decoded
         // after its art. A repair may only clear this precise failure.
         private(set) var pendingMotion=false
+        private(set) var pendingGround:String?
+        mutating func reviseGround(_ next:DirectorInk.Ground?) throws {
+            guard part=="躯干",directPaths,pendingGround != nil else { throw DirectorInk.Ground.invalid }
+            ground=try next?.compiled()
+            pendingGround=nil
+        }
         mutating func registerMovement(_ motion:DirectorInk.Movement) throws {
             guard directPaths,!paths.isEmpty,DirectorPartLayout.freeOwner(part) != nil,
                   inkFailure==nil || pendingMotion,motion.mount==nil,motion.joins==nil,
@@ -1456,10 +1462,18 @@ struct DirectorDrawing:Decodable {
                     underpaint=try hidden?.map(ink.compile)
                     if box.contains(.ground),try !box.decodeNil(forKey:.ground) {
                         attachment="ground"
-                        guard part=="躯干",let plate=try? box.decode(DirectorInk.Ground.self,forKey:.ground) else {
-                            throw DirectorInk.Ground.invalid
+                        guard part=="躯干" else { throw DirectorInk.Ground.invalid }
+                        // This independent strip must not interrupt decoding
+                        // of a signed colour or motion on the body itself.
+                        do {
+                            guard let plate=try? box.decode(DirectorInk.Ground.self,forKey:.ground) else {
+                                throw DirectorInk.Ground.invalid
+                            }
+                            ground=try plate.compiled()
+                        } catch let issue as DirectionFailure {
+                            guard decoder.userInfo[DirectorInk.allowRedraw] as? Bool==true else { throw issue }
+                            pendingGround=issue.message
                         }
-                        ground=try plate.compiled()
                     }
                     let acting=try decoder.container(keyedBy:ActingKeys.self)
                     if acting.contains(.shading),try !acting.decodeNil(forKey:.shading) {
@@ -1492,7 +1506,7 @@ struct DirectorDrawing:Decodable {
                             }
                             let path=context?.codingPath.compactMap { key -> String? in
                                 if let i=key.intValue { return "[\(i)]" }
-                                return ["keys","opacity","pivot","linear","run","pins"].contains(key.stringValue) ? key.stringValue : nil
+                                return ["keys","opacity","pivot","linear","run","pins","overEyes"].contains(key.stringValue) ? key.stringValue : nil
                             }.joined() ?? ""
                             #if ANIMUSE_GLM_LIVE
                             print("Online movement schema · \(path) · expected integer arrays")
@@ -1759,6 +1773,7 @@ struct DirectorDrawing:Decodable {
     Design any number of additional forms within 24 total pieces. Give each independently painted attachment a part ID made from its existing base name, a literal plus sign and a number 1–24, for instance 头+1 or 躯干+2. The ID attaches your own paths to that base, it selects no image. The number does NOT determine depth. Old named attachment IDs are accepted when already present on a supplied model sheet. Never name a new layer after an object.
     If an element has its own changing shape or position relative to the actor, put it in its own numbered layer. Draw the layer at rest overlapping its owner. You can animate up to four such layers right here, or in the final ink pass. For a visible change that contributes to the performance, including a fleeting mark on the face, draw that change separately. You decide the marks, the strokes that share one timing and when each is visible.
     On a numbered layer with a movingInk commitment, movement is required. Otherwise include it only on numbered layers you move. Use a JSON object with a keys array, six integers per row [shot,percent,dx,dy,degrees,scalePercent], shot 1-based from the supplied beat list, 2–8 ordered rows per affected shot from 0 to 100 percent. dx,dy relative to your drawing within ±160, clockwise degrees, scale 25–200 (100 unchanged). Optional pivot [x,y] or [fixedX,fixedY,freeX,freeY] in actor space. For exposure changes add opacity inside movement, one 0–100 integer per key. The first opacity holds before your first key. The last pose holds through unlisted shots. Never move the base head or torso this way. No run. Omit movement when the layer should stay still.
+    Preserve physical connections throughout a swing. Two separated roots in one piece will rotate around ONE shared pivot. If they bend independently, choose separate numbered pieces, or give movement.pins as 1–4 [x,y,radius] controls around the mobile ends with an extra dx,dy pair per pin on EVERY key. Positions in original drawing units. Keep displacement below half the radius, sum of overlapping displacement/radius below 0.6. Only for a deliberate story-motivated occlusion by a numbered head attachment, list the affected shot numbers in movement.overEyes. Otherwise keep exposed eyes legible.
     Use a single flat pieces array, back to front in the exact painter order you want on screen. Decide which layers pass behind or cover others in this view. Overlap each attachment with its base, and use part,x,y,paths and optional cel and movement on the attachment. For a movingInk commitment supply its keys in this pass. Its x,y are inside its own drawing. It shares the owner's motion and skin. Keep all joint and acting controls on base pieces and leave required facial features and contacts visible.
     If ground contact or a cast shadow is visible, paint it yourself. Only on 躯干, optionally include "ground" with keys paths (1–6 coloured closed contours) and opacity (one integer percent 1–100 shared by all paths, OR an array of integer percentages 1–100 in the exact order of paths). This separate plate follows the actor along the floor behind the body. Local floor coordinates x -240…240, y -96…96 with the floor line at 0. Match the actual stance, chosen light and view. Omit for no floor paint. No automatic shadow is added.
     Draw complete underlying forms. On a torso, leg or arm with a hidden gap, optionally draw the missing paint with "underpaint" on the body piece (1–4 extra closed path strings, same solid colours as that piece, fully behind the later artwork). These paths are separate from the indexed paths array. Omit if already complete.
@@ -3586,6 +3601,147 @@ struct DirectorDrawing:Decodable {
             }
             return best
         }
+    }
+
+    // Measure disconnected painted islands, including two separate
+    // masses on a single animated layer. Touching bounding boxes or
+    // one attached component cannot vouch for the others.
+    private struct JoinedPaint {
+        var lost=0
+        var total=0
+        var largest=0
+        var mark=Vec2.zero
+        var share:Double { Double(lost)/Double(max(1,total)) }
+
+        init(_ strokes:[ArtProbe],on driver:SupportIsland) throws {
+            let points=strokes.flatMap(\.ring)
+            guard !points.isEmpty else { return }
+            let box=Rect.bounding(points:points)
+            let step=max(0.65,max(box.width,box.height)/128)
+            guard !box.isEmpty,step.isFinite,step>0 else { return }
+            let w=Int(ceil(box.width/step))+4,h=Int(ceil(box.height/step))+4
+            let origin=Vec2(box.minX-1.5*step,box.minY-1.5*step)
+            var ink=try DirectorDrawing.coverage(strokes,origin:origin,step:step,width:w,height:h)
+            for start in ink.indices where ink[start] {
+                ink[start]=false
+                var queue=[start],cursor=0,touch=false
+                while cursor<queue.count {
+                    let i=queue[cursor]
+                    cursor+=1
+                    if !touch {
+                        let p=origin+Vec2(Double(i%w),Double(i/w))*step
+                        touch=driver.holds(p)
+                    }
+                    for q in [i-1,i+1,i-w,i+w] where ink.indices.contains(q) && ink[q] {
+                        ink[q]=false
+                        queue.append(q)
+                    }
+                }
+                total+=queue.count
+                if !touch {
+                    lost+=queue.count
+                    if queue.count>largest {
+                        largest=queue.count
+                        mark=origin+Vec2(Double(start%w),Double(start/w))*step
+                    }
+                }
+            }
+        }
+    }
+
+    /// The independent transform is applied before the common motion
+    /// of the parent bone. Compare both paints in that local frame.
+    static func verifyAttachments(_ parts:[DirectorPart],cuts:[Range<Int>],offset:Int) throws {
+        let painter=try artPainter(parts,angle:nil)
+        let fixed=Set(parts.filter { $0.inkMovement==nil }.map(\.joint))
+        let clock=FrameClock(nominal:24)
+        var budget=160_000,checks=0,readings=0
+        var failures=[String](),labels=[String]()
+        func point(_ p:Vec2) -> String { "[\(Int(p.x.rounded())),\(Int(p.y.rounded())-offset)]" }
+
+        for part in parts {
+            guard let motion=part.inkMovement,motion.displacementUnit==nil,
+                  let owner=DirectorPartLayout.freeOwner(part.joint) else { continue }
+            if motion.overEyes != nil,owner != "头" {
+                throw DirectionFailure("仅允许头部编号层在特意遮眼的镜头中指定 movement.overEyes。",redraw:.actorMotion([part.joint]))
+            }
+            let fixedPaint=painter.filter { $0.owner==owner && fixed.contains($0.layer) && $0.structural }
+            let driver=try SupportIsland(fixedPaint,owner:owner)
+            let original=painter.filter { $0.layer==part.joint && $0.structural }
+            let joined=try driver.map { try JoinedPaint(original,on:$0) }
+            var eyes=[(index:Int,sites:[Vec2])]()
+            if owner=="头",let head=parts.first(where:{ $0.joint=="头" }),
+               (part.inkIndex ?? -1)>(head.inkIndex ?? -1) {
+                let groups=head.eyeGroups ?? head.profileEye.map { [$0] } ?? []
+                for (i,g) in groups.enumerated() {
+                    guard g.range(in:head.art) != nil,let span=g.boxes(in:head.art)?.eye else { continue }
+                    let end=g.first+g.eye
+                    let range=(g.pupil>0 ? end-g.pupil : g.first)..<end
+                    let box=g.pupil==0 ? span : VectorArt(shapes:Array(head.art.shapes[range])).bounds
+                    let seen=readEye(range,in:box,painter:painter,composite:true).seen
+                    if seen.count>=2 { eyes.append((i,seen.map(\.point))) }
+                }
+            }
+            var layer=Layer(name:part.joint,kind:.vector,order:0,art:part.art,pivot:part.pivot,
+                            bounds:part.art.bounds,bindingMode:.rigid)
+            layer.tags.append("director:issued-layer")
+            try motion.bake(&layer,shots:cuts,clock:clock,budget:&budget,attachment:nil)
+            var broken=false,covered=Set<Int>()
+            for (j,cut) in cuts.enumerated() {
+                try Task.checkCancellation()
+                let keys=motion.keys.filter { $0[0]==j+1 }
+                // Explicit poses plus intervening poses. Also read the
+                // held pose on a cut with no independent motion.
+                var percents=Set(keys.map { Double($0[1]) })
+                for (a,b) in zip(keys,keys.dropFirst()) {
+                    percents.insert(Double(a[1]+b[1])*0.5)
+                }
+                if keys.isEmpty { percents.insert(0) }
+                for percent in percents.sorted() {
+                    let frame=Double(cut.lowerBound)+Double(cut.count-1)*percent/100
+                    let time=frame/clock.rate
+                    let opacity=layer.anim.opacity.value(at:time)
+                    guard opacity>=0.1,let art=layer.vectorArt(at:time) else { continue }
+                    checks+=1
+                    let location="\(part.joint) 第 \(j+1) 镜 \(percent)%"
+                    if !broken,let driver,let joined,joined.total>=12 {
+                        let paint=try artPainter([part.withArt(art)],angle:nil).filter(\.structural)
+                        let sample=try JoinedPaint(paint,on:driver)
+                        if sample.largest>=12,sample.share>joined.share+0.12 {
+                            broken=true
+                            failures.append(location+" 约 \(Int((sample.share*100).rounded()))% 的可见色面脱离 \(owner)。检查 \(point(sample.mark)) 附近的形体。")
+                        }
+                    }
+                    if !eyes.isEmpty,motion.overEyes?.contains(j+1) != true {
+                        let marks=art.shapes.map(DirectorScenery.ProductionContour.init)
+                        for eye in eyes where !covered.contains(eye.index) {
+                            readings+=1
+                            let clear=eye.sites.filter { p in
+                                var transmission=1.0
+                                for shape in marks where shape.contains(p) {
+                                    transmission*=1-shape.opacity*shape.color(p).a
+                                }
+                                return opacity*(1-transmission)<0.90
+                            }
+                            if clear.count*5<eye.sites.count {
+                                covered.insert(eye.index)
+                                let spot=eye.sites[eye.sites.count/2]
+                                failures.append(location+" 在第 \(eye.index+1) 只眼 \(point(spot)) 仅剩 \(clear.count)/\(eye.sites.count) 个眼部样本可见。")
+                            }
+                        }
+                    }
+                }
+            }
+            if broken || !covered.isEmpty { labels.append(part.joint) }
+        }
+        #if ANIMUSE_GLM_LIVE
+        if GLM54LiveTest.enabled {
+            print("Online attachment exposure · \(checks) poses · \(readings) eye checks · \(labels.count) moving layers to revise")
+        }
+        #endif
+        guard !labels.isEmpty else { return }
+        let note="按原画坐标重交 movement。保持连接与事件，复核转轴和位移。可用四坐标 pivot 让近端固定、远端随动。眼睛若因剧情刻意被遮挡，在 movement.overEyes 登记镜号。"
+        throw DirectionFailure(failures.joined(separator:" ")+note,redraw:.actorMotion(labels))
     }
 
     private static func verifyBodyContact(_ parts:[DirectorPart],painter:[ArtProbe],turns:Set<Int>) throws {
@@ -6443,7 +6599,7 @@ struct DirectorScenery: Codable, Sendable {
     static let instructions = """
     Draw one ORIGINAL production background for the supplied story and location. Return strict JSON only.
     Return an object with background (six hex digits) and pieces (an ordered array of objects with name and paths). Paths is a nonempty list of coloured path strings.
-    Use 3-12 named editable depth layers in painter order (far to near), 2-20 closed colored contours per layer, 12-100 total. Canvas 1920x1080, y down, support the supplied feet at their exact coordinates, otherwise use the floor in the shot. Compose the space and light from the story and approved direction. Keep moving actors, their carried props and captions out of the set. Preserve the stage marks, readable silhouettes and intended occlusion. For directional shading on an existing contour, optional piece field "lights":[{"path":0,"to":"334455","angle":90}] adds a native gradient to the zero-based contour. Use at most eight per piece, distinct path indices, 0–360 degrees. Optional "foreground":true on at most two pieces places that actual paint in front of actors. Never cover the face or main action. If depth and foot marks are given, frames and apertures may span the shot, leaving a genuine opening for the actor. Otherwise keep foreground low or along an edge. For an actual opening in a foreground piece, optional "cutouts" lists 1–4 closed contours inside that piece in the same path format. These subtract alpha. For translucent material, optional piece "opacity" is an integer from 10 to 100 percent. Apply it to the whole piece so overlapping paths share one translucent sheet. Omit it for opaque art. All other pieces are behind actors. Each path: six hex digits (no #), space, M x y followed by L x y, Q cx cy x y or C cx cy cx cy x y, finish Z. Absolute coordinates, coordinate bounds x -300...2220 y -300...1380. No SVG markup or external resources. The background color fills the whole stage.
+    Use 3-12 named editable depth layers in painter order (far to near), 2-20 closed colored contours per layer, 12-100 total. Canvas 1920x1080, y down, support the supplied feet at their exact coordinates, otherwise use the floor in the shot. Compose the space and light from the story and approved direction. Keep moving actors, their carried props and captions out of the set. Preserve the stage marks, readable silhouettes and intended occlusion. For directional shading on an existing contour, optional piece field "lights":[{"path":0,"to":"334455","angle":90}] adds a native gradient to the zero-based contour. Use at most one light per painted path with distinct zero-based indices, 0–360 degrees. Put intermediate colours and changes of opacity on the same light using ramp. Optional "foreground":true on at most two pieces places that actual paint in front of actors. Never cover the face or main action. If depth and foot marks are given, frames and apertures may span the shot, leaving a genuine opening for the actor. Otherwise keep foreground low or along an edge. For an actual opening in a foreground piece, optional "cutouts" lists 1–4 closed contours inside that piece in the same path format. These subtract alpha. For translucent material, optional piece "opacity" is an integer from 10 to 100 percent. Apply it to the whole piece so overlapping paths share one translucent sheet. Omit it for opaque art. All other pieces are behind actors. Each path: six hex digits (no #), space, M x y followed by L x y, Q cx cy x y or C cx cy cx cy x y, finish Z. Absolute coordinates, coordinate bounds x -300...2220 y -300...1380. No SVG markup or external resources. The background color fills the whole stage.
     """
     struct FocusLayers: Sendable {
         var foreground = Set<String>()
@@ -6597,7 +6753,7 @@ struct DirectorScenery: Codable, Sendable {
                 remapped.path=path
                 return remapped
             }
-            let lightsKept = Array(validLights.prefix(8))
+            let lightsKept = issuedInk==true ? validLights : Array(validLights.prefix(8))
             lights += originalLights.count - lightsKept.count
             // The name is what the editor lists the layer by. One that is
             // missing, too long, invisible or already taken gives way to the
@@ -6671,6 +6827,47 @@ struct DirectorScenery: Codable, Sendable {
             cut.minY > bounds.minY && cut.maxY < bounds.maxY
     }
 
+    // Each path already has one editable gradient slot. A cap on the
+    // number of paths bounds both memory and shader work. Independent
+    // surfaces need not compete for an arbitrary first eight places.
+    private func checkLightRows() throws {
+        var failed=[String](),reasons=[String]()
+        for (layer,piece) in pieces.enumerated() {
+            guard let lights=piece.lights,!lights.isEmpty else { continue }
+            guard lights.count<=192 else { throw DirectionFailure("lights 数量过多，每个已画路径最多一次。") }
+            let grouped=Dictionary(grouping:lights.indices,by:{ lights[$0].path })
+            for (slot,light) in lights.enumerated() {
+                let address="\(layer)#\(slot)"
+                var why:String?
+                if !piece.paths.indices.contains(light.path) {
+                    why="path \(light.path) 不在本层 0…\(piece.paths.count-1)"
+                } else if (grouped[light.path]?.count ?? 0)>1 {
+                    why="第 \(light.path) 笔重复指定，请选择一条色阶并撤回其他冲突项"
+                } else if light.field != nil || !(0...360).contains(light.angle) ||
+                            light.to.range(of:#"^[A-Fa-f0-9]{6}$"#,options:.regularExpression)==nil {
+                    why="核对 to、angle、path，省略 field"
+                } else if light.axis != nil || light.radial != nil || light.ramp != nil ||
+                            light.alpha != nil || light.end != nil {
+                    do {
+                        guard let pigment=try light.pigment() else { throw DirectorInk.required }
+                        var probe=VectorShape(fillHex:"#000000",commands:[])
+                        try pigment.paint(&probe,scene:true,probe:true)
+                    } catch let issue as DirectionFailure { why=issue.message }
+                }
+                if let why {
+                    failed.append(address)
+                    if reasons.count<12 { reasons.append(address+" "+why) }
+                }
+            }
+        }
+        guard !failed.isEmpty else { return }
+        #if ANIMUSE_GLM_LIVE
+        print("Online light conflicts · \(failed.count) records · \(Array(failed.prefix(12)))")
+        #endif
+        throw DirectionFailure("场景 lights 仅修正下列层号#色阶序号，均从 0 起。"+reasons.joined(separator:"。"),
+                               redraw:.lightRows(failed))
+    }
+
     func layers(requiresFocusForeground: Bool = false,focus:FocusLayers = .init()) throws -> [Layer] {
         // The same text is the model's correction hint. It names the rule and
         // the layer by number, never the provider's own words.
@@ -6688,6 +6885,7 @@ struct DirectorScenery: Codable, Sendable {
         guard pieces.filter({ $0.foreground == true }).count <= 2 else { throw invalid("标 foreground 的图层最多 2 层",planes:true) }
         let total = pieces.reduce(0) { $0+$1.paths.count }
         guard (12...320).contains(total) else { throw invalid("轮廓总数需为 12–320，当前 \(total)") }
+        if issuedInk==true { try checkLightRows() }
         let sky = VectorShape(fillHex:"#"+background,commands:Shapes.rect(Rect(minX:-300,minY:-300,maxX:2220,maxY:1380)))
         var result = [DirectorStage.vector("原创底色",[sky],-900)]
         for (index,piece) in pieces.enumerated() {
@@ -6708,7 +6906,7 @@ struct DirectorScenery: Codable, Sendable {
             guard art.shapes.count == piece.paths.count, !art.bounds.isEmpty else { throw invalid("\(which)的轮廓无法解析") }
             var shapes = art.shapes
             let lights = piece.lights ?? []
-            guard lights.count <= 8, Set(lights.map(\.path)).count == lights.count else {
+            guard (issuedInk==true || lights.count<=8),Set(lights.map(\.path)).count==lights.count else {
                 throw invalid("\(which)的 lights 最多 8 条，path 不能重复")
             }
             for light in lights {
@@ -6977,18 +7175,25 @@ extension DirectorScenery {
             return "x=\(x) (y 846 / 876 / 906)"
         }
     }
+    struct Landing:Sendable {
+        let cut:Range<Int>
+        let paths:[(start:Double,end:Double,y:Int)]
+    }
     struct Registration {
         var marks=[String:[Int]]()
         var feet=[String:[FootProbe]]()
+        var landings=[String:[Landing]]()
     }
     static func registration(board:DirectorBoard,places:[String],brief:String,
-                             using plan:[FilmSceneContinuity.Staging]?=nil) throws -> Registration {
+                             using plan:[FilmSceneContinuity.Staging]?=nil,cuts:[Range<Int>]?=nil) throws -> Registration {
         let staging=try plan ?? FilmSceneContinuity.plan(board,brief:brief,places:places)
         guard staging.count==places.count else { throw DirectionFailure("场地和镜头站位不对应。") }
         var values=[String:Set<Int>]()
         var feet=[String:Set<FootProbe>]()
+        var landings=[String:[Landing]]()
         for i in places.indices {
             let row=staging[i],name=places[i]
+            var paths=[(start:Double,end:Double,y:Int)]()
             for (j,pair) in zip(row.start,row.end).enumerated() {
                 let (a,b)=pair
                 guard (0...100).contains(a),(0...100).contains(b) else {
@@ -6999,16 +7204,22 @@ extension DirectorScenery {
                     guard let ys=row.floorY,ys.indices.contains(j) else {
                         throw DirectionFailure("第 \(i+1) 镜未给出演员 \(j) 的落地纵坐标。")
                     }
+                    paths.append((Double(a)*19.2,Double(b)*19.2,ys[j]))
                     for x in [a*192,(a+b)*96,b*192] {
                         feet[name,default:[]].insert(.init(tenths:x,y:ys[j]))
                     }
                 }
             }
+            if board.measuredStageMotion,let cuts {
+                guard cuts.count==places.count,cuts[i].lowerBound>=0,cuts[i].count>=2,
+                      paths.count==board.cast.count else { throw DirectorInk.required }
+                landings[name,default:[]].append(.init(cut:cuts[i],paths:paths))
+            }
         }
         let sorted=feet.mapValues { set in set.sorted {
             $0.tenths==$1.tenths ? ($0.y ?? 0)<($1.y ?? 0) : $0.tenths<$1.tenths
         } }
-        return Registration(marks:values.mapValues { $0.sorted() },feet:sorted)
+        return Registration(marks:values.mapValues { $0.sorted() },feet:sorted,landings:landings)
     }
 
     static func productionMarks(board:DirectorBoard,places:[String],brief:String) throws -> [String:[Int]] {
@@ -7189,7 +7400,7 @@ extension DirectorScenery {
                     throw DirectionFailure("运动色层请单独分层，不要把带镂空的遮片与运动路径混合。")
                 }
                 do {
-                    guard track.opacity==nil else { throw DirectionFailure("场景层不能在 movement 内写 opacity。") }
+                    guard track.opacity==nil,track.overEyes==nil else { throw DirectionFailure("场景层不能在 movement 内写 opacity 或 overEyes。") }
                     try track.checkBinding(item.paths,shots:shots,attachment:item.attachment)
                     if fresh { try track.requireMountDecision() }
                     try checkJoins(i)
@@ -7248,9 +7459,15 @@ extension DirectorScenery {
     }
 
     func productionEvidence(marks:[Int],requiresFocusForeground:Bool = false,
-                            focus:FocusLayers = .init(),ground:[FootProbe] = []) throws -> ProductionEvidence {
-        let native=try layers(requiresFocusForeground:requiresFocusForeground,focus:focus)
-        return try measureProduction(native,marks:marks,ground:ground)
+                            focus:FocusLayers = .init(),ground:[FootProbe] = [],landings:[Landing] = []) throws -> ProductionEvidence {
+        var native=try layers(requiresFocusForeground:requiresFocusForeground,focus:focus)
+        let evidence=try measureProduction(native,marks:marks,ground:ground)
+        if issuedInk==true,!landings.isEmpty,pieces.contains(where:{ $0.movement != nil }) {
+            let clock=FrameClock(nominal:24)
+            try animateInk(in:&native,shots:landings.map(\.cut),clock:clock)
+            try checkMovingSupport(native,landings:landings,clock:clock)
+        }
+        return evidence
     }
 
     // Character readback and scenery visibility must grade the same
@@ -8713,6 +8930,119 @@ extension DirectorScenery {
         return SupportReport(points:probes,layers:common.sorted(),evidence:notes.joined(separator:"\n"))
     }
 
+    private typealias CompositeHit = (plate:Int,contour:Int,weight:Double,delta:Double)
+    private func readable(_ hit:CompositeHit) -> Bool { hit.weight>=0.20 && hit.delta>=0.045 }
+    private func composite(at point:Vec2,plates:[ProductionPiece],over initial:HexColor.RGBA,
+                           offstage:Set<Int> = []) -> [CompositeHit] {
+        func delta(_ a:HexColor.RGBA,_ b:HexColor.RGBA) -> Double {
+            max(abs(a.r-b.r),max(abs(a.g-b.g),abs(a.b-b.b)))
+        }
+        var hits=[CompositeHit]()
+        var color=initial
+        for (i,plate) in plates.enumerated() where !offstage.contains(i) {
+            guard let (shape,ink)=plate.hit(point) else { continue }
+            let alpha=plate.opacity*ink.a
+            guard alpha>0 else { continue }
+            let q=1-alpha,contrast=delta(color,ink)
+            if alpha>=1 { hits.removeAll(keepingCapacity:true) }
+            else {
+                for j in hits.indices { hits[j].weight *= q; hits[j].delta *= q }
+            }
+            hits.append((i,shape,alpha,contrast*alpha))
+            color = .init(r:color.r*q+ink.r*alpha,g:color.g*q+ink.g*alpha,b:color.b*q+ink.b*alpha,a:1)
+        }
+        return hits
+    }
+
+    // Use the exposure data that actually goes into Layer, including
+    // attachment runs, held cuts and the model's local deformation.
+    // The check changes neither the staging nor the drawing.
+    func checkMovingSupport(_ native:[Layer],landings:[Landing],clock:FrameClock) throws {
+        guard issuedInk==true,!landings.isEmpty,pieces.contains(where:{ $0.movement != nil }) else { return }
+        let rest=try productionPlates(native)
+        let background=HexColor.parse(self.background)
+        var moving=[(slot:Int,id:Int,layer:Layer)]()
+        for (slot,plate) in rest.enumerated() {
+            guard let id=pieces.firstIndex(where:{ $0.name==plate.name }),pieces[id].movement != nil else { continue }
+            guard let layer=native.first(where:{ $0.name==plate.name && $0.tags.contains("film-original-set") }),
+                  layer.hasPointKeys else { throw DirectorInk.required }
+            moving.append((slot,id,layer))
+        }
+        func support(_ plates:[ProductionPiece],_ p:Vec2) -> CompositeHit? {
+            composite(at:p,plates:plates,over:background).last {
+                readable($0) && !plates[$0.plate].foreground && plates[$0.plate].depth != .far
+            }
+        }
+        var samples=0,changed=Set<Int>(),notes=[String]()
+        for (j,site) in landings.enumerated() {
+            let n=site.cut.count-1
+            guard n>0 else { throw DirectorInk.required }
+            // Sample both real exposures and exact fractional keys. A
+            // moving set can hold its last pose through a later visit.
+            let start=Double(site.cut.lowerBound)
+            var offsets=Set([0.0,Double(n)])
+            for item in moving {
+                for key in pieces[item.id].movement?.keys ?? [] where key[0]==j+1 {
+                    let t=Double(n)*Double(key[1])/100
+                    offsets.insert(t)
+                }
+            }
+            let ordered=offsets.sorted()
+            for (a,b) in zip(ordered,ordered.dropFirst()) {
+                offsets.insert(((a+b)*0.5).rounded())
+            }
+            for t in stride(from:0,through:n,by:max(1,n/8)) { offsets.insert(Double(t)) }
+            for t in offsets.sorted() {
+                try Task.checkCancellation()
+                var exposed=rest
+                let time=(start+t)/clock.rate
+                for item in moving {
+                    guard let art=item.layer.vectorArt(at:time) else { throw DirectorInk.required }
+                    let ref=rest[item.slot]
+                    exposed[item.slot]=ProductionPiece(name:ref.name,depth:ref.depth,foreground:ref.foreground,
+                        opacity:ref.opacity,ink:art.shapes.map(ProductionContour.init),holes:ref.holes)
+                }
+                for path in site.paths {
+                    let x=path.start+(path.end-path.start)*(t/Double(n))
+                    let p=Vec2(x,Double(path.y))
+                    samples+=1
+                    // A passing edge is not a lost platform. Keep a
+                    // two-pixel tolerance inside the original contact.
+                    guard support(exposed,p)==nil,
+                          let prior=support(rest,p),
+                          support(exposed,p+Vec2(-2,1))==nil,
+                          support(exposed,p+Vec2(2,1))==nil else { continue }
+                    var blame=[Int]()
+                    for item in moving {
+                        if item.slot==prior.plate {
+                            blame.append(item.id)
+                        } else {
+                            var restored=exposed
+                            restored[item.slot]=rest[item.slot]
+                            if support(restored,p) != nil { blame.append(item.id) }
+                        }
+                    }
+                    if blame.isEmpty { blame=moving.map { $0.id } }
+                    if !Set(blame).isSubset(of:changed) || notes.count<3 {
+                        let percent=Int((t*100/Double(n)).rounded())
+                        let point="[\(Int(x.rounded())),\(path.y)]"
+                        notes.append("本场第 \(j+1) 镜 \(percent)% 的 \(point) 从 \(rest[prior.plate].name)#\(prior.contour) 变为无可见承托面，核对层 \(blame)。")
+                    }
+                    changed.formUnion(blame)
+                }
+            }
+        }
+        #if ANIMUSE_GLM_LIVE
+        if GLM54LiveTest.enabled {
+            print("Online moving support · \(moving.count) moving · \(samples) probes · lost on \(changed.sorted())")
+        }
+        #endif
+        if !changed.isEmpty {
+            let reason="movement 使演员脚下的着色消失。核对 run=[首笔,笔数] 的范围和第六列缩放百分数，保持原尺寸写 100。若只有局部变化，请保留承托笔迹。由你重新指定运动，保留原事件。"
+            throw DirectionFailure(reason+notes.joined(separator:"\n"),redraw:.track(changed.sorted(),landings.count))
+        }
+    }
+
     /// Takes the actual vectors returned by layers(), including its hidden
     /// subtractive masks and layer opacity. Measure their visible contribution
     /// after painting, so labels, control-point bounds and hidden copies
@@ -8748,25 +9078,9 @@ extension DirectorScenery {
         func delta(_ a:HexColor.RGBA,_ b:HexColor.RGBA) -> Double {
             max(abs(a.r-b.r),max(abs(a.g-b.g),abs(a.b-b.b)))
         }
-        typealias Hit = (plate:Int,contour:Int,weight:Double,delta:Double)
-        func evaluate(_ point:Vec2,offstage:Set<Int> = []) -> [Hit] {
-            var hits=[Hit]()
-            var color=base
-            for (i,plate) in plates.enumerated() where !offstage.contains(i) {
-                guard let (shape,ink)=plate.hit(point) else { continue }
-                let alpha=plate.opacity*ink.a
-                guard alpha>0 else { continue }
-                let q=1-alpha,contrast=delta(color,ink)
-                if alpha>=1 { hits.removeAll(keepingCapacity:true) }
-                else {
-                    for j in hits.indices { hits[j].weight *= q; hits[j].delta *= q }
-                }
-                hits.append((i,shape,alpha,contrast*alpha))
-                color = .init(r:color.r*q+ink.r*alpha,g:color.g*q+ink.g*alpha,b:color.b*q+ink.b*alpha,a:1)
-            }
-            return hits
+        func evaluate(_ point:Vec2,offstage:Set<Int> = []) -> [CompositeHit] {
+            composite(at:point,plates:plates,over:base,offstage:offstage)
         }
-        func readable(_ hit:Hit) -> Bool { hit.weight>=0.20 && hit.delta>=0.045 }
 
         // All moving plates share a journey clock. The stop drawing
         // alone may cover the entire skyline. At either real endpoint
