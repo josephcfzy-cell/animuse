@@ -908,12 +908,20 @@ enum DirectorPartLayout {
             guard let parent = parts.first(where:{ $0.joint == owner }),
                   detail.skinChain == nil, detail.embrace == nil, detail.eyeGroups == nil,
                   detail.profileEye == nil,detail.hair == nil,detail.fingers == nil else {
-                throw DirectionFailure("\(detail.joint)须复用\(owner)的绑定，请将关节、眼眉和动态标记保留在对应的基础部件上。")
+                throw DirectionFailure("\(detail.joint)须复用\(owner)的绑定，请将关节、眼眉和动态标记保留在对应的基础部件上。",
+                                       redraw:detail.inkIndex != nil ? .parts([detail.joint]) : nil)
             }
             let a = detail.art.bounds, b = parent.art.bounds
             guard !a.isEmpty, !b.isEmpty, min(a.maxX,b.maxX) > max(a.minX,b.minX),
                   min(a.maxY,b.maxY) > max(a.minY,b.minY) else {
-                throw DirectionFailure("\(detail.joint)与\(owner)没有重叠，请把图形画在同一角色坐标系中。")
+                var message="\(detail.joint)与\(owner)没有重叠，请把图形画在同一角色坐标系中。"
+                if !a.isEmpty,!b.isEmpty {
+                    func dimensions(_ box:Rect)->String {
+                        [box.minX,box.minY,box.maxX,box.maxY].map { String(format:"%.2f",$0) }.joined(separator:",")
+                    }
+                    message+="原层及所属基础层的左上右下分别为 [\(dimensions(a))] 和 [\(dimensions(b))]。"
+                }
+                throw DirectionFailure(message,redraw:detail.inkIndex != nil ? .parts([detail.joint]) : nil)
             }
         }
     }
@@ -4149,7 +4157,7 @@ struct DirectorDrawing:Decodable {
                 // Do not let arbitrary imported gradients count as eye colour.
                 let wash=part.inkIndex != nil && shape.paintStyle==nil && shape.styleLinks==nil &&
                     shape.pointColors==nil && shape.liquidMode == .normal &&
-                    ((2...3).contains(shape.gradient?.stops?.count ?? 0) ||
+                    ((2...8).contains(shape.gradient?.stops?.count ?? 0) ||
                      (shape.gradient==nil && shape.opacity<1))
                 painter.append(.init(slot:slot,layer:part.joint,owner:DirectorPartLayout.owners[part.joint] ?? part.joint,
                                      ring:ring,bounds:b,field:TonalField(shape),
@@ -5406,7 +5414,7 @@ struct DirectorDrawing:Decodable {
 
         // A mouth may sit to either side and at any height. Report
         // intervals of visible paint, never a suggested mouth position.
-        func survey(_ lines:[VectorShape],label:String,trace:Bool=true) -> String? {
+        func survey(_ lines:[VectorShape],label:String,trace:Bool=true,blocked:([Int])->Void={ _ in }) -> String? {
             var missed=0,other=[Int:Int]()
             var misses=[Vec2](),points=0
             for shape in lines {
@@ -5450,7 +5458,12 @@ struct DirectorDrawing:Decodable {
             let outside=misses.map { "[\(x($0.x)),\(y($0.y))]" }.joined(separator:",")
             var report="口线 \(missed)/\(points) 个着色点未落在露出的 faceSurface 上，问题靠近 \(outside)。"
             if !other.isEmpty {
-                let ids=other.keys.sorted { (other[$0] ?? 0)>(other[$1] ?? 0) }.prefix(5)
+                let byArea=other.keys.sorted {
+                    let a=other[$0] ?? 0,b=other[$1] ?? 0
+                    return a==b ? $0>$1 : a>b
+                }
+                blocked(byArea)
+                let ids=byArea.prefix(5)
                 report+="被这些笔画承托或遮住（编号/点数）"+ids.map { "\($0)/\(other[$0] ?? 0)" }.joined(separator:"、")+"。"
             }
             let span=Rect.bounding(points:layers.filter { planes.contains($0.slot) }.flatMap(\.ring))
@@ -5497,14 +5510,20 @@ struct DirectorDrawing:Decodable {
         if let bank {
             for (i,paths) in bank.enumerated() {
                 let marks=DirectorPart("",0,0,paths.joined(separator:"\n")).art.shapes
-                if let report=seat.survey(marks,label:"base switch \(i)") {
-                    throw DirectionFailure("第 \(i+1) 组"+report+"请在实际可见脸面内重画口型。",redraw:.mouths)
+                var blockers=[Int]()
+                if let report=seat.survey(marks,label:"base switch \(i)",blocked:{ blockers=$0 }) {
+                    var issue=DirectionFailure("第 \(i+1) 组"+report+"请在实际可见脸面内重画口型。",redraw:.mouths)
+                    issue.lipCoverage=(blockers,paths)
+                    throw issue
                 }
             }
         } else {
             let marks=map.lips.map { art.shapes[$0] }
-            if let report=seat.survey(marks,label:"base rest") {
-                throw DirectionFailure(report+"请核实脸面编号，按脸部透视重画原嘴部，保留原表情。",redraw:.faceMap)
+            var blockers=[Int]()
+            if let report=seat.survey(marks,label:"base rest",blocked:{ blockers=$0 }) {
+                var issue=DirectionFailure(report+"请核实脸面编号，按脸部透视重画原嘴部，保留原表情。",redraw:.faceMap)
+                issue.lipCoverage=(blockers,map.lips.map { head.paths[$0] })
+                throw issue
             }
         }
     }
@@ -6267,9 +6286,10 @@ struct DirectorDrawing:Decodable {
             guard pieces.count==1,head.part=="头",head.paths.isEmpty else { throw DirectorFigure.invalid }
             return try figure.parts(spec,speaking:speaking)
         }
-        let bad = DirectionFailure("角色图形不完整。需要头、躯干和至少 14 条有效轮廓，请重绘或用本地素材。")
-        // Reject a duplicate even when one copy would be dropped by contour cleanup.
-        guard DirectorPartLayout.accepts(pieces.map(\.part)) else { throw bad }
+        let direct=pieces.contains(where:{ $0.directPaths })
+        // An authored layer must survive unchanged. Archived projects
+        // can still use the saved contour repair path below.
+        if let issue=DirectorPartLayout.issue(pieces.map(\.part)) { throw DirectionFailure(issue) }
         let read = pieces.map { piece -> Piece in
             let paths = piece.paths.flatMap(contoursAsWritten)
             guard paths != piece.paths else { return piece }
@@ -6287,9 +6307,16 @@ struct DirectorDrawing:Decodable {
         }
         let offset = Self.stageOffset(read.flatMap(\.paths))
         let standing = Self.onStage(read, by:offset)
-        // One contour outside the grammar is one detail of one piece: it goes,
-        // and the piece it belonged to stays.
-        let offered = standing.compactMap { piece -> Piece? in
+        if direct {
+            for piece in standing {
+                let faulty=piece.paths.indices.filter { !Self.usableContour(piece.paths[$0]) }
+                guard piece.directPaths,!piece.paths.isEmpty,faulty.isEmpty else {
+                    throw DirectionFailure("角色层 \(piece.part) 没有可用笔画或登记后有无效轮廓 \(faulty.prefix(12))。下标从零开始。请只修复这层，保留关节位置与表演。",
+                                           redraw:.parts([piece.part]))
+                }
+            }
+        }
+        let offered = direct ? standing : standing.compactMap { piece -> Piece? in
             if piece.portrait != nil { return piece }
             let paths = piece.paths.filter(Self.usableContour)
             guard !paths.isEmpty else { return nil }
@@ -6299,7 +6326,8 @@ struct DirectorDrawing:Decodable {
         for piece in pieces where DirectorPartLayout.owners[piece.part] != nil {
             guard piece.limb == nil, piece.trail == nil, piece.embrace == nil, piece.eyeGroups == nil,
                   piece.hair == nil, piece.fingers == nil,offered.contains(where:{ $0.part == piece.part }) else {
-                throw DirectionFailure("新增服饰和发型层需要有效轮廓，不能另设骨链或面部标记。")
+                throw DirectionFailure("\(piece.part) 需要有效轮廓，不能另设骨链或面部标记。",
+                                       redraw:direct ? .parts([piece.part]) : nil)
             }
         }
         var portraitHead:DirectorPart?
@@ -6308,14 +6336,20 @@ struct DirectorDrawing:Decodable {
             portraitHead=try portrait.head(at:Vec2(Double(piece.x),Double(piece.y)),speaking:speaking)
         }
         let n = offered.reduce(portraitHead?.art.shapes.count ?? 0) { $0 + $1.paths.count }
-        guard (14...Self.contourLimit(portraitHead.map { [$0] } ?? [])).contains(n),
-              DirectorPartLayout.accepts(offered.map(\.part)) else { throw bad }
+        let limit=Self.contourLimit(portraitHead.map { [$0] } ?? [])
+        if let issue=DirectorPartLayout.issue(offered.map(\.part)) { throw DirectionFailure(issue) }
+        guard (14...limit).contains(n) else {
+            let rows=offered.map { $0.part+" "+String($0.paths.count) }.joined(separator:"、")
+            throw DirectionFailure("原画共 \(n) 笔，允许 14…\(limit) 笔。分层数量为 \(rows)。请调整笔数并核对层内下标。")
+        }
         var result: [DirectorPart] = []
         for p in offered {
             if p.portrait != nil,let portraitHead { result.append(portraitHead); continue }
             let paths = p.paths.joined(separator: "\n")
             let bounds = DirectorPart(p.part, 0, 0, paths).art.bounds
-            guard !bounds.isEmpty else { throw bad }
+            guard !bounds.isEmpty else {
+                throw DirectionFailure("角色层 \(p.part) 未成面，请用有效的闭合轮廓重画这层。",redraw:direct ? .parts([p.part]) : nil)
+            }
             // The joint is checked against the model's own parsed artwork. A
             // joint a little outside its piece is the attachment the model
             // meant, two units under the chin or past the shoulder seam, and is
@@ -6323,6 +6357,10 @@ struct DirectorDrawing:Decodable {
             // spot that is not its joint: an ornament so drawn is left out, a
             // head, a torso or a limb is refused and redrawn.
             guard let joint = Self.attached(Vec2(Double(p.x), Double(p.y)), to: bounds, tolerance: Self.jointTolerance) else {
+                if direct {
+                    throw DirectionFailure("角色层 \(p.part) 轴心 [\(p.x),\(p.y)] 在本层画面外。请在真实接缝处重设轴心并重交这一层。",
+                                           redraw:.parts([p.part]))
+                }
                 guard Self.optionalPieces.contains(p.part) else {
                     throw DirectionFailure("角色部件「\(p.part)」的旋转轴不在该部件原画范围内。请将轴点放在部件与相邻关节的连接位置后重绘。")
                 }
@@ -6421,7 +6459,27 @@ struct DirectorDrawing:Decodable {
         // Pieces left out above may have thinned the actor below its own rule.
         try DirectorPartLayout.check(result)
         let b = VectorArt(shapes:result.flatMap { $0.art.shapes }).bounds
-        guard b.height >= 250,b.width >= 80,b.maxY >= -36 else { throw bad }
+        guard b.height >= 250,b.width >= 80,b.maxY >= -36 else {
+            let metrics=[b.minX,b.minY,b.maxX,b.maxY,b.width,b.height].map { String(format:"%.2f",$0) }
+            let core=result.filter { ["头","躯干","近臂","远臂","近腿","远腿"].contains($0.joint) }
+            let spans=core.map { layer -> String in
+                let box=layer.art.bounds
+                return layer.joint+" ["+[box.minX,box.minY,box.maxX,box.maxY].map { String(format:"%.1f",$0) }.joined(separator:",")+"]"
+            }
+            let message="全身稿 [左,上,右,下,宽,高] 为 \(metrics)。高至少 250，宽至少 80，脚底 y 要进入 -36…0。装配后各层边界 "+spans.joined(separator:"、")+"。"
+            #if ANIMUSE_GLM_LIVE
+            print("Online figure range · \(metrics) · \(spans)")
+            #endif
+            if direct,b.maxY < -36 {
+                let legs=core.map(\.joint).filter { $0=="近腿" || $0=="远腿" }
+                let why="请依据原髋部、躯干接缝和视角补全下肢及落地轮廓，保留脚的动作和已完成的上半身。"
+                if legs.isEmpty {
+                    throw DirectionFailure(message+why,redraw:.limbs(["远腿","近腿"]))
+                }
+                throw DirectionFailure(message+why,redraw:.parts(legs))
+            }
+            throw DirectionFailure(message+"请按全身统一比例调整构图与登记。")
+        }
         return result
     }
 }
@@ -6852,9 +6910,22 @@ struct DirectorScenery: Codable, Sendable {
                         guard let pigment=try light.pigment() else { throw DirectorInk.required }
                         var probe=VectorShape(fillHex:"#000000",commands:[])
                         try pigment.paint(&probe,scene:true,probe:true)
-                    } catch let issue as DirectionFailure { why=issue.message }
+                    } catch let issue as DirectionFailure {
+                        var description=issue.message
+                        if let steps=light.ramp {
+                            description+=" 本条 ramp.at=\(steps.prefix(9).map(\.at))，0 和 100 已由路径颜色和 to 指定，中间只列 1…99。"
+                        }
+                        if let radial=light.radial { description+=" radial=\(Array(radial.prefix(5)))。" }
+                        if let axis=light.axis { description+=" axis=\(Array(axis.prefix(6)))。" }
+                        if let a=light.alpha { description+=" alpha=\(a)。" }
+                        if let a=light.end { description+=" end=\(a)。" }
+                        why=description
+                    }
                 }
                 if let why {
+                    #if ANIMUSE_GLM_LIVE
+                    if failed.count<6 { print("Online light limits · \(address) · \(why.prefix(300))") }
+                    #endif
                     failed.append(address)
                     if reasons.count<12 { reasons.append(address+" "+why) }
                 }
@@ -7226,6 +7297,70 @@ extension DirectorScenery {
         try registration(board:board,places:places,brief:brief).marks
     }
 
+    // The character artist works in a local coordinate system. Show the
+    // actual paint around each proposed root in stage coordinates before
+    // any independent exposure, parallax or camera transform. These readings
+    // carry no layer names, paths, prescribed colours or inferred scenery.
+    struct Surround:Sendable {
+        let shot:Int
+        let x,y:Int
+        let cells:String
+
+        static func notes(_ readings:[Self]) -> String {
+            var rows=[String](),seen=Set<String>()
+            for item in readings.sorted(by:{ $0.shot<$1.shot }) {
+                guard seen.insert(item.cells).inserted else { continue }
+                rows.append("s\(item.shot) at \(item.x),\(item.y)  "+item.cells)
+                if rows.count==5 { break }
+            }
+            guard !rows.isEmpty else { return "" }
+            return """
+
+            Measured set paint (reference only). At the midpoint of this actor's stage marks, base plates before motion/camera. Each line is a small colour map BEHIND the drawing. Rows from 420, 250, 80 px above ground. Within each row read screen left to right at offsets -72,0,+72. Hex with optional /percentage of foreground blocking that sample. A dash is outside the canvas. Identical readings shown once.
+            \(rows.joined(separator:"\n"))
+            Judge your silhouette against those values, keeping the same design between cuts. Choose where to separate edges, lose them into shade, or carry borrowed colour. The samples are neither a palette requirement nor drawing coordinates.
+            """
+        }
+    }
+
+    func readSurroundings(_ landings:[Landing],shots:[Int]) throws -> [Int:[Surround]] {
+        guard issuedInk==true,!landings.isEmpty else { return [:] }
+        guard landings.count==shots.count else { throw DirectorInk.required }
+        let plates=try productionPlates(layers())
+        let base=HexColor.parse(background)
+        func sample(_ p:Vec2) -> String {
+            guard (0..<1920).contains(p.x),(0..<1080).contains(p.y) else { return "-" }
+            var r=base.r,g=base.g,b=base.b,remaining=1.0
+            for layer in plates {
+                guard let (_,ink)=layer.hit(p) else { continue }
+                let a=layer.opacity*ink.a
+                if layer.foreground { remaining *= 1-a; continue }
+                r+=(ink.r-r)*a
+                g+=(ink.g-g)*a
+                b+=(ink.b-b)*a
+            }
+            let mask=Int(((1-remaining)*100).rounded())
+            let rgb=[r,g,b].map { Int(($0*255).rounded()) }
+            return String(DirectorCelPaint.colour(rgb).dropFirst())+(mask>0 ? "/\(mask)" : "")
+        }
+        var result=[Int:[Surround]]()
+        for (j,site) in landings.enumerated() {
+            try Task.checkCancellation()
+            for (who,mark) in site.paths.enumerated() {
+                let x=(mark.start+mark.end)*0.5
+                var rows=[String]()
+                for h in [420,250,80] {
+                    let y=Double(mark.y-h)
+                    let strip=[x-72,x,x+72].map { sample(Vec2($0,y)) }
+                    rows.append(strip.joined(separator:" "))
+                }
+                let entry=Surround(shot:shots[j],x:Int(x.rounded()),y:mark.y,cells:rows.joined(separator:" | "))
+                result[who,default:[]].append(entry)
+            }
+        }
+        return result
+    }
+
     static func aerialPerspective(_ layers:[Layer],look:DirectorBoard.OriginalLook) -> [Layer] {
         guard let percent=look.style?.airPercent,let air=DirectorCelPaint.rgb(look.air) else { return layers }
         func mix(_ hex:String) -> String {
@@ -7532,7 +7667,9 @@ extension DirectorScenery {
                     min(1,max(0,0.5+(u*direction.x+v*direction.y)/max(1,abs(direction.x)+abs(direction.y))))
             }
             var a=base,b=end,blend=t
-            if stops.count>2,let i=stops.dropFirst().firstIndex(where:{ $0.0>=t }) {
+            // Two authored keys at one position form a hard boundary.
+            // At the shared coordinate the later colour owns the edge.
+            if stops.count>2,let i=stops.dropFirst().firstIndex(where:{ $0.0>t }) {
                 let lo=stops[i-1],hi=stops[i]
                 a=lo.1
                 b=hi.1
@@ -7768,7 +7905,8 @@ extension DirectorScenery {
         let covered:Rect?
     }
 
-    private static func readFocus(_ paths:Range<Int>,in index:Int,plates:[ProductionPiece],coarse:Bool=false) -> Occlusion {
+    private static func readFocus(_ paths:Range<Int>,in index:Int,plates:[ProductionPiece],coarse:Bool=false,
+                                  ignoreSiblings:Range<Int>?=nil) -> Occlusion {
         let plane=plates[index]
         var minX=Double.infinity,minY=Double.infinity,maxX = -Double.infinity,maxY = -Double.infinity
         for contour in plane.ink[paths] {
@@ -7791,6 +7929,7 @@ extension DirectorScenery {
             var remain=1.0,contribution=0.0
             var internalCover = -1
             for j in plane.ink.indices.reversed() where j>=paths.lowerBound && plane.ink[j].contains(p) {
+                if ignoreSiblings?.contains(j)==true,!paths.contains(j) { continue }
                 let a=plane.ink[j].color(p).a*plane.ink[j].opacity
                 if paths.contains(j) { contribution+=a*remain }
                 else if a>0.05,internalCover<0 { internalCover=j }
@@ -10626,16 +10765,56 @@ extension DirectorScenery {
     /// foreground cutouts and sheet opacity. A sharp detail can be very
     /// small in stage space, so measure in its own projection. This is a
     /// visibility test, not a score of artistic merit.
-    func requireInsertContrast(_ groups:[Int:[Range<Int>]]) throws {
+    // A large visible field in a window does not imply that the artist's
+    // finer marks are visible. Recheck them individually against the rest
+    // of the scene. Overpainting *within* the patch is the artist's work.
+    private func hiddenInsert(_ group:DirectorInsertDrawing.Placement,plane:Int,plates:[ProductionPiece])
+    throws -> DirectorInsertDrawing.Fault? {
+        let w=group.window,patch=group.patch
+        let allowed=Set(patch.covered ?? [])
+        var rows=[Int](),notes=[String]()
+        let fit=w.toLocal
+        func local(_ r:Rect) -> [Int] {
+            [r.minX*fit.scale+fit.dx,r.minY*fit.scale+fit.dy,
+             r.maxX*fit.scale+fit.dx,r.maxY*fit.scale+fit.dy].map { Int($0.rounded()) }
+        }
+        var slot=group.range.lowerBound
+        for (k,line) in patch.paths.enumerated() {
+            if line=="KEEP" { slot+=w.slots.count; continue }
+            try Task.checkCancellation()
+            guard group.range.contains(slot) else { throw DirectorInk.required }
+            defer { slot+=1 }
+            guard !allowed.contains(k) else { continue }
+            let read=Self.readFocus(slot..<(slot+1),in:plane,plates:plates,ignoreSiblings:group.range)
+            guard read.samples>=6,read.exposed*2<read.samples,let b=read.covered else { continue }
+            rows.append(k)
+            if notes.count>=8 { continue }
+            var value="\(k) 露出 \(read.exposed)/\(read.samples)，被盖区 \(local(b))"
+            if let above=read.obstruction,let item=read.stroke,plates[above].ink.indices.contains(item) {
+                value+="，遮挡笔画包围盒 \(local(plates[above].ink[item].bounds))"
+            }
+            notes.append(value)
+        }
+        guard slot==group.range.upperBound else { throw DirectorInk.required }
+        if rows.isEmpty { return nil }
+        let reason="按本窗口 paths 从 0 起算（KEEP 占一位），\(rows) 静止时被组外绘画或遮片覆盖过半。位置为 1024 坐标 [左,上,右,下]。" +
+            notes.joined(separator:"。")+"。检查运动中是否有意露出。可用 offsets 移动成组细节、有意保留时用 covered 确认笔号，或重画此窗口。"
+        return .init(id:w.id,reason:reason)
+    }
+
+    func requireInsertContrast(_ groups:[Int:[DirectorInsertDrawing.Placement]]) throws {
         let plates=try productionPlates(layers())
+        var hidden=[DirectorInsertDrawing.Fault]()
         var seen=0,total=0
         for key in groups.keys.sorted() {
             guard pieces.indices.contains(key),let selected=groups[key],
                   let index=plates.firstIndex(where:{ $0.name==pieces[key].name }) else { throw DirectorInk.required }
             let plate=plates[index]
-            for range in selected {
+            for group in selected {
                 try Task.checkCancellation()
+                let range=group.range
                 guard !range.isEmpty,range.lowerBound>=0,range.upperBound<=plate.ink.count else { throw DirectorInk.required }
+                if let issue=try hiddenInsert(group,plane:index,plates:plates) { hidden.append(issue) }
                 var box=plate.ink[range.lowerBound].bounds
                 for slot in range.dropFirst() { box=box.union(plate.ink[slot].bounds) }
                 guard !box.isEmpty else { throw DirectorInk.required }
@@ -10666,6 +10845,12 @@ extension DirectorScenery {
         #if ANIMUSE_FILM_HOST
         if GLM54LiveTest.enabled { print("Online insert readback · \(seen) contrasting contours · \(total) in revised groups") }
         #endif
+        if !hidden.isEmpty {
+            #if ANIMUSE_GLM_LIVE
+            print("Online window exposure · \(hidden.count) groups with local strokes behind external paint")
+            #endif
+            throw DirectionFailure("请复核特写笔画在布景合成后的遮挡关系。",redraw:.insertGroups(hidden))
+        }
         // An edit which is imperceptible at rest may still be exposed by
         // movement later. The shot-based focus gate tests those poses.
         let moving=pieces.contains(where:{ $0.movement != nil })

@@ -215,6 +215,9 @@ struct DirectionFailure: LocalizedError {
     let message: String
     let correction:DirectorInk.Correction?
     let close:DirectorDetail.Section?
+    // Failed lip samples retain the actual contour IDs, so an added
+    // shadow can be returned to its own run in the finish pass.
+    var lipCoverage:(rows:[Int],marks:[String])?
     // Only a measured, correctable rig failure can reopen a body track.
     var support:(index:Int,actor:Int)?
     var contact:(index:Int,actor:Int)?
@@ -497,7 +500,9 @@ struct DirectorBoard: Codable, Equatable {
             if tracking,let head=parts.first(where:{ $0.joint=="头" }) {
                 let eyes=head.eyeGroups ?? head.profileEye.map { [$0] } ?? []
                 if eyes.contains(where:{ $0.pupil==0 }) {
-                    throw DirectionFailure("布景上有注视目标。每只露出的眼睛至少需要一笔独立可动的虹膜。先画眼白，紧接着画虹膜、可选瞳孔和高光，眉毛放在后面。移动笔数需小于眼睛总笔数。",redraw:.parts(["头"]))
+                    let missing=eyes.indices.filter { eyes[$0].pupil==0 }
+                    let site:DirectorInk.Correction=head.inkIndex==nil ? .parts(["头"]) : .eyeBinding(eyes.count)
+                    throw DirectionFailure("布景上有注视目标。眼组 \(missing) 没有移动虹膜。每只露出的眼睛至少需要一笔独立可动的虹膜。先画眼白，紧接着画虹膜、可选瞳孔和高光，眉毛放在后面。移动笔数需小于眼睛总笔数。",redraw:site)
                 }
             }
         } catch let issue as DirectionFailure {
@@ -6203,7 +6208,7 @@ struct DirectorService {
                         correction=site
                         reference=data
                         if case .eyeBinding=site {
-                            hint="\nThe current eye registration did not bind. Choose corrected indices or explicitly request a redraw."
+                            hint="\nInspect your eye indices, revise only the affected eye ink if needed or explicitly request a redraw. Measured issue: "+reason
                         } else { hint="\nCorrect only the requested unit. Validation feedback: "+reason }
                         let note=(localPoses ? "模型局部修正 · " : "模型局部重画 · ")+site.label
                         trace.step(note)

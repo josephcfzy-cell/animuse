@@ -126,6 +126,12 @@ enum FilmCloudPlanner {
             let low=(json?["output_config"] as? [String:Any])?["effort"] as? String == "low"
             print("Online transfer · \(stage) · \(ms) ms · low effort requested \(low)")
             try await GLM54LiveTest.shared.record(data,stage:stage)
+            #if ANIMUSE_GLM_LIVE
+            if artStage==DirectorInk.character.rawValue {
+                let messages=json?["messages"] as? [[String:Any]]
+                try await GLM54LiveTest.shared.confirmSurround(messages?.last?["content"] as? String)
+            }
+            #endif
         }
         #endif
         try Task.checkCancellation()

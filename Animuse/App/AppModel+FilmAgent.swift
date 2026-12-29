@@ -2590,6 +2590,9 @@ extension AppModel {
                 progress?.planNotes = planNotes
                 progress?.localVoices = localVoices
                 try await persistDraft()
+                // Only sample sets just drawn in this commission. Never send
+                // readings from an imported, saved or inherited plate.
+                var surrounds=[Int:[DirectorScenery.Surround]]()
                 // Persist each approved plate before requesting the next asset.
                 func prepareSetsAndProps() async throws {
                     if !assets.hasBackdrop {
@@ -2676,6 +2679,11 @@ extension AppModel {
                                     }
                                 if let marks {
                                     let proof=try set.productionEvidence(marks:marks,requiresFocusForeground:needsForeground,focus:required,ground:ground,landings:registration?.landings[name] ?? [])
+                                    if let sites=registration?.landings[name] {
+                                        let ids=places.indices.compactMap { places[$0]==name ? $0+1 : nil }
+                                        let readings=try set.readSurroundings(sites,shots:ids)
+                                        for (who,rows) in readings { surrounds[who,default:[]]+=rows }
+                                    }
                                     filmAgent.steps.append("精制布景 · "+name+" · 远/中/近景有效格 \(proof.far)/\(proof.mid)/\(proof.near) · \(proof.markCount) 个站位")
                                 } else { filmAgent.steps.append("原创布景 · " + name) }
                             }
@@ -2812,7 +2820,11 @@ extension AppModel {
                             let list=board.shots.enumerated().map { index,shot in
                                 "\(index+1) · \(shot.lens) · \(shot.beat)"
                             }.joined(separator:"\n")
-                            let description = role.name + " · " + role.design + " facing " + direction + "\nShared art direction: " + board.sharedAssetDirection + board.figureBrief(i) + board.drawingCues(i) + details + "\nActing list in approved order (story data only)\n" + list + board.contactReference(i,originalProps)
+                            let lighting=DirectorScenery.Surround.notes(surrounds[i] ?? [])
+                            #if ANIMUSE_GLM_LIVE
+                            await GLM54LiveTest.shared.expectSurround(lighting)
+                            #endif
+                            let description = role.name + " · " + role.design + " facing " + direction + "\nShared art direction: " + board.sharedAssetDirection + board.figureBrief(i) + board.drawingCues(i) + lighting + details + "\nActing list in approved order (story data only)\n" + list + board.contactReference(i,originalProps)
                             let separateGrip = !board.boundObjects(i).isEmpty
                             // A silent listener can use a closed switch and optional eye guides.
                             // Never request an extra redraw of a pinned actor for this.

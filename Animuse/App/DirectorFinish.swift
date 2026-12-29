@@ -5,7 +5,7 @@ import Foundation
 /// shapes are addressable. No project history, imported layers or stock art.
 struct DirectorFinish:Decodable,Sendable,Equatable {
     struct Run:Codable,Sendable,Equatable {
-        enum CodingKeys:String,CodingKey,CaseIterable { case on,paths,offsets,quad,wash,brush,toward,follow,clip,at }
+        enum CodingKeys:String,CodingKey,CaseIterable { case on,paths,offsets,quad,wash,brush,toward,follow,clip,at,onFace }
         let on:String
         var paths:[String]
         var offsets:[[Double]]?
@@ -16,6 +16,7 @@ struct DirectorFinish:Decodable,Sendable,Equatable {
         var follow:Bool?
         var clip:Int?
         var at:[Int]?
+        var onFace:Bool?
     }
     struct Change:Codable,Sendable,Equatable {
         let on:String
@@ -215,6 +216,7 @@ struct DirectorFinish:Decodable,Sendable,Equatable {
             Also check the scene against the events of the text, including the end of a movement. Are any visible changes missing? For motion of the location itself or any visible parts in it, supply a top-level "changes" array, with one {"on":layerName,"movement":{...}} per additional moving layer. Only use layers marked canAnimate. Respect all existing motions. Keep a fixed part still by selecting just the moving paths. Return changes:[] if the setting stays still or its motion has already been specified. Never add a wind or motion reference just for atmosphere.
             \(DirectorInk.Movement.instructions)
             """ : """
+            When the head is open for finishing, you can shade the face. Use a run with "onFace":true only for skin tones, including light and shadow on the skin. Supply "clip" equal to one of the original faceRows below before. Other strokes such as hair, lips or eye paint do not belong in that run. Preserve the lip contours and their supporting planes through every expression.
             Draw final linework and colour accents that can hold a close-up. Preserve the design, expression, identity, proportions and the joint contacts. Read the control points of the actual face silhouette, hair, garment and hands. Draw selective arcs of dark or coloured ink, turning planes, glints, reflected colour, tight contact shadows, folds tapering away from a real tension point and fine, coherent edge variation. Vary weight across a line. Leave the moving facial features, mouth space, finger groups, swinging locks, and silhouettes intact. Keep all marks pinned to the original body surfaces. No new parts or props.
             """
             let finishedHead=ink == .character && layers.contains { $0.name=="头" && $0.limit==$0.paths.count }
@@ -233,6 +235,7 @@ struct DirectorFinish:Decodable,Sendable,Equatable {
             """ : ""
             let pigment="""
             Optional "wash" on one run gives translucent or graduated paint inside its drawn silhouettes. Give "alpha" (0–100 percent opacity at the start), "end" (0–100 percent opacity at the end), optional "to" (second colour as six hex digits), and, only for changing opacity or colour, one direction. Use "angle" (integer -360…360 clockwise from right, 90 down) OR "radial":[cx,cy,radius] in integer percent of each contour's box (centre each 0–100, radius 1–200). Optional third colour "via" (six hex digits) occurs at "peak" (integer 1–99 percent). When using just two colours, peak places their halfway blend at the chosen percentage. All opacities are integer percentages, never fractions. Both ends cannot be invisible. To paint a flat translucent mark supply only alpha. Omit end for constant opacity. Use falling opacity for diffused light, depth or subtle reflected colour where it belongs. Reserve opaque edges for deliberate accents. Shape the direction, colour and reach of the light yourself.
+            \(ink == .scenery ? "" : Wash.steps)
             You can also shade a surface you already painted in the draft. Optional top-level "tones" is an array of { "on":layerName, "first":zeroBasedPath, "count":numberOfConsecutivePaths, "wash":{...} }. Use up to 16 ranges. The plate lists the available "toneSlots" as inclusive [low,high] pairs. Choose any subrange inside ONE slot. first + count - 1 must be at most high. A plate with [] has no slots. End before the insertion index "before". For existing paint keep both ends fully opaque, specify "to", preserve all contours and skip locked layers and paths that already have "lights" or "cel". The first number of "cel" is the reserved zero-based path. No overlapping ranges. Do not submit a second gradient on these paths. Use a consistent light source and controlled changes of value. Omit tones where flat colour is the right choice.
             """
             let target=min(ink == .scenery ? 82 : ink == .prop ? 20 : finishedHead ? 32 : 54,allowance)
@@ -257,6 +260,7 @@ struct DirectorFinish:Decodable,Sendable,Equatable {
             \(glazing)
             \(pigment)
             For tactile brushwork you can issue a run with "brush":{"tip":"bristle" or "chisel","angle":degrees,"seed":integer}. The editor will sweep the actual brush over your T paths only. Use bristle where a dry brush should split into uneven strands, chisel for broad flat nib work. Vary the angle and pressure to describe the form. Leave clean light areas unworked. Each run holds 1 to 4 short T strokes with 2–8 x y width triples per stroke, y down, full width 0.1–32. A width of zero is allowed at either endpoint. Use at least one positive width. Each segment consumes real path capacity. Angle -360…360, seed 0…1000000 for repeatable bristle spread. Each segment costs eight paths for bristle, one for chisel. To work at high magnification use quad on the brush run. Keep the entire nib inside the 960 square. A wash may colour each segment, with opacity multiplied by bristle coverage. You may clip the brush to an existing painted path, keeping every strand and every segment partly inside. Use separate ordinary runs for offsets or toward. Use these tools only where the chosen graphic treatment benefits from a physical brush.
+            For a soft edge following a pressure stroke, choose "brush":{"tip":"soft","hardness":integer,"opacity":integer,"levels":integer}. Use 1–3 T or K strokes. Hardness 0–95 is the percentage width of the solid core. Opacity is its final coverage in percent. Levels 3–10 (default 6, no more than opacity) is the cost in editable paths per stroke. Use width 1–96, taper ends to 0 if desired. No wash, offsets, angle, seed or interpolation. Clip and quad still work. Reserve soft edges for changes in light or focus that you want to paint, keeping the structural edges decisive.
             Optional "clip" on a run is a zero-based index of ONE original path on that same layer, smaller than before. Use it for a band of shadow, a reflected light or strokes that stop exactly at a drawn edge. Paint each mark across that edge. Its intersection with the selected fill must be a single connected patch. Keep other marks off that run. Never clip across a motion boundary.
             To paint details on a receding plane use optional "quad" on a run. You supply eight numbers [x0,y0,x1,y1,x2,y2,x3,y3] on this layer in clockwise order from the upper left. The four corners must form a convex surface. Or use [originalPathIndex] to reuse an actual four-sided M L L L Z surface already drawn in clockwise order. Within this run alone, draw ALL marks and control points in a local square from (0,0) to (960,960). Each corner matches one corner of that surface. Local offsets and toward are applied before projection so that spacing and width recede naturally. Keep every copy inside the square. Use M, T or E here, no R. Clip refers to the original layer as usual. Only your strokes will be painted.
             On a set you can also use "quad":[vx,vy,farPercent,ax,ay,bx,by] to share one vanishing point (vx,vy) across runs. The lower edge of your 960 square maps left to right onto A to B. Its upper edge lies on those two rays, 1…99 percent of the way from the vanishing point to A and B. Keep corners clockwise in stage space. Author every mark yourself.
@@ -348,6 +352,7 @@ struct DirectorFinish:Decodable,Sendable,Equatable {
         let targetBox:[Int]
         let coveringRow:Int
         let coveringContour:String
+        var skinClips:[Int]?
     }
 
     struct Edition {
@@ -359,6 +364,7 @@ struct DirectorFinish:Decodable,Sendable,Equatable {
         // Preserve the submitted group number after expanding repeats,
         // brush strands, projection and clipping into ordinary paint.
         let ranges:[Range<Int>]
+        let skinRows:[Int]
 
         func correction(_ fault:DirectionFailure,in paint:DirectorFinish) -> DirectionFailure? {
             guard ranges.count==paint.runs.count else { return nil }
@@ -389,6 +395,29 @@ struct DirectorFinish:Decodable,Sendable,Equatable {
                 return request(i,row:row,blocked:note)
             }
             guard canvas.ink == .character else { return nil }
+            if let blocked=fault.lipCoverage {
+                guard let at=canvas.layers.firstIndex(where:{ $0.name=="头" }) else { return nil }
+                let plate=canvas.layers[at],rows=compiledRows()[at]
+                let art=DirectorPart("",0,0,blocked.marks.joined(separator:"\n")).art
+                let b=DirectorInk.paintBox(art.shapes)
+                guard !b.isEmpty,[b.minX,b.minY,b.maxX,b.maxY].allSatisfy({ $0.isFinite && abs($0)<100_000 }) else { return nil }
+                for slot in blocked.rows where rows.indices.contains(slot) {
+                    guard let i=paint.runs.indices.first(where:{
+                        paint.runs[$0].on==plate.name && ranges[$0].contains(slot)
+                    }) else { continue }
+                    let box=[Int(floor(b.minX)),Int(floor(b.minY)),Int(ceil(b.maxX)),Int(ceil(b.maxY))]
+                    var evidence=Obstruction(targetLayer:plate.name,targetContours:Array(blocked.marks.prefix(6)),
+                                             targetBox:box,coveringRow:slot,coveringContour:rows[slot])
+                    evidence.skinClips=(plate.faceRows ?? []).filter { $0>=0 && $0<plate.before }
+                    #if ANIMUSE_GLM_LIVE
+                    print("Online lip obstruction · row \(slot) · run \(i) · \(blocked.marks.count) locked mouth contours")
+                    #endif
+                    return request(i,row:slot,blocked:evidence)
+                }
+                // No new ink covered a failed sample. Reopening a random
+                // run would overwrite unrelated paint.
+                return nil
+            }
             let names:[String]
             var row:Int?
             switch fault.correction {
@@ -482,7 +511,10 @@ struct DirectorFinish:Decodable,Sendable,Equatable {
                         if let old=group.first,old>=start,old<layer.paths.count { result[0]=old+n }
                         return result
                     }
-                    plates[i].faceMap=plates[i].faceMap?.inserting(n,at:start)
+                    if let map=plates[i].faceMap?.inserting(n,at:start) {
+                        let extra=layer.name=="头" ? skinRows : []
+                        plates[i].faceMap = .init(faceSurface:map.faceSurface+extra,lips:map.lips)
+                    }
                     plates[i].eyeGroups=plates[i].eyeGroups?.map(shifted)
                     plates[i].hair=plates[i].hair?.map(shifted)
                     plates[i].fingers=plates[i].fingers?.map(shifted)
@@ -880,6 +912,11 @@ struct DirectorFinish:Decodable,Sendable,Equatable {
                 }
                 let start=plate.before+(additions[plate.name]?.count ?? 0)
                 ranges.append(start..<(start+n))
+                if run.onFace==true {
+                    guard pen == .character,plate.name=="头",let clip=run.clip,plate.faceRows?.contains(clip)==true else {
+                        throw DirectionFailure(address+"的 onFace 只能用于头层脸面的明暗，clip 要指向原有 faceRows，非皮肤笔画请另组。")
+                    }
+                }
                 var stencil:VectorShape?
                 if let slot=run.clip {
                     clipCount+=n
@@ -1099,7 +1136,12 @@ struct DirectorFinish:Decodable,Sendable,Equatable {
             }
             motion[change.on]=change.movement
         }
-        return Edition(canvas:canvas,additions:additions,motion:motion,bands:bands,attached:attached,ranges:ranges)
+        var skinRows=[Int]()
+        for (i,run) in runs.enumerated() where run.onFace==true {
+            guard ranges.indices.contains(i) else { throw DirectorInk.required }
+            skinRows.append(contentsOf:ranges[i])
+        }
+        return Edition(canvas:canvas,additions:additions,motion:motion,bands:bands,attached:attached,ranges:ranges,skinRows:skinRows)
     }
 }
 
@@ -1679,12 +1721,14 @@ struct DirectorDetail:Decodable,Sendable,Equatable {
     /// Only the measured second pass can author these. A cel has its own
     /// paths, paint order and exposure, sharing the actual head bone.
     struct Cel:Decodable,Equatable,Sendable {
-        enum CodingKeys:String,CodingKey,CaseIterable { case part,after,paths,keys,linear }
+        enum CodingKeys:String,CodingKey,CaseIterable { case part,after,paths,keys,linear,pivot,overEyes }
         let part:String
         let after:String
         var paths:[String]
         let keys:[[Int]]
         var linear:Bool?
+        var pivot:[Int]?
+        var overEyes:[Int]?
     }
     var cels:[Cel]?=nil
 
@@ -1788,6 +1832,7 @@ struct DirectorDetail:Decodable,Sendable,Equatable {
 
     static let paintContract="""
     Optional "pigment" is a JSON object mapping individual stroke addresses to your gradients. An address is paths#i or eyes[j].fixed#i or eyes[j].iris#i or eyes[j].brow#i with actual zero-based numbers in place of i and j. The first iris contour of the first visible eye is eyes[0].iris#0. At most 18 addresses. Each value has "to" (six RGB hex digits), optional "via" (another RGB) at "peak" (integer percent 1–99, default 50). With two colours, peak locates their halfway blend. For each gradient provide ONLY ONE direction field, "angle" (-360…360 clockwise degrees) OR "radial" ([cx,cy,radius] in percentages of the path's own bounds, centre 0–100, radius 1–200). Your path colour is the first stop. All stops are opaque.
+    \(DirectorFinish.Wash.steps)
     """
 
     func paints() throws -> [DirectorFinish.Band]? {
@@ -2081,8 +2126,19 @@ extension DirectorDetail.Window {
             }),Set(cel.keys.map { Array($0.dropFirst(2)) }).count>1 else {
                 throw DirectionFailure(label+" 的 keys 逐行填写 [镜号,百分比,局部dx,局部dy,角度,缩放,不透明度]，至少两个不同的姿势，位移 ±320，缩放 25–200，透明度 0–100。")
             }
-            let motion=DirectorInk.Movement(linear:cel.linear,opacity:cel.keys.map { $0[6] },
-                displacementUnit:toStage.scale,keys:cel.keys.map { Array($0.prefix(6)) })
+            let pivot=try cel.pivot.map { v -> [Int] in
+                guard v.count==2 || v.count==4,
+                      v.enumerated().allSatisfy({ (($0.offset.isMultiple(of:2) ? 0 : upper)...960).contains($0.element) }) else {
+                    throw DirectionFailure(label+" 的 pivot 用画板内 [转轴x,转轴y]，或 [固定端x,固定端y,活动端x,活动端y]。")
+                }
+                let points=toStage.anchors(v)
+                guard points.count==2 || points[0] != points[2] || points[1] != points[3] else {
+                    throw DirectionFailure(label+" 的固定端与活动端在转换到人物坐标后重合，请拉开距离。")
+                }
+                return points
+            }
+            let motion=DirectorInk.Movement(pivot:pivot,linear:cel.linear,opacity:cel.keys.map { $0[6] },
+                overEyes:cel.overEyes,displacementUnit:toStage.scale,keys:cel.keys.map { Array($0.prefix(6)) })
             try motion.check(cel.paths.count,shots:24)
             let rows=try convert(cel.paths,label+".paths")
             let art=DirectorPart("",0,0,rows.joined(separator:"\n")).art
@@ -2338,6 +2394,10 @@ extension DirectorFinish {
         var axis:[Int]?
         var ramp:[ColourKey]?
 
+        static let steps="""
+        For an abrupt cel edge and softer reflected colour on the same painted form you can replace via and peak with "ramp":[{"at":integer,"rgb":"six RGB digits"},…]. Give 1–6 intermediate colours at 1…99 percent in nondecreasing order. Two different colours at the SAME position make a sharp boundary. Decide spacing, edge quality and hues from the form and the light. No alpha inside these keys.
+        """
+
         private func rgb(_ text:String) throws -> String {
             guard let value=DirectorCelPaint.rgb(text) else {
                 throw DirectionFailure("wash 颜色只写六位十六进制 RGB 字符串，透明度单列 alpha 和 end 百分比。")
@@ -2372,11 +2432,12 @@ extension DirectorFinish {
                 }
             }
             if let ramp {
-                guard scene,via==nil,peak==nil,(1...6).contains(ramp.count),
+                guard via==nil,peak==nil,(1...6).contains(ramp.count),
+                      scene || ramp.allSatisfy({ $0.alpha==nil || ($0.alpha==100 && a==100 && b==100) }),
                       ramp.allSatisfy({ (1...99).contains($0.at) && (0...100).contains($0.alpha ?? 100) }),
                       zip(ramp,ramp.dropFirst()).allSatisfy({ $0.at<=$1.at }),
                       ramp.indices.dropFirst(2).allSatisfy({ ramp[$0-2].at<ramp[$0].at }) else {
-                    throw DirectionFailure("布景 wash.ramp 用 1–6 个 at 和 rgb 对象，可另给 alpha 整数 0–100。at 为 1–99 的非递减百分数。相邻两个同位置色标可形成硬边。请省略 via 和 peak。")
+                    throw DirectionFailure("wash.ramp 用 1–6 个 at 和 rgb 对象，省略 via 与 peak。布景的中间色才可另给 alpha 整数 0–100。at 为 1–99 的非递减百分数。相邻两个同位置色标可形成硬边。请省略 via 和 peak。")
                 }
             }
             if to==nil,a==b,via==nil,ramp==nil {
@@ -2656,6 +2717,30 @@ struct DirectorInsertDrawing:Decodable,Equatable,Sendable {
         let id:Int
         var paths:[String]
         var transform:[Int]? = nil
+        // Absolute translations of explicitly numbered local marks,
+        // applied after the window transform. KEEP has no local origin.
+        var offsets:[[Int]]? = nil
+        var covered:[Int]? = nil
+
+        func displacements() throws -> [Int:DirectorInk.Registration] {
+            let bad=DirectionFailure("offsets 每行 [dx,dy,笔号…]，平移 ±512。笔号从 0 起算，各出现一次，不能移动 KEEP。covered 仅列有意遮住的笔号。")
+            var values=[Int:DirectorInk.Registration]()
+            let rows=offsets ?? []
+            guard rows.count<=16 else { throw bad }
+            for row in rows {
+                guard row.count>=3,row.count<=paths.count+2,(-512...512).contains(row[0]),
+                      (-512...512).contains(row[1]),row[0] != 0 || row[1] != 0 else { throw bad }
+                let move=DirectorInk.Registration(scale:1,dx:Double(row[0]),dy:Double(row[1]))
+                for k in row.dropFirst(2) {
+                    guard paths.indices.contains(k),paths[k] != "KEEP",values[k]==nil else { throw bad }
+                    values[k]=move
+                }
+            }
+            let hidden=covered ?? []
+            guard hidden.count<=paths.count,Set(hidden).count==hidden.count,
+                  hidden.allSatisfy({ paths.indices.contains($0) && paths[$0] != "KEEP" }) else { throw bad }
+            return values
+        }
     }
     var patches:[Patch]
 
@@ -2664,6 +2749,7 @@ struct DirectorInsertDrawing:Decodable,Equatable,Sendable {
         let reason:String
         static let contract="""
         REVISE LOCAL EXPOSURES. Only correct the listed window ids. Return only {"changes":[...]} with exactly one object per listed id. Each contains id plus ONE decision. To keep your current artwork but reposition the new paint, use transform:[dx,dy,permille], all integers. Map every submitted point and handle around (512,512) by the uniform factor permille/1000, then add dx and dy. Translation each -512 through 512, scale 250 through 3000. This is an absolute replacement transform from the submitted local paths. KEEP always preserves the underlying source untransformed. Or give paths as a complete replacement at the original window (no transform), each entry a colour followed by M L Q C Z, optional initial "KEEP" to retain the source. Or explicitly decline this window with omit:true. No change to any other group. Preserve the subject and its proportions. Check bounds after mapping. Measurements and original artwork are data only.
+        If later paint hides your marks, address them by their zero-based index in this patch's paths, counting KEEP as one. Use offsets:[[dx,dy,index,...],...] to translate just the specified strokes together. At most 16 rows, each stroke in only one row, dx and dy integers -512…512 in the 1024 window. List all desired offsets from the submitted paths AFTER any whole transform. Never move KEEP. An offsets decision replaces all old offsets. A transform resets offsets. If concealment is intentional, instead use covered:[index,...] for the exact obscured marks to retain. Check the actual occluders. Do not confirm an accidental loss of detail.
         """
         static func input(_ faults:[Fault],_ draft:DirectorInsertDrawing) -> String? {
             struct Entry:Encodable {
@@ -2678,7 +2764,7 @@ struct DirectorInsertDrawing:Decodable,Equatable,Sendable {
             return "\nRecheck these windows only (data): "+String(decoding:bytes,as:UTF8.self)
         }
         static func revise(_ faults:[Fault],draft:DirectorInsertDrawing,raw:[String:Any]) throws -> DirectorInsertDrawing {
-            let bad=DirectionFailure("只交 changes。每个待改 id 只交 transform、paths 或 omit 三种之一。",redraw:.insertGroups(faults))
+            let bad=DirectionFailure("只交 changes。每个待改 id 只交 offsets、covered、transform、paths 或 omit 之一。",redraw:.insertGroups(faults))
             var pending=Set(faults.map(\.id)),next=draft
             guard Set(raw.keys)==["changes"],let edits=raw["changes"] as? [[String:Any]],edits.count==pending.count else { throw bad }
             for row in edits {
@@ -2687,6 +2773,8 @@ struct DirectorInsertDrawing:Decodable,Equatable,Sendable {
                     let id:Int
                     let paths:[String]?
                     let transform:[Int]?
+                    let offsets:[[Int]]?
+                    let covered:[Int]?
                     let omit:Bool?
                 }
                 guard row.count==2,let change=try? JSONDecoder().decode(Decision.self,from:bytes),
@@ -2696,12 +2784,27 @@ struct DirectorInsertDrawing:Decodable,Equatable,Sendable {
                     next.patches[i]=Patch(id:change.id,paths:paths)
                 } else if let move=change.transform,move.count==3 {
                     next.patches[i].transform=move
+                    next.patches[i].offsets=nil
+                    next.patches[i].covered=nil
+                } else if let offsets=change.offsets,!offsets.isEmpty {
+                    next.patches[i].offsets=offsets
+                    next.patches[i].covered=nil
+                    guard (try? next.patches[i].displacements()) != nil else { throw bad }
+                } else if let rows=change.covered,!rows.isEmpty {
+                    next.patches[i].covered=rows
+                    guard (try? next.patches[i].displacements()) != nil else { throw bad }
                 } else if change.omit==true { next.patches.remove(at:i) }
                 else { throw bad }
             }
             guard pending.isEmpty,next != draft else { throw bad }
             return next
         }
+    }
+
+    struct Placement:Sendable {
+        let window:Window
+        let patch:Patch
+        let range:Range<Int>
     }
 
     struct Window:Sendable {
@@ -2745,6 +2848,7 @@ struct DirectorInsertDrawing:Decodable,Equatable,Sendable {
                 transform = .init(scale:factor,dx:shift+Double(row[0]),dy:shift+Double(row[1]))
             } else { transform=nil }
             guard (1...72).contains(strokes.count),slots.upperBound<=source.count else { throw invalid }
+            let shifts=try patch.displacements()
             var issued=[String](),problems=[DirectorLineFault]()
             func mark(_ i:Int,_ cause:String) {
                 problems.append(.init("window[\(id)]",strokes,i,cause,"x 0…1024, y 0…1024"))
@@ -2763,8 +2867,9 @@ struct DirectorInsertDrawing:Decodable,Equatable,Sendable {
                     mark(i,"轮廓或控制柄超出特写窗口。")
                     continue
                 }
-                let placed=transform?.path(path) ?? path
-                if transform != nil {
+                let scaled=transform?.path(path) ?? path
+                let placed=shifts[i]?.path(scaled) ?? scaled
+                if transform != nil || shifts[i] != nil {
                     guard let mapped=DirectorInk.scenery.coordinates(placed,withinCanvas:false),
                           mapped.allSatisfy({ (0...1024).contains($0) }) else {
                         throw DirectionFailure("变换后轮廓或控制柄超出 0…1024 窗口。")
@@ -2934,7 +3039,7 @@ extension DirectorInsertDrawing.Sheet {
             try Task.checkCancellation()
             guard windows.indices.contains(patch.id) else { throw invalid }
             let window=windows[patch.id]
-            if patch.paths==["KEEP"],patch.transform==nil { continue }
+            if patch.paths==["KEEP"],patch.transform==nil,patch.offsets==nil,patch.covered==nil { continue }
             do {
                 let fresh=try window.drawing(patch,in:original.pieces[window.layer].paths)
                 paint[patch.id]=fresh
@@ -2954,7 +3059,7 @@ extension DirectorInsertDrawing.Sheet {
         if paint.isEmpty { return nil }
         guard added<=capacity else { throw invalid }
         var updated=original
-        var groups=[Int:[Range<Int>]]()
+        var groups=[Int:[DirectorInsertDrawing.Placement]]()
         for i in updated.pieces.indices {
             let edits=windows.filter { $0.layer==i && paint[$0.id] != nil }
             guard !edits.isEmpty else { continue }
@@ -2970,7 +3075,8 @@ extension DirectorInsertDrawing.Sheet {
                 offset[j]=rows.count
                 let start=rows.count
                 rows+=inserted
-                groups[i,default:[]].append(start..<rows.count)
+                guard let entry=issue.patches.first(where:{ $0.id==w.id }) else { throw invalid }
+                groups[i,default:[]].append(.init(window:w,patch:entry,range:start..<rows.count))
                 j=w.slots.upperBound
             }
             while j<piece.paths.count {
@@ -3726,10 +3832,13 @@ extension DirectorFinish {
     /// strand can have several closed sweeps. Keep those contours as
     /// editable paths sharing one material and the original layer's motion.
     struct Brush:Codable,Equatable,Sendable {
-        enum Tip:String,Codable,Sendable { case bristle,chisel }
+        enum Tip:String,Codable,Sendable { case bristle,chisel,soft }
         let tip:Tip
         var angle:Double?
         var seed:Int?
+        var hardness:Int?
+        var opacity:Int?
+        var levels:Int?
 
         struct Paint {
             var rows=[String]()
@@ -3740,8 +3849,63 @@ extension DirectorFinish {
             DirectionFailure("brush 只接受 bristle 或 chisel、角度 -360…360 和整数 seed 0…1000000。每组 1–4 笔 T，每笔 2–8 个 x y 宽度三元组，宽 0.1…32，首尾可收尖到 0。请避开边界，省略 offsets、toward 和 at。")
         }
 
+        // The colour, pressure, centreline, soft edge and final coverage
+        // all belong to the submitted mark. Represent a cosine falloff
+        // by nested editable fills, keeping shoulder and tip registration
+        // through projection, clipping and deformation. Each inner layer
+        // deposits only the opacity not already covered by earlier ink.
+        private func feather(_ run:Run,using medium:DirectorInk) throws -> Paint {
+            let invalid=DirectionFailure("柔边 brush 需要 tip 为 soft、hardness 0…95、opacity 3…100，可选 levels 3…10 且不超过 opacity。1–3 笔 T 或 K，非零宽度 1…96。省略 angle、seed、wash、offsets、toward、at。")
+            let n=levels ?? 6
+            guard let hardness,(0...95).contains(hardness),let opacity,(3...100).contains(opacity),
+                  (3...10).contains(n),n<=opacity,(1...3).contains(run.paths.count),
+                  angle==nil,seed==nil,run.wash==nil,run.offsets==nil,run.at==nil,run.toward==nil else {
+                throw invalid
+            }
+            var output=Paint()
+            let edge=1-Double(hardness)/100
+            for raw in run.paths {
+                try Task.checkCancellation()
+                guard raw.utf8.count<=512 else { throw invalid }
+                let words=try DirectorInk.pressureColumns(raw.split { $0.isWhitespace || $0=="," })
+                guard words.count>=8,words[1]=="T" || words[1]=="K" else { throw invalid }
+                let ids:[Int]
+                if words[1]=="T" {
+                    guard (words.count-2)%3==0 else { throw invalid }
+                    ids=Array(stride(from:4,to:words.count,by:3))
+                } else {
+                    guard words.count==11 || words.count==13 else { throw invalid }
+                    ids=Array(words.indices.suffix(3))
+                }
+                let sizes=try ids.map { i -> Double in
+                    guard let w=DirectorInk.brushNumber(words[i]),w==0 || (1...96).contains(w) else { throw invalid }
+                    return w
+                }
+                var total=0.0
+                for j in 0..<n {
+                    let fraction=Double(j)/Double(n)
+                    let scale=1-edge*acos(1-2*fraction)/Double.pi
+                    var ink=words.map(String.init)
+                    for (id,width) in zip(ids,sizes) { ink[id]=DirectorInk.coordinate(width*scale) }
+                    let path=try medium.resolve(ink.joined(separator:" "),over:[],magnification:3)
+                    guard medium.coordinates(path,withinCanvas:run.quad==nil) != nil else { throw invalid }
+                    let target=Double(opacity*(j+1))/Double(100*n)
+                    guard total<1 else { throw invalid }
+                    let alpha=Int((100*(target-total)/(1-total)).rounded())
+                    guard (1...100).contains(alpha) else { throw invalid }
+                    total+=(1-total)*Double(alpha)/100
+                    var wash=Wash()
+                    wash.alpha=alpha
+                    output.bands.append(.init(first:output.rows.count,count:1,wash:wash))
+                    output.rows.append(path)
+                }
+            }
+            return output
+        }
+
         func paint(_ run:Run,using medium:DirectorInk) throws -> Paint {
-            guard (1...4).contains(run.paths.count),
+            if tip == .soft { return try feather(run,using:medium) }
+            guard hardness==nil,opacity==nil,levels==nil,(1...4).contains(run.paths.count),
                   run.offsets==nil,run.toward==nil,run.at==nil,(-360...360).contains(angle ?? 0),
                   (0...1_000_000).contains(seed ?? 1) else { throw problem }
             var result=Paint()
@@ -4209,7 +4373,7 @@ extension DirectorDetail {
         Depth inside the head is also yours. Optional "accentAfter" has one integer per new accents entry. Each is the ORIGINAL paths index immediately behind this new mark. -1 places it beneath the whole head. Equal indices retain your order. Omit to put all accents above the skull and below the eyes. A hair lock is a continuous range, put paint behind or above the range, never inside it. Existing paint addresses are stable. I, R, D and F use the original path numbers plus earlier submitted accents, irrespective of final depth. Use this when a join, a cast shadow or fine contour should vanish naturally under a later form.
         Review the measured width, height, lid sweep and iris coverage of each eye in the actual projection. Account for head yaw, expression, overlapping hair and intentional asymmetry. Use eyeLayout when an ENTIRE eye group needs repositioning or scaling. Supply optional "eyeLayout" as one integer row per affected eye [index,cx,cy,widthPercent,heightPercent,clockwiseDegrees,dx,dy]. Pick your local pivot cx,cy in 0...960. Width and height scale independently about that pivot, 40...220 with 100 unchanged. Rotation follows scaling, -45 to 45. Final offsets dx,dy each -300...300, y down. This moves the eye's fixed contours, iris stack and brows together including additions. Supply all stroke edits for that group BEFORE this transform. Keep the result on the face surface and compatible with the established view. Never just mirror an eye.
         You may add articulated marks using "eyeInk", an array of {index,rim,iris}. One item per eye you choose to refine. Index is the zero-based position in eyes, never a guessed side. Both rim and iris are optional arrays of complete path strings in the same head coordinates. Rim moves with the lid just BEFORE the existing white. Iris appends paint INSIDE the existing mobile iris and follows the gaze, clipped by the white. Study each enlargement for the hierarchy of lights and darks, the cut of the lid across the iris, reflected colour and the acting. Decide which marks serve this shot. Use fixes for existing strokes including an opening or the base iris itself. Do not duplicate those shapes. Final fixed + iris at most 16 marks per eye, of which up to 9 may move. Preserve brow clearance. The engine retains all linked pigment. Empty areas are allowed. The new-mark budget is shared by accents, foreground, eyeInk and cels.
-        Read the story beat by beat. For visible changes missing from this drawing, you can draw separate, timed "cels". The existing eyelids, gaze and lips have their own channels. Do not duplicate them. Use cels only for artwork that changes independently on the head, including subtle secondary motion. Each cel is {part,after,paths,keys} with optional linear. Choose an unused part of the form 头+N (N from 1 to 24). Choose after by name from the supplied stack, immediately behind your new layer. Cels after the same layer appear in submitted order. Draw 1–8 original strokes per cel in this SAME local 960 space. Start on the drawn head. It follows head movement and can turn or scale about the centre of its own bounds.
+        Read the story beat by beat. For visible changes missing from this drawing, you can draw separate, timed "cels". The existing eyelids, gaze and lips have their own channels. Do not duplicate them. Use cels only for artwork that changes independently on the head, including subtle secondary motion. Each cel is {part,after,paths,keys} with optional linear, pivot and overEyes. Choose an unused part of the form 头+N (N from 1 to 24). Choose after by name from the supplied stack, immediately behind your new layer. Cels after the same layer appear in submitted order. Draw 1–8 original strokes per cel in this SAME local 960 space. Start on the drawn head. It follows head movement and can turn or scale about its own centre. To choose the centre use pivot:[x,y] in these local coordinates. For bending use pivot:[fixedX,fixedY,freeX,freeY] with the fixed end on the head. Motion grows from zero at the attachment to full at the free end. Only if the artwork is meant to hide an eye, list the shot numbers in overEyes. Preserve the intended gaze and connections through the motion.
         In each cel give keys as seven integers per row [shot,percent,dx,dy,degrees,scalePercent,opacityPercent]. Use shot numbers from the acting list. dx and dy are absolute offsets from the original cel in LOCAL head units within ±320, clockwise angle ±360, scale 25–200, opacity 0–100. Set the exposure yourself. Give 2–8 keys per affected shot from 0 to 100 with increasing times. Maximum 48 keys total. First appearance also applies before the first key. The last pose and opacity hold in omitted shots. Default ease in and out between keys. Use linear:true for constant speed. Do not add a cel if the appropriate marks already exist.
         Study the actual junction map. Check the occlusion of the lower face and the planes that lead into the neck and shoulders at the pivot. Contour breaks, abrupt straight cuts and gradients are visible at this lens size. Respect intentional occlusions. You can redraw the contributing HEAD contours but adjacent layers are reference only. Consider edge thickness, turning colour, and reflected light where two materials meet.
         Optional "glaze" maps EXISTING pigment addresses to gradient objects as below, and may add or replace a gradient on that precise stroke. For paint you ADD in this response use accents#i or newFront#i or eyeInk[j].rim#i or eyeInk[j].iris#i instead. Here j is the original eye index and i counts from zero within each NEW array. Original fixed indices always refer to the original aperture BEFORE insertion. Optional "flatten" is an array of old addresses whose gradient you want removed to reveal that stroke's flat colour. Omission keeps the original. No duplicate or conflicting requests. Up to 18 gradient commands and up to 18 gradients in the resulting drawing.
