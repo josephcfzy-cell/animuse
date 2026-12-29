@@ -3488,6 +3488,41 @@ struct DirectorDrawing:Decodable {
         }
         guard proof.edges>=4*scale else {
             var grading=""
+            // Several washes and solid cel planes can describe one
+            // continuous face. A small stroke inserted on top of a
+            // gradient can fragment its path-ID map without erasing
+            // the transition. Group only the exposed paint explicitly
+            // declared by this artist, never similar colours on hair,
+            // eyes, garments or the background. Keep the full area,
+            // separation and transition requirements of a single wash.
+            if part.joint=="头",part.inkIndex != nil,let face=part.inkFace,
+               face.faceSurface.count>1,scale>1 {
+                let ids=Set(face.faceSurface)
+                var material=Array(repeating:-1,count:grid.count),sources=Set<Int>()
+                for cell in frontIDs.indices where grid[cell] != nil {
+                    let j=frontIDs[cell]
+                    guard painter.indices.contains(j) else { continue }
+                    let m=painter[j]
+                    guard m.layer==part.joint,m.structural,ids.contains(m.slot) else { continue }
+                    let x=(Double(cell%side)+0.5)/Double(side),y=(Double(cell/side)+0.5)/Double(side)
+                    let p=Vec2(box.minX+box.width*x,box.minY+box.height*y)
+                    guard m.contains(p,includeEdge:false) else { continue }
+                    material[cell]=0
+                    sources.insert(m.slot)
+                }
+                if sources.count>1 {
+                    let joint=rampEvidence(grid,surface:material,side:side,minimum:minimum,visible:seen,scale:scale,
+                        separation:1300,lightness:{ $0.lightness },distinct:{ $0.distinguishesPlane($1) })
+                    #if ANIMUSE_GLM_LIVE
+                    print("Online face surface values · \(sources.count) submitted layers · \(joint.area)/\(seen) joined · separation \(joint.difference)/100 · \(joint.crossings) transitions · accepted \(joint.accepted)")
+                    if joint.accepted {
+                        guard joint.area*100>=30*seen,joint.difference>=1300,joint.crossings>=4*scale,
+                              sources.isSubset(of:ids),joint.lower+1300<=joint.upper else { throw DirectorInk.required }
+                    }
+                    #endif
+                    if joint.accepted { return seen }
+                }
+            }
             if part.inkIndex != nil,glazed>0 {
                 let ramp=rampEvidence(grid,surface:surface,side:side,minimum:minimum,visible:seen,scale:scale,
                                           separation:1300,lightness:{ $0.lightness },distinct:{ $0.distinguishesPlane($1) })
@@ -5601,8 +5636,11 @@ struct DirectorDrawing:Decodable {
             try Task.checkCancellation()
             let lines=DirectorPart("",0,0,cel.joined(separator:"\n")).art.shapes
             guard lines.count==cel.count,!lines.isEmpty else { throw DirectorInk.required }
-            if let report=seat.survey(lines,label:(silent ? "rest " : "switch ")+String(i)) {
-                throw DirectionFailure("第 \(i+1) 组"+report+"请把嘴角和整个口形留在可见脸面。",close:correction)
+            var blockers=[Int]()
+            if let report=seat.survey(lines,label:(silent ? "rest " : "switch ")+String(i),blocked:{ blockers=$0 }) {
+                var fault=DirectionFailure("第 \(i+1) 组"+report+"请把嘴角和整个口形留在可见脸面。",close:correction)
+                fault.portraitCoverage=(blockers,"第 \(i+1) 组口型。"+report)
+                throw fault
             }
             let width=DirectorInk.meanWidth(lines)*fit.scale
             if silent && width<1.4 {
@@ -5682,7 +5720,10 @@ struct DirectorDrawing:Decodable {
             }
             let other=hidden.keys.sorted()
             let message="eyes[\(i)] 眼白在局部画板 x \(x(b.minX))…\(x(b.maxX))，只有 \(coverage)% 落在可见脸面上，需至少 78%。下方还出现 paths \(other)。"
-            throw DirectionFailure(message+rows.joined(separator:"。")+"。请按面部透视重画这一只眼睛及眉毛。",close:.eye(i))
+            var failure=DirectionFailure(message+rows.joined(separator:"。")+"。请按面部透视重画这一只眼睛及眉毛。",close:.eye(i))
+            let range="眼组 \(i) 的眼白 [\(x(b.minX)),\(y(b.minY)),\(x(b.maxX)),\(y(b.maxY))] 下方只有 \(coverage)% 可见脸面，需要 78%。"
+            failure.portraitCoverage=(other,range)
+            throw failure
         }
     }
 
@@ -7767,9 +7808,9 @@ extension DirectorScenery {
     /// A set can have complete shading and still have a severed support
     /// or a hard vertical crop across a wide plane. Locate the author's
     /// actual contours. These measurements never prescribe a replacement.
-    func inspectSetForms(_ canvas:DirectorFinish.Canvas) throws -> (targets:[DirectorFinish.Form.Sample],notes:[String]) {
+    func inspectSetForms(_ canvas:DirectorFinish.Canvas) throws -> (targets:[DirectorFinish.Form.Sample],notes:[String],coverage:[DirectorFinish.Form.Coverage]) {
         typealias Target=DirectorFinish.Form.Sample
-        guard issuedInk==true,canvas.ink == .scenery,pieces.count==canvas.layers.count else { return ([],[]) }
+        guard issuedInk==true,canvas.ink == .scenery,pieces.count==canvas.layers.count else { return ([],[],[]) }
         let stack=try productionPlates(layers(),requireDepth:false)
         var targets=[Target](),notes=[String](),anchors=Set<[Int]>()
         func visible(_ p:Vec2,_ i:Int,_ j:Int) -> Bool {
@@ -7877,7 +7918,119 @@ extension DirectorScenery {
         #if ANIMUSE_GLM_LIVE
         print("Online set form survey · \(islands) rows near detached groups · \(targets.count-islands) upright ends exposed")
         #endif
-        return (targets,notes)
+        let coverage=try transmittedInk(stack)
+        return (targets,notes,coverage)
+    }
+
+    /// A valid foreground silhouette can still expose the drawing
+    /// behind it through low alpha. Trace actual transmission through
+    /// plates in painter order. Sample the remote marks themselves so
+    /// a very thin stripe is not lost on a uniform screen grid.
+    private func transmittedInk(_ plates:[ProductionPiece]) throws -> [DirectorFinish.Form.Coverage] {
+        typealias Target=DirectorFinish.Form.Coverage
+        struct Window {
+            let layer,light,plate,row:Int
+            let alpha:[Int]
+            var through=[String:Int]()
+            var lowX=1920,lowY=1080,highX=0,highY=0
+            var sampleCount=0
+        }
+        var candidates=[Window]()
+        for i in plates.indices where i>0 {
+            let plate=plates[i]
+            guard let layer=pieces.firstIndex(where:{ $0.name==plate.name }),
+                  pieces[layer].paths.count==plate.ink.count,let lights=pieces[layer].lights else { continue }
+            for (slot,light) in lights.enumerated() {
+                guard plate.ink.indices.contains(light.path),light.field==nil else { continue }
+                let a=light.alpha ?? 100,b=light.end ?? a
+                var levels=[a]
+                for stop in light.ramp ?? [] {
+                    let linear=(a*(100-stop.at)+b*stop.at+50)/100
+                    levels.append(stop.alpha ?? linear)
+                }
+                levels.append(b)
+                guard levels.contains(where:{ $0<85 }) else { continue }
+                candidates.append(.init(layer:layer,light:slot,plate:i,row:light.path,alpha:levels))
+            }
+        }
+        guard !candidates.isEmpty else { return [] }
+        // Sample a bounded number of stations per mark. If a nearer
+        // plane or the same layer already blocks the ray, it is not
+        // an opportunity to change the covering stroke's opacity.
+        for k in plates.indices where k+1<plates.count {
+            let rear=plates[k]
+            let possible=candidates.indices.filter { candidates[$0].plate>k }
+            if possible.isEmpty { continue }
+            for (slot,mark) in rear.ink.enumerated() {
+                try Task.checkCancellation()
+                let b=mark.bounds
+                let left=max(0,b.minX),right=min(1920,b.maxX)
+                let top=max(0,b.minY),bottom=min(1080,b.maxY)
+                guard right-left>1,bottom-top>0.1 else { continue }
+                let near=possible.filter { c in
+                    let choice=candidates[c]
+                    let r=plates[choice.plate].ink[choice.row].bounds
+                    return r.maxX>left && r.minX<right && r.maxY>top && r.minY<bottom
+                }
+                guard !near.isEmpty else { continue }
+                let w=min(22,max(3,Int((right-left)/60)))
+                let h=min(14,max(3,Int((bottom-top)/62)))
+                for y in 0..<h {
+                    let v=top+(bottom-top)*(Double(y)+0.5)/Double(h)
+                    for x in 0..<w {
+                        let p=Vec2(left+(right-left)*(Double(x)+0.5)/Double(w),v)
+                        guard mark.contains(p),!rear.holes.contains(where:{ $0.contains(p) }) else { continue }
+                        var amount=mark.color(p).a*mark.opacity*rear.opacity
+                        for j in rear.ink.indices where j>slot && amount>=0.12 && rear.ink[j].contains(p) {
+                            amount*=1-rear.ink[j].color(p).a*rear.ink[j].opacity
+                        }
+                        guard amount>=0.12 else { continue }
+                        for i in (k+1)..<plates.count {
+                            if let hit=plates[i].hit(p) { amount*=1-hit.1.a*plates[i].opacity }
+                            if amount<0.12 { break }
+                        }
+                        guard amount>=0.12 else { continue }
+                        for c in near {
+                            let dest=plates[candidates[c].plate],row=candidates[c].row
+                            let field=dest.ink[row]
+                            guard field.contains(p),field.color(p).a<0.85,
+                                  !dest.holes.contains(where:{ $0.contains(p) }) else { continue }
+                            // If this one mark were opaque, how much
+                            // less of the rear contour could come through?
+                            let here=dest.hit(p)?.1.a ?? 0
+                            let through=1-here*dest.opacity
+                            guard through>0,
+                                  amount*(1-here)*dest.opacity/through>0.085 else { continue }
+                            let name=rear.name+"#"+String(slot)
+                            candidates[c].through[name,default:0]+=1
+                            candidates[c].sampleCount+=1
+                            candidates[c].lowX=min(candidates[c].lowX,Int(p.x))
+                            candidates[c].lowY=min(candidates[c].lowY,Int(p.y))
+                            candidates[c].highX=max(candidates[c].highX,Int(p.x))
+                            candidates[c].highY=max(candidates[c].highY,Int(p.y))
+                        }
+                    }
+                }
+            }
+        }
+        var out=[Target]()
+        for item in candidates.filter({ $0.sampleCount>=2 }).sorted(by:{
+            if $0.sampleCount != $1.sampleCount { return $0.sampleCount>$1.sampleCount }
+            return $0.layer==$1.layer ? $0.light<$1.light : $0.layer<$1.layer
+        }).prefix(8) {
+            let locations=[item.lowX,item.lowY,item.highX,item.highY]
+            let rear=item.through.keys.sorted { a,b in
+                let x=item.through[a] ?? 0,y=item.through[b] ?? 0
+                return x==y ? a<b : x>y
+            }.prefix(5)
+            let title=plates[item.plate].name+"#"+String(item.row)
+            let text="\(title) stop opacity \(item.alpha), rear marks \(rear.joined(separator:", ")), exposed near \(locations)"
+            out.append(.init(layer:item.layer,light:item.light,values:item.alpha,notes:text))
+        }
+        #if ANIMUSE_GLM_LIVE
+        print("Online transmission · \(out.count) front fills exposing rear marks · \(out.map(\.values))")
+        #endif
+        return out
     }
 
     private struct ProductionPiece {
@@ -8758,6 +8911,29 @@ extension DirectorScenery {
         #endif
         return ("Visible paint immediately below "+labels[slot]+" [left,top,right,bottom]. Inspect whether a contour reappears as a spike, or a plane merges with the opening. Retain intended tears, strands, accents and shaped light. "+output.joined(separator:" / "),check)
     }
+    /// Repeat the lower-lid inspection on the validated, stacked
+    /// variants. A problem may have appeared after the first polish.
+    /// These names are the original addresses, not compositing rows.
+    static func lidSurvey(_ art:VectorArt,labels:[String],drawing:DirectorDetail,
+                          fit:DirectorInk.Registration) throws -> ([String],Set<String>) {
+        guard art.shapes.count==labels.count else { throw DirectorInk.required }
+        let marks=art.shapes.map(ProductionContour.init)
+        let reverse=Array(marks.indices.reversed())
+        func owner(_ p:Vec2) -> Int? {
+            reverse.first { marks[$0].opacity>0.01 && marks[$0].contains(p) }
+        }
+        var lines=[String](),ids=Set<String>()
+        for (i,eye) in drawing.eyes.enumerated() where !eye.fixed.isEmpty {
+            guard let slot=labels.firstIndex(of:"eyes[\(i)].fixed#\(eye.fixed.count-1)") else { continue }
+            let bounds=DirectorInk.paintBox([art.shapes[slot]])
+            let (note,found)=try belowLid(bounds,slot:slot,marks:marks,labels:labels,fit:fit,owner:owner)
+            guard !found.isEmpty else { continue }
+            lines.append(note)
+            ids.formUnion(found)
+        }
+        return (lines,ids)
+    }
+
     private static func apertureViews(_ art:VectorArt,marks:[ProductionContour],addresses:[String],
                                       drawing:DirectorDetail,fit:DirectorInk.Registration,
                                       owner:(Vec2)->Int?) throws -> (rows:[String],check:[String]) {

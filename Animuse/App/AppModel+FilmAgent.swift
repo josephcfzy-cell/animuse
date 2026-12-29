@@ -2174,6 +2174,7 @@ extension AppModel {
             var freshPerformance=false
             var freshGrips=Set<String>()
             var freshMeetings=Set<Int>()
+            var freshWalks=[(shot:Int,actor:Int)]()
             // The posed hand pass happens after the draft client leaves
             // scope. Keep only the opted-in model for this one commission.
             var inkReviewer:String?
@@ -3113,6 +3114,7 @@ extension AppModel {
                                 staged=try await client.reviseContact(staged,actor:actor,index:i,parts:parts,seconds:seconds,
                                                                      brief:brief,issue:request,measuredCuts:clock,
                                                                      contact:shot.prop.flatMap { originalProps[$0]?.contact })
+                                if DirectorFootwork.walks(shot.moves[actor]) { freshWalks.append((i,actor)) }
                                 try check()
                                 try await checkpointDirection()
                                 filmAgent.steps.append("模型指定镜 \(i+1) 的行走 · \(staged.shots[i].footworkFor(actor)?.walk?.count ?? 0) 次落脚")
@@ -3228,6 +3230,12 @@ extension AppModel {
             phase = "编排动作"
             var voiceScript = script
             var board = voicePlan.paced(script.board)
+            #if ANIMUSE_GLM_LIVE
+            if GLM54LiveTest.enabled,board.issuedBindings==true,!voicePlan.speakingBeats.isEmpty {
+                try await GLM54LiveTest.shared.confirmPacing(script.board,board,
+                    beats:voicePlan.speakingBeats,count:voicePlan.beatCount,lengths:voicePlan.cues.map { $0.text.count })
+            }
+            #endif
             let wardrobeByActor=Dictionary(uniqueKeysWithValues:board.cast.enumerated().compactMap { i,role -> (Int,[String:String])? in
                 guard isEpisode,let colors=series?.actors.first(where:{ $0.role.name.utf8.elementsEqual(role.name.utf8) })?.wardrobe,
                       !colors.isEmpty else { return nil }
@@ -3471,6 +3479,59 @@ extension AppModel {
             // Only measure a fresh direct drawing. Never submit imported art,
             // a user's project, audio, images or a recovered dubbing take.
             var restaged=staging.balanced != nil
+            // One visual check of the longest newly issued walk.
+            // Do not expose an imported figure, a resumed take or an
+            // unrelated layer. A replacement must pass the whole stage.
+            if !freshWalks.isEmpty,board.issuedWalking==true,board.novelLayout==true,board.issuedBindings==true,
+               dubbing==nil,resume==nil,saved==nil,!isEpisode,!assets.hasBackdrop,assets.actorIDs.isEmpty,
+               !reusedAssembledArt,script.shotRepair==nil,let model=inkReviewer,filmConfigurationID==configuration,
+               protocolClass==nil,CloudWire.GLM54Messages.matches(provider,address,model) {
+                let marks=try FilmSceneContinuity.plan(board,brief:brief,places:locations)
+                func travel(_ i:Int,_ actor:Int) -> Int { marks[i].end[actor]-marks[i].start[actor] }
+                let eligible=freshWalks.filter {
+                    marks.indices.contains($0.shot) && proofCuts.indices.contains($0.shot) &&
+                    marks[$0.shot].end.indices.contains($0.actor) && marks[$0.shot].start.indices.contains($0.actor)
+                }
+                let chosen=eligible.max { a,b in abs(travel(a.shot,a.actor))<abs(travel(b.shot,b.actor)) }
+                if let (i,actor)=chosen,script.sources.indices.contains(actor),
+                   case let .drawing(parts)=script.sources[actor],DirectorPartLayout.issuedOrder(parts),
+                   let proof=try await worker.strideProof(board,index:i,actor:actor,cut:proofCuts[i],in:film) {
+                    try check()
+                    update("复核落脚和重心",0.39)
+                    let artist=DirectorService(provider:provider,url:address,key:key,model:model,trace:trace,
+                        generation:cloudGeneration(for:model),authorize:{ try check() },protocolClass:nil,
+                        activity:cloudActivity,inkReport:{ self.filmAgent.steps.append($0) },inspectOwnInk:true)
+                    if let (answer,revised)=try await artist.reviewStride(board,index:i,actor:actor,cut:proofCuts[i],
+                        travel:travel(i,actor),parts:parts,proof:proof,brief:brief) {
+                        try check()
+                        do {
+                            var candidate=actingScript()
+                            candidate.board=revised
+                            let take:Project
+                            if revised==board { take=film }
+                            else {
+                                take=try await worker.compile(candidate,brief:brief,seconds:seconds,source:source,
+                                                              hasBackdrop:false,trace:trace)
+                            }
+                            try check()
+                            #if ANIMUSE_GLM_LIVE
+                            try await GLM54LiveTest.shared.confirmContact(answer,before:board,after:revised,review:true)
+                            #endif
+                            if revised != board {
+                                board=revised
+                                script.board=revised
+                                voiceScript.board.shots[i].footwork=revised.shots[i].footwork
+                                film=take
+                                restaged=true
+                                filmAgent.steps.append("模型对照姿势修订了镜 \(i+1) 的步态")
+                            } else { filmAgent.steps.append("模型复看镜 \(i+1) 的跨步和落脚后保留原步态") }
+                        } catch let problem as DirectionFailure {
+                            try check()
+                            trace.step("步态修改未通过舞台检查，保留原来的动作 · "+problem.message,failed:true)
+                        }
+                    }
+                }
+            }
             // Inspect fresh paired registrations before any finger
             // paint is commissioned. The proved project stays intact
             // until a complete replacement compiles successfully.
@@ -5894,6 +5955,10 @@ private actor FilmAgentWorker {
             return nil
             #endif
         }
+    }
+
+    func strideProof(_ board:DirectorBoard,index:Int,actor:Int,cut:Range<Int>,in film:Project) throws -> DirectorInkProof? {
+        try DirectorInkProof.strideProof(board,index:index,actor:actor,cut:cut,in:film)
     }
 
     func meetingProof(_ board:DirectorBoard,index:Int,cut:Range<Int>,in film:Project) throws -> DirectorInkProof? {
