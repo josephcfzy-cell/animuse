@@ -2173,6 +2173,7 @@ extension AppModel {
             var freshCommonObjects=Set<String>()
             var freshPerformance=false
             var freshGrips=Set<String>()
+            var freshMeetings=Set<Int>()
             // The posed hand pass happens after the draft client leaves
             // scope. Keep only the opted-in model for this one commission.
             var inkReviewer:String?
@@ -3076,6 +3077,7 @@ extension AppModel {
                                 try check()
                                 update("按双方臂长确定接触位置",0.37)
                                 staged=try await client.directMeeting(staged,index:i,parts:drawings,stage:marks[i],brief:brief)
+                                freshMeetings.insert(i)
                                 try check()
                                 try await checkpointDirection()
                                 filmAgent.steps.append("模型指定镜 \(i+1) 双掌初次接触位置，并确认掌向和位移")
@@ -3469,6 +3471,60 @@ extension AppModel {
             // Only measure a fresh direct drawing. Never submit imported art,
             // a user's project, audio, images or a recovered dubbing take.
             var restaged=staging.balanced != nil
+            // Inspect fresh paired registrations before any finger
+            // paint is commissioned. The proved project stays intact
+            // until a complete replacement compiles successfully.
+            if !freshMeetings.isEmpty,board.novelLayout==true,board.issuedBindings==true,
+               dubbing==nil,resume==nil,saved==nil,!isEpisode,!assets.hasBackdrop,assets.actorIDs.isEmpty,
+               !reusedAssembledArt,script.shotRepair==nil,let model=inkReviewer,filmConfigurationID==configuration,
+               protocolClass==nil,CloudWire.GLM54Messages.matches(provider,address,model) {
+                let parts=script.sources.compactMap { source -> [DirectorPart]? in
+                    guard case let .drawing(pieces)=source,DirectorPartLayout.issuedOrder(pieces) else { return nil }
+                    return pieces
+                }
+                let marks=try FilmSceneContinuity.plan(board,brief:brief,places:locations)
+                let artist=DirectorService(provider:provider,url:address,key:key,model:model,trace:trace,
+                                          generation:cloudGeneration(for:model),authorize:{ try check() },
+                                          protocolClass:nil,activity:cloudActivity,
+                                          inkReport:{ self.filmAgent.steps.append($0) },inspectOwnInk:true)
+                for i in freshMeetings.sorted() where parts.count==2 && marks.indices.contains(i) && proofCuts.indices.contains(i) {
+                    try check()
+                    guard let old=board.shots[i].inkMeeting,board.shots[i].inkClasp==nil,
+                          let proof=try await worker.meetingProof(board,index:i,cut:proofCuts[i],in:film) else { continue }
+                    update("复核双人全身握姿",0.39)
+                    guard let plan=try await artist.reviewMeeting(board,index:i,parts:parts,stage:marks[i],proof:proof,brief:brief) else { continue }
+                    try check()
+                    var candidate=actingScript()
+                    var revised=board
+                    revised.shots[i].inkMeeting=plan
+                    candidate.board=revised
+                    do {
+                        let take:Project
+                        if old==plan { take=film }
+                        else {
+                            take=try await worker.compile(candidate,brief:brief,seconds:seconds,source:source,
+                                                          hasBackdrop:false,trace:trace)
+                        }
+                        try check()
+                        #if ANIMUSE_GLM_LIVE
+                        try await GLM54LiveTest.shared.confirmMeeting(plan,before:board,after:revised,review:true)
+                        #endif
+                        guard plan != old else {
+                            filmAgent.steps.append("模型复看镜 \(i+1) 的全身姿势后保留握点")
+                            continue
+                        }
+                        board=revised
+                        script.board=revised
+                        voiceScript.board.shots[i].inkMeeting=plan
+                        film=take
+                        restaged=true
+                        filmAgent.steps.append("模型根据全身姿态改动了镜 \(i+1) 的握手指令")
+                    } catch let error as DirectionFailure {
+                        try check()
+                        trace.step("握姿修订没有通过舞台检查，保留原来的动作 · "+error.message,failed:true)
+                    }
+                }
+            }
             if board.novelLayout==true,dubbing==nil,!assets.hasBackdrop,!reusedAssembledArt,
                script.shotRepair==nil,let sets=script.originalSets,sets.values.allSatisfy({ $0.issuedInk==true }),
                script.sources.allSatisfy({ source in
@@ -3478,10 +3534,16 @@ extension AppModel {
                 try check()
                 let manual=configured.trimmingCharacters(in:.whitespacesAndNewlines)
                 if let model=manual.isEmpty ? CloudWire.pickModel(detectedModels) : manual,!model.isEmpty {
+                    let inspect=inkReviewer==model && filmConfigurationID==configuration && protocolClass==nil &&
+                        board.issuedBindings==true && resume==nil && saved==nil && !isEpisode && assets.actorIDs.isEmpty &&
+                        CloudWire.GLM54Messages.matches(provider,address,model)
                     let director=DirectorService(provider:provider,url:address,key:key,model:model,trace:trace,
-                        generation:cloudGeneration(for:model),authorize:{ try check() },protocolClass:protocolClass,activity:cloudActivity)
+                        generation:cloudGeneration(for:model),authorize:{ try check() },protocolClass:protocolClass,
+                                                 activity:cloudActivity,inkReport:{ self.filmAgent.steps.append($0) },inspectOwnInk:inspect)
                     update("模型复核动作与画面位置",0.39)
-                    if let notes=try await director.rehearse(sheet,board:board,brief:brief,cuts:proofCuts) {
+                    let view=inspect ? try await worker.posedStudy(sheet,in:film) : nil
+                    try check()
+                    if let notes=try await director.rehearse(sheet,board:board,brief:brief,cuts:proofCuts,view:view) {
                         try check()
                         if notes.edits.isEmpty {
                             trace.step("动作复核 · 模型保留已有关键帧")
@@ -3498,7 +3560,7 @@ extension AppModel {
                                 try await worker.proveContacts(notes,on:sheet,in:take)
                                 try check()
                                 #if ANIMUSE_GLM_LIVE
-                                try await GLM54LiveTest.shared.confirmRehearsal(notes,before:board,after:revised)
+                                try await GLM54LiveTest.shared.confirmRehearsal(notes,sheet:sheet,before:board,after:revised)
                                 #endif
                                 board=revised
                                 script.board=revised
@@ -3509,7 +3571,8 @@ extension AppModel {
                                 restaged=true
                                 film=take
                                 let count=notes.edits.reduce(0) { $0+$1.curves.count }
-                                trace.step("动作复核 · 模型依据实测位置修订 \(count) 条关节曲线")
+                                let pins=notes.edits.reduce(0) { $0+($1.pins?.count ?? 0) }
+                                trace.step("动作复核 · 模型修订 \(count) 条关节曲线和 \(pins) 组手掌接触")
                             } catch let issue as DirectionFailure {
                                 try check()
                                 trace.step("动作复核 · 修订未通过舞台约束，保留已验证的原有动作 · "+issue.message,failed:true)
@@ -3596,6 +3659,7 @@ extension AppModel {
                     snapshot.board.shots[i].originalPerformance=board.shots[i].originalPerformance
                     snapshot.board.shots[i].floorInk=board.shots[i].floorInk
                     snapshot.board.shots[i].footwork=board.shots[i].footwork
+                    snapshot.board.shots[i].inkMeeting=board.shots[i].inkMeeting
                     snapshot.board.shots[i].inkClasp=board.shots[i].inkClasp
                 }
                 snapshot.board.inkHandling=board.inkHandling
@@ -5818,6 +5882,22 @@ private actor FilmAgentWorker {
         var next=p
         try DirectorStage.addGripInk(issue,object:window.name,arm:arm,palm:window.socket,in:&next)
         return next
+    }
+
+    func posedStudy(_ sheet:DirectorRehearsal.Sheet,in film:Project) throws -> DirectorInkProof? {
+        do { return try DirectorInkProof.rehearsal(sheet,in:film) }
+        catch is DirectionFailure {
+            try Task.checkCancellation()
+            #if ANIMUSE_GLM_LIVE
+            throw FilmRequestError.failed
+            #else
+            return nil
+            #endif
+        }
+    }
+
+    func meetingProof(_ board:DirectorBoard,index:Int,cut:Range<Int>,in film:Project) throws -> DirectorInkProof? {
+        try DirectorInkProof.meeting(board,index:index,cut:cut,in:film)
     }
 
     func proveContacts(_ decision:DirectorRehearsal,on sheet:DirectorRehearsal.Sheet,in p:Project) throws {

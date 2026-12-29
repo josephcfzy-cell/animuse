@@ -69,7 +69,7 @@ public enum CloudWire {
         static let model="glm-5.4"
         // An editable starting budget for a new service, not a claim
         // about model capacity. Existing services keep their own limits.
-        static let outputBudget=16384
+        static let outputBudget=32768
         static func matches(_ provider:CloudProvider,_ baseURL:String,_ name:String) -> Bool {
             guard name.lowercased()==model,CloudProvider.resolved(provider,baseURL:baseURL) == .anthropic else { return false }
             return CloudWire.chatURL(provider:provider,baseURL:baseURL)?.absoluteString == address+"/messages"
@@ -357,13 +357,12 @@ public enum CloudWire {
                 : [levels[effort.index], "medium", "high", "low", "xhigh", "max"]
             if let level = preferred.first(where: available.contains) {
                 body["output_config"] = ["effort": level]
-            } else if !tools,effort == .fast,info?.efforts==nil,
-                      GLM54Messages.matches(provider,baseURL,model) {
-                // An explicit max_tokens avoids the model lookup. Pass
-                // the user's fast setting on this Messages route too.
-                // Preserve thinking, the response limit, and any actual
-                // provider capability list (even an explicitly empty one).
-                body["output_config"] = ["effort":"low"]
+            } else if !tools,info?.efforts==nil,GLM54Messages.matches(provider,baseURL,model) {
+                // A saved max_tokens skips model lookup. On this Messages
+                // route an omitted effort can select max even on standard.
+                // Honour advertised capabilities above, including [].
+                // https://docs.bigmodel.cn/cn/coding-plan/latest-model
+                body["output_config"] = ["effort":levels[effort.index]]
             }
             // Tool continuations replay only structured calls/results.
             if !tools, info?.adaptiveThinking == true {
@@ -466,10 +465,12 @@ public enum CloudWire {
         return (choices.first?["finish_reason"] as? String) == "length"
     }
 
-    /// Whether the text carries what could be a JSON document.
+    /// Use the same outer delimiters as the film decoders. At a token limit a
+    /// completed inner layer can end in "}" with the rest of the sheet missing.
     public static func carriesObject(_ text: String) -> Bool {
-        guard let open = text.firstIndex(of: "{"), let close = text.lastIndex(of: "}") else { return false }
-        return open < close
+        guard let open = text.firstIndex(of: "{"), let close = text.lastIndex(of: "}"), open < close,
+              let document = try? JSONSerialization.jsonObject(with: Data(text[open...close].utf8)) else { return false }
+        return document is [String:Any]
     }
 
     /// The assistant's text from either response shape.

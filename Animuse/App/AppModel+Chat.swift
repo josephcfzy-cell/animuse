@@ -185,19 +185,27 @@ extension AppModel {
         else { throw StudioToolSession.Problem.inconsistent }
     }
 
-    func sendChat(_ raw: String, standaloneReviewConfiguration: UUID? = nil, studyStyle:String?=nil,autoPortrait:Bool=false,pairedPortrait:Bool=false,wardrobePortrait:Bool=false) async {
+    func sendChat(_ raw: String, standaloneReviewConfiguration: UUID? = nil, inkPreviewConfiguration:UUID?=nil, studyStyle:String?=nil,autoPortrait:Bool=false,pairedPortrait:Bool=false,wardrobePortrait:Bool=false) async {
         DiagLog.note("提交", "控制器收到文字指令 · \(raw.count) 字")
-        await generateAnimation(raw, inChat: true, standaloneReviewConfiguration:standaloneReviewConfiguration,studyStyle:studyStyle,autoPortrait:autoPortrait,pairedPortrait:pairedPortrait,wardrobePortrait:wardrobePortrait)
+        await generateAnimation(raw, inChat: true, standaloneReviewConfiguration:standaloneReviewConfiguration,inkPreviewConfiguration:inkPreviewConfiguration,studyStyle:studyStyle,autoPortrait:autoPortrait,pairedPortrait:pairedPortrait,wardrobePortrait:wardrobePortrait)
     }
 
     /// The conversation and optional tool drawer share a transaction and cannot interleave.
-    func generateAnimation(_ raw: String, inChat: Bool, standaloneReviewConfiguration: UUID? = nil, studyStyle:String?=nil,autoPortrait:Bool=false,pairedPortrait:Bool=false,wardrobePortrait:Bool=false) async {
+    func generateAnimation(_ raw: String, inChat: Bool, standaloneReviewConfiguration: UUID? = nil, inkPreviewConfiguration:UUID?=nil, studyStyle:String?=nil,autoPortrait:Bool=false,pairedPortrait:Bool=false,wardrobePortrait:Bool=false) async {
         guard !chatBusy, !isPlanning, pendingStudioReview == nil,
               pendingStudioHandoff == nil, !Task.isCancelled else {
             if inChat { DiagLog.note("提交", "控制器拒绝：忙碌、待确认或已取消") }
             return
         }
         let input = StudioReview.request(raw)
+        if let ticket=inkPreviewConfiguration {
+            guard inChat,input.preview,standaloneReviewConfiguration==nil,
+                  ticket==filmConfigurationID,effectivePlannerKind == .cloud,
+                  ChatStoryAction.inkPreview(raw)==raw else {
+                showToast("画稿预演授权或模型已变化，未发送。",error:true)
+                return
+            }
+        }
         let localOnly = DirectorRequest.requestsLocalOnly(input.prompt)
         let prompt = localOnly ? DirectorRequest.withoutLocalPrefix(input.prompt) : input.prompt
         let qcFollowUp = StudioPictureQC.followUp(prompt)
@@ -866,7 +874,15 @@ extension AppModel {
                 trace.step(previewOnly ? "路由 · 对话预演" : "路由 · 对话制作")
                 var request = DirectorRequest(brief:filmText,localOnly:localOnly,
                                               requiresModelAPI:!localOnly,trace:trace)
-                if inChat,!localOnly,agentFilm==nil,DirectorVisualConsent.split(filmText).enabled,
+                if let preview=inkPreviewConfiguration {
+                    guard inChat,input.preview,previewOnly,!localOnly,agentFilm==nil,
+                          filmText==input.prompt,preview==filmConfigurationID,
+                          !DirectorVisualConsent.split(filmText).enabled else {
+                        showToast("看图改稿预演仅用于当前新小说，未发送。",error:true)
+                        return
+                    }
+                    request.inkReviewConfiguration=preview
+                } else if inChat,!localOnly,agentFilm==nil,DirectorVisualConsent.split(filmText).enabled,
                    let ticket=standaloneReviewConfiguration,ticket==filmConfigurationID {
                     request.inkReviewConfiguration=ticket
                 }

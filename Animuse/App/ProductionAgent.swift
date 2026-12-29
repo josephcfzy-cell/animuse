@@ -221,6 +221,7 @@ struct DirectionFailure: LocalizedError {
     // Failed lip samples retain the actual contour IDs, so an added
     // shadow can be returned to its own run in the finish pass.
     var lipCoverage:(rows:[Int],marks:[String])?
+    var staticFeatures:[Int:String]?
     var seamBrush:[DirectorLineFault]?
     var lostFloor:DirectorScenery.SupportReport?
     // Only a measured, correctable rig failure can reopen a body track.
@@ -1039,7 +1040,7 @@ struct DirectorBoard: Codable, Equatable {
                 switch self {
                 case .head: return 35
                 case .nearShoulder,.farShoulder: return 125
-                case .nearElbow,.farElbow: return 100
+                case .nearElbow,.farElbow: return 160
                 case .nearWrist,.farWrist: return 55
                 }
             }
@@ -4871,7 +4872,7 @@ struct DirectorBoard: Codable, Equatable {
         moves and end are arrays, each with EXACTLY one entry per actor, in cast order in every shot. end uses integer x percentages 12–88, strictly increasing with gaps at least 18 except the close contact constraints. Keep the same marks for a stationary actor across cuts. Never move an actor merely because you cut to a different camera. Only at the opening of the film or a change of location, if any actor moves, also supply inkStart, an integer array in the same coordinates and cast order as end. Choose the actual origin of the motion, leaving at least 18 percentage points between moving entrants. A walking actor must change x. Non-travelling actors keep the same x from start to end. Maintain contact spacing through intermediate stationary shots and any stationary holds after contact, until somebody walks away or the location changes. Later shots in the same location always start from the previous end. 主角 targets cast index zero, 对手 the last, 中间角色 index one of three. A close-up still has the whole cast in moves and end.
         Optional cameraTiming is ONLY for 推进 and 拉远 and only to time part of that move. If included give integer start and end percentages from 0 to 100, at least 25 apart, and curve linear, easeIn, easeOut or easeInOut. Omit on all inserts, single-character and wide shots. Omit focusTiming unless a focus pull is explicitly requested.
         Plan the acting and target of each look in beat. Leave out eyeTracks and its keys in this story pass. You will direct lids, pupils and brows yourself from the actual measured drawing later. No faceBeat, listenerReaction, handBeat, handPace or duel.
-        A free gesture is not a move name. Describe the intention in beat and author the limb or head keys yourself. 表情 is the free acting channel. 静候 holds a pose. Do not use gestureTiming or select named nods, shakes, waves or bows. For independent walking use 前行 or 退场. Specify the destination and the intention, rhythm or pauses in the beat. After drawing the actor you will direct the actual steps using measured leg lengths. While walking, author upper-body curves with freePerformance, never originalPerformance.travel or automatic strides. For independent stationary upper body acting, use 表情 and author actual trajectories on originalPerformance, an array with one entry per active actor. Each entry has actor (zero-based) and curves. Each curve needs joint and keys. Joint names head, nearShoulder, nearElbow, nearWrist, farShoulder, farElbow, farWrist, with local degree limits ±35, ±125, ±100, ±55, ±125, ±100, ±55 respectively. Use 3–9 [percent,degrees] integer pairs per joint, at least 8 percent apart. \(cutPoseInstructions) For an exact change of speed give an optional third item [x1,y1,x2,y2] on a key, outgoing cubic Bézier controls to the next pose in integer percentages. Use 0<x1≤x2<100 and 0≤y1≤y2≤100. Omit on the last key. Give a nonzero pose and allow time for it (maximum 360 degrees per second). Time the lead, follow-through and pauses individually. Optional phrasing is fluid or precise. Give the preparation, accents and recovery as keys. For a deliberate finger pose use a wrist key object with at, degrees and fingers (six 0–100 percentages, zero at endpoints). On a planted weight shift a body array may accompany curves, each key has at, x (-36…36), y (-12…48), lean (-16…16). Use neutral endpoints for body. No originalPerformance on an active exchange or joint contact. On a stationary solo grip without exchange, independent stationary actors may still use 表情 with originalPerformance. Keep stillness where it belongs.
+        A free gesture is not a move name. Describe the intention in beat and author the limb or head keys yourself. 表情 is the free acting channel. 静候 holds a pose. Do not use gestureTiming or select named nods, shakes, waves or bows. For independent walking use 前行 or 退场. Specify the destination and the intention, rhythm or pauses in the beat. After drawing the actor you will direct the actual steps using measured leg lengths. While walking, author upper-body curves with freePerformance, never originalPerformance.travel or automatic strides. For independent stationary upper body acting, use 表情 and author actual trajectories on originalPerformance, an array with one entry per active actor. Each entry has actor (zero-based) and curves. Each curve needs joint and keys. Joint names head, nearShoulder, nearElbow, nearWrist, farShoulder, farElbow, farWrist, with local degree limits ±35, ±125, ±160, ±55, ±125, ±160, ±55 respectively. Use 3–9 [percent,degrees] integer pairs per joint, at least 8 percent apart. \(cutPoseInstructions) For an exact change of speed give an optional third item [x1,y1,x2,y2] on a key, outgoing cubic Bézier controls to the next pose in integer percentages. Use 0<x1≤x2<100 and 0≤y1≤y2≤100. Omit on the last key. Give a nonzero pose and allow time for it (maximum 360 degrees per second). Time the lead, follow-through and pauses individually. Optional phrasing is fluid or precise. Give the preparation, accents and recovery as keys. For a deliberate finger pose use a wrist key object with at, degrees and fingers (six 0–100 percentages, zero at endpoints). On a planted weight shift a body array may accompany curves, each key has at, x (-36…36), y (-12…48), lean (-16…16). Use neutral endpoints for body. No originalPerformance on an active exchange or joint contact. On a stationary solo grip without exchange, independent stationary actors may still use 表情 with originalPerformance. Keep stillness where it belongs.
         Draw stationary fixtures and loose independently moving forms in the scenery. Describe their shape, position, depth and motion in the appropriate beat, omit prop for them. Never give an object to a character just to show it. The optional shot prop is a stable ID for one item physically held, transferred or jointly moved by the cast. Describe each such item in top-level propDesigns keyed by ID, including silhouette, material and colour. At most eight distinct props. A carried object has carry equal to the holder's cast index. Preserve ownership across cuts. On a stationary direct exchange, handoff is give for a transfer or withdraw for an offer pulled back. Use 抛出 and 接住 together in a full shot with the same prop and no carry. Background details belong in the scenery.
         \(flightContract)
         For running or a two-foot leap use a full-body 全景 or 双人, no prop or contact. Allow at least two seconds. Use 扑跃 for a two-foot leap, 助跑起跳 for a takeoff after running. Keep every bystander stationary. Describe timing and intention in beat. You will supply footwork (the actual contacts, load, air and speed schedule) separately for these moves. Leave it out of the initial pass. Upper body acting belongs in freePerformance.
@@ -4893,7 +4894,7 @@ struct DirectorBoard: Codable, Equatable {
     Use moves:["腾空前扑"] for a solo original biped ONLY when the same sentence explicitly requests an airborne dive (飞扑, 腾空前扑 or 跃起向前扑), both palms breaking the fall on the ground and a rise to standing, in this order. Use 全景, 3–4 seconds. For 向左飞扑 or 纵身向左扑去, decrease end by 5–10 points (34 to 26, for example), keeping both marks in 20–80. For a rightward or unspecified dive increase end by 5–10 points within 20–68. A camera pan does not specify actor direction. Do not add props, contact with another actor, a roll or any other action.
     For a clear two-footed jump use 扑跃 with a full-body wide shot, ideally 1.5–3 seconds. Keep end unchanged for a vertical jump or give a modest signed displacement via end for a travelling jump (usually 4–15 stage percentage points). Keep room above the head and ahead of the landing. Do not combine the jumper with held props, contact or originalPerformance. Leave takeoff, tuck and landing to the engine.
     Direct acting from the character's intention. In originalPerformance.curves use optional "phrasing" per joint. Choose "fluid" for linked movement (shoulder leads, elbow follows, wrist trails within each interval), "precise" for literal linear timing. Omission gives smooth interpolation without added poses. Preserve specified angles and times. For subtle acting use a look or head turn before a weight shift, then the arm, with distinct peak times and a readable pause (repeat the angle). For complex beats author preparation and recovery explicitly. Avoid moving every joint in unison. Do not add secondary movement to locked cues.
-    For independent, stationary upper-body acting described by the story, author the actual trajectory yourself. Use 表情 in that actor's moves slot and originalPerformance, an array of {actor,curves}. The actor number starts at 0. Each curve has joint and keys. Use [percent,degrees] for each key, two integers. For exact timing give an optional third item [x1,y1,x2,y2] on an outgoing key, cubic Bézier controls to the next pose in integer percentages. 0<x1≤x2<100 and 0≤y1≤y2≤100. Omit on the last key. For finger controls only use {"at":percent,"degrees":angle,"fingers":[...]}. Use separate joint timing and a readable change of intention if called for. Never substitute a wave for an unrelated hand movement. Joint names head, nearShoulder, nearElbow, nearWrist, farShoulder, farElbow, farWrist are local bind rotations in degrees. Limits respectively 35,125,100,55,125,100,55. Each unique joint has 3–9 integer percent keys, minimum gap 8, at least one nonzero rotation or finger pose, max 360 degrees/sec. \(cutPoseInstructions) Keep the actor stationary and visible. Use articulated arms only; no ground-bearing arms or prop/contact. Omit if unsuitable. Do not combine with gestureTiming. Omit originalPerformance in the shot with a prop, carry or contact. Other shots may retain originalPerformance, including walking before a pickup or after a decorative reveal. Omit travelling originalPerformance while the actor still holds an item from an earlier shot, even if carry is omitted. For 动作接切 omit originalPerformance on the matched pair only. For 切回【 or 接回原场 omit it on the returning shot only. Preserve independent acting in other shots, especially hesitation and reactions. For a grounded biped only, the same originalPerformance entry may include "body":[{"at":0,"x":0,"y":0,"lean":0},{"at":50,"x":15,"y":20,"lean":-6},{"at":100,"x":0,"y":0,"lean":0}]. Body offsets are stage pixels (x right, y down), lean degrees, 3–9 keys with neutral endpoints, x -36..36, y -12..48, lean -16..16; minimum gap 8%, peak linear speed 120 px/sec, angular speed 90 deg/sec. Use gentle feasible shifts, both feet remain planted via coupled IK, no flight, walking or kneeling. Curves may be [] with body or native travel. Prefer slower motion and complete articulated biped art. Body and upper-body curves may coexist. Optional originalPerformance "steps":[{"foot":"near","start":15,"end":38,"x":24,"lift":16},{"foot":"near","start":62,"end":85,"x":0,"lift":16}] adds a deliberate step-out/return or alternating foot steps in the same stationary shot. 2–6 non-overlapping swings; foot near/far, start/end 8–92%, at least 12% duration and 4% between swings, x is absolute offset from original foot (-64..64px), lift 12..40px. Each foot returns to x=0 before cut. Body curves are required and must shift the centre over the supporting foot during each swing. Other foot is planted; no running, jumping, crossing legs or net travel. Allow adequate duration (at least 6 frames per swing, 2-frame gaps; max 240 frames per shot), use grounded double support between swings. Do not request steps unless they fit the story and the biped anatomy. Exception for a single original biped walking a short distance in a wide shot: set moves:["前行"], originalPerformance.travel to a signed integer stage percentage -5..-1 or 1..5 exactly equal to end minus the preceding end (first start 34). Prefer native steps: use "originalPerformance":[{"actor":0,"travel":2}] for a 2% rightward walk. Omit body and steps together. Optional head or arm curves can play over the walk. For hesitation add "stride":{"start":8,"plant":38,"resume":62,"end":94} with integer shot percentages: first foot lands at plant, both feet stay down until resume, second foot lands at end. Allow 2–10 seconds, at least 1.25 seconds per moving step for larger travel. No stride with manual body or steps. If the story specifies individual foot goals, supply BOTH body and steps instead. In manual mode both body final x and both feet final x must equal round(travel*19.2) pixels, with y/lean zero; use 2–6 successive same-direction foot swings of at most 64 px, no crossing or flight, with double support gaps and no imported actors. Body x keys may range from min(0,goal)-12 to max(0,goal)+12. Both modes describe a short planted step-together walk. Reserve action matches and runs for separate shots. Never use for an actor that should stay in place. Optional originalPerformance.avoidSelfOverlap=true ONLY for an action intentionally keeping all articulated limbs separate in the 2D projection, with no arm across the torso, crossed arms, crossed legs or intentional silhouette overlap. It requires both arms and both legs to have explicit three-bone chains and rejects new deep projected overlap beyond the neutral pose. Omit for normal occlusion or intended overlapping poses; the native audit will still report projected overlap when available. Optional allowOverlapRepair=true only with avoidSelfOverlap=true and authored arm curves, for non-prescribed arm amplitudes that may be slightly reduced (90% or 85%) to pass separation. Do not use when the story prescribes an exact pose, angle, arm amplitude, reach or timing. The native solver preserves head, body, feet, step destinations and key times and reports any actual adjustment. This is not a 3D collision solver. In a non-contact wide/two shot with 2–3 original stationary actors, optional shot.avoidActorOverlap=true requires every character to have four explicit three-segment limbs and rejects absolute inter-actor projected overlap above 4px. Use only when the story calls for separate silhouettes; omit for intentional occlusion or contact.
+    For independent, stationary upper-body acting described by the story, author the actual trajectory yourself. Use 表情 in that actor's moves slot and originalPerformance, an array of {actor,curves}. The actor number starts at 0. Each curve has joint and keys. Use [percent,degrees] for each key, two integers. For exact timing give an optional third item [x1,y1,x2,y2] on an outgoing key, cubic Bézier controls to the next pose in integer percentages. 0<x1≤x2<100 and 0≤y1≤y2≤100. Omit on the last key. For finger controls only use {"at":percent,"degrees":angle,"fingers":[...]}. Use separate joint timing and a readable change of intention if called for. Never substitute a wave for an unrelated hand movement. Joint names head, nearShoulder, nearElbow, nearWrist, farShoulder, farElbow, farWrist are local bind rotations in degrees. Limits respectively 35,125,160,55,125,160,55. Each unique joint has 3–9 integer percent keys, minimum gap 8, at least one nonzero rotation or finger pose, max 360 degrees/sec. \(cutPoseInstructions) Keep the actor stationary and visible. Use articulated arms only; no ground-bearing arms or prop/contact. Omit if unsuitable. Do not combine with gestureTiming. Omit originalPerformance in the shot with a prop, carry or contact. Other shots may retain originalPerformance, including walking before a pickup or after a decorative reveal. Omit travelling originalPerformance while the actor still holds an item from an earlier shot, even if carry is omitted. For 动作接切 omit originalPerformance on the matched pair only. For 切回【 or 接回原场 omit it on the returning shot only. Preserve independent acting in other shots, especially hesitation and reactions. For a grounded biped only, the same originalPerformance entry may include "body":[{"at":0,"x":0,"y":0,"lean":0},{"at":50,"x":15,"y":20,"lean":-6},{"at":100,"x":0,"y":0,"lean":0}]. Body offsets are stage pixels (x right, y down), lean degrees, 3–9 keys with neutral endpoints, x -36..36, y -12..48, lean -16..16; minimum gap 8%, peak linear speed 120 px/sec, angular speed 90 deg/sec. Use gentle feasible shifts, both feet remain planted via coupled IK, no flight, walking or kneeling. Curves may be [] with body or native travel. Prefer slower motion and complete articulated biped art. Body and upper-body curves may coexist. Optional originalPerformance "steps":[{"foot":"near","start":15,"end":38,"x":24,"lift":16},{"foot":"near","start":62,"end":85,"x":0,"lift":16}] adds a deliberate step-out/return or alternating foot steps in the same stationary shot. 2–6 non-overlapping swings; foot near/far, start/end 8–92%, at least 12% duration and 4% between swings, x is absolute offset from original foot (-64..64px), lift 12..40px. Each foot returns to x=0 before cut. Body curves are required and must shift the centre over the supporting foot during each swing. Other foot is planted; no running, jumping, crossing legs or net travel. Allow adequate duration (at least 6 frames per swing, 2-frame gaps; max 240 frames per shot), use grounded double support between swings. Do not request steps unless they fit the story and the biped anatomy. Exception for a single original biped walking a short distance in a wide shot: set moves:["前行"], originalPerformance.travel to a signed integer stage percentage -5..-1 or 1..5 exactly equal to end minus the preceding end (first start 34). Prefer native steps: use "originalPerformance":[{"actor":0,"travel":2}] for a 2% rightward walk. Omit body and steps together. Optional head or arm curves can play over the walk. For hesitation add "stride":{"start":8,"plant":38,"resume":62,"end":94} with integer shot percentages: first foot lands at plant, both feet stay down until resume, second foot lands at end. Allow 2–10 seconds, at least 1.25 seconds per moving step for larger travel. No stride with manual body or steps. If the story specifies individual foot goals, supply BOTH body and steps instead. In manual mode both body final x and both feet final x must equal round(travel*19.2) pixels, with y/lean zero; use 2–6 successive same-direction foot swings of at most 64 px, no crossing or flight, with double support gaps and no imported actors. Body x keys may range from min(0,goal)-12 to max(0,goal)+12. Both modes describe a short planted step-together walk. Reserve action matches and runs for separate shots. Never use for an actor that should stay in place. Optional originalPerformance.avoidSelfOverlap=true ONLY for an action intentionally keeping all articulated limbs separate in the 2D projection, with no arm across the torso, crossed arms, crossed legs or intentional silhouette overlap. It requires both arms and both legs to have explicit three-bone chains and rejects new deep projected overlap beyond the neutral pose. Omit for normal occlusion or intended overlapping poses; the native audit will still report projected overlap when available. Optional allowOverlapRepair=true only with avoidSelfOverlap=true and authored arm curves, for non-prescribed arm amplitudes that may be slightly reduced (90% or 85%) to pass separation. Do not use when the story prescribes an exact pose, angle, arm amplitude, reach or timing. The native solver preserves head, body, feet, step destinations and key times and reports any actual adjustment. This is not a 3D collision solver. In a non-contact wide/two shot with 2–3 original stationary actors, optional shot.avoidActorOverlap=true requires every character to have four explicit three-segment limbs and rejects absolute inter-actor projected overlap above 4px. Use only when the story calls for separate silhouettes; omit for intentional occlusion or contact.
     For expressive finger acting in the story, add "fingers" directly to nearWrist or farWrist keys in originalPerformance. Six integers 0..100: curl of thumb, index, middle, ring, little (0 straight, 100 folded), then spread (0 relaxed to 100 wide). Choose each finger trajectory from the character’s intention and the projected hand silhouette. Coordinate the shoulder and elbow to aim the hand. Keep wrist degrees at 0 for finger-only acting. First and last hands neutral, use interior keys to shape the action. Missing fingers on an interior key continues the interpolation. Repeat to hold. Only on free hands of original drawn actors with five digits. A previously held item occupies nearWrist until released. Avoid contact shots.
     Optional shot "listenerReaction":{"actor":1,"toward":0} gives one stationary drawn actor a subtle editable head tilt toward a specific acting partner during a quiet reaction beat. Use only if the listener is visible and reacting to another named cast member. Both roles are zero-based, distinct. For a silent reaction you may add "expression" inside listenerReaction, one of 平静, 惊讶, 担心, 开心, 生气. Use 静候 or 表情 for the listener. In 全景/双人 only, the partner (toward) may simultaneously have a stationary originalPerformance with 表情 OR a gestureTiming with its corresponding move. Other actors stay quiet. The listener reacts automatically to a timed gesture. For story-specific beats use optional nested "listenerReaction":{"actor":1,"toward":0,"timing":{"start":36,"peak":52,"release":74,"end":95,"strength":75}}. Design the onset, rise, pause and return for this story, not a fixed rhythm. Integers 0–100 percent, three gaps >= 10,5,10 percent and at least 3,2,3 frames respectively. Strength 40–100 percent. Keep all actors stationary for at least one second. Omit for attachments, travel, props, contact, scene recalls, action matches or turns.
     For staggered reactions, optional shot "gestureTiming":[{"actor":0,"start":0,"end":55,"strength":85},{"actor":1,"start":45,"end":100,"strength":65}]. Only for stationary 挥手/点头/摇头/鞠躬, zero-based original drawn cast; keep each timed actor in frame and x unchanged (initial [34], [19,84] or [16,50,84]). Integer start/end 0..100% of this shot (gap >=25, >=8 frame intervals); optional strength 40..100%. For a stationary 挥手, strength controls both arm sweep and palm turn. Use 40–60 for a restrained farewell, 85–100 for an enthusiastic greeting. Keep explicit finger signs on originalPerformance instead. One entry per timed actor; omit for props, contact, 动作接切 and imported actors. Do not synchronize reactions unless requested.
@@ -5432,20 +5433,22 @@ struct DirectorService {
         let polish=type == DirectorDetail.Polish.self
         let pen=type == DirectorDetail.Inking.self
         let retouch=type == DirectorDetail.Inking.Review.self
+        let selection=type == DirectorDetail.Selection.self
         let planes=pen && inkView?.pass == .planes
         let proportion=type == DirectorRough.Proportion.self
         let rough=type == DirectorRough.self || proportion
         let form=type == DirectorFinish.Form.self
+        let setForm=form && inkView?.pass == .set
         let detail=type == DirectorDetail.self || insert || polish || pen
         // These stages are commissioned only over a verified board,
         // expression, gaze, grip or drawing. Their callers already accept
         // Rejected by keeping that exact base. Required choreography,
         // including a contact point, camera and weight-bearing keys, is
         // outside this set. No network retry or synthetic key is implied.
-        let additive=finishing || gestures || detail || pen || retouch || form || mount || rough
-        let artwork = visual || handInk || detail || pen || retouch || rough || form || mount || finishing || scenery || prop || type == DirectorDrawing.self || type == DirectorDrawing.Speaking.self
+        let additive=finishing || gestures || detail || pen || retouch || selection || form || mount || rough || inkView?.pass == .meeting
+        let artwork = visual || handInk || detail || pen || retouch || selection || rough || form || mount || finishing || scenery || prop || type == DirectorDrawing.self || type == DirectorDrawing.Speaking.self
         let budget:FilmCloudPlanner.Budget = artwork ? .artwork : .storyboard
-        let stage = mount ? "持物轮廓连接" : rough ? (proportion ? "起稿比例复核" : "人物轮廓起稿") : form ? "人物形体复核" : meeting ? "双掌接触落点" : posture ? "双人重心与头部" : embrace ? "四手接触原画" : eyePass ? "实测眉眼表演" : contactPass ? "实测关节接触" : handInk ? (clasp ? "双掌接触原画" : "持物手部近景原画") : expression ? "口部表演原画" : handling ? "实测持物比例与转角" : framing ? "原画构图与运镜" : balance ? "重心与脚步复核" : retouch ? "特写用笔复看" : pen ? (planes ? "特写分面" : "特写用笔") : polish ? "原画特写复核" : gripReview ? "共同握点复核" : insert ? "布景特写精绘" : detail ? "特写精绘" : gestures ? (rehearsal ? "动作复核" : "动作原画") : finishing ? "原画精描" : visual ? "视觉审片" : type == DirectorStoryReview.self ? "剧情语义审查" : scenery ? "原创场景绘制" : prop ? "原创道具绘制" : artwork ? "角色绘制" : "分镜"
+        let stage = mount ? "持物轮廓连接" : rough ? (proportion ? "起稿比例复核" : "人物轮廓起稿") : form ? (setForm ? "布景轮廓复核" : "人物形体复核") : meeting ? "双掌接触落点" : posture ? "双人重心与头部" : embrace ? "四手接触原画" : eyePass ? "实测眉眼表演" : contactPass ? "实测关节接触" : handInk ? (clasp ? "双掌接触原画" : "持物手部近景原画") : expression ? "口部表演原画" : handling ? "实测持物比例与转角" : framing ? "原画构图与运镜" : balance ? "重心与脚步复核" : selection ? "特写选稿" : retouch ? "特写用笔复看" : pen ? (planes ? "特写分面" : "特写用笔") : polish ? "原画特写复核" : gripReview ? "共同握点复核" : insert ? "布景特写精绘" : detail ? "特写精绘" : gestures ? (rehearsal ? "动作复核" : "动作原画") : finishing ? "原画精描" : visual ? "视觉审片" : type == DirectorStoryReview.self ? "剧情语义审查" : scenery ? "原创场景绘制" : prop ? "原创道具绘制" : artwork ? "角色绘制" : "分镜"
         var hint = ""
         let drawing = type == DirectorDrawing.self || type == DirectorDrawing.Speaking.self
         let glm=CloudWire.GLM54Messages.matches(wire,url,model)
@@ -5459,11 +5462,15 @@ struct DirectorService {
             case .planes: allowed=planes
             case .pen: allowed=pen
             case .retouch: allowed=retouch
+            case .selection: allowed=selection
             case .form: allowed=form
-            case .set,.object: allowed=finishing
+            case .set: allowed=finishing || setForm
+            case .body,.object: allowed=finishing
             case .posture: allowed=posture
             case .grip: allowed=type==DirectorGripInk.self
             case .clasp: allowed=clasp
+            case .meeting: allowed=meeting
+            case .rehearsal: allowed=rehearsal
             }
             guard glm,inspectOwnInk,reviewPNGs.isEmpty,allowed,protocolClass==nil else {
                 throw DirectionFailure("原画回看仅限已授权的 GLM‑5.4 本次绘制请求。")
@@ -5587,6 +5594,7 @@ struct DirectorService {
             return result
         }
         var truncatedArtwork=false
+        var repeatInk=false
         for attempt in 1...(attempts+(layoutRepair ? 24 : drawing ? 4+maxContinuations : (acting ? 2 : (finishing ? 1 : 0)))) {
             guard attempt<=attempts else { break }
             try Task.checkCancellation()
@@ -5604,7 +5612,7 @@ struct DirectorService {
                                                user:input+(reviewDraft?.input ?? keyDraft?.input ?? heldStrokes?.input ?? reference))
             if heldStrokes?.faults.first?.address.hasPrefix("seams.")==true { request.user+=reference }
             request.generation = generation
-            request.drawingJSON = drawing || finishing || detail || pen || retouch || rough || form
+            request.drawingJSON = drawing || finishing || detail || pen || retouch || selection || rough || form
             // All GLM creative decisions, including full figures, keep
             // the chosen reasoning level. Only a known token overflow
             // justifies reserving more of the same ceiling for drawing.
@@ -5635,7 +5643,16 @@ struct DirectorService {
             // Once per fresh prop, the first pigment-only correction
             // can inspect the occlusion which triggered it. No material
             // from a different generation or an attachment is eligible.
-            var proof=attempt==1 ? inkView : nil
+            // An output-limit response is a fresh Messages call with no
+            // memory of its predecessor. Keep exactly the original proof
+            // for its one immediate retry, never for a later correction.
+            var proof=(attempt==1 || repeatInk) ? inkView : nil
+            #if ANIMUSE_GLM_LIVE
+            if repeatInk,let proof,GLM54LiveTest.enabled {
+                try await GLM54LiveTest.shared.recheckPreview(proof.png)
+            }
+            #endif
+            repeatInk=false
             if glm,prop,inspectOwnInk,protocolClass==nil,reviewPNGs.isEmpty,
                inkView==nil,!objectSeen,attempt>1,heldStrokes==nil,
                case .objectTones?=correction,let object=previous as? DirectorPropDrawing,
@@ -5651,7 +5668,7 @@ struct DirectorService {
             do {
                 raw = try await FilmCloudPlanner.text(request,budget:pondered ? .artwork : budget,
                                                       protocolClass:protocolClass,directorBoard:type == DirectorBoard.self,
-                                                      artStage:mount ? "objectLinks" : rough ? (proportion ? "proportion" : "figureRough") : form ? "figureForm" : meeting ? "meeting" : posture ? "posture" : embrace ? "embrace" : eyePass ? "eyePass" : contactPass ? "contactPass" : handInk ? (clasp ? "claspInk" : "gripInk") : expression ? "expression" : handling ? "handling" : framing ? "camera" : balance ? "balance" : retouch ? "penReview" : pen ? (planes ? "portraitPlanes" : "portraitInk") : polish ? "polish" : gripReview ? "reach" : insert ? "insert" : detail ? "detail" : gestures ? (rehearsal ? "rehearsal" : "gestures") : finishing ? "finish" : ink?.rawValue)
+                                                      artStage:mount ? "objectLinks" : rough ? (proportion ? "proportion" : "figureRough") : form ? (setForm ? "setForm" : "figureForm") : meeting ? "meeting" : posture ? "posture" : embrace ? "embrace" : eyePass ? "eyePass" : contactPass ? "contactPass" : handInk ? (clasp ? "claspInk" : "gripInk") : expression ? "expression" : handling ? "handling" : framing ? "camera" : balance ? "balance" : selection ? "portraitSelect" : retouch ? "penReview" : pen ? (planes ? "portraitPlanes" : "portraitInk") : polish ? "polish" : gripReview ? "reach" : insert ? "insert" : detail ? "detail" : gestures ? (rehearsal ? "rehearsal" : "gestures") : finishing ? "finish" : ink?.rawValue)
                 await activity?(nil)
                 if let proof {
                     let log="GLM‑5.4 已回复看图请求 · \(stage) · \(proof.width)×\(proof.height)"
@@ -5678,6 +5695,7 @@ struct DirectorService {
                    attempt<paintLimit,attempt<standardAttempts || correction?.metadataOnly==true,
                    attempt==1 || (glm && (drawing || scenery)) || boardRetry {
                     truncatedArtwork=artwork || gestures || expression
+                    repeatInk=attempt==1 && inkView != nil
                     trace.step("\(stage) · 回答在输出上限处被截断 · 重新求一次完整 JSON",failed:true)
                     let truncated="\nYour previous answer was cut off at the output limit before its JSON was complete. Return the whole JSON and nothing else."
                     if !hint.contains(truncated) {
@@ -5701,7 +5719,7 @@ struct DirectorService {
                     case .timedOut,.networkConnectionLost,.cannotConnectToHost,.cannotFindHost,
                          .notConnectedToInternet,.dnsLookupFailed,.resourceUnavailable:
                         unavailable=true
-                    case .unknown where glm && (polish || pen || retouch || form || finishing):
+                    case .unknown where glm && (polish || pen || retouch || selection || form || finishing):
                         // The connection may end without a classified transport
                         // failure. Keep the already reviewed ink only on an
                         // optional paint pass. No new request or partial reply.
@@ -5871,8 +5889,13 @@ struct DirectorService {
                 if rehearsal {
                     guard document.count<=52_000,let root=try JSONSerialization.jsonObject(with:document) as? [String:Any],
                           Set(root.keys)==["edits"],let rows=root["edits"] as? [[String:Any]],
-                          rows.allSatisfy({ Set($0.keys).isSubset(of:names(DirectorRehearsal.Take.CodingKeys.self)) }) else {
-                        throw DirectionFailure("只交 edits 数组，每项给 shot、actor、curves。需要实物接触时才在该项内另给 contacts。")
+                          rows.allSatisfy({ item in
+                              guard Set(item.keys).isSubset(of:names(DirectorRehearsal.Take.CodingKeys.self)) else { return false }
+                              guard let raw=item["pins"] else { return true }
+                              guard let pins=raw as? [[String:Any]],(1...2).contains(pins.count) else { return false }
+                              return pins.allSatisfy { Set($0.keys).isSubset(of:names(DirectorRehearsal.Pin.CodingKeys.self)) }
+                          }) else {
+                        throw DirectionFailure("只交 edits 数组，每项给 shot、actor、curves。布景接触可给 contacts。触碰本人的衣身才给 pins，逐手给 hand、keys 和可选 phrasing。")
                     }
                 }
                 if expression,correction==nil {
@@ -5912,7 +5935,7 @@ struct DirectorService {
                     guard let raw=try JSONSerialization.jsonObject(with:document) as? [String:Any],
                           Set(raw.keys)==["redraw","keep"],let rows=raw["redraw"] as? [[String:Any]],rows.count<=10,
                           rows.allSatisfy({ Set($0.keys)==["id","path"] }) else {
-                        throw DirectionFailure("人物形体复核只交 redraw 和 keep。redraw 中每项只写 id 和 path。")
+                        throw DirectionFailure("轮廓复核只交 redraw 和 keep。redraw 中每项只写 id 和 path。")
                     }
                 }
                 if proportion {
@@ -5931,10 +5954,18 @@ struct DirectorService {
                 } else if rough {
                     guard document.count<=36_000,
                           let raw=try JSONSerialization.jsonObject(with:document) as? [String:Any],
-                          Set(raw.keys)==["intent","head","heads","masses"],
+                          (Set(raw.keys)==["intent","head","heads","masses"] ||
+                           Set(raw.keys)==["drawingHeight","intent","head","heads","masses"] && raw["drawingHeight"] is Int),
                           let rows=raw["masses"] as? [[String:Any]],(4...24).contains(rows.count),
                           rows.allSatisfy({ Set($0.keys)==["part","path"] }) else {
-                        throw DirectionFailure("起稿只交 intent、head、heads 和 masses。每个色块只含 part 和一笔 path。")
+                        throw DirectionFailure("头高尺起稿只交 drawingHeight、intent、head、heads 和 masses。每个色块只含 part 和一笔 path。")
+                    }
+                }
+                if selection {
+                    guard document.count<=256,
+                          let raw=try JSONSerialization.jsonObject(with:document) as? [String:Any],
+                          Set(raw.keys)==["take"],raw["take"] is Int else {
+                        throw DirectionFailure("选稿时仅交 take，使用对照图内的整数编号。")
                     }
                 }
                 if retouch {
@@ -5950,8 +5981,11 @@ struct DirectorService {
                           let raw=try JSONSerialization.jsonObject(with:document) as? [String:Any],
                           (Set(raw.keys)==["strokes"] || (planes && Set(raw.keys)==["strokes","keep"] && raw["keep"] is [Int])),
                           let rows=raw["strokes"] as? [[String:Any]],
-                          rows.count<=24,rows.allSatisfy({ Set($0.keys)==["after","path"] }) else {
-                        throw DirectionFailure(planes ? "特写分面交 keep 整数数组与 strokes。每笔含 after 与 path。" : "特写用笔只交 strokes，逐笔指定 after 与 path。")
+                          rows.count<=24,rows.allSatisfy({ row in
+                              let keys=Set(row.keys)
+                              return keys==["after","path"] || (planes && keys==["after","path","skin"] && row["skin"] as? Bool==true)
+                          }) else {
+                        throw DirectionFailure(planes ? "特写分面交 keep 整数数组与 strokes。每笔含 after 与 path，裁在脸上的分面可加 skin 为 true。" : "特写用笔只交 strokes，逐笔指定 after 与 path。")
                     }
                 }
                 if polish,correction==nil {
@@ -6228,6 +6262,14 @@ struct DirectorService {
                             protected=true
                         }
                         if var canvas=try DirectorFinish.Canvas(value,protectHead:protected,separateGrip:separateGrip) {
+                            if scenery,inspectOwnInk,let scene=value as? DirectorScenery,
+                               let study=try DirectorFinish.Form.Study(canvas,scene:scene),
+                               let result=try await refineForm(value,study:study,input:input,proof:ticket,validate:validate) {
+                                value=result.0
+                                ticket=result.1
+                                guard let updated=try DirectorFinish.Canvas(value) else { throw DirectorInk.required }
+                                canvas=updated
+                            }
                             if drawing,let study=try DirectorFinish.Form.Study(canvas,withView:inspectOwnInk),
                                let result=try await refineForm(value,study:study,input:input,proof:ticket,validate:validate) {
                                 value=result.0
@@ -8410,7 +8452,10 @@ extension DirectorService {
         let label=canvas.ink == .character ? "角色精描" : canvas.ink == .prop ? "道具精描" : "场景精描"
         let extra:DirectorFinish
         do {
-            let view=inspectOwnInk && canvas.ink != .character ? try DirectorInkProof.material(base) : nil
+            let view:DirectorInkProof?
+            if !inspectOwnInk { view=nil }
+            else if canvas.ink == .character { view=try DirectorInkProof.body(canvas) }
+            else { view=try DirectorInkProof.material(base) }
             extra=try await ask(DirectorFinish.self,system:canvas.prompt(),input:canvas.input(input),inkView:view,validate:{ proposal in
                 let edition=try proposal.compile(on:canvas)
                 let combined:T
@@ -8547,8 +8592,11 @@ extension DirectorService {
                                          proof:DirectorInk.Proof,validate:@MainActor (T)throws -> Void)
     async throws -> (T,DirectorInk.Proof)? {
         let issued:DirectorFinish.Form
+        let scene=study.canvas.ink == .scenery
+        let title=scene ? "布景轮廓" : "人物形体"
+        let instructions=scene ? DirectorFinish.Form.sceneryInstructions : DirectorFinish.Form.instructions
         do {
-            issued=try await ask(DirectorFinish.Form.self,system:DirectorFinish.Form.instructions,
+            issued=try await ask(DirectorFinish.Form.self,system:instructions,
                                  input:study.input(input),inkView:study.proof) { candidate in
                 let proposal=try candidate.applying(to:base,study:study)
                 try validate(proposal)
@@ -8557,18 +8605,18 @@ extension DirectorService {
             try Task.checkCancellation()
             try await authorize?()
             try await validate(base)
-            let note="人物形体复核未通过，保留已核准原稿 · "+failure.note
+            let note=title+"复核未通过，保留已核准原稿 · "+failure.note
             trace.step(note,failed:true)
             await inkReport?(note)
             return nil
         }
         try Task.checkCancellation()
         let next=try issued.applying(to:base,study:study)
-        let verified=try DirectorInk.character.proof(next)
+        let verified=try study.canvas.ink.proof(next)
         #if ANIMUSE_GLM_LIVE
         try await GLM54LiveTest.shared.verifyForm(issued,study:study,base:proof,final:verified)
         #endif
-        let message="模型复核形体 · 重画 \(issued.redraw.count) 笔，保留 \(issued.keep.count) 笔"
+        let message="模型复核"+title+" · 重画 \(issued.redraw.count) 笔，保留 \(issued.keep.count) 笔"
         trace.step(message)
         await inkReport?(message)
         return (next,verified)
@@ -8584,9 +8632,10 @@ extension DirectorService {
         var reviewed=false
         #endif
         do {
-            let draft=try await ask(DirectorRough.self,system:DirectorRough.instructions,input:input) { rough in
-                try rough.reviewable()
+            let paper=try await ask(DirectorRough.self,system:DirectorRough.instructions,input:input) { rough in
+                _=try rough.registered()
             }
+            let draft=try paper.registered()
             let result=try draft.assessment()
             let proof=inspectOwnInk ? try result.sheet.flatMap { try DirectorInkProof.rough($0,checking:true) } : nil
             if let issue=result.revision ?? (proof==nil ? nil : result.sheet?.review) {
@@ -8685,7 +8734,7 @@ extension DirectorService {
         let decision:DirectorDetail.Inking
         do {
             decision=try await ask(DirectorDetail.Inking.self,system:contract,input:study.text,inkView:study.proof) { plan in
-                let next=try plan.drawing(face,room:room)
+                let next=try plan.drawing(face,room:room,planes:planes)
                 do {
                     let result=try area.applied(next)
                     try area.checkActingCopies(next,subject:result,pen:plan,initial:face.paths.count)
@@ -8717,7 +8766,7 @@ extension DirectorService {
             return nil
         }
         try Task.checkCancellation()
-        let next=try decision.drawing(face,room:room)
+        let next=try decision.drawing(face,room:room,planes:planes)
         #if ANIMUSE_GLM_LIVE
         try await GLM54LiveTest.shared.confirmPen(decision,submitted:next,room:room,planes:planes,targets:study.fields)
         #endif
@@ -8769,7 +8818,11 @@ extension DirectorService {
             let view=inspectOwnInk ? try area.initialView() : nil
             issue=try await ask(DirectorDetail.self,system:area.prompt,input:area.input(input),inkView:view) { drawing in
                 let updated=try area.applied(drawing)
-                try validate(updated.originalType(T.self))
+                do { try validate(updated.originalType(T.self)) }
+                catch let failure as DirectionFailure {
+                    guard let repair=updated.attachmentSection(failure) else { throw failure }
+                    throw DirectionFailure(failure.message,close:repair)
+                }
             }
         } catch let declined as DirectorFinish.Rejected {
             try Task.checkCancellation()
@@ -8783,6 +8836,7 @@ extension DirectorService {
         try Task.checkCancellation()
         let drawing=try area.applied(issue)
         var selected=issue
+        var versions=[issue]
         var revised=try drawing.originalType(T.self)
         // Revisit the measured drawing before the full-figure pass
         // freezes the head. A consented request can also inspect the
@@ -8829,16 +8883,60 @@ extension DirectorService {
                 await inkReport?(note)
             }
         }
+        if inspectOwnInk,versions.last != selected { versions.append(selected) }
         // Broad planes are an optional commission on an already
         // accepted composite. Rebuild the pen survey after insertion.
         if inspectOwnInk,let masses=try await penPass(selected,area:area,brief:input,planes:true,
                                                       accepted:revised,validate:validate) {
             selected=masses.0
             revised=masses.1
+            if versions.last != selected { versions.append(selected) }
         }
         if let finalInk=try await penPass(selected,area:area,brief:input,accepted:revised,validate:validate) {
             selected=finalInk.0
             revised=finalInk.1
+            if inspectOwnInk,versions.last != selected { versions.append(selected) }
+        }
+        // More lines need not improve the acting. Compare only distinct
+        // images after the local corrections have passed rig validation.
+        // Keep versions intact, including their own eye and mouth bindings.
+        if inspectOwnInk,versions.count>1 {
+            let page:(proof:DirectorInkProof,slots:[Int])?
+            #if ANIMUSE_GLM_LIVE
+            page=try area.comparison(versions)
+            #else
+            do { page=try area.comparison(versions) }
+            catch is DirectionFailure {
+                try Task.checkCancellation()
+                page=nil
+            }
+            #endif
+            if let page {
+                let options=page.slots.map { versions[$0] }
+                do {
+                    let choice=try await ask(DirectorDetail.Selection.self,
+                        system:DirectorDetail.Selection.instructions,input:input,inkView:page.proof) { pick in
+                        guard options.indices.contains(pick.take) else {
+                            throw DirectionFailure("选稿编号只能是 0…\(options.count-1) 的整数。")
+                        }
+                        try validate(area.applied(options[pick.take]).originalType(T.self))
+                    }
+                    try Task.checkCancellation()
+                    selected=options[choice.take]
+                    revised=try area.applied(selected).originalType(T.self)
+                    #if ANIMUSE_GLM_LIVE
+                    try await GLM54LiveTest.shared.confirmSelection(choice,options:options,selected:selected)
+                    #endif
+                    let report="模型特写选稿 · 对照 \(options.count) 版，选定第 \(choice.take+1) 版"
+                    trace.step(report)
+                    await inkReport?(report)
+                } catch let declined as DirectorFinish.Rejected {
+                    try Task.checkCancellation()
+                    try await authorize?()
+                    try await validate(revised)
+                    trace.step("特写选稿未通过，保留最后完整稿 · "+declined.note,failed:true)
+                }
+            }
         }
         let updated=try DirectorInk.character.proof(revised)
         #if ANIMUSE_GLM_LIVE
@@ -9049,10 +9147,10 @@ extension DirectorService {
     }
 
     func rehearse(_ sheet:DirectorRehearsal.Sheet,board:DirectorBoard,brief:String,
-                  cuts:[Range<Int>]) async throws -> DirectorRehearsal? {
+                  cuts:[Range<Int>],view:DirectorInkProof?=nil) async throws -> DirectorRehearsal? {
         guard let data=try sheet.input(brief) else { return nil }
         do {
-            return try await ask(DirectorRehearsal.self,system:DirectorRehearsal.Sheet.prompt,input:data) { proposal in
+            return try await ask(DirectorRehearsal.self,system:DirectorRehearsal.Sheet.prompt,input:data,inkView:view) { proposal in
                 _=try sheet.applying(proposal,to:board,brief:brief,cuts:cuts)
             }
         } catch let error as DirectorFinish.Rejected {
@@ -9092,6 +9190,40 @@ extension DirectorService {
 }
 
 extension DirectorService {
+    func reviewMeeting(_ board:DirectorBoard,index:Int,parts:[[DirectorPart]],stage:FilmSceneContinuity.Staging,
+                       proof:DirectorInkProof,brief:String) async throws -> DirectorMeeting? {
+        guard inspectOwnInk,proof.pass == .meeting,let plan=board.shots[index].inkMeeting else { return nil }
+        let measure=try DirectorMeeting.Sheet(board,index:index,parts:parts,stage:stage)
+        let current=try measure.report(plan,row:board.shots[index])
+        let encoder=JSONEncoder()
+        encoder.outputFormatting=[.sortedKeys]
+        let prior=String(decoding:try encoder.encode(plan),as:UTF8.self)
+        let request=try measure.input(brief)+"\nCurrent complete decision \(prior)\nCurrent peak projected angles [wrist0,elbow0,wrist1,elbow1] \(current)"
+        let review="""
+
+        Inspect the posed drawing, not only the common grip. Keep weight in the arms without a double bend, folded sleeve, raised wing or a hand disappearing inside a wrist. Consider the overall line of action. Revise center, palmAngles, elbowSides or offsets only to improve this particular drawing and acting beat. Return your COMPLETE final decision, repeating the current object exactly if sound. Omitted optional axes or offsets revert to your original board values.
+        """
+        do {
+            let next=try await ask(DirectorMeeting.self,system:DirectorMeeting.Sheet.instructions+review,
+                                   input:request,inkView:proof) { proposed in
+                try measure.check(proposed,row:board.shots[index])
+                let turns=try measure.report(proposed,row:board.shots[index])
+                if proposed != plan,turns.count==4,current.count==4 {
+                    let peak=max(turns[0],turns[2])
+                    if peak>100 && peak>max(current[0],current[2])+5 {
+                        throw DirectionFailure("新手腕最大折角 \(peak)°，比原稿更严重。请对照实测的两种肘向、掌向和高度。")
+                    }
+                }
+            }
+            return next
+        } catch let rejected as DirectorFinish.Rejected {
+            try Task.checkCancellation()
+            try await authorize?()
+            trace.step("双人姿态改稿未通过，保留已验证的握点 · "+rejected.note,failed:true)
+            return nil
+        }
+    }
+
     func directClasp(_ study:DirectorClasp.Study,brief:String) async throws -> DirectorClasp? {
         do {
             let proof=inspectOwnInk ? try study.view() : nil

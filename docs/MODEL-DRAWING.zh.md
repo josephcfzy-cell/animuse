@@ -632,3 +632,19 @@ GLM 可以成组移动起稿里已有的笔画。引擎逐点检查移动量，�
 - [排练厅原文](../FilmAgentTests/sets/glm54-silence.json)收到了 42 次 GLM‑5.4 回复，9 次带图。保留了[场景](glm54-ink-risk-piano-12-finish.png)、[布景预演](glm54-ink-risk-piano-f0.png)、[起稿](glm54-ink-risk-piano-19-proportion.png)、[比例复核后](glm54-ink-risk-piano-21-character.png)、[特写底稿](glm54-ink-risk-piano-25-detail.png)和[全身拆层](glm54-ink-risk-piano-36-figureForm.png)。第二镜有对白，本轮停在镜头布局校验。只生成一张布景预演，没有通过整片验证。
 - 排练厅的[改脸前](glm54-ink-risk-piano-28-polish.png)与[改后](glm54-ink-risk-piano-30-portraitPlanes.png)有 36 个像素在至少一个 RGB 通道相差 10 级以上，全在眼睑附近。眼下的尖线和另一侧脸颊的白斑仍在。[分面后](glm54-ink-risk-piano-32-portraitInk.png)到[最后加笔](glm54-ink-risk-piano-34-penReview.png)同一指标为 8,246 像素，右侧脸颊多出蓝灰色块和白带。第一次复看修改未通过，第二次回复达到输出上限。这两轮暴露出短回答预算、底稿复用和复看失去上张图的问题。
 - 用 `python3 FilmAgentTests/preview_pixels.py --ssh qwen-pc --python python.exe --proofs` 后接同窗口的原始 PNG 对，可对照缩略图。加笔前后合在一张图里时改用 `--pen-panels`。坐标范围不含右边界和下边界。只在原分辨率读像素，变化量不能说明画得更好。
+
+## 从选稿一直看到手掌落点
+
+在「更多 → 成片 → 看图改稿预演」里选定 GLM‑5.4，输入小说。每次先说明发图范围。只发送这次新作的缩略图。新建的智谱服务预算为 32,768 输出 token，原有服务保留用户的配置。服务端实际思考强度参考[智谱的模型与参数说明](https://docs.bigmodel.cn/cn/coding-plan/latest-model)。在输出被截断后首次重试同一份画稿时保留原图，不增加重试次数。
+
+从[头身比例](https://tips.clip-studio.com/en-us/articles/1722)和[角色作画的观察方法](https://online.xknowledge.co.jp/19426/)借用的是测量方法。GLM 自己给出头身关系、原始坐标、透视和明暗风格。引擎回传不同高度上的实际宽度、支撑脚、层间透光、下颌遮挡、眉口重复笔画和可见眼白。GLM 可以改轮廓、调整插入顺序、使用带宽度的线、在自己指定的肤色面里画明暗，最后看同一裁框里的多版成稿选一版。整身复看会放大本次人物的局部。
+
+接触也有两类不同的证据。布景给实际轮廓上的点。自身接触在演员躯干有颜色的区域测量可达的掌心位置和两种屈肘方向。GLM 决定有没有接触、哪只手、每个关键帧的角度或落点、何时放开。选中落点后要在成片逐帧回读，验证两层色面及掌心误差。另有镜头内动作四格和双人手腕的实测角度供模型复核。
+
+### 海边候车室的一次失败与一次完整回放
+
+只发送[小说](../FilmAgentTests/sets/glm54-heartbeat.json)。首次跑到[布景复看](glm54-ink-pass-bench-failed-8-setForm.png)时，验证端错误地按角色部位名查布景。改为核对已发出的布景层名，重新从第一步联网。第二次 35 个回复均为 glm-5.4，其中 13 个带图，含一次截断后重发。9 镜 432 帧，48 份预演，时间线另存 27 份。台式机 GPU 比对 45 对不同帧号的预演、首帧两份图、26 对时间线图。像素变化只能说明有改动。
+
+* [布景复看](glm54-ink-pass-bench-9-setForm.png)中模型重画 2 个轮廓，保留 3 个，另 69 个未动。[精描前](glm54-ink-pass-bench-10-finish.png)和[精描后](glm54-ink-pass-bench-f0.png)窗框左边都能看见延伸到墙面的水纹。
+* [粗稿](glm54-ink-pass-bench-12-proportion.png)、[比例改稿](glm54-ink-pass-bench-13-character.png)、[初次精绘前](glm54-ink-pass-bench-19-detail.png)、[精绘后](glm54-ink-pass-bench-20-polish.png)、[复核后](glm54-ink-pass-bench-21-portraitPlanes.png)、[用笔前](glm54-ink-pass-bench-23-portraitInk.png)和[选稿](glm54-ink-pass-bench-25-portraitSelect.png)均为原样发送的图。分面返修和眼周笔触未通过，GLM 从剩下两版里选了较早的稿。随后[整身](glm54-ink-pass-bench-26-figureForm.png)改动 5 个轮廓，另 57 个未列入改动。[局部复看](glm54-ink-pass-bench-27-finish.png)之后在 62 笔上加 34 笔。
+* [动作四格](glm54-ink-pass-bench-34-rehearsal.png)里抬起的是躯干后面的手臂。8 个动作段各有 42 个可达解。两次修改先后在落点、关节曲线校验处失败，沿用原动作。[119 帧](glm54-ink-pass-bench-119.png)到 [215 帧](glm54-ink-pass-bench-215.png)手到了脸旁，未演出按胸。[263 帧](glm54-ink-pass-bench-263.png)可见眼睛与泪滴，泪滴其实从第 11 帧就已显示。[359 帧](glm54-ink-pass-bench-359.png)仍有偏离衣领的方形颈底。这些问题在程序检查通过后依然存在。

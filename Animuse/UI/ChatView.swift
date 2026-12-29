@@ -68,6 +68,7 @@ struct ChatView: View {
         var wardrobePortrait=false // optional final material proof is local only
         var pairedPortrait=false // new, task-bound consent for BOTH detail rows and a three-way composition board
         var autoPortrait=false // only set by the separate, user-confirmed action below
+        var inkPreview=false // separate from submitting finished shots for review
     }
     @State private var visualSubmission:VisualSubmission?
     private struct StudyStyleEditor:Identifiable {let id:UUID;let document:String}
@@ -395,7 +396,7 @@ struct ChatView: View {
             .sheet(isPresented:$showFilmReview) { FilmProductionReviewSheet().environmentObject(vm) }
             .sheet(item:$styleEditor) { studyStylePanel($0) }
             .alert(item:$visualSubmission) { ticket in
-                Alert(title:Text(ticket.studyStyle == nil ? "生成并自动审片":"授权本次原画边画边看"),
+                Alert(title:Text(ticket.inkPreview ? "GLM‑5.4 看图改稿预演" : ticket.studyStyle == nil ? "生成并自动审片":"授权本次原画边画边看"),
                       message:Text(visualWarning(ticket)),
                       primaryButton:.default(Text("同意并生成")) { submitReviewedStory(ticket) },
                       secondaryButton:.cancel())
@@ -426,7 +427,20 @@ struct ChatView: View {
         vm.chatDraft=text
         visualSubmission=VisualSubmission(draft:text,session:vm.activeChatSessionID,document:vm.documentEpoch,configuration:vm.filmConfigurationID,studyStyle:style,wardrobePortrait:wardrobe,pairedPortrait:paired,autoPortrait:true)
     }
+    private var hasInkPreview:Bool {
+        let selected=vm.cloudModel.trimmingCharacters(in:.whitespacesAndNewlines)
+        let model=selected.isEmpty ? (CloudWire.pickModel(vm.detectedModels) ?? "") : selected
+        return CloudWire.GLM54Messages.matches(vm.cloudProvider,vm.cloudBaseURL,model)
+    }
+
+    private var inkReviewScope:String {
+        "每名角色最多 10 张缩略图，含用笔复看、同一角色的多版对照和精描前的整身与局部。每套布景、每件道具各最多 2 张。每件持物的手部近景、每镜需修订的拥抱姿态、握手全身和握手局部各最多 1 张。整次表演复核另含最多 1 张单人姿势对照。仅当回复达到上限被截断，首次重试可重发原缩略图一次。"
+    }
+
     private func visualWarning(_ ticket:VisualSubmission)->String {
+        if ticket.inkPreview {
+            return "本次向当前 GLM‑5.4 发送小说及按它的指令新画的缩略图，供它看图、改稿和选稿。"+inkReviewScope+"不发已有画布、附件或整片审片帧。只预演，不导出视频。可能多次计费。"
+        }
         if ticket.pairedPortrait {
             let wardrobe=ticket.wardrobePortrait ? "另在同一次文字构图中制定全身服装材质与光色。全身配色方案在本机渲染：可切换原版和候选自行选择，候选全图和材质局部不会发送，也没有新增调用。":""
             return wardrobe+"一键三遍人物：选主焦和不同部件的配焦。模型可看本任务绘制中的整图＋局部；最终可看底稿／只改主焦／主次合画三幅并排，以及两处修前／修后原尺寸局部拼板和局部色调变化摘要。共同设计一次、对照一次，合用原预算，不单独为第二处增加调用。绘制中最多3次发图、审片最多3次，每次至多两张、每张≤768 KiB；结构与美术合计最多2次修正。只用本任务生成的矢量和画面，不发相册、手改画布或其他工程。可能计费。工程画风："+((ticket.studyStyle ?? "").isEmpty ? "未设定":(ticket.studyStyle ?? ""))
@@ -443,7 +457,7 @@ struct ChatView: View {
             return "仅本任务的模型原创合成稿，不含当前画布、相册、手工改稿和附件。绘制中最多3次发送合成预览及局部；完稿最多3次发送合成预览，返修复检可带局部。最多两轮局部返修，可能额外计费。续作须保持开稿时的约定；本次同意的工程画风文字："+(style.isEmpty ? "无":style)
         }
         if case .portraitFinish?=ArtStudio.Command.parse(DirectorVisualConsent.split(ticket.draft).story) {return "精描设计只发送本任务原创矢量和文字。本次额外审片发送候选新作全图和一个指定局部，不发送修前对照图；审片不通过不再补画。可能额外计费。"}
-        return FreeSVGStudio.Command.parse(DirectorVisualConsent.split(ticket.draft).story) != nil ? "本次新创作可向所选模型发送一张新作缩略图；组级修稿只发新画的那一组，不发原整图、附件或手工画布。未通过可局部重画一次，再发送一张复检。可能额外计费。" : ArtStudio.Command.parse(DirectorVisualConsent.split(ticket.draft).story) != nil ? "只向当前模型发送本次新作的全图预览及最多两张原尺寸局部；角色转面只审新角度，不发送源图。不发旧画布、附件或手工改稿。最多局部返修一次并复检，可能额外计费。" : "本次短片将向当前云端模型发送故事和原创渲染画面，每镜每轮最多 3 张。使用智谱 GLM‑5.4 时还可在绘制中回看本次新画的原画，每名角色最多 8 张缩略图（含最终用笔复看），每件新道具最多 2 张（明暗修订、精描各 1 张），每套新布景、每件持物的手部近景、每镜需修订的双人姿态和握手局部各最多 1 张。不会发送附件或已有工程素材。必要时会返修并复检，含对白时还会抽查口型。可能产生额外费用。"
+        return FreeSVGStudio.Command.parse(DirectorVisualConsent.split(ticket.draft).story) != nil ? "本次新创作可向所选模型发送一张新作缩略图；组级修稿只发新画的那一组，不发原整图、附件或手工画布。未通过可局部重画一次，再发送一张复检。可能额外计费。" : ArtStudio.Command.parse(DirectorVisualConsent.split(ticket.draft).story) != nil ? "只向当前模型发送本次新作的全图预览及最多两张原尺寸局部；角色转面只审新角度，不发送源图。不发旧画布、附件或手工改稿。最多局部返修一次并复检，可能额外计费。" : "本次短片将向当前云端模型发送故事和原创渲染画面，每镜每轮最多 3 张。使用智谱 GLM‑5.4 时还可在绘制中回看本次新画的原画，\(inkReviewScope)不会发送附件或已有工程素材。必要时会返修并复检，含对白时还会抽查口型。可能产生额外费用。"
     }
     private func studyStylePanel(_ target:StudyStyleEditor)->some View {
         VStack(alignment:.leading,spacing:16) {
@@ -576,6 +590,14 @@ struct ChatView: View {
             vm.showToast("草稿、附件或模型已变化，未发送。",error:true)
             return
         }
+        if ticket.inkPreview {
+            guard hasInkPreview,!attachments.isBusy,let request=ChatStoryAction.inkPreview(ticket.draft) else {
+                vm.showToast("请使用智谱 GLM‑5.4 预设，粘贴单部新小说正文，不附素材或其他制作指令。",error:true)
+                return
+            }
+            sendFromComposer(request,inkPreviewConfiguration:ticket.configuration)
+            return
+        }
         let art=DirectorVisualConsent.split(ticket.draft)
         if (ArtStudio.Command.parse(art.story).map{$0 != .invalid} ?? false) || (FreeSVGStudio.Command.parse(art.story).map{$0 != .invalid} ?? false) {
             sendFromComposer(art.story+"\n"+DirectorVisualConsent.marker,reviewConfiguration:ticket.configuration,studyStyle:ticket.studyStyle,autoPortrait:ticket.autoPortrait,pairedPortrait:ticket.pairedPortrait,wardrobePortrait:ticket.wardrobePortrait)
@@ -618,6 +640,18 @@ struct ChatView: View {
         .disabled(!canSubmit || submitting)
         if vm.effectivePlannerKind == .cloud && attachments.isEmpty &&
             vm.chatDraft.utf8.count <= FilmAgentStory.NovelEditPlan.byteLimit {
+            if inMenu,hasInkPreview {
+                Button {
+                    prepareMenuAction()
+                    visualSubmission=VisualSubmission(draft:vm.chatDraft,session:vm.activeChatSessionID,
+                        document:vm.documentEpoch,configuration:vm.filmConfigurationID,inkPreview:true)
+                } label: {
+                    Label("看图改稿预演",systemImage:"pencil.and.outline")
+                }
+                .accessibilityIdentifier("chat.story.inkPreview")
+                .accessibilityHint("确认后让 GLM‑5.4 检查本次新绘原画，只生成预演")
+                .disabled(!canSubmit || submitting || attachments.isBusy)
+            }
             Button {
                 prepareMenuAction()
                 visualSubmission=VisualSubmission(draft:vm.chatDraft,session:vm.activeChatSessionID,
@@ -1154,7 +1188,7 @@ struct ChatView: View {
         vm.play()
     }
 
-    private func sendFromComposer(_ text: String, continuing: UUID? = nil, resumingDubbing: UUID? = nil, reviewConfiguration: UUID? = nil, styleConfiguration:UUID?=nil, studyStyle:String?=nil,autoPortrait:Bool=false,pairedPortrait:Bool=false,wardrobePortrait:Bool=false) {
+    private func sendFromComposer(_ text: String, continuing: UUID? = nil, resumingDubbing: UUID? = nil, reviewConfiguration: UUID? = nil, inkPreviewConfiguration:UUID?=nil, styleConfiguration:UUID?=nil, studyStyle:String?=nil,autoPortrait:Bool=false,pairedPortrait:Bool=false,wardrobePortrait:Bool=false) {
         guard !submitting, !showTasks, canSubmit,
               !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || !attachments.isEmpty else { return }
         closeMoreMenu()
@@ -1210,8 +1244,9 @@ struct ChatView: View {
                     return
                 }
             }
-            if let reviewConfiguration {
+            if let reviewConfiguration=inkPreviewConfiguration ?? reviewConfiguration {
                 guard scenePhase == .active,media.isEmpty,vm.effectivePlannerKind == .cloud,
+                      inkPreviewConfiguration==nil || hasInkPreview,
                       vm.filmConfigurationID==reviewConfiguration else {
                     vm.showToast("模型设置已变化，未发送审片请求。",error:true)
                     return
@@ -1233,7 +1268,7 @@ struct ChatView: View {
             // Text-only turns do not enter the attachment importer at all.
             if media.isEmpty {
                 DiagLog.note("提交", "\(ticket) 进入文字指令路由")
-                await vm.sendChat(text,standaloneReviewConfiguration:reviewConfiguration,studyStyle:studyStyle,autoPortrait:autoPortrait,pairedPortrait:pairedPortrait,wardrobePortrait:wardrobePortrait)
+                await vm.sendChat(text,standaloneReviewConfiguration:reviewConfiguration,inkPreviewConfiguration:inkPreviewConfiguration,studyStyle:studyStyle,autoPortrait:autoPortrait,pairedPortrait:pairedPortrait,wardrobePortrait:wardrobePortrait)
                 return
             }
             DiagLog.note("提交", "\(ticket) 进入附件处理")
@@ -1965,6 +2000,25 @@ enum ChatStoryAction {
         // Respect quoted punctuation when the single-film parser accepts it.
         if (try? FilmAgentStory.VoicePlan.parse(StudioReview.request(request).prompt)) != nil { return false }
         return FilmAgentStory.storyBeats(raw).count > FilmAgentStory.storyShots.upperBound
+    }
+
+    /// One-use permission travels in a separate ticket. The story text
+    /// alone is never permission to send even one image.
+    static func inkPreview(_ draft:String) -> String? {
+        let raw=draft.trimmingCharacters(in:.whitespacesAndNewlines)
+        guard !raw.isEmpty,raw.utf8.count<=FilmAgentStory.NovelEditPlan.byteLimit,
+              !DirectorRequest.requestsLocalOnly(raw),DirectorRequest.explicitAgentGoal(raw)==nil,
+              !DirectorVisualConsent.split(raw).enabled else { return nil }
+        let request=novelPreview(raw)
+        let input=StudioReview.request(request)
+        let body=input.prompt
+        let controls=FilmAgentStory.productionControls(body)
+        guard input.preview,request.utf8.count<=FilmAgentStory.NovelEditPlan.byteLimit,
+              !DirectorRequest.requestsLocalOnly(body),!DirectorVisualConsent.split(body).enabled,
+              !controls.originalArt,!controls.reuseCast,!controls.turnaround,
+              FilmAgentStory.isNovelEntry(body),!(FilmAgentStory.storyBody(body) ?? "").isEmpty,
+              !offerSeries(raw,request:request) else { return nil }
+        return request
     }
 
     static func reviewedMovie(_ draft:String) -> String? {

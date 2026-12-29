@@ -20,6 +20,7 @@ enum DirectorInk:String,Sendable {
         let standard="""
 
         DRAW THE ART YOURSELF. Paint every visible form, internal edge and ornament with your own paths. The renderer has no subjects to select. Give each paths array at least one painted contour. One row per contour, one colour per row. For M use at least two segments before Z. No asset IDs, measurement records, layout, paint, portrait or casework. Angles, coordinates, widths, rhythm, palette and composition are yours. Follow only the supplied story and approved shot data.
+        \(Self.sectionContract)
         To reuse a shape YOU ALREADY DREW in this same paths array, issue "RRGGBB D index" (zero-based earlier path number only). Optionally append dx dy to translate in pixels, or dx dy scalePercent degrees pivotX pivotY to scale and rotate around that point before translating. Never use D for a first stroke or outside the current layer.
         For a line that must follow a contour you already drew in the SAME paths array, you may use "RRGGBB R index startPercent endPercent startWidth middleWidth endWidth". Index is zero-based. The brush follows that earlier boundary in drawing order from M, along the requested part of its arc length. 0≤start<end≤100. Widths 0.1…32, either or both tips may be zero. Omit middleWidth for simple interpolation with at least one nonzero end. Use this only when the precise edge is important to the drawing.
         \(Self.joinedFillContract)
@@ -996,6 +997,7 @@ enum DirectorInk:String,Sendable {
         }
         let words=[color]+source.split(whereSeparator:{ $0.isWhitespace || $0=="," })
         guard words.count>=2 else { throw DirectionFailure("六位 RGB 后缺少绘画指令和坐标。") }
+        if words[1]=="W" || words[1]=="WX" { return try Self.sections(words) }
         if words[1]=="T" || words[1]=="K" {
             let stroke=try Self.pressureColumns(words)
             if stroke[1]=="K" { return try Self.bezierInk(stroke,limit:zoom*32) }
@@ -1006,6 +1008,80 @@ enum DirectorInk:String,Sendable {
         }
         return try DirectorPen.expand(words.joined(separator:" "),canvas:self,magnification:zoom)
     }
+
+    /// Paired rails through the artist's own cross sections. Width,
+    /// asymmetry, direction, length and every change in silhouette are
+    /// specified in the input. There are no object or anatomical presets.
+    /// W works down y, WX right along x. Both rails share the same clock.
+    private static func sections(_ words:[Substring]) throws -> String {
+        let horizontal=words[1]=="WX"
+        let format=horizontal ? "WX x 顶y 底y" : "W y 左x 右x"
+        let values=words.dropFirst(2).compactMap(brushNumber)
+        guard values.count+2==words.count,(9...45).contains(values.count),values.count%3==0 else {
+            throw DirectionFailure("\(format) 连续给 3…15 组三数。不要写组数、字母或 Z。")
+        }
+        var t=[Double](),lo=[Double](),hi=[Double]()
+        for i in stride(from:0,to:values.count,by:3) {
+            let a=values[i],b=values[i+1],c=values[i+2]
+            guard abs(a)<9999,abs(b)<9999,abs(c)<9999,
+                  t.last.map({ a-$0>0.002 }) ?? true,b<c || (b==c && (i==0 || i==values.count-3)) else {
+                throw DirectionFailure("\(format) 第 \(i/3+1) 组请核对。切面位置严格递增，每组第二数小于第三数，只有第一组或末组允许收成一点。")
+            }
+            t.append(a);lo.append(b);hi.append(c)
+        }
+        let last=t.count-1
+        // Shape-preserving cubic Hermite derivatives. The weighted
+        // harmonic mean stops at a turn and cannot overshoot either
+        // neighboring station, including nonuniform spacing.
+        func slopes(_ v:[Double]) -> [Double] {
+            let h=(0..<last).map { t[$0+1]-t[$0] }
+            let d=(0..<last).map { (v[$0+1]-v[$0])/h[$0] }
+            var m=[Double](repeating:0,count:t.count)
+            m[0]=d[0];m[last]=d[last-1]
+            for j in 1..<last where d[j-1]*d[j]>0 {
+                let x=2*h[j]+h[j-1],y=h[j]+2*h[j-1]
+                m[j]=(x+y)/(x/d[j-1]+y/d[j])
+            }
+            return m
+        }
+        var a=slopes(lo),b=slopes(hi)
+        for j in t.indices {
+            let width=hi[j]-lo[j],rate=b[j]-a[j]
+            let past=j==0 ? 0 : rate*(t[j]-t[j-1])/3
+            let future=j==last ? 0 : -rate*(t[j+1]-t[j])/3
+            let loss=max(0,past,future)
+            if loss>0,loss>width*0.96 {
+                // Limit BOTH handles at this station. Their separation
+                // stays nonnegative on both adjacent Bernstein cubics,
+                // so the two rails cannot cross in between sections.
+                let k=width*0.96/loss
+                a[j]*=k;b[j]*=k
+            }
+        }
+        func point(_ z:Double,_ v:Double) -> String {
+            let x=horizontal ? z : v,y=horizontal ? v : z
+            return " "+coordinate(x)+" "+coordinate(y)
+        }
+        func segment(_ i:Int,_ j:Int,_ v:[Double],_ m:[Double]) -> String {
+            let d=(t[j]-t[i])/3
+            let p=point(t[i]+d,v[i]+d*m[i])
+            let q=point(t[j]-d,v[j]-d*m[j])
+            return " C"+p+q+point(t[j],v[j])
+        }
+        var result=String(words[0])+" M"+point(t[0],lo[0])
+        for j in 0..<last { result+=segment(j,j+1,lo,a) }
+        if hi[last]>lo[last] { result+=" L"+point(t[last],hi[last]) }
+        for j in stride(from:last,through:1,by:-1) { result+=segment(j,j-1,hi,b) }
+        result+=" Z"
+        guard result.utf8.count<=1200 else {
+            throw DirectionFailure("\(format) 曲线展开超过单笔长度，减少部分切面后重交这一笔。")
+        }
+        return result
+    }
+
+    static let sectionContract="""
+    To draw a filled silhouette through different widths, use RRGGBB W y leftX rightX y leftX rightX ... with 3–15 triples. Y strictly INCREASES down, including negative y. Left X smaller than right X at each height. Alternatively WX x topY bottomY ... runs to the right with increasing X. Only at either end may the two sides coincide in a point. No count, no Z. Smooth curves pass through both edges at every triple. Vary spacing around changes of direction. Decide both sides independently.
+    """
 
     static func brushNumber(_ token:Substring) -> Double? {
         let digits=token.first=="-" || token.first=="+" ? token.dropFirst() : token
@@ -1276,6 +1352,45 @@ struct DirectorRough:Decodable,Equatable,Sendable {
     let heads:Double
     let head:Int
     let masses:[Mass]
+    // The optional construction scale belongs only to the first paper
+    // drawing. Once registered, every correction and joint uses native
+    // stage coordinates. No drawing inherits another actor's proportions.
+    var drawingHeight:Int?=nil
+
+    func registered() throws -> DirectorRough {
+        try reviewable()
+        guard let height=drawingHeight else { return self }
+        guard (250...520).contains(height),(1...30).contains(heads) else {
+            throw DirectionFailure("头高尺需要整数 drawingHeight 250…520，以及这张画的 heads。每头高为 100 格，脚底 y 为 heads × 100。")
+        }
+        let last=heads*100
+        let factor=Double(height)/last
+        let fit=DirectorInk.Registration(scale:factor,dx:0,dy:Double(-height))
+        let all=try masses.enumerated().map { i,mass -> Mass in
+            try Task.checkCancellation()
+            let raw=mass.path.trimmingCharacters(in:.whitespacesAndNewlines)
+            let body=raw.dropFirst(raw.first=="#" ? 7 : 6).drop(while:{ $0.isWhitespace })
+            guard body.first=="M" || body.first=="m" || body.first=="W" else {
+                throw DirectionFailure("起稿第 \(i) 笔需要 M、W 或 WX 完整形体。")
+            }
+            let stroke=try DirectorInk.character.compile(mass.path)
+            // Canonical commands are absolute pairs. On a tall design the
+            // paper can extend beyond the native board's three digits.
+            let xy=stroke.split(separator:" ").dropFirst().compactMap { Double($0) }
+            for (j,n) in xy.enumerated() {
+                let along=j%2 != 0
+                if along ? n>last+0.0005 || n*factor<Double(height-520)-0.0005 : abs(n*factor)>240.0005 {
+                    throw DirectionFailure("起稿第 \(i) 笔越出头高尺。横坐标 ±\(Int(240/factor))，头顶 y=0，脚底 y=\(DirectorInk.coordinate(last))，每一头高 100。控制点也要在纸内。")
+                }
+            }
+            let mapped=fit.path(stroke)
+            guard mapped.utf8.count<=1200,DirectorInk.character.coordinates(mapped) != nil else {
+                throw DirectionFailure("第 \(i) 笔换算后超出画板或单笔容量，请核对切面、段数和控制点。")
+            }
+            return Mass(part:mass.part,path:mapped)
+        }
+        return .init(intent:intent,heads:heads,head:head,masses:all)
+    }
 
     struct Proportion:Decodable,Equatable,Sendable {
         struct Contour:Decodable,Equatable,Sendable {
@@ -1294,8 +1409,12 @@ struct DirectorRough:Decodable,Equatable,Sendable {
 
         static let instructions="""
         SILHOUETTE CORRECTION. You are the key animator, looking at your own draft. Trace a continuous action from skull through the rib cage and pelvis to the loaded foot. Read the negative spaces and foreshortening at the story angle. Does the silhouette show your particular character and how they carry weight?
+        Use registered actor units in this correction, y DOWN from -520 to the floor at 0. Compare the actual relative heights and widths. For a relaxed human study where the wrist hangs against the true hip joint under clothing and where the fingertips reach on the thigh. Check how the leg changes width as it approaches the shoe. Judge the relative volumes of the head, palm and foot, allowing for perspective and design.
+        First study LOCAL SCALE and the complete silhouette. Look at the negative space from ear and jaw down to each shoulder. If the head seems perched on a stalk, bring the masses together and redraw how they interlock. Inspect the relative weight of upper and lower limbs. Does the fabric wrap the form? Resolve box-like shoulders, a coat hiding the whole arm, uniformly thin parallel legs or feet that carry no weight when these contradict the design. Keep deliberate exaggeration and perspective.
         Work directly on the existing masses. Check the width samples against the visible picture. A straight taper can erase the knee, calf, wrist or clothing break. A moving form with little exposure can disappear. Resolve weak shapes in the actual contour. Preserve purposeful overlap and stylisation. A correct head ratio alone does not approve the figure.
         Return compact JSON only. Decide every ORIGINAL id exactly once across "keep" (array of integer ids), "redraw" (array of {"id":integer,"path":"RRGGBB M ... Z"}) and optional "moves" (array of integer rows [dx,dy,id,...]). Always give keep and redraw, even if empty. Use full absolute L/Q/C segments, x -240…240 and y -520…0 including handles. Correct all listed errors. A redraw retains its part unless you also give the corrected "part". Give "head" (id of one complete head mass) and "heads" (final silhouette height divided by that head height). No other prose.
+        \(DirectorInk.sectionContract)
+        Paths may be closed M contours or W/WX. If a contour needs better width control you can change notation in redraw.
         Study the disconnected groups. Check whether the main masses physically overlap enough to turn together. For a misplaced group with good contours, translate every related id together using one moves row. Supply your own dx and dy, each -240…240. All anchors and handles must stay inside the board. A missing structural turn or joint needs a drawn continuation on the appropriate moving layer. Keep intentional separation.
         Only if needed, "add" accepts up to eight new {"part":layer,"path":"RRGGBB M ... Z"} masses, 24 total. Use 头, 躯干, 远腿, 近腿, 远臂, 近臂, 尾, 衣带 or 饰物. New ids follow existing ones. Optional "order" contains all ids once, rear to front. All other references use ids BEFORE reordering.
         """
@@ -1379,8 +1498,13 @@ struct DirectorRough:Decodable,Equatable,Sendable {
     static let instructions="""
     FIGURE ROUGH. You are the key animator. Study the selected character, direction of view and acting beats as data. Before final rigging, draw the large shapes of this particular character in a relaxed full-body registration pose. Match the exact story, design, age and treatment. Commit to the character's proportions in projection. Keep perspective, foreshortening and weight coherent even where forms overlap. Compose the contour as a finished key drawing that must read in solid black. Establish a natural balance even at rest. Give the large masses their own rhythms of long sweeps, compression, reversals and precise breaks. Use the draft for construction. Leave features and small decoration to the dedicated close drawing.
     If human, consider the axis through the skull, ribcage and weight-bearing foot. Turn the neck into the shoulder girdle and the pelvis into the legs. Let the knee interrupt the taper, the calf lead into the ankle, the shoe carry weight. Locate changes of direction from bone, muscle, cloth tension, compression and gravity. Observe the opposing curves and straights on either side of each mass. Plan negative spaces between the limbs. Keep the volume of a nearer form distinct from a foreshortened one. Decide thickness at each joint in relation to the actual head you draw. Compare consecutive cross sections down both sides of a leg or a sleeve. Plan the palm, the direction of fingers and the bearing surface of each shoe, even when a small hand or foot is seen edge-on. Preserve intentional exaggeration. Draw the full hidden continuation of each moving mass into the next one.
-    Return JSON only. Give intent (an observable silhouette and line-quality description, 1–180 characters), heads (number, planned total silhouette height divided by the height of the head mass you draw), head (zero-based index of that ONE whole head mass in masses) and masses (4–24 contours in your back-to-front paint order). Each contour is {"part":layer,"path":"RRGGBB M ... Z"}. Layers can repeat. Use the exact layer names of the moving masses: 头 and 躯干 required, 远腿, 近腿, 远臂, 近臂, 尾, 衣带, 饰物 as needed. Draw the large connected forms including the actual silhouette of the main clothing. Each part can span several overlapping masses. No ground shadow, scenery, other actor, handheld prop, text or fine details.
-    Actor coordinates x -240…240 centered near 0, y -520…0, positive down, soles at the floor y=0. Allow clearance above the crown. All points and handles in bounds. Six RGB hex digits, then M x y, at least two segments chosen from L x y, Q cx cy x y or C ax ay bx by x y, ending in Z. Absolute coordinates, no more than 30 segments per contour. Use clean expressive arcs and corners that can be carried into finished ink. No gradients or brush shorthand in this pass.
+    Establish the turn of the neck toward the far shoulder, the apparent width of the rib cage relative to the skull and the projected limb volumes before closing their contours. Do not reserve an empty row for a neck. Show the overlap of chin, neck, collar and sloping shoulders in projection. In a simple silhouette use each inflection to show underlying structure, viewpoint and gravity. Spend your drawing budget on that structure before any interior decoration.
+    Draw in your own head units. The head you design occupies 100 units from crown to chin. Height on this paper is 100 times your chosen heads. The crown is y=0, y increases DOWN, shoes meet y=100 times heads. X is centred about 0 in the SAME units. Choose a whole number drawingHeight (250…520) for the height on the final stage. On this paper keep every x within ±240 × (100 times heads) / drawingHeight. Keep all control points inside. Do not use negative stage y coordinates here. The engine transfers this drawing uniformly. It places no joints.
+    Before committing a human contour, measure each landmark down the paper against your chosen head. Compare the shoulder span to the actual width of the skull. Compare where the elbow, wrist and fingertips reach relative to the waist, hip and thigh in a relaxed person in this view. Verify the actual hip under the clothes. The top of a garment can sit far above that joint. Compare the knee, ankle and shoe volumes to the wrist, leg and head. Preserve perspective, age and designed exaggeration. Resolve separate weight and direction on either side of each limb.
+    Return JSON only. Give drawingHeight, intent (an observable silhouette and line-quality description, 1–180 characters), heads (number, planned total silhouette height divided by the height of the head mass you draw), head (zero-based index of that ONE whole head mass in masses) and masses (4–24 contours in your back-to-front paint order). Each contour is {"part":layer,"path":"RRGGBB M ... Z"}. Layers can repeat. Use the exact layer names of the moving masses: 头 and 躯干 required, 远腿, 近腿, 远臂, 近臂, 尾, 衣带, 饰物 as needed. Draw the large connected forms including the actual silhouette of the main clothing. Each part can span several overlapping masses. No ground shadow, scenery, other actor, handheld prop, text or fine details.
+    \(DirectorInk.sectionContract)
+    Use W for main vertical masses with many changes of width or direction if it lets you draw them more precisely. Use M curves to turn back on a form or break a straight cap. Carry the complete silhouettes of the moving parts under all overlaps.
+    Use the same head units throughout this rough. Six RGB hex digits, then M x y, at least two segments chosen from L x y, Q cx cy x y or C ax ay bx by x y, ending in Z. Absolute coordinates, no more than 30 segments per contour. Use clean expressive arcs and corners that can be carried into finished ink. W and WX are the only alternatives to a closed M path in this pass. No gradients.
     """
 
     static let contract="""
@@ -1417,8 +1541,8 @@ struct DirectorRough:Decodable,Equatable,Sendable {
                 // Compact Mx,y, adjacent signs and repeated commands have
                 // the same grammar as the editor. Inspect the compiled
                 // coordinates so controls and relative paths count too.
-                guard body.first=="M" || body.first=="m" else {
-                    throw DirectionFailure("请用六位 RGB 后接 M 曲线并用 Z 闭合。")
+                guard body.first=="M" || body.first=="m" || body.first=="W" else {
+                    throw DirectionFailure("六位 RGB 后接 M 曲线并用 Z 闭合，或接 W、WX 切面绘制。")
                 }
                 row=try DirectorInk.character.compile(mass.path)
             } catch let issue as DirectionFailure {
@@ -1467,6 +1591,88 @@ struct DirectorRough:Decodable,Equatable,Sendable {
             let content="\nOriginal registered rough as data. IDs start at zero. \(intent) heads \(heads), head \(head).\n"
             return (nil,content+rows.joined(separator:"\n")+"\n"+issue.message)
         }
+    }
+
+    /// Derive local proportional units from this artist's own ink.
+    /// A single head-height check cannot see a thin stalk, the
+    /// underside of a coat, or two legs hidden in the same sleeve.
+    /// Use continuous spans rather than counting the empty air
+    /// between disjoint paths. These are observations, never fittings.
+    private func localScale(_ contours:[DirectorScenery.ProductionContour],headBox:Rect) throws -> String {
+        typealias Slice=(y:Double,left:Double,width:Double)
+        func sample(_ ids:[Int]) throws -> [Slice] {
+            guard let first=ids.first else { return [] }
+            let box=ids.dropFirst().reduce(contours[first].bounds) { $0.union(contours[$1].bounds) }
+            guard box.height>0,box.width>0 else { return [] }
+            let dx=box.width/128
+            var rows=[Slice]()
+            for j in 0..<64 {
+                try Task.checkCancellation()
+                let y=box.minY+box.height*(Double(j)+0.5)/64
+                var left=0,best=0,n=0
+                let visible=ids.filter { contours[$0].bounds.minY<=y && contours[$0].bounds.maxY>=y }
+                for i in 0..<128 {
+                    let q=Vec2(box.minX+dx*(Double(i)+0.5),y)
+                    n=visible.contains(where:{ contours[$0].contains(q) }) ? n+1 : 0
+                    if n>best { left=i-n+1; best=n }
+                }
+                if best>0 { rows.append((y,box.minX+dx*Double(left),dx*Double(best))) }
+            }
+            return rows
+        }
+        let heads=try sample([head])
+        let body=try sample(masses.indices.filter { masses[$0].part=="躯干" })
+        guard let hw=heads.map(\.width).max(),hw>0,let bw=body.map(\.width).max(),bw>0 else { return "" }
+        let wide=heads.filter { $0.width>=hw*0.55 }
+        guard let top=wide.first,let bottom=wide.last,
+              let shoulder=body.first(where:{ $0.width>=bw*0.50 }) else { return "" }
+        let span=max(0.1,bottom.y-top.y)
+        let distance=shoulder.y-bottom.y
+        func ratio(_ n:Double) -> String { String(format:"%.2f",n) }
+        func at(_ p:Slice) -> String {
+            let xs=[p.left,p.left+p.width].map { Int($0.rounded()) }
+            return "y\(Int(p.y.rounded())) x\(xs[0])…\(xs[1])"
+        }
+        let crossing=(heads+body).filter { $0.y>bottom.y && $0.y<shoulder.y }
+        let bridge=crossing.map(\.width).max() ?? 0
+        var report="""
+
+        LOCAL SCALE FROM YOUR PAINT. Broad part of head #\(head) (≥55% of its peak width) starts \(at(top)), ends \(at(bottom)), height \(ratio(span)). Head box height \(ratio(headBox.height)). First substantial torso section (half its own maximum width) \(at(shoulder)). Interval \(ratio(distance)) = \(ratio(distance/span)) of the broad head height. Negative means overlap. Long hair, projections and wide hems can skew the measurement. Inspect the image.
+        """
+        if distance>span*0.43 {
+            report+="\nLong transition before the body widens. At most \(ratio(bridge/hw)) head widths of continuous head or torso ink across the transition. Check whether the head floats on an extended neck or a missing shoulder slope. If unintended, correct the actual junction now."
+        }
+        // A correct overall design ratio does not guarantee a connected
+        // assembly. Use the author's head as a unit for actual limb levels.
+        let unit=max(0.1,headBox.height)
+        func level(_ y:Double) -> String { ratio((y-headBox.minY)/unit) }
+        var details=[String]()
+        for layer in ["躯干","近臂","远臂","近腿","远腿"] {
+            let ids=masses.indices.filter { masses[$0].part==layer }
+            guard !ids.isEmpty else { continue }
+            let rows=layer=="躯干" ? body : try sample(ids)
+            guard let start=rows.first,let last=rows.last,rows.count>5 else { continue }
+            let widths=rows.map(\.width).sorted()
+            let thin=widths[widths.count/4],middle=widths[widths.count/2],thick=widths[widths.count*3/4]
+            let overall=(last.y-start.y)/max(0.1,middle)
+            var line="\(layer) ids\(ids) y\(Int(start.y.rounded()))…\(Int(last.y.rounded())) widths "+[thin,middle,thick].map { ratio($0/hw) }.joined(separator:"/")
+            line+=" from \(level(start.y)) to \(level(last.y)) heads below crown"
+            let extent=ids.map { contours[$0].bounds }
+            if layer != "躯干",let bottom=extent.map(\.maxY).max() {
+                let distal=extent.filter { $0.maxY>=bottom-0.05*unit }
+                if let block=distal.min(by:{ $0.height<$1.height }) {
+                    line+=" end contour \(ratio(block.width/hw)) skull widths by \(ratio(block.height/unit)) heads"
+                }
+            }
+            if overall>4,thick-thin<0.18*middle {
+                line+=" nearly uniform over \(ratio(overall)) middle widths"
+            }
+            details.append(line)
+        }
+        #if ANIMUSE_GLM_LIVE
+        print("Online rough proportion · head to torso interval \(ratio(distance/span)) broad heads · \(details.joined(separator:" · "))")
+        #endif
+        return report+"\nContinuous cross-section widths in YOUR head widths at lower quartile/median/upper quartile, combining contours on each layer. Judge clothing, perspective, paired limb mass and missing articulation.\n"+details.joined(separator:"\n")
     }
 
     func study(requireRatio:Bool=true) throws -> Sheet {
@@ -1638,11 +1844,12 @@ struct DirectorRough:Decodable,Equatable,Sendable {
         Submitted \(heads) heads, actual \(height)/\(unit) = \(data), head ID \(head).
         Long contours. ID, axis, then thickness at 10%,20%,…90% of its bounds down y or right along x. A/B means A inked units, B exposed. A alone is fully exposed.
         """+"\n"+cuts.joined(separator:"\n")
-        let review=readings+separation+"\nApproximate edge lengths by ID and part, hidden/similar pigment across parts/contrast across parts/open air.\n"+border.joined(separator:"\n")+"\nOriginal ID, part, [left,top,right,bottom], path, back to front.\n"+measures.joined(separator:"\n")
+        let local=try localScale(contours,headBox:headBox)
+        let review=local+readings+separation+"\nApproximate edge lengths by ID and part, hidden/similar pigment across parts/contrast across parts/open air.\n"+border.joined(separator:"\n")+"\nOriginal ID, part, [left,top,right,bottom], path, back to front.\n"+measures.joined(separator:"\n")
         #if ANIMUSE_GLM_LIVE
         print("Online silhouette slices · \(cuts.count) long contours · \(cuts.count*9) cross sections · \(review.utf8.count) review bytes vs \(note.utf8.count) full")
         #endif
-        return Sheet(source:self,compiled:lines,note:note+separation,review:review,discrepancy:discrepancy)
+        return Sheet(source:self,compiled:lines,note:local+note+separation,review:review,discrepancy:discrepancy)
     }
 }
 
@@ -2502,7 +2709,7 @@ extension DirectorInk {
                 switch words[1] {
                 case "E": return "ellipse needs centre and two positive radii, cx±rx within -300…2220, cy±ry within -300…1380"
                 case "D","R","F","I","U": return "unusable reference or transformed stroke, supply its contour directly"
-                case "T","P","B": return "invalid width, duplicate point or fold, supply the filled silhouette"
+                case "T","P","B","W","WX": return "invalid width, duplicate point or fold, supply the filled silhouette"
                 default: break
                 }
             }
@@ -2650,9 +2857,9 @@ extension DirectorInk {
             case .duration:
                 rule+="weight is a single integer from 1 to 8. Relative weights share time between shots. Use the supplied frame counts when selecting it. Do not alter other fields."
             case .exchange:
-                rule+="Correct ONLY this shot. Keep the same prop name, thrower and recipient. For a throw the lens must be 全景. The moves for the two actors are 抛出 and 接住 in cast order. Remove conflicting carry, handoff or throwArc by sending null for EACH one that is present. Do not send the rest of the shot. Give a single flight and a full freePerformance array. Each item has actor (integer cast index) and curves (array). Each curve has joint (exactly nearShoulder or nearElbow for the required arm, optional head, nearWrist, farShoulder, farElbow or farWrist) and keys (pairs of integer percent and angle degrees). Shoulders ±125, elbows ±100, wrists ±55, head ±35. "+DirectorBoard.flightContract
+                rule+="Correct ONLY this shot. Keep the same prop name, thrower and recipient. For a throw the lens must be 全景. The moves for the two actors are 抛出 and 接住 in cast order. Remove conflicting carry, handoff or throwArc by sending null for EACH one that is present. Do not send the rest of the shot. Give a single flight and a full freePerformance array. Each item has actor (integer cast index) and curves (array). Each curve has joint (exactly nearShoulder or nearElbow for the required arm, optional head, nearWrist, farShoulder, farElbow or farWrist) and keys (pairs of integer percent and angle degrees). Shoulders ±125, elbows ±160, wrists ±55, head ±35. "+DirectorBoard.flightContract
             case .joints:
-                rule+="Keep the shot's physical action and all independent acting. Give full arrays for any changed tracks. No choreography labels. Use 表情 for originalPerformance stationary acting. freePerformance is an array of actor and curves objects for carrying, travel or contact, with no body, steps or fingers. Choose only available joints. Use 3–9 [integer percent,integer degrees] keys with time gaps at least 8. First [0,0], last [100,0]. At least one nonzero. A stationary grip or flight curve may sustain an angle across a cut with explicit link on both matching curves. Head ±35, shoulders ±125, elbows ±100, wrists ±55. "+DirectorBoard.flightContract
+                rule+="Keep the shot's physical action and all independent acting. Give full arrays for any changed tracks. No choreography labels. Use 表情 for originalPerformance stationary acting. freePerformance is an array of actor and curves objects for carrying, travel or contact, with no body, steps or fingers. Choose only available joints. Use 3–9 [integer percent,integer degrees] keys with time gaps at least 8. First [0,0], last [100,0]. At least one nonzero. A stationary grip or flight curve may sustain an angle across a cut with explicit link on both matching curves. Head ±35, shoulders ±125, elbows ±160, wrists ±55. "+DirectorBoard.flightContract
             default: break
             }
             return rule
@@ -3323,6 +3530,7 @@ extension DirectorInk {
                     let row:Int
                     let stroke:String
                     let reason:String?
+                    let canDrop:Bool
                     let local960:Bool
                     let before:String?
                     let after:String?
@@ -3334,7 +3542,7 @@ extension DirectorInk {
                     guard run.paths.indices.contains(j),run.paths[j]==bad.stroke else { return nil }
                     let context=rows.count<=10
                     targets.append(.init(on:run.on,run:bad.run,row:j,stroke:bad.stroke,
-                                         reason:bad.cause,local960:run.quad != nil,
+                                         reason:bad.cause,canDrop:bad.canDrop==true,local960:run.quad != nil,
                                          before:context && j>0 ? run.paths[j-1] : nil,
                                          after:context && j+1<run.paths.count ? run.paths[j+1] : nil))
                 }
@@ -3704,7 +3912,7 @@ extension DirectorInk {
                 """
             case .marks:
                 return """
-                LOCAL FINISH REDRAW. You are the artist of the supplied drawing. Each requested mark failed validation for the stated reason. For a clip error, the first reason includes the existing mask contour shared by this run. It stays locked. Ensure each corrected stroke has a single visible intersection with the actual filled shape, not just its bounds. Where local960 is true use x and y in 0…960 on that local panel. Otherwise use the original painting coordinates. Return ONE object with a single key "fixes", an array. For each listed mark exactly once, copy its zero-based "run" and "row" numbers and draw a corrected "stroke" string. Keep the numbers even if you change order. A replacement must differ from the rejected string. Each element has exactly those THREE keys, no extra fields. Do not return the whole pass, surrounding marks or movement. Keep intended placement, weight, colour and style. Match the current drawing's coordinate system.
+                LOCAL FINISH REDRAW. You are the artist of the supplied drawing. Each requested mark failed validation for the stated reason. For a clip error, the first reason includes the existing mask contour shared by this run. It stays locked. Ensure each corrected stroke has a single visible intersection with the actual filled shape, not just its bounds. Where local960 is true use x and y in 0…960 on that local panel. Otherwise use the original painting coordinates. Return ONE object with a single key "fixes", an array. For each listed mark exactly once, copy its zero-based "run" and "row" numbers and draw a corrected "stroke" string. Keep the numbers even if you change order. A replacement must differ from the rejected string. Each element has exactly those THREE keys, no extra fields. Only when canDrop is true you can instead withdraw that static duplicate by writing the literal string "DROP" as stroke. The original moving feature stays intact. Do not return the whole pass, surrounding marks or movement. Keep intended placement, weight, colour and style. Match the current drawing's coordinate system.
                 Use a complete filled contour with six RGB hex digits, space, M x y, at least two L x y, Q cx cy x y or C cx cy cx cy x y segments then Z. Or use six RGB digits followed by T x0 y0 x1 y1 W w0 w1 for two distinct points. One width per point, each 0.25 to 32. A cubic K requires exactly 11 numbers, four x y pairs then start, middle, end widths. Coordinates use at most three decimals. No comments.
                 """
             case .track:
@@ -4373,6 +4581,7 @@ extension DirectorInk {
                         throw reject("地址 \(key) 重复。")
                     }
                 }
+                var withdraw=[Int:Set<Int>]()
                 for prior in rows {
                     let i=prior.run,j=prior.row
                     guard paint.runs.indices.contains(i),paint.runs[i].paths.indices.contains(j),
@@ -4383,9 +4592,23 @@ extension DirectorInk {
                     guard !fresh.isEmpty,fresh != prior.stroke,fresh.utf8.count<=1200 else {
                         throw reject("run \(i) row \(j) 是无效原笔，必须给出一条新的完整绘画指令。")
                     }
-                    paint.runs[i].paths[j]=fresh
+                    if fresh=="DROP" {
+                        let run=paint.runs[i]
+                        guard prior.canDrop==true,run.on=="头",run.quad==nil,run.toward==nil,
+                              run.brush==nil,run.at==nil,run.offsets?.isEmpty != false else {
+                            throw reject("只有标注 canDrop 的固定副本可以单独撤笔。")
+                        }
+                        withdraw[i,default:[]].insert(j)
+                    } else { paint.runs[i].paths[j]=fresh }
                 }
                 guard replacements.isEmpty else { throw reject("请只改指定的错笔。") }
+                // Use only original addresses, then remove from the back.
+                // Quad-local references, brushes and repeats are excluded.
+                for i in withdraw.keys.sorted(by:>) {
+                    for j in (withdraw[i] ?? []).sorted(by:>) { paint.runs[i].paths.remove(at:j) }
+                    if paint.runs[i].paths.isEmpty { paint.runs.remove(at:i) }
+                }
+                guard !paint.runs.isEmpty else { throw reject("请保留至少一组有效精描。") }
                 if let result=paint as? T { return result }
             case let .track(indices,_):
                 let invalid=DirectionFailure("只返回 tracks 数组，每个指定的 layer 下标及修订后的 movement 各一次。",redraw:self)

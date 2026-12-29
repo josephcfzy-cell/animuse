@@ -1779,7 +1779,7 @@ struct DirectorDrawing:Decodable {
     Keep the actual pivot on painted material. A numbered part overlaps its owner and has movement with keys [shot,percent,dx,dy,degrees,scalePercent]. Use 2–8 integer rows per animated shot in increasing order from 0 to 100 percent, travel up to ±160, scale 25–200. For bending you can give pivot [fixedX,fixedY,freeX,freeY] in actor space. Optional opacity inside movement is a list of 0–100 strengths, one per key. For a separate flexible 衣带 or 尾 use trail instead of movement. Supply points as 2–3 pairs of absolute x,y after the root flattened into one array, and keys [shot,percent,delta1,delta2] plus delta3 for three segments. Each local angle is an integer from -90 to 90 degrees relative to the resting bend. Supply actual changes on the approved shots, starting at 0 and ending at 100, and preserve earlier holds. Never repeat the moving paint on the stationary layer.
     """
     static let eyeInstruction = """
-    For visible open eyes on a speaking OR silent actor, add "eyeGroups" on the 头 piece. One row per visible eye, one or two rows. Each row is [first,E,B,P]. Draw that complete eye in E consecutive paths (1–9), immediately followed by B brow paths (1–2) above it. first is the zero-based path index on 头. P counts the final 1–5 moving eye paths (iris first, then any internal colour planes, pupil or reflections you paint), or 0 with no movable pupil. The immediately preceding contour is their eye white. Keep the iris centre well inside the white. Lids may occlude an edge of the iris. Groups must be disjoint from hair and each other. Match eye height and placement across views. Omit for rear views or no exposed eyes. Two exposed eyes ALWAYS use two eyeGroups even when mouths are requested. A speaking profile with ONE eye can instead use faceInk.
+    For visible open eyes on a speaking OR silent actor, add "eyeGroups" on the 头 piece. One row per visible eye, one or two rows. Each row is [first,E,B,P]. Draw that complete eye in E consecutive paths (1–9), immediately followed by B brow paths (1–2) above it. first is the zero-based path index on 头. P counts the final 1–5 moving eye paths (iris first, then any internal colour planes, pupil or reflections you paint), or 0 with no movable pupil. The immediately preceding contour is their eye white. Place the opening on the actual exposed facial planes, not over the hair. Any deliberately overlapping fringe belongs above it. Keep the iris centre well inside the white. Lids may occlude an edge of the iris. Groups must be disjoint from hair and each other. Match eye height and placement across views. Omit for rear views or no exposed eyes. Two exposed eyes ALWAYS use two eyeGroups even when mouths are requested. A speaking profile with ONE eye can instead use faceInk.
     """
     static let fingerInstruction = """
     Decide the hand pose from the story. Draw the complete contours of fingers even when grouped in a simplified silhouette. Only add the optional fingers rig when all five digits move independently, are fully visible and can be indexed reliably. For a gripping, obscured or relaxed hand, omit fingers and articulate the wrist and palm via limb. For a fully open hand on 近臂 or 远臂 draw the palm separately from five tapered fingers, shorter opposing thumb and little finger, longest middle finger. On that arm include "fingers" with exactly five rows in thumb, index, middle, ring, little order. Each row is [first,count,baseX,baseY,tipX,tipY] using integers. first is the zero-based path index of one complete finger, count 1–3 includes only its adjacent nail or highlights. Use distinct knuckles inside the palm, tips inside their contours, length 5–55 units. Never include sleeve, palm or another finger. Use the same absolute stage coordinates as the saved arm. Omit if fingers cannot be separated or anatomy differs. For new story drawings, paint the intended hand pose. Independent curls use the supplied finger keys, and contact places the palm.
@@ -3771,7 +3771,14 @@ struct DirectorDrawing:Decodable {
                     }
                 }
             }
-            if broken || !covered.isEmpty { labels.append(part.joint) }
+            if broken || !covered.isEmpty {
+                labels.append(part.joint)
+                #if ANIMUSE_GLM_LIVE
+                if GLM54LiveTest.enabled {
+                    print("Online attachment fault · part \(part.inkIndex ?? -1) · separated \(broken) · covered eyes \(covered.sorted())")
+                }
+                #endif
+            }
         }
         #if ANIMUSE_GLM_LIVE
         if GLM54LiveTest.enabled {
@@ -5445,7 +5452,7 @@ struct DirectorDrawing:Decodable {
 
         // A mouth may sit to either side and at any height. Report
         // intervals of visible paint, never a suggested mouth position.
-        func survey(_ lines:[VectorShape],label:String,trace:Bool=true,blocked:([Int])->Void={ _ in }) -> String? {
+        func survey(_ lines:[VectorShape],label:String,trace:Bool=true,eye:Int?=nil,blocked:([Int])->Void={ _ in }) -> String? {
             var missed=0,other=[Int:Int]()
             var misses=[Vec2](),points=0
             for shape in lines {
@@ -5479,15 +5486,17 @@ struct DirectorDrawing:Decodable {
             }
             #if ANIMUSE_FILM_HOST
             if trace,GLM54LiveTest.enabled {
-                print("Online lip support · \(label) · \(points-missed)/\(points) · local width \(DirectorInk.meanWidth(lines)*fit.scale)")
+                let subject=eye==nil ? "lip" : "base eye"
+                print("Online \(subject) support · \(label) · \(points-missed)/\(points) · local width \(DirectorInk.meanWidth(lines)*fit.scale)")
             }
             #endif
-            if points>=12,missed*5<=points { return nil }
+            if points>=12,(eye==nil ? missed*5<=points : missed*20<=points*9) { return nil }
             func x(_ v:Double)->Int { Int((v*fit.scale+fit.dx).rounded()) }
             func y(_ v:Double)->Int { Int((v*fit.scale+fit.dy).rounded()) }
             let box=DirectorInk.paintBox(lines)
             let outside=misses.map { "[\(x($0.x)),\(y($0.y))]" }.joined(separator:",")
-            var report="口线 \(missed)/\(points) 个着色点未落在露出的 faceSurface 上，问题靠近 \(outside)。"
+            let name=eye.map { "eyeGroups[\($0)] 的眼白" } ?? "口线"
+            var report="\(name) \(missed)/\(points) 个着色点未落在露出的 faceSurface 上，问题靠近 \(outside)。"
             if !other.isEmpty {
                 let byArea=other.keys.sorted {
                     let a=other[$0] ?? 0,b=other[$1] ?? 0
@@ -5527,7 +5536,9 @@ struct DirectorDrawing:Decodable {
               Set(map.lips).count==map.lips.count,map.lips.count<=6,
               (map.faceSurface+map.lips).allSatisfy(head.paths.indices.contains),
               Set(map.faceSurface).isDisjoint(with:map.lips),bank==nil || map.lips.isEmpty else { throw failure }
-        if map.lips.isEmpty,bank==nil { return }
+        let eyes=head.eyeGroups ?? []
+        let moving=eyes.contains { $0.count==4 && $0[3]>0 }
+        if map.lips.isEmpty,bank==nil,!moving { return }
         guard !map.faceSurface.isEmpty else { throw failure }
         let ids=Set(map.faceSurface+map.lips)
         for row in (head.eyeGroups ?? [])+(head.hair ?? []) where row.count>=2 {
@@ -5537,6 +5548,28 @@ struct DirectorDrawing:Decodable {
         }
         let art=DirectorPart("",0,0,head.paths.joined(separator:"\n")).art
         guard art.shapes.count==head.paths.count else { throw DirectorInk.required }
+        // Eye visibility only proves that ink was not covered. A visible
+        // iris can float on top of the hair. Test the actual opening on
+        // paint below the group, ignoring later intentional occlusion.
+        if moving {
+            var excluded=Set(map.lips)
+            var sockets=[(Int,DirectorPart.EyeGroup)]()
+            for (i,row) in eyes.enumerated() where row.count==4 {
+                let group=DirectorPart.EyeGroup(first:row[0],eye:row[1],brow:row[2],pupil:row[3])
+                guard let range=group.range(in:art) else { continue }
+                guard ids.isDisjoint(with:range) else { throw failure }
+                excluded.formUnion(range)
+                if group.pupil>0 { sockets.append((i,group)) }
+            }
+            for (i,group) in sockets {
+                let last=group.first+group.eye-group.pupil-1
+                let blocked=excluded.union(group.first..<art.shapes.count)
+                let support=LipSeat(art,planes:map.faceSurface,excluding:blocked,fit:.init(scale:1,dx:0,dy:0))
+                if let report=support.survey([art.shapes[last]],label:"opening \(last)",eye:i) {
+                    throw DirectionFailure(report+"请核实眼组编号。用 retouch 保持透视及神情，把同组眼白、虹膜和眉线作为整体修到露出的脸面。眼白至少 55% 落在脸面，保留有意从上方覆盖眼睛的发束。",redraw:.eyeBinding(eyes.count))
+                }
+            }
+        }
         let seat=LipSeat(art,planes:map.faceSurface,excluding:Set(map.lips),fit:.init(scale:1,dx:0,dy:0))
         if let bank {
             for (i,paths) in bank.enumerated() {
@@ -7731,6 +7764,122 @@ extension DirectorScenery {
         }
     }
 
+    /// A set can have complete shading and still have a severed support
+    /// or a hard vertical crop across a wide plane. Locate the author's
+    /// actual contours. These measurements never prescribe a replacement.
+    func inspectSetForms(_ canvas:DirectorFinish.Canvas) throws -> (targets:[DirectorFinish.Form.Sample],notes:[String]) {
+        typealias Target=DirectorFinish.Form.Sample
+        guard issuedInk==true,canvas.ink == .scenery,pieces.count==canvas.layers.count else { return ([],[]) }
+        let stack=try productionPlates(layers(),requireDepth:false)
+        var targets=[Target](),notes=[String](),anchors=Set<[Int]>()
+        func visible(_ p:Vec2,_ i:Int,_ j:Int) -> Bool {
+            guard p.x>0,p.x<1920,p.y>0,p.y<1080 else { return false }
+            var light=1.0
+            for k in stack.indices.reversed() where k>=i {
+                guard let (slot,c)=stack[k].hit(p) else { continue }
+                let opacity=c.a*stack[k].opacity
+                if k==i { return slot==j && light*opacity>=0.20 }
+                light*=1-opacity
+                if light<0.20 { return false }
+            }
+            return false
+        }
+        func locate(_ name:String) -> Int? {
+            guard let i=pieces.firstIndex(where:{ $0.name==name }),pieces[i].surface==nil,
+                  pieces[i].movement==nil,pieces[i].cutouts?.isEmpty != false,
+                  canvas.layers[i].limit>pieces[i].paths.count else { return nil }
+            return i
+        }
+        func select(_ layer:Int,_ i:Int,_ j:Int,_ reason:String) throws {
+            guard targets.count<10,stack[i].ink.indices.contains(j),
+                  pieces[layer].paths.indices.contains(j),!anchors.contains([i,j]) else { return }
+            let mark=stack[i].ink[j],b=mark.bounds
+            guard b.width>=2,b.height>=2,b.maxX>0,b.minX<1920,b.maxY>0,b.minY<1080 else { return }
+            var rows=[[Int]](),solid=0,seen=0
+            for y in 0..<9 {
+                try Task.checkCancellation()
+                let v=b.minY+b.height*(Double(y)+0.5)/9
+                var first:Int?,last=0
+                for x in 0..<17 {
+                    let u=b.minX+b.width*(Double(x)+0.5)/17
+                    let p=Vec2(u,v)
+                    guard mark.contains(p) else { continue }
+                    if first==nil { first=Int(u.rounded()) }
+                    last=Int(u.rounded())
+                    solid+=1
+                    if visible(p,i,j) { seen+=1 }
+                }
+                if let first { rows.append([Int(v.rounded()),first,last]) }
+            }
+            guard solid>0,seen>0 else { return }
+            anchors.insert([i,j])
+            notes.append("ID \(targets.count) "+reason)
+            targets.append(.init(layer:layer,on:pieces[layer].name,row:j,axis:"y",
+                bounds:[b.minX,b.minY,b.maxX,b.maxY].map { Int($0.rounded()) },
+                fillPercent:100*solid/153,visiblePercent:100*seen/solid,widths:rows,path:pieces[layer].paths[j]))
+        }
+        // Limit connectivity to the layer the model named as the focus,
+        // and to contiguous, unclipped source-space plates. A far plane
+        // and a foreground cutout can look disconnected by design.
+        if let name=landmark,let layer=locate(name),let i=stack.firstIndex(where:{ $0.name==name }),
+           stack[i].ink.count==pieces[layer].paths.count,(2...80).contains(stack[i].ink.count),
+           stack[i].ink.reduce(0,{ $0+$1.points })<=9000 {
+            let shapes=DirectorPart("",0,0,pieces[layer].paths.joined(separator:"\n")).art.shapes
+            if shapes.count==pieces[layer].paths.count {
+                let components=try DirectorPropDrawing.Mount.connections(shapes)
+                let nearest=components.filter { $0.gap.gap>=1 && $0.gap.gap<=240 }.sorted {
+                    if $0.gap.gap != $1.gap.gap { return $0.gap.gap<$1.gap.gap }
+                    return $0.detached<$1.detached
+                }
+                for item in nearest.prefix(6) where targets.count<6 {
+                    let side=stack[i].ink[item.detached].bounds
+                    guard max(side.width,side.height)>=16 else { continue }
+                    let gap=item.gap
+                    let note="focus group rows \(gap.members) is \(gap.gap) px from its largest connected group. Closest points on rows \(item.detached), \(item.attached) are \(gap.nearestOnGroup), \(gap.nearestOnBody)."
+                    try select(layer,i,item.detached,note)
+                    try select(layer,i,item.attached,note)
+                }
+            }
+        }
+        let islands=targets.count
+        var cuts=[(Double,Int,Int,Int,Vec2,Vec2)]()
+        for (i,plate) in stack.enumerated() {
+            guard let k=locate(plate.name),plate.ink.count==pieces[k].paths.count else { continue }
+            try Task.checkCancellation()
+            for (j,mark) in plate.ink.enumerated() where mark.bounds.width>320 && mark.bounds.width>mark.bounds.height*1.4 {
+                for line in mark.lines {
+                    guard var a=line.last else { continue }
+                    for b in line {
+                        defer { a=b }
+                        let span=abs(a.y-b.y)
+                        guard (8...1912).contains(a.x),span>=48,abs(a.x-b.x)<=max(1,span*0.02),
+                              min(a.y,b.y)<1060,max(a.y,b.y)>20 else { continue }
+                        cuts.append((span,i,j,k,a,b))
+                    }
+                }
+            }
+        }
+        let ranked=cuts.sorted {
+            if $0.0 != $1.0 { return $0.0>$1.0 }
+            return $0.1==$1.1 ? $0.2<$1.2 : $0.1<$1.1
+        }
+        for (_,i,j,k,a,b) in ranked.prefix(36) where targets.count<10 {
+            try Task.checkCancellation()
+            var exposed=0
+            for step in 0..<12 {
+                let q=a.lerp(b,(Double(step)+0.5)/12),d=Vec2(2,0)
+                if visible(q-d,i,j) != visible(q+d,i,j) { exposed+=1 }
+            }
+            guard exposed>=4 else { continue }
+            let span=[a.x,a.y,b.x,b.y].map { Int($0.rounded()) }
+            try select(k,i,j,"vertical end inside the picture at \(span), \(exposed)/12 stations exposed.")
+        }
+        #if ANIMUSE_GLM_LIVE
+        print("Online set form survey · \(islands) rows near detached groups · \(targets.count-islands) upright ends exposed")
+        #endif
+        return (targets,notes)
+    }
+
     private struct ProductionPiece {
         let name:String
         let depth:Piece.Depth
@@ -8531,6 +8680,84 @@ extension DirectorScenery {
         return (report,review)
     }
 
+    // A covered contour can reappear below the complete opening. Sample
+    // from the actual lower lid at each abscissa, where a coarse face grid
+    // can miss both a sliver and a value plane touching the sclera.
+    private static func belowLid(_ box:Rect,slot:Int,marks:[ProductionContour],labels:[String],
+                                 fit:DirectorInk.Registration,owner:(Vec2)->Int?) throws -> (String,[String]) {
+        guard box.width>0,box.height>0 else { return ("",[]) }
+        struct Paint {
+            var cells=0,near=0,strong=0,similar=0
+            var deep=0,rows=Set<Int>()
+            var minX=Double.infinity,maxX = -Double.infinity
+            var minY=Double.infinity,maxY = -Double.infinity
+        }
+        var visible=[Int:Paint]()
+        let aperture=marks[slot]
+        let width=56,height=40
+        let step=box.height/32
+        var columns=0
+        for x in 0..<width {
+            if x%8==0 { try Task.checkCancellation() }
+            let u=box.minX+box.width*(Double(x)+0.5)/Double(width)
+            // The opening is the artist's convex filled contour. Take its
+            // actual last occupied span, never the bottom of its bounds.
+            var edge:Vec2?
+            for j in 0..<32 {
+                let p=Vec2(u,box.maxY-step*(Double(j)+0.5))
+                if aperture.contains(p) { edge=p;break }
+            }
+            guard let edge else { continue }
+            columns+=1
+            let white=aperture.color(edge)
+            for y in 0..<height {
+                let p=Vec2(u,edge.y+step*Double(y+1))
+                guard let top=owner(p),top != slot else { continue }
+                let label=labels[top]
+                guard label.hasPrefix("paths#") || label.hasPrefix("foreground#") || label.contains(".fixed#") else { continue }
+                var sample=visible[top] ?? Paint()
+                sample.cells+=1
+                if y<5 { sample.near+=1 }
+                sample.deep=max(sample.deep,y+1)
+                sample.rows.insert(y)
+                sample.minX=min(sample.minX,u)
+                sample.maxX=max(sample.maxX,u)
+                sample.minY=min(sample.minY,p.y)
+                sample.maxY=max(sample.maxY,p.y)
+                let colour=marks[top].color(p)
+                func distance(_ a:HexColor.RGBA,_ b:HexColor.RGBA) -> Double {
+                    max(abs(a.r-b.r),abs(a.g-b.g),abs(a.b-b.b))*255
+                }
+                if distance(white,colour)<=30 { sample.similar+=1 }
+                if let below=marks.indices.reversed().first(where:{ $0<top && marks[$0].opacity>=0.5 && marks[$0].contains(p) }),
+                   distance(marks[below].color(p),colour)>=60 { sample.strong+=1 }
+                visible[top]=sample
+            }
+        }
+        guard columns>=16 else { return ("",[]) }
+        var output=[String](),check=[String]()
+        for id in visible.keys.sorted() {
+            guard let sample=visible[id],sample.near>=2,sample.deep>=13,
+                  sample.rows.count>=11 else { continue }
+            let density=Double(sample.cells)/Double(columns*sample.rows.count)
+            let thin=density<=0.16 && sample.strong*2>=sample.cells
+            let light=density>=0.38 && sample.similar*4>=sample.cells*3 &&
+                // A continuous base face with a similar shade is normal.
+                marks[id].bounds.width*marks[id].bounds.height<14*box.width*box.height
+            guard thin || light else { continue }
+            let coords=[sample.minX,sample.minY,sample.maxX,sample.maxY].enumerated().map { i,n in
+                Int((n*fit.scale+(i%2==0 ? fit.dx : fit.dy)).rounded())
+            }
+            output.append(labels[id]+" "+String(describing:coords)+(thin ? " narrow, high contrast" : " broad, close to opening colour"))
+            check.append(labels[id])
+            if check.count==2 { break }
+        }
+        guard !check.isEmpty else { return ("",[]) }
+        #if ANIMUSE_GLM_LIVE
+        print("Online lower lid review · \(columns) columns · \(check.count) addressed areas · "+check.joined(separator:","))
+        #endif
+        return ("Visible paint immediately below "+labels[slot]+" [left,top,right,bottom]. Inspect whether a contour reappears as a spike, or a plane merges with the opening. Retain intended tears, strands, accents and shaped light. "+output.joined(separator:" / "),check)
+    }
     private static func apertureViews(_ art:VectorArt,marks:[ProductionContour],addresses:[String],
                                       drawing:DirectorDetail,fit:DirectorInk.Registration,
                                       owner:(Vec2)->Int?) throws -> (rows:[String],check:[String]) {
@@ -8575,6 +8802,11 @@ extension DirectorScenery {
             let boundary=try lidBoundary(eye,white:white,marks:marks,labels:addresses,fit:fit,owner:owner)
             views.append(boundary.0)
             check+=boundary.1
+            let lower=try belowLid(aperture,slot:white,marks:marks,labels:addresses,fit:fit,owner:owner)
+            if !lower.1.isEmpty {
+                views.append(lower.0)
+                check+=lower.1
+            }
             views.append("""
             \(group) detail at rest \(bounds), 24 by 16, same light scale. Aperture cells \(opening), white visible \(sclera), iris visible by original stroke index \(cells), covered by other layers \(covered). A zero may be sub-pixel.
             \(lines.joined(separator:"\n"))

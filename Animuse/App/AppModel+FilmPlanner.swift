@@ -67,7 +67,9 @@ enum FilmCloudPlanner {
         // A complete nine-shot board can take the Messages gateway
         // beyond five minutes before the first byte. Extend just this
         // request, without retrying a potentially billable timeout.
-        let boardWait:TimeInterval = 420
+        // A 16k scenery response already took 219 s on this gateway.
+        // Let larger boards and sheets finish before the first byte.
+        let boardWait:TimeInterval = (input.generation.maxTokens ?? 0) >= 32768 ? 600 : 420
         let wait = messages ? (directorBoard || budget == .artwork ? boardWait : Budget.artwork.total) : budget.idle
         config.timeoutIntervalForRequest = thorough ? max(wait,180) : wait
         config.timeoutIntervalForResource = thorough ? max(budget.total,600) : max(budget.total,wait)
@@ -129,15 +131,24 @@ enum FilmCloudPlanner {
             let stage=GLM54LiveTest.stage(input.system,artStage:artStage)
             let ms=Int((ProcessInfo.processInfo.systemUptime-started)*1000)
             let json=request.httpBody.flatMap { try? JSONSerialization.jsonObject(with:$0) as? [String:Any] }
-            let low=(json?["output_config"] as? [String:Any])?["effort"] as? String == "low"
+            let effort=(json?["output_config"] as? [String:Any])?["effort"] as? String
+            let low=effort=="low"
             if messages,artStage != nil,let capacity=modelInput.generation.maxTokens {
                 guard let limit=json?["max_tokens"] as? Int,limit==capacity else {
                     throw FilmRequestError.notConfigured
                 }
-                if input.generation.reasoning == .standard,modelInput.generation.modelInfo?.efforts==nil,low {
-                    throw FilmRequestError.notConfigured
+                if modelInput.generation.modelInfo?.efforts==nil {
+                    let expected:String?
+                    switch input.generation.reasoning {
+                    case .fast: expected="low"
+                    case .standard: expected="medium"
+                    case .deep: expected="high"
+                    case .maximum: expected="max"
+                    case nil: expected=nil
+                    }
+                    guard effort==expected else { throw FilmRequestError.notConfigured }
                 }
-                print("Online drawing budget · \(stage) · original limit \(limit) · selected effort preserved")
+                print("Online drawing budget · \(stage) · original limit \(limit) · requested \(effort ?? "default")")
             }
             print("Online transfer · \(stage) · \(ms) ms · low effort requested \(low)")
             try await GLM54LiveTest.shared.record(data,stage:stage)
