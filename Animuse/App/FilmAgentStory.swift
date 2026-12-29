@@ -797,9 +797,20 @@ enum FilmAgentStory {
     /// Build a separate puckered exposure only on our own fresh vector rigs.
     /// Preserve all four original drawings. For a measured portrait draw
     /// the rounded lip ring at each emotional key, leaving switch times alone.
-    static func exposures(_ levels:[Int],target:UUID,generated:Bool,in p:inout Project) throws -> [Int] {
+    static func exposures(_ levels:[Int],target:UUID,generated:Bool,issued:Bool=false,
+                          rounded:Int?=nil,in p:inout Project) throws -> [Int] {
         guard levels.contains(4) else { return levels }
         let small = levels.map { $0 == 4 ? 1 : $0 }
+        // A direct-ink actor owns every mouth drawing. Reuse an issued
+        // exposure for the optional rounded phoneme, never synthesize
+        // a fifth outline or squash the model's open drawing.
+        if issued && generated {
+            guard let rounded else { return small }
+            guard (1...3).contains(rounded),let bank=p.layer(target),bank.childIDs.count==4 else {
+                throw DirectionFailure("圆唇口型必须选用原画演员已有的开口画稿。")
+            }
+            return levels.map { $0==4 ? rounded : $0 }
+        }
         guard generated, let i = p.layerIndex(target), p.layers[i].kind == .switchLayer,
               p.layers[i].tags.contains("mouth"),
               !p.layers[i].tags.contains(frontAngleMouth) else { return small }
@@ -841,6 +852,41 @@ enum FilmAgentStory {
         return levels
     }
 
+    /// Give a dialogue exposure precedence over acting on the closed
+    /// cel. Used on the shot reservation and on the actual phoneme
+    /// span, which can extend beyond it. Keep all other keys, including
+    /// the authored pose where the recording returns to silence.
+    static func protectClosedCel(_ span:Range<Int>,clock:FrameClock,layer:inout Layer) throws {
+        guard !span.isEmpty,span.lowerBound>=0,clock.rate>0,
+              layer.tags.contains(where:{ $0.hasPrefix("director:authored-lips:") }),
+              let art=layer.art,var track=layer.pointAnimation else { return }
+        try track.validate(for:art)
+        let rest=PointEditing.points(in:art).map(\.position)
+        let a=clock.seconds(span.lowerBound),b=clock.seconds(span.upperBound)
+        guard track.keys.allSatisfy({ $0.easing == .linear && $0.curveWindow==nil }),
+              let resume=track.positions(at:b),let end=track.keys.last?.time else {
+            throw DirectionFailure("停顿表演的口线点序或插值已经改变。")
+        }
+        // A film shutter can sample between consecutive frames.
+        // Hold the last silent frame up to the exact start.
+        if span.lowerBound>0 {
+            let t=clock.seconds(span.lowerBound-1)
+            if let k=track.keys.lastIndex(where:{ abs($0.time-t)<1e-7 }) {
+                track.keys[k].hold=true
+            } else if let pose=track.positions(at:t) {
+                track.keys.append(.init(time:t,positions:pose,easing:.linear,hold:true))
+            }
+        }
+        track.keys.removeAll { $0.time>=a-1e-7 && $0.time<b-1e-7 }
+        track.keys.append(.init(time:a,positions:rest,easing:.linear,hold:true))
+        if b<=end,!track.keys.contains(where:{ abs($0.time-b)<1e-7 }) {
+            track.keys.append(.init(time:b,positions:resume,easing:.linear))
+        }
+        track.keys.sort { $0.time<$1.time }
+        try track.validate(for:art)
+        layer.pointAnimation=track
+    }
+
     static func applySpeech(_ levels:[Int], target:UUID, startFrame:Int = 0,
                             active:Range<Int>? = nil, to p:inout Project) throws {
         let clock = p.frameClock
@@ -860,6 +906,11 @@ enum FilmAgentStory {
         guard MouthTrack.apply(levels:Array(levels[start..<end]),clock:clock,to:&p,offset:clock.seconds(startFrame+start),
                                overlay:true,targetID:target),
               let mouth = p.layer(target) else { throw DirectionFailure("主角口型轨道不可写。") }
+        if let id=mouth.childIDs.first,let i=p.layerIndex(id),
+           p.layers[i].tags.contains(where:{ $0.hasPrefix("director:authored-lips:") }) {
+            let span=(startFrame+start)..<(startFrame+end)
+            try protectClosedCel(span,clock:clock,layer:&p.layers[i])
+        }
         // An existing smart-bone or hidden branch may override a switch.
         let frame = levels.firstIndex(of:3) ?? first
         let pose = Pose(project:p,time:clock.seconds(startFrame+frame))

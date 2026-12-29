@@ -614,3 +614,12 @@ GLM‑5.4 读取两人实际画稿的肩位、髋位、胸肩间距和接触范�
 - [赛后握手原文](../FilmAgentTests/sets/glm54-accord.json)取得 53 次 GLM‑5.4 回复，14 次带图，本次没有回复触及输出上限。3 镜 288 帧，布景 167 笔、人物 160 笔，10 条曲线 66 个键。台式机 RTX 4070 Ti SUPER 检查 14 张预演和 9 张相邻帧。
 - 同一轮 48 个图层样本、20,640 个曲线位置，对照逐点蒙皮的局部像素误差，均方根从 0.994 降到 0.072，峰值从 20.47 降到 2.41。静止曲线最大偏差小于 0.000001。模型看过[原握点](glm54-ink-curve-53-claspInk.png)后分别交了 3 笔，46 帧内的 1,012 个控制点与签发指令相符。
 - 实际形体仍不过关。[第一人起稿](glm54-ink-curve-16-proportion.png)头肩分离，[后续整身](glm54-ink-curve-28-figureForm.png)脖子太长。[分面前](glm54-ink-curve-23-polish.png)到[分面后](glm54-ink-curve-26-portraitInk.png)多了一组重复唇线。[第 47 帧](glm54-ink-curve-47.png)腿细而僵，[第 149 帧](glm54-ink-curve-149.png)握姿挤成一团，[末帧](glm54-ink-curve-287.png)的相视而笑很难辨认。
+
+## 同一张起稿的全身与拆层
+
+授权回看时，竖幅人物稿的空白处可展示同尺度的独立图层。整身部分逐像素与单独投影对照。收笔后模型还能看一次自己刚画的特写，逐笔决定保留、改画或撤回最后一组笔画。说话镜头把画面中的停顿留给原来的闭口稿，模型可以从自己画的三组开口稿里选圆唇。
+
+- [旧校舍和钥匙](../FilmAgentTests/sets/glm54-brasskey.json)共 35 次 GLM‑5.4 回复，11 次带图，5 镜 288 帧。[起稿](glm54-ink-sheet-key-16-proportion.png)、[头部底稿](glm54-ink-sheet-key-18-detail.png)、[收笔复看](glm54-ink-sheet-key-24-penReview.png)、[整身拆层](glm54-ink-sheet-key-25-figureForm.png)。最后 11 笔保留 10 笔，改画 1 笔。[手掌回看](glm54-ink-sheet-key-35-gripInk.png)后撤回 1 笔，钥匙前后分别加入 8 笔和 4 笔。[第 153 帧](glm54-ink-sheet-key-153.png)能辨识手指和钥匙。但[全景](glm54-ink-sheet-key-34.png)外套过于方正，[第 212 帧](glm54-ink-sheet-key-212.png)嘴下多出矩形色块。
+- [花田与飞艇](../FilmAgentTests/sets/glm54-airship.json)共 45 次回复，9 次带图，4 镜 288 帧。[起稿](glm54-ink-sheet-air-19-proportion.png)、[补色前](glm54-ink-sheet-air-29-portraitPlanes.png)、[补色后](glm54-ink-sheet-air-31-portraitInk.png)、[收笔复看](glm54-ink-sheet-air-32-penReview.png)。补色新增两条与原唇线同色的静态轮廓，收笔复看保留了其后 16 笔。[分层图](glm54-ink-sheet-air-33-figureForm.png)中整身部分 58,240 像素与独立投影一致。[第 45 帧](glm54-ink-sheet-air-45.png)飞艇和云混在一起，[第 189 帧](glm54-ink-sheet-air-189.png)颈部过长。[第 251 帧](glm54-ink-sheet-air-251.png)头层 30、31 号和 44、45 号轮廓各成一张嘴，[末帧](glm54-ink-sheet-air-287.png)仍能看到重复的嘴。人物稿不合格。
+- 桌面端 RTX 4070 Ti SUPER 分别检查旧校舍 14 张预演和 15 张相邻帧、飞艇 20 张预演和 12 张相邻帧。只用于运动和像素读数。
+- [排练厅](../FilmAgentTests/sets/glm54-silence.json)取得 19 次回复，3 次带图。[拆层](glm54-ink-sheet-12-proportion.png)整身部分 61,568 像素与独立投影相符，[复核后](glm54-ink-sheet-13-character.png)头部仍未接上。后续交稿未通过眼组校验，只有布景预演。这三轮没能验证说话停顿。

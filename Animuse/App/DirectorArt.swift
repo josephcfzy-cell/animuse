@@ -9335,6 +9335,7 @@ extension DirectorScenery {
         var iconContours=Set<Int>()
         var iconSwatches=Set<HexColor.RGBA>()
         var exposed=Array(repeating:0,count:plates.count)
+        var coverage=[Int:[Int:Int]]()
         func samples(_ absent:Set<Int>,step:Int) throws -> (Int,Int,Int,Int) {
             var cells=[Piece.Depth:Int](),shaded=0
             let w=80/Double(step),h=60/Double(step)
@@ -9344,7 +9345,10 @@ extension DirectorScenery {
                     let point=Vec2((Double(col)+0.5)*w,(Double(row)+0.5)*h)
                     let seen=evaluate(point,offstage:absent).filter(readable)
                     if issuedInk==true,step==1,absent.isEmpty {
-                        for hit in seen { exposed[hit.plate]+=1 }
+                        for hit in seen {
+                            exposed[hit.plate]+=1
+                            coverage[hit.plate,default:[:]][hit.contour,default:0]+=1
+                        }
                     }
                     for depth in Set(seen.map({ plates[$0.plate].depth })) { cells[depth,default:0]+=1 }
                     if step==1,absent.isEmpty,let icon=seen.first(where:{ plates[$0.plate].name==landmark }) {
@@ -9513,6 +9517,30 @@ extension DirectorScenery {
         let projected=iconSamples>=12*unit && (issuedInk==true || iconSamples<=180*unit)
         guard projected,iconContours.count>=3,iconSwatches.count>=2,shadedSamples>=12 || modeled else {
             let visible=String(format:"%.1f",Double(iconSamples)/Double(unit))
+            // Reordering cannot add pigments missing from sound
+            // geometry. Offer only actually exposed, unlit paths and
+            // leave all layers, camera targets and prior light intact.
+            if issuedInk==true,projected,iconContours.count>=3,iconSwatches.count>=2,
+               shadedSamples<12,!modeled {
+                var choices=[String:Int]()
+                for (n,hits) in coverage {
+                    let plate=plates[n]
+                    guard let i=pieces.firstIndex(where:{ $0.name==plate.name }),
+                          pieces[i].paths.count==plate.ink.count else { continue }
+                    let lit=Set((pieces[i].lights ?? []).map(\.path))
+                    for (j,cells) in hits where !lit.contains(j) && plate.ink.indices.contains(j) {
+                        guard plate.ink[j].end==nil else { continue }
+                        choices["\(i)#\(j)"]=cells
+                    }
+                }
+                if !choices.isEmpty,choices.values.reduce(0,+)+shadedSamples>=12 {
+                    #if ANIMUSE_GLM_LIVE
+                    print("Online set paint survey · \(choices.count) visible unlit paths · \(shadedSamples) shaded · \(levelsSeen.count) focal levels · geometry accepted")
+                    #endif
+                    let note="主景已有 \(visible) 格、\(iconContours.count) 个可见轮廓。景层和原画形状保持不变。渐变露出 \(shadedSamples) 格，需要 12 格，或主景亮度分成四档大面（目前 \(levelsSeen.count) 档）。请在现有笔画上补足画面明暗。"
+                    throw DirectionFailure(note,redraw:.setPigment(choices))
+                }
+            }
             let feedback=issuedInk==true ? "。原图层下标顺序的中心取样可见格数 \(cells)。结合原文重选合适的主体或调整遮挡。保留其他层的景深分工与演员的承托面。" : ""
             let areaNote=issuedInk==true ? "主景至少在画面露出 12 格" : "中景标志在画面中须占 12–180 格"
             throw fail(areaNote+"并露出至少三块、两种明暗原色的画面形体，保留 12 格可见渐变或在主景绘出四档分明的明暗大面。当前约 \(visible) 格、\(iconContours.count) 块、\(iconSwatches.count) 色，渐变 \(shadedSamples) 格"+feedback,planes:true)

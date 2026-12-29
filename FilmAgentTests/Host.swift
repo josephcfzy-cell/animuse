@@ -14,12 +14,12 @@ enum PlannerKind { case builtin, onDevice, cloud }
 actor GLM54LiveTest {
     static let enabled=Array(CommandLine.arguments.dropFirst())==["--glm54-live"]
     static let ownInk=enabled && ProcessInfo.processInfo.environment["ANIMUSE_GLM54_REVIEW_OWN_INK"]=="1"
-    static let proofStages:Set<String>=["prop","character","proportion","detail","polish","portraitPlanes","portraitInk","figureForm","finish","posture","gripInk","claspInk"]
+    static let proofStages:Set<String>=["prop","character","proportion","detail","polish","portraitPlanes","portraitInk","penReview","figureForm","finish","posture","gripInk","claspInk"]
     private var proofCount=0
     #if canImport(zlib)
     /// Decode independently from the writer. Only the single opaque
     /// RGB image produced for this request may travel in an ink review.
-    private static func readProof(_ data:Data,width:Int,height:Int) throws -> Int {
+    private static func readProof(_ data:Data,width:Int,height:Int,panels:[Int]) throws -> Int {
         let bytes=Array(data)
         func word(_ i:Int) -> Int { bytes[i..<(i+4)].reduce(0) { $0*256+Int($1) } }
         var offset=8
@@ -52,6 +52,30 @@ actor GLM54LiveTest {
                 if pixels[i+1] != pixels[1] || pixels[i+2] != pixels[2] || pixels[i+3] != pixels[3] { distinct+=1 }
             }
         }
+        if !panels.isEmpty {
+            guard panels.count.isMultiple(of:2),panels.count>=6,panels.first==0 else {
+                throw FilmRequestError.badResponse
+            }
+            var total=0,last=0
+            for j in stride(from:0,to:panels.count,by:2) {
+                let a=panels[j],b=panels[j+1]
+                guard a>=last,a<b,b<=width,j==0 || a-last==8 else { throw FilmRequestError.badResponse }
+                for y in 0..<height {
+                    let row=y*pitch+1
+                    let gap=pixels[(row+3*last)..<(row+3*a)]
+                    guard gap.allSatisfy({ $0==216 }) else { throw FilmRequestError.badResponse }
+                    if j>0 {
+                        for x in a..<b {
+                            let i=row+3*x
+                            if pixels[i] != 216 || pixels[i+1] != 216 || pixels[i+2] != 216 { total+=1 }
+                        }
+                    }
+                }
+                last=b
+            }
+            guard width-last==4 else { throw FilmRequestError.badResponse }
+            print("Online isolated layers · \(panels.count/2-1) columns · \(total) visible pixels · clean gutters")
+        }
         return distinct
     }
     #endif
@@ -72,6 +96,11 @@ actor GLM54LiveTest {
               String(decoding:png[12..<16],as:UTF8.self)=="IHDR",png[24]==8,png[25]==2 else {
             throw FilmRequestError.notConfigured
         }
+        if stage=="penReview" {
+            guard question.contains("Last pen group only."),question.contains("ID 0 box ") else {
+                throw FilmRequestError.badResponse
+            }
+        }
         if stage=="prop" {
             guard question.contains("Visible object cells"),question.contains("locked paths and current pigment"),
                   question.contains("single-surface object") else { throw FilmRequestError.badResponse }
@@ -80,7 +109,16 @@ actor GLM54LiveTest {
         let h=png[20..<24].reduce(0) { $0*256+Int($1) }
         guard (1...480).contains(w),(1...480).contains(h) else { throw FilmRequestError.badResponse }
         #if canImport(zlib)
-        let distinct=try readProof(png,width:w,height:h)
+        var panels=[Int]()
+        let marker="Panel pixel intervals [start,end) from left to right\n"
+        if let proof=question.range(of:"VISUAL PROOF.",options:.backwards),
+           let header=question[proof.upperBound...].range(of:marker) {
+            let keys=question[header.upperBound...].prefix(while:{ $0 != "\n" }).split(separator:" ")
+            panels=keys.compactMap { Int($0) }
+            guard ["proportion","figureForm"].contains(stage),
+                  panels.count==keys.count,!panels.isEmpty else { throw FilmRequestError.badResponse }
+        }
+        let distinct=try readProof(png,width:w,height:h,panels:panels)
         print("Online image decode · \(stage) · exact RGB stream and checksums · \(distinct) pixels differ from the top left")
         #endif
         print("Online image payload · \(stage) · \(w)x\(h) · \(png.count) bytes · exact PNG in Messages")
@@ -137,7 +175,7 @@ actor GLM54LiveTest {
         if prompt.hasPrefix("PERSPECTIVE PAINT.") || prompt.contains("FULL HUMAN FIGURE") {
             return "preset"
         }
-        if let artStage,["finish","gestures","detail","polish","portraitPlanes","portraitInk","figureForm","figureRough","proportion","insert","rehearsal","reach","balance","camera","handling","expression","gripInk","claspInk","contactPass","posture","embrace","meeting","eyePass","objectLinks"].contains(artStage) || DirectorInk(rawValue:artStage) != nil { return artStage }
+        if let artStage,["finish","gestures","detail","polish","portraitPlanes","portraitInk","penReview","figureForm","figureRough","proportion","insert","rehearsal","reach","balance","camera","handling","expression","gripInk","claspInk","contactPass","posture","embrace","meeting","eyePass","objectLinks"].contains(artStage) || DirectorInk(rawValue:artStage) != nil { return artStage }
         if prompt.contains("CONTACT CONTINUITY.") { return "contactRuns" }
         if prompt.contains("Adapt these ordered events") { return "adaptation" }
         if prompt.contains("continuity editor") { return "review" }
@@ -270,6 +308,13 @@ actor GLM54LiveTest {
                         }
                     }
                 }
+            }
+        }
+        if stage=="penReview" {
+            reviewInkBytes=nil
+            if let text=try? CloudWire.extractText(provider:.anthropic,data:data),
+               let a=text.firstIndex(of:"{"),let b=text.lastIndex(of:"}"),a<b {
+                reviewInkBytes=Data(text[a...b].utf8)
             }
         }
         if stage=="portraitInk" || stage=="portraitPlanes" {
@@ -543,6 +588,10 @@ actor GLM54LiveTest {
                 guard masses.indices.contains(item.id),changed.insert(item.id).inserted else { throw bad }
                 masses[item.id] = .init(part:item.part ?? masses[item.id].part,path:item.path)
             }
+            let kept=Set(patch.keep)
+            guard kept.count==patch.keep.count,kept==Set(draft.masses.indices).subtracting(changed),
+                  kept.allSatisfy({ masses[$0]==draft.masses[$0] }) else { throw bad }
+            print("Online silhouette votes · \(kept.count) retained · \(changed.count) changed · all original ids accounted for")
             let extra=patch.add ?? []
             masses+=extra
             order=patch.order ?? Array(masses.indices)
@@ -1159,8 +1208,40 @@ actor GLM54LiveTest {
         guard submitted==exact else { throw bad }
         let stage=planes ? "planes" : "ink"
         print("Online portrait \(stage) · \(items.count) verified lines · \(arcs) arcs · \(curves) pressure curves · previous order and bindings retained")
+        if !planes { latestPen=plan }
         approvedDetail=exact
         penBytes=nil
+    }
+
+    private var reviewInkBytes:Data?
+    private var latestPen:DirectorDetail.Inking?
+    func confirmPenReview(_ review:DirectorDetail.Inking.Review,base:DirectorDetail,final:DirectorDetail) throws {
+        let bad=FilmRequestError.failed
+        guard let raw=reviewInkBytes,let original=latestPen,let prior=approvedDetail,
+              try JSONDecoder().decode(DirectorDetail.Inking.Review.self,from:raw)==review,
+              base.paths+original.strokes.map(\.path)==prior.paths else { throw bad }
+        var changed=base
+        var order=base.stackOrder ?? Array(base.paths.indices)
+        let start=order.count
+        var used=Set<Int>()
+        for (i,line) in original.strokes.enumerated() {
+            let key=String(i)
+            let group=(review.keep.contains(i) ? 1 : 0)+(review.drop.contains(i) ? 1 : 0)+(review.fixes[key]==nil ? 0 : 1)
+            guard group==1,used.insert(i).inserted else { throw bad }
+            if review.drop.contains(i) { continue }
+            let path=review.fixes[key] ?? line.path
+            guard let offset=order.firstIndex(of:line.after) else { throw bad }
+            var slot=offset+1
+            while slot<order.count,order[slot]>=start { slot+=1 }
+            order.insert(changed.paths.count,at:slot)
+            changed.paths.append(path)
+        }
+        if changed.paths.count>start { changed.stackOrder=order }
+        guard changed==final,used.count==review.keep.count+review.drop.count+review.fixes.count else { throw bad }
+        approvedDetail=changed
+        latestPen=nil
+        reviewInkBytes=nil
+        print("Online pen review · \(review.keep.count) kept · \(review.drop.count) withdrawn · \(review.fixes.count) repainted · rest of portrait and acting exact")
     }
 
     private var approvedDetail:DirectorDetail?
@@ -1793,7 +1874,8 @@ actor GLM54LiveTest {
                 timed+=1
             }
         }
-        guard issue.actor==original.actor,issue.poses==poses,issue.keys==keys else { throw FilmRequestError.failed }
+        guard issue.actor==original.actor,issue.poses==poses,issue.keys==keys,
+              issue.rounded==original.rounded else { throw FilmRequestError.failed }
         if timed>0 {
             print("Online lip retiming · \(timed) revisions · \(poses.count) poses unchanged by timing")
         }
@@ -3906,6 +3988,23 @@ actor GLM54LiveTest {
                     print("Online light choice · \(choices.count) signed · \(replaced) competing entries withdrawn · original colours retained")
                     continue
                 }
+                if Set(change.keys)==["paint"] {
+                    guard medium == .scenery,let entries=change["paint"] as? [String:[String:Any]],
+                          (1...8).contains(entries.count) else { throw FilmRequestError.failed }
+                    for label in entries.keys.sorted() {
+                        let parts=label.split(separator:"#").compactMap { Int($0) }
+                        guard parts.count==2,groups.indices.contains(parts[0]),
+                              let ink=groups[parts[0]]["paths"] as? [String],ink.indices.contains(parts[1]),
+                              var layer=entries[label],layer["path"]==nil else { throw FilmRequestError.failed }
+                        var lights=groups[parts[0]]["lights"] as? [[String:Any]] ?? []
+                        guard !lights.contains(where:{ $0["path"] as? Int==parts[1] }) else { throw FilmRequestError.failed }
+                        layer["path"]=parts[1]
+                        lights.append(layer)
+                        groups[parts[0]]["lights"]=lights
+                    }
+                    print("Online set pigments · \(entries.count) new light records · painter order and source paths retained")
+                    continue
+                }
                 if Set(change.keys)==["glazes"] {
                     guard medium == .scenery,let table=change["glazes"] as? [String:Any],!table.isEmpty else {
                         throw FilmRequestError.failed
@@ -5014,6 +5113,92 @@ actor GLM54LiveTest {
         }
     }
 
+    /// Rebuild available spans from the two production clocks, independently
+    /// of DirectorExpression.Window. Compare to the original model addresses.
+    func checkPauses(_ p:Project,board:DirectorBoard,cuts:[Range<Int>],banks:[Int:[[VectorShape]]],
+                     slots:[FilmAgentStory.VoicePlan.Slot],picture:[FilmAgentStory.VoicePlan.Slot],
+                     roles:[Int:Int],voice:FilmAgentStory.VoicePlan,overlap:Set<Int>) throws {
+        for (actor,ranges) in board.inkSpeech ?? [:] {
+            let invalid=FilmRequestError.failed
+            guard let plan=signedExpressions.first(where:{ $0.actor==actor }),
+                  let bank=banks[actor],bank.count==4,board.cast.indices.contains(actor),
+                  slots.count==picture.count,
+                  let owner=p.layers.first(where:{ $0.kind == .switchLayer && $0.name==board.cast[actor].name+" · 口型" }),
+                  owner.childIDs.count==4,owner.anim.switchIndex.isDiscrete else { throw invalid }
+            if let id=plan.rounded {
+                guard (1...3).contains(id),let original=p.layer(owner.childIDs[id]),
+                      original.art?.shapes==bank[id] else { throw invalid }
+                print("Online rounded vowel · actor \(actor) · selected existing cel \(id) · original contours")
+            }
+            var locked=Set<Int>()
+            for i in slots.indices where roles[i]==actor {
+                let audio=slots[i].frames
+                if voice.novelSpeakers,voice.speakingBeats.indices.contains(i),!overlap.contains(i),
+                   audio==picture[i].frames {
+                    let shot=FilmAgentStory.authoredShotIndex(voice.speakingBeats[i],count:voice.beatCount)
+                    guard cuts.indices.contains(shot),cuts[shot].lowerBound==audio.lowerBound else { throw invalid }
+                    let keep=audio.filter { cuts[shot].contains($0) }
+                    locked.formUnion(keep)
+                    print("Online dialogue clock · actor \(actor) · \(keep.count) in shot · \(audio.count-keep.count) additional frames available to record")
+                } else {
+                    locked.formUnion(audio)
+                    locked.formUnion(picture[i].frames)
+                }
+            }
+            guard Set(ranges.flatMap { Array($0) })==locked else { throw invalid }
+            var spans=[Range<Int>]()
+            for cut in cuts {
+                var start=cut.lowerBound
+                for f in cut.dropFirst() where locked.contains(f) != locked.contains(f-1) {
+                    spans.append(start..<f)
+                    start=f
+                }
+                spans.append(start..<cut.upperBound)
+            }
+            for j in 0..<4 {
+                guard let child=p.layer(owner.childIDs[j]),child.parentID==owner.id,
+                      child.art?.shapes==bank[j],j==0 || child.pointAnimation==nil else { throw invalid }
+            }
+            guard let cel=p.layer(owner.childIDs[0]) else { throw invalid }
+            if plan.poses.isEmpty {
+                guard cel.pointAnimation==nil else { throw invalid }
+                print("Online dialogue rests · actor \(actor) · explicit hold · \(locked.count) protected frames")
+                continue
+            }
+            guard cel.tags.contains("director:authored-lips:\(actor)"),let motion=cel.pointAnimation else { throw invalid }
+            let base=PointEditing.points(in:VectorArt(shapes:bank[0])).map(\.position)
+            for f in locked {
+                for t in [p.frameClock.seconds(f),(Double(f)+0.5)/p.frameClock.rate] {
+                    guard let actual=motion.positions(at:t),actual==base else { throw invalid }
+                }
+            }
+            let unit=DirectorInk.paintBox(bank[0]).width/1000
+            var peak=0.0,checked=0,travel=0.0
+            for key in plan.keys {
+                guard key.count>=3,spans.indices.contains(key[0]-1) else { throw invalid }
+                let cut=spans[key[0]-1]
+                let f=cut.lowerBound+Int((Double(cut.count-1)*Double(key[1])/100).rounded())
+                guard !locked.contains(f),let actual=motion.positions(at:p.frameClock.seconds(f)),
+                      actual.count==base.count else { throw invalid }
+                var expected=base
+                if key[2]>0 {
+                    for row in plan.poses[key[2]-1] {
+                        let last=row.count==4 ? row[1] : row[0]
+                        let d=Vec2(Double(row[row.count-2]),Double(row[row.count-1]))*unit
+                        for j in row[0]...last { expected[j]+=d }
+                    }
+                }
+                for j in expected.indices {
+                    peak=max(peak,actual[j].distance(to:expected[j]))
+                    travel=max(travel,actual[j].distance(to:base[j]))
+                    checked+=1
+                }
+            }
+            guard checked>0,peak<0.0001,travel>0 else { throw invalid }
+            print("Online dialogue pauses · actor \(actor) · \(locked.count) protected frames and half frames · 3 vowel cels intact · \(checked) points · travel \(travel) · peak error \(peak)")
+        }
+    }
+
     func checkStage(_ p:Project,board:DirectorBoard,sources:[DirectorStage.Source],sets:[String:DirectorScenery],
                     places:[String],cuts:[Range<Int>]) throws {
         let actors=sources.compactMap { source -> [DirectorPart]? in
@@ -5081,7 +5266,8 @@ actor GLM54LiveTest {
                 throw FilmRequestError.failed
             }
             for (part,layer) in zip(actor,drawn) {
-                if part.joint=="头",let plan=signedExpressions.first(where:{ $0.actor==index }),!plan.poses.isEmpty {
+                if part.joint=="头",board.inkSpeech?[index]==nil,
+                   let plan=signedExpressions.first(where:{ $0.actor==index }),!plan.poses.isEmpty {
                     guard layer.tags.contains("director:authored-lips:\(index)"),let motion=layer.pointAnimation,
                           let map=part.inkFace,!map.lips.isEmpty else { throw FilmRequestError.failed }
                     let points=PointEditing.points(in:part.art)

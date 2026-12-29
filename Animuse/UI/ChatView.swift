@@ -443,7 +443,7 @@ struct ChatView: View {
             return "仅本任务的模型原创合成稿，不含当前画布、相册、手工改稿和附件。绘制中最多3次发送合成预览及局部；完稿最多3次发送合成预览，返修复检可带局部。最多两轮局部返修，可能额外计费。续作须保持开稿时的约定；本次同意的工程画风文字："+(style.isEmpty ? "无":style)
         }
         if case .portraitFinish?=ArtStudio.Command.parse(DirectorVisualConsent.split(ticket.draft).story) {return "精描设计只发送本任务原创矢量和文字。本次额外审片发送候选新作全图和一个指定局部，不发送修前对照图；审片不通过不再补画。可能额外计费。"}
-        return FreeSVGStudio.Command.parse(DirectorVisualConsent.split(ticket.draft).story) != nil ? "本次新创作可向所选模型发送一张新作缩略图；组级修稿只发新画的那一组，不发原整图、附件或手工画布。未通过可局部重画一次，再发送一张复检。可能额外计费。" : ArtStudio.Command.parse(DirectorVisualConsent.split(ticket.draft).story) != nil ? "只向当前模型发送本次新作的全图预览及最多两张原尺寸局部；角色转面只审新角度，不发送源图。不发旧画布、附件或手工改稿。最多局部返修一次并复检，可能额外计费。" : "本次短片将向当前云端模型发送故事和原创渲染画面，每镜每轮最多 3 张。使用智谱 GLM‑5.4 时还可在绘制中回看本次新画的原画，每名角色最多 7 张缩略图，每件新道具最多 2 张（明暗修订、精描各 1 张），每套新布景、每件持物的手部近景、每镜需修订的双人姿态和握手局部各最多 1 张。不会发送附件或已有工程素材。必要时会返修并复检，含对白时还会抽查口型。可能产生额外费用。"
+        return FreeSVGStudio.Command.parse(DirectorVisualConsent.split(ticket.draft).story) != nil ? "本次新创作可向所选模型发送一张新作缩略图；组级修稿只发新画的那一组，不发原整图、附件或手工画布。未通过可局部重画一次，再发送一张复检。可能额外计费。" : ArtStudio.Command.parse(DirectorVisualConsent.split(ticket.draft).story) != nil ? "只向当前模型发送本次新作的全图预览及最多两张原尺寸局部；角色转面只审新角度，不发送源图。不发旧画布、附件或手工改稿。最多局部返修一次并复检，可能额外计费。" : "本次短片将向当前云端模型发送故事和原创渲染画面，每镜每轮最多 3 张。使用智谱 GLM‑5.4 时还可在绘制中回看本次新画的原画，每名角色最多 8 张缩略图（含最终用笔复看），每件新道具最多 2 张（明暗修订、精描各 1 张），每套新布景、每件持物的手部近景、每镜需修订的双人姿态和握手局部各最多 1 张。不会发送附件或已有工程素材。必要时会返修并复检，含对白时还会抽查口型。可能产生额外费用。"
     }
     private func studyStylePanel(_ target:StudyStyleEditor)->some View {
         VStack(alignment:.leading,spacing:16) {

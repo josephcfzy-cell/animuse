@@ -3340,6 +3340,47 @@ enum DirectorStage {
 
     /// Merge actual vector point keys. Keep every existing sample of
     /// the painted lids/hair intact, including held cut boundaries.
+    /// The speaker's mouth is installed after the body and face have
+    /// been staged. Only key its original closed drawing. Switch timing
+    /// and all vowel cels are owned by speech and remain unchanged.
+    static func performPauses(_ plan:DirectorExpression,board:DirectorBoard,head:DirectorPart,
+                              mouths:[[VectorShape]],target:UUID,cuts:[Range<Int>],
+                              reserved:[Range<Int>],in project:inout Project) throws {
+        let invalid=DirectionFailure("停顿表演需要与对白时间一致的四张原画口型。")
+        guard board.inkSpeech?[plan.actor]==reserved,
+              let owner=project.layer(target),owner.kind == .switchLayer,owner.tags.contains("mouth"),
+              owner.childIDs.count==4,mouths.count==4,
+              let id=owner.childIDs.first,let i=project.layerIndex(id),
+              project.layers[i].parentID==target,project.layers[i].pointAnimation==nil,
+              project.layers[i].art?.shapes==mouths[0],
+              let window=DirectorExpression.Window(board,actor:plan.actor,head:head,cuts:cuts,
+                                                    cels:mouths,dialogue:reserved) else { throw invalid }
+        let score=try window.drawing(plan)
+        var layer=project.layers[i]
+        try applyExpression(score,actor:plan.actor,cuts:window.clock,clock:project.frameClock,to:&layer)
+        for span in reserved {
+            try FilmAgentStory.protectClosedCel(span,clock:project.frameClock,layer:&layer)
+        }
+        let base=PointEditing.points(in:window.plate).map(\.position)
+        guard let track=layer.pointAnimation else { throw invalid }
+        for span in reserved {
+            try Task.checkCancellation()
+            for f in span {
+                guard track.positions(at:project.frameClock.seconds(f))==base else { throw invalid }
+            }
+        }
+        project.layers[i]=layer
+        guard let checked=project.layer(target),checked.childIDs==owner.childIDs,
+              checked.anim.switchIndex==owner.anim.switchIndex else { throw invalid }
+        for j in 1...3 {
+            guard let open=project.layer(checked.childIDs[j]),open.parentID==target,
+                  open.art?.shapes==mouths[j],open.pointAnimation==nil else { throw invalid }
+        }
+        #if ANIMUSE_GLM_LIVE
+        print("Online dialogue switch · actor \(plan.actor) · \(checked.anim.switchIndex.keys.count) keys unchanged")
+        #endif
+    }
+
     private static func applyExpression(_ plan:DirectorExpression.Score,actor:Int,cuts:[Range<Int>],
                                         clock:FrameClock,to head:inout Layer) throws {
         let fault=DirectionFailure("口部表演要求稳定的点序、原有图层和不冲突的眼眉、头发关键帧。")
@@ -12717,6 +12758,8 @@ enum DirectorStage {
             guard plans.count<=rigs.count,Set(plans.map(\.actor)).count==plans.count else { throw DirectorInk.required }
             for plan in plans where !plan.poses.isEmpty {
                 let i=plan.actor
+                // The closed cel does not exist until prepareSpeaker.
+                if board.inkSpeech?[i] != nil { continue }
                 guard sources.indices.contains(i),case .drawing(let parts)=sources[i],
                       let head=parts.first(where:{ $0.joint=="头" }),let slot=rigs[i].joints["头"],
                       let area=DirectorExpression.Window(board,actor:i,head:head,cuts:cuts) else {

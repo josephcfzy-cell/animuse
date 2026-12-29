@@ -2744,6 +2744,9 @@ struct DirectorBoard: Codable, Equatable {
     // Only the measured post-drawing pass can populate these controls.
     var inkHandling:[String:DirectorHandling]? = nil
     var inkActing:[DirectorExpression]? = nil
+    // Derived exclusively from local speech and picture edits. A
+    // remote storyboard cannot reserve, move or shorten dialogue.
+    var inkSpeech:[Int:[Range<Int>]]? = nil
 
     func inkWindow(_ index:Int) -> [Int]? {
         guard shots.indices.contains(index) else { return nil }
@@ -5277,7 +5280,7 @@ extension DirectorBoard.OriginalPerformance {
 // missing art direction is refused by name; neither is a decoding failure whose
 // reason the model never gets to see.
 extension DirectorBoard {
-    private enum Keys: String, CodingKey { case title, setting, cast, shots, lockedShotFrames, propDesigns, artDirection, originalLook, plotThreads, novelLayout, movingInk, issuedExpressions, issuedBindings, issuedFootwork, issuedWalking, issuedViews, issuedContacts, drawingVersion, castLinks, inkCamera, inkHandling, inkActing }
+    private enum Keys: String, CodingKey { case title, setting, cast, shots, lockedShotFrames, propDesigns, artDirection, originalLook, plotThreads, novelLayout, movingInk, issuedExpressions, issuedBindings, issuedFootwork, issuedWalking, issuedViews, issuedContacts, drawingVersion, castLinks, inkCamera, inkHandling, inkActing, inkSpeech }
     init(from decoder: Decoder) throws {
         let box = try decoder.container(keyedBy: Keys.self)
         title = (try? box.decode(String.self, forKey: .title)) ?? ""
@@ -5301,6 +5304,7 @@ extension DirectorBoard {
         inkCamera=try box.decodeIfPresent(DirectorCameraPlan.self,forKey:.inkCamera)
         inkHandling=try box.decodeIfPresent([String:DirectorHandling].self,forKey:.inkHandling)
         inkActing=try box.decodeIfPresent([DirectorExpression].self,forKey:.inkActing)
+        inkSpeech=try box.decodeIfPresent([Int:[Range<Int>]].self,forKey:.inkSpeech)
         artDirection = try? box.decode(String.self, forKey: .artDirection)
         originalLook = try box.decodeIfPresent(OriginalLook.self, forKey: .originalLook)
         plotThreads = try? box.decode([PlotThread].self, forKey: .plotThreads)
@@ -5427,6 +5431,7 @@ struct DirectorService {
         let insert=type == DirectorInsertDrawing.self
         let polish=type == DirectorDetail.Polish.self
         let pen=type == DirectorDetail.Inking.self
+        let retouch=type == DirectorDetail.Inking.Review.self
         let planes=pen && inkView?.pass == .planes
         let proportion=type == DirectorRough.Proportion.self
         let rough=type == DirectorRough.self || proportion
@@ -5437,10 +5442,10 @@ struct DirectorService {
         // Rejected by keeping that exact base. Required choreography,
         // including a contact point, camera and weight-bearing keys, is
         // outside this set. No network retry or synthetic key is implied.
-        let additive=finishing || gestures || detail || pen || form || mount || rough
-        let artwork = visual || handInk || detail || pen || rough || form || mount || finishing || scenery || prop || type == DirectorDrawing.self || type == DirectorDrawing.Speaking.self
+        let additive=finishing || gestures || detail || pen || retouch || form || mount || rough
+        let artwork = visual || handInk || detail || pen || retouch || rough || form || mount || finishing || scenery || prop || type == DirectorDrawing.self || type == DirectorDrawing.Speaking.self
         let budget:FilmCloudPlanner.Budget = artwork ? .artwork : .storyboard
-        let stage = mount ? "持物轮廓连接" : rough ? (proportion ? "起稿比例复核" : "人物轮廓起稿") : form ? "人物形体复核" : meeting ? "双掌接触落点" : posture ? "双人重心与头部" : embrace ? "四手接触原画" : eyePass ? "实测眉眼表演" : contactPass ? "实测关节接触" : handInk ? (clasp ? "双掌接触原画" : "持物手部近景原画") : expression ? "口部表演原画" : handling ? "实测持物比例与转角" : framing ? "原画构图与运镜" : balance ? "重心与脚步复核" : pen ? (planes ? "特写分面" : "特写用笔") : polish ? "原画特写复核" : gripReview ? "共同握点复核" : insert ? "布景特写精绘" : detail ? "特写精绘" : gestures ? (rehearsal ? "动作复核" : "动作原画") : finishing ? "原画精描" : visual ? "视觉审片" : type == DirectorStoryReview.self ? "剧情语义审查" : scenery ? "原创场景绘制" : prop ? "原创道具绘制" : artwork ? "角色绘制" : "分镜"
+        let stage = mount ? "持物轮廓连接" : rough ? (proportion ? "起稿比例复核" : "人物轮廓起稿") : form ? "人物形体复核" : meeting ? "双掌接触落点" : posture ? "双人重心与头部" : embrace ? "四手接触原画" : eyePass ? "实测眉眼表演" : contactPass ? "实测关节接触" : handInk ? (clasp ? "双掌接触原画" : "持物手部近景原画") : expression ? "口部表演原画" : handling ? "实测持物比例与转角" : framing ? "原画构图与运镜" : balance ? "重心与脚步复核" : retouch ? "特写用笔复看" : pen ? (planes ? "特写分面" : "特写用笔") : polish ? "原画特写复核" : gripReview ? "共同握点复核" : insert ? "布景特写精绘" : detail ? "特写精绘" : gestures ? (rehearsal ? "动作复核" : "动作原画") : finishing ? "原画精描" : visual ? "视觉审片" : type == DirectorStoryReview.self ? "剧情语义审查" : scenery ? "原创场景绘制" : prop ? "原创道具绘制" : artwork ? "角色绘制" : "分镜"
         var hint = ""
         let drawing = type == DirectorDrawing.self || type == DirectorDrawing.Speaking.self
         let glm=CloudWire.GLM54Messages.matches(wire,url,model)
@@ -5453,6 +5458,7 @@ struct DirectorService {
             case .polish: allowed=polish
             case .planes: allowed=planes
             case .pen: allowed=pen
+            case .retouch: allowed=retouch
             case .form: allowed=form
             case .set,.object: allowed=finishing
             case .posture: allowed=posture
@@ -5597,11 +5603,11 @@ struct DirectorService {
                                                user:input+(reviewDraft?.input ?? keyDraft?.input ?? heldStrokes?.input ?? reference))
             if heldStrokes?.faults.first?.address.hasPrefix("seams.")==true { request.user+=reference }
             request.generation = generation
-            request.drawingJSON = drawing || finishing || detail || pen || rough || form
+            request.drawingJSON = drawing || finishing || detail || pen || retouch || rough || form
             // Full plates can exceed the drawing timeout at high reasoning
             // levels. A single registered head, its local corrections,
             // or a grip can use the selected effort, including fast.
-            let focusedArt=glm && (type==DirectorDetail.self || polish || pen || rough || handInk)
+            let focusedArt=glm && (type==DirectorDetail.self || polish || pen || retouch || rough || handInk)
             if artwork,!focusedArt,let level=generation.reasoning,level != .fast {
                 request.generation.reasoning = .fast
                 trace.step("\(stage) · 思考档位 \(level.title) → 快速 · 绘画不做长推理")
@@ -5642,7 +5648,7 @@ struct DirectorService {
             do {
                 raw = try await FilmCloudPlanner.text(request,budget:pondered ? .artwork : budget,
                                                       protocolClass:protocolClass,directorBoard:type == DirectorBoard.self,
-                                                      artStage:mount ? "objectLinks" : rough ? (proportion ? "proportion" : "figureRough") : form ? "figureForm" : meeting ? "meeting" : posture ? "posture" : embrace ? "embrace" : eyePass ? "eyePass" : contactPass ? "contactPass" : handInk ? (clasp ? "claspInk" : "gripInk") : expression ? "expression" : handling ? "handling" : framing ? "camera" : balance ? "balance" : pen ? (planes ? "portraitPlanes" : "portraitInk") : polish ? "polish" : gripReview ? "reach" : insert ? "insert" : detail ? "detail" : gestures ? (rehearsal ? "rehearsal" : "gestures") : finishing ? "finish" : ink?.rawValue)
+                                                      artStage:mount ? "objectLinks" : rough ? (proportion ? "proportion" : "figureRough") : form ? "figureForm" : meeting ? "meeting" : posture ? "posture" : embrace ? "embrace" : eyePass ? "eyePass" : contactPass ? "contactPass" : handInk ? (clasp ? "claspInk" : "gripInk") : expression ? "expression" : handling ? "handling" : framing ? "camera" : balance ? "balance" : retouch ? "penReview" : pen ? (planes ? "portraitPlanes" : "portraitInk") : polish ? "polish" : gripReview ? "reach" : insert ? "insert" : detail ? "detail" : gestures ? (rehearsal ? "rehearsal" : "gestures") : finishing ? "finish" : ink?.rawValue)
                 await activity?(nil)
                 if let proof {
                     let log="GLM‑5.4 已回复看图请求 · \(stage) · \(proof.width)×\(proof.height)"
@@ -5691,7 +5697,7 @@ struct DirectorService {
                     case .timedOut,.networkConnectionLost,.cannotConnectToHost,.cannotFindHost,
                          .notConnectedToInternet,.dnsLookupFailed,.resourceUnavailable:
                         unavailable=true
-                    case .unknown where glm && (polish || pen || form || finishing):
+                    case .unknown where glm && (polish || pen || retouch || form || finishing):
                         // The connection may end without a classified transport
                         // failure. Keep the already reviewed ink only on an
                         // optional paint pass. No new request or partial reply.
@@ -5867,8 +5873,9 @@ struct DirectorService {
                 }
                 if expression,correction==nil {
                     guard document.count<=40_000,let root=try JSONSerialization.jsonObject(with:document) as? [String:Any],
-                          Set(root.keys)==names(DirectorExpression.CodingKeys.self) else {
-                        throw DirectionFailure("请只返回当前演员 actor、poses 及 keys。")
+                          Set(root.keys).isSubset(of:names(DirectorExpression.CodingKeys.self)),
+                          Set(["actor","poses","keys"]).isSubset(of:Set(root.keys)) else {
+                        throw DirectionFailure("请只返回当前演员 actor、poses 及 keys。有对白口型时可选择 rounded。")
                     }
                 }
                 if handling,correction==nil {
@@ -5907,13 +5914,14 @@ struct DirectorService {
                 if proportion {
                     guard document.count<=36_000,
                           let raw=try JSONSerialization.jsonObject(with:document) as? [String:Any],
-                          Set(raw.keys).isSubset(of:["heads","head","redraw","add","order"]),
+                          Set(raw.keys).isSubset(of:["heads","head","redraw","keep","add","order"]),
+                      raw["keep"] is [Int],
                           raw["heads"] != nil,raw["head"] != nil,
                           let edits=raw["redraw"] as? [[String:Any]],edits.count<=24,
                           edits.allSatisfy({ Set($0.keys)==["id","path"] || Set($0.keys)==["id","path","part"] }),
                           raw["order"]==nil || raw["order"] is [Int],
                           raw["add"]==nil || ((raw["add"] as? [[String:Any]])?.allSatisfy { Set($0.keys)==["part","path"] })==true else {
-                        throw DirectionFailure("起稿比例修订交 heads、head、redraw。redraw 每项含 id 和 path，层名有误时可加 part。补笔 add 每项含 part 和 path。可选 order 列出全部编号。")
+                        throw DirectionFailure("起稿比例修订交 heads、head、keep、redraw。keep 列保留的原笔编号。redraw 每项含 id 和 path，层名有误时可加 part。补笔 add 每项含 part 和 path。可选 order 列出全部编号。")
                     }
                 } else if rough {
                     guard document.count<=36_000,
@@ -5922,6 +5930,14 @@ struct DirectorService {
                           let rows=raw["masses"] as? [[String:Any]],(4...24).contains(rows.count),
                           rows.allSatisfy({ Set($0.keys)==["part","path"] }) else {
                         throw DirectionFailure("起稿只交 intent、head、heads 和 masses。每个色块只含 part 和一笔 path。")
+                    }
+                }
+                if retouch {
+                    guard document.count<=32_000,
+                          let raw=try JSONSerialization.jsonObject(with:document) as? [String:Any],
+                          Set(raw.keys)==["keep","drop","fixes"],raw["keep"] is [Int],raw["drop"] is [Int],
+                          raw["fixes"] is [String:String] else {
+                        throw DirectionFailure("最后一组用笔只交 keep、drop 两个整数数组和 fixes 字典。")
                     }
                 }
                 if pen,correction==nil {
@@ -6094,8 +6110,8 @@ struct DirectorService {
                         throw DirectionFailure("步行落点要等角色原画完成后按实际腿长提交，本轮请省略 walk。")
                     }
                     // The measured camera pass has not happened yet.
-                    if board.inkActing != nil {
-                        throw DirectionFailure("表情的口线变化要在模型画出口线后指定。请从分镜初稿移除 inkActing。")
+                    if board.inkActing != nil || board.inkSpeech != nil {
+                        throw DirectionFailure("表情的口线变化要在模型画出口线后指定。请从分镜初稿移除 inkActing、inkSpeech。")
                     }
                     if board.inkHandling != nil {
                         throw DirectionFailure("持物物理比例需等画完角色和物体再指定，初稿不要提交 inkHandling。")
@@ -8568,7 +8584,7 @@ extension DirectorService {
             }
             let result=try draft.assessment()
             let proof=inspectOwnInk ? try result.sheet.flatMap { try DirectorInkProof.rough($0,checking:true) } : nil
-            if let issue=result.revision ?? (proof==nil ? nil : result.sheet?.note) {
+            if let issue=result.revision ?? (proof==nil ? nil : result.sheet?.review) {
                 #if ANIMUSE_GLM_LIVE
                 let reason=result.sheet==nil ? "contour or ID" : result.revision==nil ? "visual silhouette" : "ratio"
                 print("Online rough comparison · \(draft.masses.count) contours · \(reason)")
@@ -8613,7 +8629,7 @@ extension DirectorService {
         if needsSilhouette,let proof=try DirectorInkProof.rough(sheet,checking:true) {
             do {
                 let patch=try await ask(DirectorRough.Proportion.self,system:DirectorRough.Proportion.instructions,
-                                        input:input+sheet.note,inkView:proof) { proposal in
+                                        input:input+sheet.review,inkView:proof) { proposal in
                     _=try proposal.applying(to:plan).study()
                 }
                 let revision=try patch.applying(to:plan).study()
@@ -8703,7 +8719,39 @@ extension DirectorService {
         let note="模型\(stage) · \(decision.strokes.count) 笔，保留已有轮廓和表演"
         trace.step(note)
         await inkReport?(note)
-        return (next,try revised.originalType(T.self))
+        let result=try revised.originalType(T.self)
+        guard inspectOwnInk,!planes,!decision.strokes.isEmpty,
+              let (page,picture)=try area.retouchSheet(next,subject:revised,pen:decision,
+                                                       initial:face.paths.count,brief:brief) else { return (next,result) }
+        do {
+            let review=try await ask(DirectorDetail.Inking.Review.self,system:DirectorDetail.Inking.Review.instructions,
+                                     input:page,inkView:picture) { proposal in
+                do {
+                    let pen=try proposal.applied(to:decision)
+                    let checked=try pen.drawing(face,room:room)
+                    let subject=try area.applied(checked)
+                    try area.checkJoins(checked,subject:subject,approved:previous)
+                    try validate(subject.originalType(T.self))
+                } catch let error as DirectionFailure {
+                    throw DirectionFailure(error.message)
+                }
+            }
+            let replacement=try review.applied(to:decision)
+            let fresh=try replacement.drawing(face,room:room)
+            #if ANIMUSE_GLM_LIVE
+            try await GLM54LiveTest.shared.confirmPenReview(review,base:face,final:fresh)
+            #endif
+            let message="特写用笔复看 · 保留 \(review.keep.count) 笔，撤回 \(review.drop.count) 笔，重画 \(review.fixes.count) 笔"
+            trace.step(message)
+            await inkReport?(message)
+            return (fresh,try area.applied(fresh).originalType(T.self))
+        } catch let rejected as DirectorFinish.Rejected {
+            try Task.checkCancellation()
+            try await authorize?()
+            try await validate(result)
+            trace.step("用笔复看未通过，保留上次完整画稿 · "+rejected.note,failed:true)
+            return (next,result)
+        }
     }
 
     private func detailPass<T:Decodable>(_ base:T,area:DirectorDetail.Window,input:String,
@@ -9127,7 +9175,8 @@ extension DirectorService {
 
     func directExpression(_ area:DirectorExpression.Window,brief:String) async throws -> DirectorExpression? {
         do {
-            let issue=try await ask(DirectorExpression.self,system:DirectorExpression.instructions,
+            let instructions=DirectorExpression.instructions+(area.onSwitch ? DirectorExpression.pauses : "")
+            let issue=try await ask(DirectorExpression.self,system:instructions,
                                     input:area.input(brief)) { proposal in
                 _=try area.drawing(proposal)
             }

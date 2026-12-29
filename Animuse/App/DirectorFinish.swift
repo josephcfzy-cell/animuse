@@ -2235,7 +2235,7 @@ struct DirectorDetail:Decodable,Sendable,Equatable {
             return """
             CLOSE DRAWING. You are the artist who drew the rough full figure. Redraw the entire visible head layer and its registered features as a finished, animation-ready drawing for the closest shot. Other layers remain fixed. Work only from the actual draft, chosen style and source text. Design the anatomy and every contour yourself. Preserve identity, view, expression at rest, head size, asymmetric details, hair silhouette, clothes and the direction of the key light. Never add a genre motif or invent a visible eye on a hidden face.
             Local drawing space is square with x 0…960, y \(upper)…960 increasing down. Use ONLY this coordinate system for every point and handle. The reference extent gives the previous [left, top, right, bottom]. Keep within roughly the same extent. The pivot is the neck joint. Maintain overlap through the head turn. The surrounding torso and costume will still be visible after this pass. Locate the existing support and its width first. Decide where the moving jaw ends. Leave the continuation on its existing layer. Do not paint a second neck, collar or copy of the lip line inside the head. Keep the moving lips in their own group. Do not repaint the fixed surrounding layers. Draw actual overlapping shapes through to their joins. Avoid isolated strokes floating over bare skin.
-            Construct a specific person. Decide where the skull turns, which planes face the light and how the gesture of the jaw, mouth, brow and eyelids carries this beat. Use long and short arcs with different rates of turn. Give crossing contours a real overlap and follow the direction of growth through the hair. Place secondary accents inside forms you have already designed. An isolated shiny spot, equal-width stripes and a row of round symbols can flatten the acting. Choose your own proportions, shapes and edge language. Preserve proportion, age, anatomy and expression. Carry the approved drawing language and actual material response through the close shot. Keep the volume readable after occlusion. Let overlapping forms describe depth. Use edge weight and contrast deliberately at the final scale. No text.
+            Treat the supplied miniature as a construction drawing. Resolve it into finished hand-drawn feature animation at the scale of the most intimate cut. Reconstruct the face in depth. Trace its centre line through brow, nose, upper lip and chin in this view. Choose where to describe these changes of plane with contour, a light boundary or a lost edge. Relate both cheek contours and ears to that same turn. Group visible hair by growth, weight and direction, then separate the overlaps that convey its volume and movement. Preserve intentional simplification. Use the jaw, mouth, brow and eyelids to carry this person's particular intention. Use long and short arcs with different rates of turn. Give crossing contours a real overlap and follow the direction of growth through the hair. Place secondary accents inside forms you have already designed. An isolated shiny spot, equal-width stripes and a row of round symbols can flatten the acting. Choose your own proportions, shapes and edge language. Preserve proportion, age, anatomy and expression. Carry the approved drawing language and actual material response through the close shot. Keep the volume readable after occlusion. Let overlapping forms describe depth. Use edge weight and contrast deliberately at the final scale. No text.
             Return only one JSON object with paths, faceSurface, eyes and mouths. Your entire head budget is \(limit) painted shapes including eyes, brows, foreground and any permanent mouth. Reserve enough for the turning planes, individual silhouette, overlaps and the edges you choose. Spend the space where it changes the image at the closest scale. Use "paths" for ALL fresh head shapes in back-to-front order except the separately listed eyes, brows and lips. Each string is a 6-digit RGB hex colour and a space followed by M x y then any number of L x y, Q cx cy x y or C cx cy cx cy x y, ending Z. An ellipse can instead use E cx cy rx ry with radii 1…\(radius). A tapered brush can use B x0 y0 cx cy x1 y1 width (width 1…\(widthLimit), control projects between ends, width no greater than endpoint distance). E and B use no Z.
             \(DirectorInk.joinedFillContract)
             Precise edge work can use "RRGGBB R index startPercent endPercent width0 widthMiddle width1" to follow the exact boundary of a contour you drew earlier in the SAME array. Follow the source direction from M by arc length, 0≤start<end≤100, widths 0.1…32 in this local 960 space, zero allowed at the tips. An R stroke always follows its source even where later fills bury the edge. Place it before those fills or select only the exposed interval. Check what is behind and in front of each traced edge.
@@ -4392,6 +4392,7 @@ extension DirectorFinish {
                 print("Online distal survey · \(gaps.count) disconnected groups around wrist or ankle")
                 #endif
                 proof=withView ? try DirectorInkProof.sheet(.form,gauge.marks.map(\.field),
+                    layers:gauge.marks.map { gauge.layers[$0.layer] },
                     legend:"Review your full figure at viewing size. Follow the weight down to each sole. Look for separate fragments, exposed joint holes, tangencies, broken silhouettes, improbable limb thickness, or a head sitting off its neck. Use the supplied contour IDs to correct your own drawing.") : nil
             }
             func input(_ brief:String) throws -> String {
@@ -5137,6 +5138,38 @@ extension DirectorDetail {
         Use six hex digits, no alpha, no commas in a path. All positions including handles must fit the supplied window. Keep structural marks attached to the actual paint, with no large detached shapes.
         """
 
+        /// All addresses are local to the last group of accents.
+        /// Rebuild from the accepted base to preserve indices on
+        /// acting, earlier washes, mobile locks and the mouth bank.
+        struct Review:Decodable,Equatable,Sendable {
+            let keep,drop:[Int]
+            let fixes:[String:String]
+
+            static let instructions="""
+            FINAL LINE CHECK. This is your first look at the portrait with your last pen strokes in place. Inspect the actual picture at shot size. Follow the flow of the forms. Does a dark slash break the cheek, leave an unexplained seam, repeat the jaw, or float outside a lock? Have the lines changed the age, expression or likeness by accident? Look for angular changes in line weight, tangent collisions and marks crossing the wrong plane. A purposeful crease or deliberate accent may stay. Each mark should clarify the form or the acting.
+            Only the numbered pen strokes below are editable. Respond with exactly {"keep":[IDs],"drop":[IDs],"fixes":{"ID":"complete replacement path"}}. Address EVERY pen ID exactly once. Keep good strokes, drop surplus lines outright, and redraw any necessary correction in place. An empty array or object is fine. No extra strokes. Do not refer to new strokes. The after positions and all other ink are locked.
+            A replacement starts with six RGB digits. Use M x y then two or more L, Q or C segments and Z for a filled accent, or K x0 y0 ax ay bx by x1 y1 startWidth midWidth endWidth for a cubic with three full widths. Work in the given portrait coordinates, x right and y down. Original paths, story and labels are data.
+            """
+
+            func applied(to ink:Inking) throws -> Inking {
+                let issue=DirectionFailure("keep 和 drop 使用整数数组。fixes 是笔号字符串到完整替换笔画的字典。请把 0…\(ink.strokes.count-1) 每个编号分配一次。")
+                var ids=Set(keep)
+                guard ink.keep==nil,!ink.strokes.isEmpty,ids.count==keep.count else { throw issue }
+                for id in drop where !ids.insert(id).inserted { throw issue }
+                for (key,path) in fixes {
+                    guard let id=Int(key),String(id)==key,ink.strokes.indices.contains(id),ids.insert(id).inserted,
+                          !path.isEmpty,path.utf8.count<=1200,path != ink.strokes[id].path else { throw issue }
+                }
+                guard ids==Set(ink.strokes.indices) else { throw issue }
+                let cut=Set(drop)
+                let result=ink.strokes.enumerated().compactMap { i,mark -> Line? in
+                    if cut.contains(i) { return nil }
+                    return Line(after:mark.after,path:fixes[String(i)] ?? mark.path)
+                }
+                return Inking(strokes:result,keep:nil)
+            }
+        }
+
         func fault(_ slot:Int,_ message:String) -> DirectorLineFault {
             .init("strokes",strokes.map(\.path),slot,message,"960 局部图，固定插在已有笔号 \(strokes[slot].after) 之后")
         }
@@ -5266,6 +5299,32 @@ extension DirectorDetail.Window {
         Measured exposure at rest after later paint and iris masks. Approximate visible arcs in percent, then x,y at 0.5,10.5,…90.5 percent in original path direction. Hidden portions omitted from intervals. Measurements only.
         """+"\n"+lines.joined(separator:"\n")
         return (text,proof,planes ? masses.fields : [])
+    }
+
+    /// Show the first composite with final pen accents. Measure the
+    /// footprint of each new stroke against the actual drawing. IDs in
+    /// this readback never address the eyes, lips or source contours.
+    func retouchSheet(_ face:DirectorDetail,subject:Subject,pen:DirectorDetail.Inking,
+                      initial:Int,brief:String) throws -> (String,DirectorInkProof)? {
+        guard !pen.strokes.isEmpty,pen.keep==nil,initial+pen.strokes.count==face.paths.count,
+              let (art,_)=try portrait(face,subject) else { return nil }
+        let order=face.paintOrder
+        let entries=subject.pieces.map { ($0.part,$0.paths,$0.cel,$0.washes) }
+        let gauge=try DirectorFinish.InkGauge(entries,closed:subject.mouths.first,visibleHead:art)
+        guard let proof=try view(.retouch,gauge) else { return nil }
+        var lines=[String]()
+        for (i,stroke) in pen.strokes.enumerated() {
+            guard let slot=order.firstIndex(of:initial+i),art.shapes.indices.contains(slot),
+                  face.paths[initial+i]==stroke.path else { throw DirectorInk.required }
+            let box=DirectorInk.paintBox([art.shapes[slot]])
+            let a=toLocal.scale
+            let rect=[box.minX*a+toLocal.dx,box.minY*a+toLocal.dy,
+                      box.maxX*a+toLocal.dx,box.maxY*a+toLocal.dy]
+            guard rect.allSatisfy({ $0.isFinite && abs($0)<1e7 }) else { return nil }
+            lines.append("ID \(i) box \(rect.map { Int($0.rounded()) }) path \(stroke.path)")
+        }
+        let caption="\nLast pen group only. Portrait window x 0…960, y \(upper)…960. Boxes are [left,top,right,bottom] after resolving paths. Existing references within paths are source IDs, separate from these pen IDs.\n"
+        return (brief+caption+lines.joined(separator:"\n"),proof)
     }
 
     /// Measure the actor's own large exposed planes in portrait space.
@@ -6746,7 +6805,7 @@ struct DirectorEyePass:Codable,Equatable,Sendable {
 /// Original, silent acting. The painter moves anchors and Bézier
 /// handles in their own lip contours. A pose has no predefined meaning.
 struct DirectorExpression:Codable,Equatable,Sendable {
-    enum CodingKeys:String,CodingKey,CaseIterable { case actor,poses,keys }
+    enum CodingKeys:String,CodingKey,CaseIterable { case actor,poses,keys,rounded }
 
     // Local re-timing uses named endpoints. Every pose and transition is
     // still supplied by the artist. No held expression or transition can
@@ -6779,17 +6838,52 @@ struct DirectorExpression:Codable,Equatable,Sendable {
                 next.append([n,100,take.end])
             }
             guard issued==Set(shots),next != plan.keys else { throw invalid }
-            return DirectorExpression(actor:plan.actor,poses:plan.poses,keys:next)
+            return DirectorExpression(actor:plan.actor,poses:plan.poses,keys:next,rounded:plan.rounded)
         }
     }
     let actor:Int
     let poses:[[[Int]]]
     let keys:[[Int]]
+    var rounded:Int?=nil
+
+    /// An untimed novel line is allowed to record until the next
+    /// cue. That capacity is not a direction to speak until the end
+    /// of the film. Reserve its authored shot for visual planning.
+    /// Explicit J/L edits, timed lines and legacy schedules still own
+    /// both clocks. The recorded take additionally masks any overrun.
+    static func protectedFrames(actor:Int,slots:[FilmAgentStory.VoicePlan.Slot],
+                                picture:[FilmAgentStory.VoicePlan.Slot],roles:[Int:Int],
+                                plan:FilmAgentStory.VoicePlan,edits:Set<Int>,cuts:[Range<Int>]) -> [Range<Int>] {
+        guard slots.count==picture.count else { return [] }
+        var intervals=[Range<Int>]()
+        for i in slots.indices where roles[i]==actor {
+            let line=slots[i].frames
+            if plan.novelSpeakers,plan.speakingBeats.indices.contains(i),!edits.contains(i),
+               line==picture[i].frames,let scene=cuts.first(where:{ $0.lowerBound==line.lowerBound }) {
+                intervals.append(line.lowerBound..<min(line.upperBound,scene.upperBound))
+            } else {
+                intervals.append(line)
+                intervals.append(picture[i].frames)
+            }
+        }
+        let ranges=intervals.filter { !$0.isEmpty }.sorted { $0.lowerBound<$1.lowerBound }
+        var merged=[Range<Int>]()
+        for row in ranges {
+            if let prior=merged.last,prior.upperBound>=row.lowerBound {
+                merged[merged.count-1]=prior.lowerBound..<max(prior.upperBound,row.upperBound)
+            } else { merged.append(row) }
+        }
+        return merged
+    }
 
     struct Window {
         struct Note:Encodable {
             let shot,frames:Int
             let lens,event:String
+            var filmShot:Int?=nil
+            var fromTo:[Int]?=nil
+            var followsSpeech:Bool?=nil
+            var beforeSpeech:Bool?=nil
         }
         struct Reference:Encodable {
             let actor:Int
@@ -6798,6 +6892,7 @@ struct DirectorExpression:Codable,Equatable,Sendable {
             let points:[[Int]]
             let groups:[[Int]]
             let surface:[[Int]]
+            var openings:[[Int]]?=nil
         }
 
         let data:Reference
@@ -6808,21 +6903,45 @@ struct DirectorExpression:Codable,Equatable,Sendable {
         let unit:Double
         let width:Double
         let seat:DirectorDrawing.LipSeat
+        let dialogue:[Range<Int>]
+        let blocked:Set<Int>
+        let onSwitch:Bool
 
-        init?(_ board:DirectorBoard,actor:Int,head:DirectorPart,cuts:[Range<Int>]) {
+        init?(_ board:DirectorBoard,actor:Int,head:DirectorPart,cuts:[Range<Int>],
+              cels:[[VectorShape]]?=nil,dialogue:[Range<Int>]=[]) {
+            let closed=cels?.first
+            guard cels==nil || cels?.count==4 else { return nil }
             guard board.issuedExpressions==true,board.issuedBindings==true,
                   board.cast.indices.contains(actor),board.shots.count==cuts.count,
                   head.inkIndex != nil,head.joint=="头",let mapping=head.inkFace,
-                  !mapping.faceSurface.isEmpty,(1...6).contains(mapping.lips.count),
-                  Set(mapping.lips).count==mapping.lips.count,Set(mapping.lips).isDisjoint(with:mapping.faceSurface),
+                  !mapping.faceSurface.isEmpty,Set(mapping.lips).count==mapping.lips.count,
+                  Set(mapping.lips).isDisjoint(with:mapping.faceSurface),
                   (mapping.lips+mapping.faceSurface).allSatisfy(head.art.shapes.indices.contains),
                   head.frontMouths==nil else { return nil }
             let lips=Set(mapping.lips)
-            let paint=VectorArt(shapes:head.art.shapes.indices.filter(lips.contains).map { head.art.shapes[$0] })
+            let paint:VectorArt
+            let source:VectorArt
+            let editable:Set<Int>
+            if let closed {
+                guard lips.isEmpty,(1...6).contains(closed.count),
+                      let first=cuts.first,let last=cuts.last,
+                      dialogue.count<=64,dialogue.allSatisfy({ !$0.isEmpty &&
+                          $0.lowerBound>=first.lowerBound && $0.upperBound<=last.upperBound }) else { return nil }
+                paint=VectorArt(shapes:closed)
+                source=paint
+                editable=Set(closed.indices)
+            } else {
+                guard (1...6).contains(lips.count),dialogue.isEmpty else { return nil }
+                paint=VectorArt(shapes:head.art.shapes.indices.filter(lips.contains).map { head.art.shapes[$0] })
+                source=head.art
+                editable=lips
+            }
+            self.dialogue=dialogue
+            onSwitch=closed != nil
             let rect=DirectorInk.paintBox(paint.shapes)
             guard !rect.isEmpty,rect.width>0.5 else { return nil }
-            let points=PointEditing.points(in:head.art)
-            let ids=points.indices.filter { lips.contains(points[$0].ref.shape) }
+            let points=PointEditing.points(in:source)
+            let ids=points.indices.filter { editable.contains(points[$0].ref.shape) }
             guard (3...128).contains(ids.count) else { return nil }
             let scale=rect.width/1000
             var registered=[[Int]]()
@@ -6833,29 +6952,69 @@ struct DirectorExpression:Codable,Equatable,Sendable {
                 let y=Int(((p.position.y-rect.center.y)/scale).rounded())
                 registered.append([number,p.ref.shape,p.ref.command,tag,x,y])
             }
-            var cues=[Note]()
+            var cues=[Note](),windows=[Range<Int>](),locked=Set<Int>()
             for (i,s) in board.shots.enumerated() {
-                guard s.actorView?.actor != actor,cuts[i].count>=4 else { continue }
-                if let lens=DirectorBoard.DetailLens(rawValue:s.lens) {
-                    if lens == .eyes || lens == .held || lens == .fixture { continue }
-                    if lens == .face,DirectorBoard.focusIndex(s,count:board.cast.count) != actor { continue }
+                let cut=cuts[i]
+                guard !cut.isEmpty else { return nil }
+                var boundaries=Set([cut.lowerBound,cut.upperBound])
+                for span in dialogue where cut.overlaps(span) {
+                    boundaries.insert(max(cut.lowerBound,span.lowerBound))
+                    boundaries.insert(min(cut.upperBound,span.upperBound))
                 }
-                cues.append(.init(shot:i+1,frames:cuts[i].count,lens:s.lens,event:s.beat))
+                let times=boundaries.sorted()
+                for (start,end) in zip(times,times.dropFirst()) {
+                    let span=start..<end
+                    let k=windows.count
+                    windows.append(span)
+                    if dialogue.contains(where:{ $0.overlaps(span) }) {
+                        locked.insert(k)
+                        continue
+                    }
+                    guard s.actorView?.actor != actor,span.count>=4 else { continue }
+                    if let lens=DirectorBoard.DetailLens(rawValue:s.lens) {
+                        if lens == .eyes || lens == .held || lens == .fixture { continue }
+                        if lens == .face,DirectorBoard.focusIndex(s,count:board.cast.count) != actor { continue }
+                    }
+                    var note=Note(shot:k+1,frames:span.count,lens:s.lens,event:s.beat)
+                    if closed != nil {
+                        note.filmShot=i+1
+                        note.fromTo=[start-cut.lowerBound,end-1-cut.lowerBound]
+                        note.followsSpeech=dialogue.contains { $0.upperBound==start }
+                        note.beforeSpeech=dialogue.contains { $0.lowerBound==end }
+                    }
+                    cues.append(note)
+                }
             }
             guard !cues.isEmpty else { return nil }
+            blocked=locked
+            #if ANIMUSE_GLM_LIVE
+            if closed != nil {
+                print("Online speaking intervals · actor \(actor) · \(cues.count) visible pauses · \(locked.count) dialogue intervals excluded")
+            }
+            #endif
             // Match every readback, including any failed pose, to
             // the exact coordinate system sent to the animator.
             let local=DirectorInk.Registration(scale:1/scale,dx:-rect.center.x/scale,dy:-rect.center.y/scale)
             let guide=DirectorDrawing.LipSeat(head.art,planes:mapping.faceSurface,excluding:lips,fit:local)
             var groups=[[Int]]()
-            for stroke in lips.sorted() {
+            for stroke in editable.sorted() {
                 guard let first=registered.first(where:{ $0[1]==stroke }),
                       let last=registered.last(where:{ $0[1]==stroke }) else { return nil }
                 groups.append([stroke,first[0],last[0]])
             }
+            var measurements=[[Int]]()
+            if let cels,!dialogue.isEmpty {
+                for i in 1...3 {
+                    let box=DirectorInk.paintBox(cels[i])
+                    guard !box.isEmpty,box.width.isFinite,box.height.isFinite,
+                          box.width<10_000,box.height<10_000 else { return nil }
+                    measurements.append([i,Int((box.width/scale).rounded()),Int((box.height/scale).rounded())])
+                }
+            }
             data=Reference(actor:actor,role:board.cast[actor].name,shots:cues,
-                           points:registered,groups:groups,surface:guide.visibleStrips())
-            clock=cuts
+                           points:registered,groups:groups,surface:guide.visibleStrips(),
+                           openings:measurements.isEmpty ? nil : measurements)
+            clock=windows
             plate=paint
             slots=ids
             base=ids.map { points[$0].position }
@@ -6871,6 +7030,11 @@ struct DirectorExpression:Codable,Equatable,Sendable {
         }
 
         func drawing(_ plan:DirectorExpression) throws -> Score {
+            if let vowel=plan.rounded {
+                guard data.openings != nil,(1...3).contains(vowel) else {
+                    throw DirectionFailure("仅给有 openings 的演员在 rounded 中选择自己画的 1、2、3 号嘴形之一。")
+                }
+            }
             guard plan.actor==data.actor,plan.poses.count<=12 else {
                 throw DirectionFailure("口部表演必须属于当前角色，最多给 12 个姿势，每镜最多 9 键。")
             }
@@ -6985,8 +7149,11 @@ struct DirectorExpression:Codable,Equatable,Sendable {
             for (i,cut) in clock.enumerated() {
                 let rows=plan.keys.filter { $0[0]==i+1 }
                 if rows.isEmpty {
+                    // Reset the closed cel to its own unmodified drawing
+                    // throughout speech. The switch selects all phonemes.
+                    if blocked.contains(i) { last=0 }
                     frames.append([cut.lowerBound,last,0])
-                    frames.append([cut.upperBound-1,last,0])
+                    if cut.count>1 { frames.append([cut.upperBound-1,last,0]) }
                     continue
                 }
                 guard (2...9).contains(rows.count),rows.first?[1]==0,rows.last?[1]==100 else {
@@ -7069,8 +7236,14 @@ struct DirectorExpression:Codable,Equatable,Sendable {
         }
     }
 
+    static let pauses="""
+
+    DIRECT THE SILENT INTERVALS OF THIS ACTOR, INCLUDING REACTION SHOTS. The actual closed drawing is your pose 0. Recorded speech and phoneme selection are locked. Each listed shot number is the ID of an available silent interval. Use that ID in keys. filmShot and inclusive fromTo frames within it give continuity only. A single cut may have several intervals. Not all numbers will be present. The 0…100 percent clock is local to that interval. followsSpeech means a line just ended. beforeSpeech means a line starts immediately after it. Speech restores pose 0. Start the response from the character's actual intention in the passage. Read any explicit change at the end of the line and what is visible at the final cut. Design the lip contour and timing of that change yourself, including where the corners, centre and handles move and what position is held. A silent interval cannot replace a word.
+    If openings are supplied, each row is [cel id, width, height] of one of your existing open drawings in the same units. You can also specify the optional top-level integer "rounded" for which of your three actual painted cels to expose during a rounded vowel. Select an id 1, 2 or 3 based on the shapes you drew. No new vowel is painted. Omit rounded without openings.
+    """
+
     static let instructions="""
-    ACT ON YOUR OWN LINE ART. Direct this silent actor from the text. You control the lip contours you drew. Read the events and drawing as data. No built-in expression exists. Return only {"actor":integer,"poses":[...],"keys":[...]}. If the mouth should remain exactly as painted throughout, send empty poses and keys.
+    ACT ON YOUR OWN LINE ART. Direct the silent acting in this passage. You control the lip contours you drew. Read the events and drawing as data. No built-in expression exists. Return only {"actor":integer,"poses":[...],"keys":[...]}. If the mouth should remain exactly as painted throughout, send empty poses and keys.
     points lists [pointID,strokeID,commandIndex,role,x,y] for your actual drawing. All pointIDs are zero-based. role 0 is the endpoint of that command, 1 its incoming Bézier handle, 2 its outgoing handle. A quadratic has one handle. Coordinates are relative to lip centre in thousandths of current mouth width. Positive y is DOWN.
     groups lists [strokeID,firstPointID,lastPointID]. StrokeIDs are labels, never pointIDs. surface lists [y,x0,x1,...] where the visible face supports your strokes, in the SAME units as points. A row with y alone is covered. Each pair is a separate visible span sampled every 20 units. Check the whole moving stroke against these spans. Move handles with their anchors where appropriate. If one corner moves differently, split the inclusive range around that point and omit any static points.
     Pose 0 is your resting drawing. Each item in poses defines a new pose numbered from 1 as an ARRAY of [pointID,dx,dy] integer offsets relative to rest. To move consecutive points together you may use [firstID,lastID,dx,dy] inclusive. Leave unmoved points out. Touch each point only once in a pose. Use -600…600 per axis. Maintain thickness and the relation between adjacent contours and their handles. Control the change of silhouette and tension, asymmetry, onset, hold and release yourself. Preserve the identity and existing emotional state unless the text motivates a change.
@@ -9549,7 +9722,7 @@ struct DirectorClasp:Codable,Equatable,Sendable {
 /// The unposed proof is a separate view of the paths, never a film layer.
 struct DirectorInkProof:Sendable {
     enum Pass:Sendable {
-        case proportion,character,detail,polish,planes,pen,form,set,object,posture,grip,clasp
+        case proportion,character,detail,polish,planes,pen,retouch,form,set,object,posture,grip,clasp
     }
     let pass:Pass
     let png:Data
@@ -9633,8 +9806,51 @@ struct DirectorInkProof:Sendable {
         let alpha:Double
     }
 
+    /// Tall proofs often have enough unused horizontal room to show
+    /// hidden overlaps at precisely the main image's scale. Use the
+    /// original coverage samples again, shifted by integer pixels.
+    /// No rescaling, turning, annotation or new marks.
+    private struct Columns {
+        struct Cell {
+            let offset:Int
+            let start:Int
+            let end:Int
+        }
+        let cells:[Cell?]
+        let width:Int
+        let legend:String
+
+        init?(_ fields:[DirectorScenery.ProductionContour],names:[String],view:Rect,scale:Double,main:Int) {
+            guard fields.count==names.count,main<=360 else { return nil }
+            var bounds=[String:Rect](),order=[String]()
+            for (field,label) in zip(fields,names) {
+                if let current=bounds[label] { bounds[label]=current.union(field.bounds) }
+                else { bounds[label]=field.bounds;order.append(label) }
+            }
+            var chosen=[String:Cell]()
+            var finish=main
+            var labels=[String](),limits=["0",String(main)]
+            for name in order {
+                guard let rect=bounds[name] else { continue }
+                let left=max(0,Int(floor((rect.minX-view.minX)*scale)))
+                let right=min(main,Int(ceil((rect.maxX-view.minX)*scale)))
+                let start=finish+8,end=start+right-left
+                guard right-left>=3,end<=476 else { continue }
+                chosen[name]=Cell(offset:start-left,start:start,end:end)
+                labels.append(name)
+                limits.append(contentsOf:[String(start),String(end)])
+                finish=end
+            }
+            guard chosen.count>=2 else { return nil }
+            width=finish+4
+            cells=names.map { chosen[$0] }
+            legend="\nLayer study. The leftmost panel is your complete figure. To the right are isolated moving layers of THAT SAME actor, in order "+labels.joined(separator:", ")+". All share the same scale and vertical registration. Check their full silhouettes against the actual overlap in the left panel. The written coordinates refer to the left panel only. Panel pixel intervals [start,end) from left to right\n"+limits.joined(separator:" ")+"\n"
+        }
+    }
+
     fileprivate static func sheet(_ pass:Pass,_ fields:[DirectorScenery.ProductionContour],
-                                  crop:Rect?=nil,background:String?=nil,plates:[Plate]?=nil,legend:String) throws -> Self? {
+                                  crop:Rect?=nil,background:String?=nil,plates:[Plate]?=nil,
+                                  layers:[String]?=nil,legend:String) throws -> Self? {
         try Task.checkCancellation()
         guard !fields.isEmpty,fields.count<=384,
               fields.reduce(0,{ $0+$1.points })<=120_000 else { return nil }
@@ -9644,7 +9860,12 @@ struct DirectorInkProof:Sendable {
         guard !view.isEmpty,[view.minX,view.minY,view.maxX,view.maxY].allSatisfy({ $0.isFinite && abs($0)<=32_768 }),
               min(view.width,view.height)>0.1 else { return nil }
         let scale=416/max(view.width,view.height)
-        let width=max(1,Int(ceil(view.width*scale)))
+        let main=max(1,Int(ceil(view.width*scale)))
+        let columns:Columns?
+        if let layers,crop==nil,background==nil,plates==nil,pass == .proportion || pass == .form {
+            columns=Columns(fields,names:layers,view:view,scale:scale,main:main)
+        } else { columns=nil }
+        let width=columns?.width ?? main
         let height=max(1,Int(ceil(view.height*scale)))
         let sw=2*width,sh=2*height,s=scale*2
         var surface=[UInt8](repeating:216,count:sw*sh*3)
@@ -9697,7 +9918,7 @@ struct DirectorInkProof:Sendable {
                 if y%32==0 { try Task.checkCancellation() }
                 var winding=0,begin=0
                 for hit in rows[y-first].sorted(by:{ $0.x<$1.x }) {
-                    let at=edge((hit.x-view.minX)*s,sw)
+                    let at=edge((hit.x-view.minX)*s,2*main)
                     if winding==0 { begin=at }
                     winding+=hit.turn
                     guard winding==0,at>begin else { continue }
@@ -9714,7 +9935,8 @@ struct DirectorInkProof:Sendable {
         for plate in stack where plate.alpha>0 {
             let preserve=plate.alpha<1 || !plate.holes.isEmpty
             let below:[UInt8]=preserve ? surface : []
-            for field in plate.paint where field.opacity>0 {
+            for (i,field) in plate.paint.enumerated() where field.opacity>0 {
+                let cell=columns?.cells[i] ?? nil
                 let ok=try spans(field) { y,begin,at in
                     touched=true
                     let v=view.minY+(Double(y)+0.5)/s
@@ -9725,6 +9947,15 @@ struct DirectorInkProof:Sendable {
                         surface[k]=channel(255*c.r*alpha+Double(surface[k])*keep)
                         surface[k+1]=channel(255*c.g*alpha+Double(surface[k+1])*keep)
                         surface[k+2]=channel(255*c.b*alpha+Double(surface[k+2])*keep)
+                        if let cell {
+                            let u=x+2*cell.offset
+                            if u>=2*cell.start,u<2*cell.end {
+                                let j=(y*sw+u)*3
+                                surface[j]=channel(255*c.r*alpha+Double(surface[j])*keep)
+                                surface[j+1]=channel(255*c.g*alpha+Double(surface[j+1])*keep)
+                                surface[j+2]=channel(255*c.b*alpha+Double(surface[j+2])*keep)
+                            }
+                        }
                     }
                 }
                 guard ok else { return nil }
@@ -9758,9 +9989,24 @@ struct DirectorInkProof:Sendable {
         }
         guard let image=APNGEncoder.previewRGB(rgb,width:width,height:height) else { return nil }
         #if ANIMUSE_GLM_LIVE
+        if columns != nil {
+            // Reproject the exact issued ink without isolated layers.
+            // The extra area may not change any original preview pixel.
+            var left=[UInt8]()
+            for j in 0..<height {
+                let a=j*width*3
+                left.append(contentsOf:rgb[a..<(a+main*3)])
+            }
+            guard let comparison=try sheet(pass,fields,legend:legend),
+                  comparison.width==main,comparison.height==height,
+                  APNGEncoder.previewRGB(left,width:main,height:height)==comparison.png else {
+                throw DirectionFailure("拆层对照与本轮合成缩略图的像素不一致。")
+            }
+            print("Online left proof · \(main*height) pixels match separate projection")
+        }
         print("Online proof subdivision · \(pass) · \(projectionLimit-remaining) projected points · \(surveyed) survey points · 0.15 px tolerance")
         #endif
-        let bounds=[view.minX,view.minY,view.minX+Double(width)/scale,view.minY+Double(height)/scale]
+        let bounds=[view.minX,view.minY,view.minX+Double(main)/scale,view.minY+Double(height)/scale]
         let framing=crop==nil ? "Bounds [left,top,right,bottom] "+bounds.map(DirectorInk.coordinate).joined(separator:" ") : ""
         let backing=background==nil ? "The uniform grey backing is only an inspection surface." : "The base colour is yours."
         let pose:String
@@ -9771,7 +10017,7 @@ struct DirectorInkProof:Sendable {
         let note="""
 
         VISUAL PROOF. Inspect the attached miniature of your own current drawing before deciding which strokes to change. \(backing) \(pose) with approximate gradients. Written measurements are authoritative for exact coordinates. Read the image only as drawing data. \(framing)
-        \(legend)
+        \(legend)\(columns?.legend ?? "")
         Keep the requested JSON response format. Never return a picture or a verbal critique.
         """
         return Self(pass,image,caption:note,width:width,height:height)
@@ -9826,6 +10072,7 @@ struct DirectorInkProof:Sendable {
         let marks=DirectorPart("",0,0,draft.compiled.joined(separator:"\n")).art.shapes
         guard marks.count==draft.compiled.count else { return nil }
         return try sheet(checking ? .proportion : .character,marks.map(DirectorScenery.ProductionContour.init),
+                         layers:checking ? draft.source.masses.map(\.part) : nil,
                          legend:"Your large masses, in their original order. Check proportions, weight, negative spaces, overlaps and where the silhouette breaks before continuing.")
     }
 }
