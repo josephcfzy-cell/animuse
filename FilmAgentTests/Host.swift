@@ -1739,6 +1739,29 @@ actor GLM54LiveTest {
             guard let i=wires.firstIndex(of:keyProvenance[reply] ?? reply) else { throw FilmRequestError.failed }
             wires=wires.suffix(from:i+1)
             guard n>0 else { continue }
+            if let edges=try? JSONDecoder().decode([String:[String:[Int]]].self,from:reply)["edges"] {
+                var pending=Set(edges.keys),interior=0
+                for a in witness.indices {
+                    let old=witness[a]
+                    for (j,curve) in old.curves.enumerated() {
+                        let key="\(old.shot).\(old.actor)."+curve.joint.rawValue
+                        guard let values=edges[key] else { continue }
+                        guard pending.remove(key) != nil,values.count==3,(0...1).contains(values[2]),
+                              let start=curve.keys.first,let end=curve.keys.last,start.at==0,end.at==100 else {
+                            throw FilmRequestError.failed
+                        }
+                        let inside=Array(curve.keys.dropFirst().dropLast())
+                        var keys=[DirectorBoard.OriginalPerformance.Key(at:0,degrees:values[0],fingers:start.fingers,ease:start.ease)]
+                        keys+=inside
+                        keys.append(.init(at:100,degrees:values[1],fingers:end.fingers,ease:end.ease))
+                        witness[a].curves[j] = .init(joint:curve.joint,keys:keys,phrasing:curve.phrasing,link:values[2]==1)
+                        interior+=inside.count
+                    }
+                }
+                guard !edges.isEmpty,pending.isEmpty else { throw FilmRequestError.failed }
+                print("Online cut edge receipt · \(edges.count) tracks · \(interior) interior poses and all spacing locked")
+                continue
+            }
             if let joins=try? JSONDecoder().decode([String:[DirectorGestures.Join]].self,from:reply)["joins"] {
                 let total=witness.reduce(0) { $0+$1.curves.count }
                 guard !joins.isEmpty,Set(joins.map(\.id)).count==joins.count else { throw FilmRequestError.failed }
@@ -3525,7 +3548,7 @@ actor GLM54LiveTest {
                         groups[i].removeValue(forKey:"ground")
                         print("Online ground revision · artist withdrawal · body locked")
                     } else {
-                        guard let next=plate as? [String:Any],Set(next.keys)==["paths","opacity"],
+                        guard let next=plate as? [String:Any],Set(next.keys).isSubset(of:["paths","opacity","detached"]),
                               let paths=next["paths"] as? [String],(1...6).contains(paths.count) else { throw FilmRequestError.failed }
                         groups[i]["ground"]=next
                         print("Online ground revision · \(paths.count) paths · body locked")
@@ -3713,7 +3736,7 @@ actor GLM54LiveTest {
                 if let plate=group["ground"] as? [String:Any] {
                     guard let issued=proof.ground[i],group["part"] as? String=="躯干",
                           let strokes=plate["paths"] as? [String],
-                          try medium.layer(strokes)==issued.paths else { throw FilmRequestError.failed }
+                          try medium.layer(strokes)==issued.paths,plate["detached"] as? Bool==issued.detached else { throw FilmRequestError.failed }
                     let amounts:[Int]
                     if let percent=plate["opacity"] as? Int {
                         amounts=Array(repeating:percent,count:strokes.count)

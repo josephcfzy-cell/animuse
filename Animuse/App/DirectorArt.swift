@@ -1425,7 +1425,7 @@ struct DirectorDrawing:Decodable {
         private(set) var pendingMotion=false
         private(set) var pendingGround:String?
         mutating func reviseGround(_ next:DirectorInk.Ground?) throws {
-            guard part=="躯干",directPaths,pendingGround != nil else { throw DirectorInk.Ground.invalid }
+            guard part=="躯干",directPaths,pendingGround != nil || ground != nil else { throw DirectorInk.Ground.invalid }
             ground=try next?.compiled()
             pendingGround=nil
         }
@@ -1783,7 +1783,7 @@ struct DirectorDrawing:Decodable {
     On a numbered layer with a movingInk commitment, movement is required. Otherwise include it only on numbered layers you move. Use a JSON object with a keys array, six integers per row [shot,percent,dx,dy,degrees,scalePercent], shot 1-based from the supplied beat list, 2–8 ordered rows per affected shot from 0 to 100 percent. dx,dy relative to your drawing within ±160, clockwise degrees, scale 25–200 (100 unchanged). Optional pivot [x,y] or [fixedX,fixedY,freeX,freeY] in actor space. For exposure changes add opacity inside movement, one 0–100 integer per key. The first opacity holds before your first key. The last pose holds through unlisted shots. Never move the base head or torso this way. No run. Omit movement when the layer should stay still.
     Preserve physical connections throughout a swing. Two separated roots in one piece will rotate around ONE shared pivot. If they bend independently, choose separate numbered pieces, or give movement.pins as 1–4 [x,y,radius] controls around the mobile ends with an extra dx,dy pair per pin on EVERY key. Positions in original drawing units. Keep displacement below half the radius, sum of overlapping displacement/radius below 0.6. Only for a deliberate story-motivated occlusion by a numbered head attachment, list the affected shot numbers in movement.overEyes. Otherwise keep exposed eyes legible.
     Use a single flat pieces array, back to front in the exact painter order you want on screen. Decide which layers pass behind or cover others in this view. Overlap each attachment with its base, and use part,x,y,paths and optional cel and movement on the attachment. For a movingInk commitment supply its keys in this pass. Its x,y are inside its own drawing. It shares the owner's motion and skin. Keep all joint and acting controls on base pieces and leave required facial features and contacts visible.
-    If ground contact or a cast shadow is visible, paint it yourself. Only on 躯干, optionally include "ground" with keys paths (1–6 coloured closed contours) and opacity (one integer percent 1–100 shared by all paths, OR an array of integer percentages 1–100 in the exact order of paths). This separate plate follows the actor along the floor behind the body. Local floor coordinates x -240…240, y -96…96 with the floor line at 0. Match the actual stance, chosen light and view. Omit for no floor paint. No automatic shadow is added.
+    If ground contact or a cast shadow is visible, paint it yourself. Only on 躯干, optionally include "ground" with keys paths (1–6 coloured closed contours) and opacity (one integer percent 1–100 shared by all paths, OR an array of integer percentages 1–100 in the exact order of paths). This separate plate follows the actor along the floor behind the body. Local floor coordinates x -240…240, y -96…96 with the floor line at 0. Match the actual stance, chosen light and view. A contact shadow must reach the actual sole of a planted foot. Only for intentional separation such as a reflection or separate patch of light, include "detached":true inside ground. Omit for no floor paint. No automatic shadow is added.
     Draw complete underlying forms. On a torso, leg or arm with a hidden gap, optionally draw the missing paint with "underpaint" on the body piece (1–4 extra closed path strings, same solid colours as that piece, fully behind the later artwork). These paths are separate from the indexed paths array. Omit if already complete.
     Use ASCII JSON punctuation. Write each path on a single line in one quoted string. Separate paths and pieces with commas.
     For base pieces: Use x,y as the rotation pivot at the attachment joint, inside the bounds of that piece's own contours. Do not put the pivot on a different piece or outside the artwork. ALL path coordinates absolute world units: horizontal -240..240 centered at 0, top -520, feet y=0, y grows down. Overlap joints. For each arm or leg you can accurately articulate, include a piece-level "limb":[hingeX,hingeY,tipX,tipY] (elbow/wrist or knee/ankle), integers inside that part's own bounds. Draw a nearly extended bind pose with both segments at least 8 units long and no backward fold. For a biped that crouches or walks, prefer explicitly articulated near and far legs with six limb integers (knee, ankle, toe), aligned ground contacts and naturally bent knee direction. Do not invent landmarks on unsupported anatomy. For an independently articulated hand or foot, optionally append two integers endX,endY to limb (six integers total), the palm or toe endpoint inside the same piece. Its segment must be at least 8 units long, not fold backwards, and the two hinge transitions must be distinct. A right-angle ankle is allowed. Use four integers if unsure; never invent a hand or foot. Omit the field when the anatomy is uncertain or the piece is not an arm/leg. Do not invent joints. For an embrace-ready character, include six limb integers on BOTH arms and optionally a torso-only "embrace":[upperX,upperY,lowerX,lowerY] with two actual contact landmarks on the facing-side upper and lower torso inside its contours, separated vertically by at least 12 units. Omit if uncertain. Draw 14-48 layered solid contours for simple actors, up to 96 for complex layered designs, rich rim lights, eyes, silhouette, joints and shadows. Each standard path string: 6 hex digits, space, then M x y followed by L x y, Q cx cy x y or C cx cy cx cy x y, finish Z. Separate numbers with spaces. No other markup.
@@ -9008,6 +9008,12 @@ extension DirectorScenery {
     /// Report what a NEW opaque mark could contribute after the
     /// existing paint stack. Never choose its layer, geometry or value.
     struct SupportReport:Sendable {
+        struct Hit:Sendable {
+            let layer,path:Int
+            let x:Double
+            let y:Int
+        }
+        let hits:[Hit]
         let points:[FootProbe]
         let layers:[Int]
         let evidence:String
@@ -9015,6 +9021,7 @@ extension DirectorScenery {
     private func supportReport(_ probes:[FootProbe],plates:[ProductionPiece]) throws -> SupportReport {
         let eligible=Set(repairLayers)
         var common=eligible
+        var paint=[SupportReport.Hit]()
         let lookup=plates.map { item in pieces.firstIndex { $0.name==item.name } ?? -1 }
         guard !lookup.contains(-1) else { throw DirectorInk.required }
         let base=HexColor.parse(background)
@@ -9052,6 +9059,20 @@ extension DirectorScenery {
                     if let (path,tint)=hits[i] {
                         let a=plates[i].opacity*tint.a
                         if a>0.01 { blockers.append("\(id)#\(path)@\(Int((a*100).rounded()))%") }
+                        if front*a>=0.01 {
+                            // Only return strokes with a real contribution
+                            // through both internal and scene overpainting.
+                            var transmission=front*plates[i].opacity
+                            for k in plates[i].ink.indices.reversed() where transmission>=0.01 {
+                                let mark=plates[i].ink[k]
+                                guard mark.contains(q) else { continue }
+                                let share=mark.opacity*mark.color(q).a
+                                if transmission*share>=0.01 {
+                                    paint.append(.init(layer:id,path:k,x:probe.x,y:y))
+                                }
+                                transmission*=1-share
+                            }
+                        }
                         front*=1-a
                     }
                 }
@@ -9066,7 +9087,7 @@ extension DirectorScenery {
         #if ANIMUSE_GLM_LIVE
         if GLM54LiveTest.enabled { print("Online support exposure · \(probes.count) sites · \(common.sorted()) reachable layers") }
         #endif
-        return SupportReport(points:probes,layers:common.sorted(),evidence:notes.joined(separator:"\n"))
+        return SupportReport(hits:paint,points:probes,layers:common.sorted(),evidence:notes.joined(separator:"\n"))
     }
 
     private typealias CompositeHit = (plate:Int,contour:Int,weight:Double,delta:Double)
@@ -9093,6 +9114,32 @@ extension DirectorScenery {
         return hits
     }
 
+    // Two overlapping surfaces may have identical paint. Comparing
+    // only the front surface against the next one then reports zero
+    // contrast even if both stand out against the distance. Measure a
+    // second composite without the supporting planes. Keep all masks,
+    // foreground coverage, and the per-layer visible weight threshold.
+    private func supportHit(at point:Vec2,plates:[ProductionPiece],base:HexColor.RGBA) -> CompositeHit? {
+        func candidate(_ i:Int) -> Bool { !plates[i].foreground && plates[i].depth != .far }
+        let hits=composite(at:point,plates:plates,over:base)
+        if let direct=hits.last(where:{ candidate($0.plate) && readable($0) }) { return direct }
+        guard issuedInk==true,let exposed=hits.last(where:{ candidate($0.plate) && $0.weight>=0.20 }) else { return nil }
+        var all=SIMD3(base.r,base.g,base.b),rest=all,count=0
+        for (i,layer) in plates.enumerated() {
+            guard let (_,colour)=layer.hit(point) else { continue }
+            let a=layer.opacity*colour.a
+            guard a>0 else { continue }
+            let paint=SIMD3(colour.r,colour.g,colour.b)*a
+            all=all*(1-a)+paint
+            if candidate(i) { count+=1 }
+            else { rest=rest*(1-a)+paint }
+        }
+        guard count>=2 else { return nil }
+        let delta=all-rest
+        let hit:CompositeHit=(exposed.plate,exposed.contour,exposed.weight,max(abs(delta.x),abs(delta.y),abs(delta.z)))
+        return readable(hit) ? hit : nil
+    }
+
     // Use the exposure data that actually goes into Layer, including
     // attachment runs, held cuts and the model's local deformation.
     // The check changes neither the staging nor the drawing.
@@ -9108,9 +9155,7 @@ extension DirectorScenery {
             moving.append((slot,id,layer))
         }
         func support(_ plates:[ProductionPiece],_ p:Vec2) -> CompositeHit? {
-            composite(at:p,plates:plates,over:background).last {
-                readable($0) && !plates[$0.plate].foreground && plates[$0.plate].depth != .far
-            }
+            supportHit(at:p,plates:plates,base:background)
         }
         var samples=0,changed=Set<Int>(),notes=[String]()
         for (j,site) in landings.enumerated() {
@@ -9503,12 +9548,39 @@ extension DirectorScenery {
         }
         let probes=ground.isEmpty ? Set(marks).sorted().map { FootProbe(tenths:$0*192,y:nil) } : ground
         var unpainted=[FootProbe](),occluded=false
+        #if ANIMUSE_GLM_LIVE
+        var shared=0
+        #endif
         for probe in probes {
             try Task.checkCancellation()
             let mark=probe.x
             let ys=probe.y.map { [Double($0)] } ?? [846.0,876.0,906.0]
             let supported=ys.contains { y in
-                evaluate(Vec2(mark,y)).contains { readable($0) && !plates[$0.plate].foreground && plates[$0.plate].depth != .far }
+                let point=Vec2(mark,y)
+                guard let visible=supportHit(at:point,plates:plates,base:base),readable(visible) else { return false }
+                #if ANIMUSE_GLM_LIVE
+                if !evaluate(point).contains(where:{ $0.plate==visible.plate && readable($0) }) {
+                    // Verify the counterfactual with the independent reverse
+                    // alpha expansion used by the Linux live harness.
+                    var channels=[Double]()
+                    for drop in [false,true] {
+                        var light=Vec2.zero,blue=0.0,remaining=1.0
+                        for layer in plates.reversed() {
+                            if drop && !layer.foreground && layer.depth != .far { continue }
+                            guard let (_,c)=layer.hit(point) else { continue }
+                            let weight=remaining*layer.opacity*c.a
+                            light=light+Vec2(c.r,c.g)*weight
+                            blue+=c.b*weight
+                            remaining-=weight
+                        }
+                        channels+=[light.x+base.r*remaining,light.y+base.g*remaining,blue+base.b*remaining]
+                    }
+                    let range=(0..<3).map { abs(channels[$0]-channels[$0+3]) }.max() ?? 0
+                    guard abs(visible.delta-range)<1e-8,range>=0.045,visible.weight>=0.20 else { return false }
+                    shared+=1
+                }
+                #endif
+                return true
             }
             if !supported {
                 unpainted.append(probe)
@@ -9517,19 +9589,28 @@ extension DirectorScenery {
                 }
             }
         }
+        #if ANIMUSE_GLM_LIVE
+        if shared>0 { print("Online joint ground coverage · \(shared) marks · full paint stack verified front to back") }
+        #endif
         if !unpainted.isEmpty {
             let coordinates=unpainted.map(\.label).joined(separator:" ")
             let note="人物站位下缺少可见承托面。\(coordinates) 处需要实际可见的笔迹，与下层区分，且不能被前景挡住。"
-            if issuedInk==true,!repairLayers.isEmpty {
+            if issuedInk==true {
                 let report=try supportReport(unpainted,plates:plates)
+                func measured(_ fault:DirectionFailure) -> DirectionFailure {
+                    var result=fault
+                    result.lostFloor=report
+                    return result
+                }
+                if repairLayers.isEmpty { throw measured(fail(note,planes:occluded)) }
                 guard !report.layers.isEmpty else {
                     // Appending paint below an opaque occluder cannot
                     // work, even after repeated calls. Request a revision
                     // to the model's plane choices first.
                     let clue=String(report.evidence.prefix(800))
-                    throw DirectionFailure(note+"暂无单层能露出所有站位。请核对遮挡层、前景标记与透明度。以下为层号#笔号@不透明度，从前往后。\n"+clue,redraw:.planes)
+                    throw measured(DirectionFailure(note+"暂无单层能露出所有站位。请核对遮挡层、前景标记与透明度。以下为层号#笔号@不透明度，从前往后。\n"+clue,redraw:.planes))
                 }
-                throw DirectionFailure(note,redraw:.surfacePaint(report))
+                throw measured(DirectionFailure(note,redraw:.surfacePaint(report)))
             }
             throw fail(note,planes:occluded)
         }

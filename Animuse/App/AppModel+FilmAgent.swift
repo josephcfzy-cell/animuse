@@ -2269,18 +2269,7 @@ extension AppModel {
                         if prose,refinedArt,candidate.cast.contains(where:{ $0.visibleEyes==nil }) {
                             throw DirectionFailure("请给每一项 cast 补充 visibleEyes，按主视图中角色的造型与遮挡决定可见且可动的眼睛数量，填 0、1 或 2。",redraw:.fields(.views))
                         }
-                        // A missing or extra shot breaks every later index. Reject it
-                        // before the costly checks, with a hint the model can repair.
-                        // The count equals max(3, sentences), so one- and two-sentence
-                        // stories keep their establishing and closing coverage.
-                        if paragraph, candidate.shots.count != coverage.count {
-                            #if ANIMUSE_FILM_HOST
-                            if GLM54LiveTest.enabled {
-                                print("Online rows · submitted \(candidate.shots.count) · expected \(coverage.count)")
-                            }
-                            #endif
-                            throw DirectionFailure("分镜必须恰好 \(coverage.count) 镜，与镜头表逐行一一对应；当前 \(candidate.shots.count) 镜，不能增删或合并镜头。")
-                        }
+                        try candidate.requireShotRows(paragraph ? coverage.count : nil)
                         let board = try shotTiming?.apply(candidate) ?? candidate
                         if !assets.actorIDs.isEmpty {
                             for (index,shot) in board.shots.enumerated() {
@@ -2456,7 +2445,8 @@ extension AppModel {
                         }
                         let candidate = try await client.reviewedBoard(system:instruction,
                             input:context + "\(seconds)秒 · " + DirectorBoard.storyField(brief),brief:brief,
-                            continuity:assets.episodeContext,novelLayout:prose,citations:prose ? actorData : "",cuts:clock) { board in
+                            continuity:assets.episodeContext,novelLayout:prose,citations:prose ? actorData : "",
+                            requiredRows:paragraph ? coverage.count : nil,cuts:clock) { board in
                                 if prose || !players.isEmpty { try board.verifyCast(players) }
                                 try DirectorNovelAdaptation.Link.verify(contacts,in:board)
                                 try validate(board)

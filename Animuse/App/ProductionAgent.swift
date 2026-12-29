@@ -218,6 +218,7 @@ struct DirectionFailure: LocalizedError {
     // Failed lip samples retain the actual contour IDs, so an added
     // shadow can be returned to its own run in the finish pass.
     var lipCoverage:(rows:[Int],marks:[String])?
+    var lostFloor:DirectorScenery.SupportReport?
     // Only a measured, correctable rig failure can reopen a body track.
     var support:(index:Int,actor:Int)?
     var contact:(index:Int,actor:Int)?
@@ -3528,6 +3529,7 @@ struct DirectorBoard: Codable, Equatable {
         let joint:String
         let indices:[Int]
         let message:String
+        let after:Int // one-based outgoing shot
     }
     func cutIssues(_ brief:String,limit:Int) throws -> [CutIssue] {
         var problems=[CutIssue](),seen=Set<String>()
@@ -3566,7 +3568,7 @@ struct DirectorBoard: Codable, Equatable {
                                 } else {
                                     note=label+"相邻第 \(k+1) 镜没有对应关节接切。请把本镜此端的角度改为 0，在镜内保留表演。"
                                 }
-                                problems.append(.init(actor:action.actor,joint:joint,indices:span,message:note))
+                                problems.append(.init(actor:action.actor,joint:joint,indices:span,message:note,after:max(i,k)))
                                 if problems.count>=limit { return problems }
                             }
                         }
@@ -4598,20 +4600,50 @@ struct DirectorBoard: Codable, Equatable {
         }
     }
 
+    // A row is the address of every local field, cue and later exposure.
+    // Do not ask for patches on an address space that must be replaced.
+    func requireShotRows(_ count:Int?) throws {
+        guard let count,shots.count != count else { return }
+        #if ANIMUSE_FILM_HOST
+        if GLM54LiveTest.enabled {
+            print("Online rows · submitted \(shots.count) · expected \(count) · before local review")
+        }
+        #endif
+        let rows=(0..<max(0,min(24,count))).map { String($0+1) }.joined(separator:"、")
+        throw DirectionFailure("提交了 \(shots.count) 镜。shots 必须与镜头表逐行一一对应，顺序是 \(rows)，共 \(count) 镜。请回到原文逐行编排，检查引用的镜号，重交完整分镜。不要增删、合并或复制镜头。")
+    }
+
     func checkDrawingCues() throws {
         guard let movingInk else { return }
-        let bad=DirectionFailure("movingInk 每个角色最多 4 个独立层。同一部件只出现一次。每项给出 actor 序号（从 0 起）、part、event 与需实际运动的 shots 镜号数组（从 1 起，递增）。part 为独立编号层或单独带骨链的衣带、尾。没有需要独立变化的笔墨就交空数组。",redraw:.fields(.attachments))
-        guard movingInk.count<=cast.count*4 else { throw bad }
-        var names=[Int:Set<String>]()
-        for cue in movingInk {
-            guard cast.indices.contains(cue.actor),(1...90).contains(cue.event.trimmingCharacters(in:.whitespacesAndNewlines).count),
-                  DirectorPartLayout.freeOwner(cue.part) != nil || ["衣带","尾"].contains(cue.part),
-                  !cue.shots.isEmpty,cue.shots.count<=shots.count,
-                  cue.shots.allSatisfy({ (1...shots.count).contains($0) }),
-                  zip(cue.shots,cue.shots.dropFirst()).allSatisfy({ $0<$1 }),
-                  names[cue.actor,default:[]].insert(cue.part).inserted,
-                  names[cue.actor,default:[]].count<=4 else { throw bad }
+        func bad(_ why:String) -> DirectionFailure {
+            DirectionFailure("movingInk 独立层登记错误。"+why+" 请保留有效的运动意图，只重交 movingInk。",redraw:.fields(.attachments))
         }
+        guard movingInk.count<=cast.count*4 else { throw bad("每名演员最多四层，同一层的镜号要合并。") }
+        var names=[Int:Set<String>]()
+        var faults=[String]()
+        for (index,cue) in movingInk.enumerated() {
+            let item="第 \(index+1) 项"
+            guard cast.indices.contains(cue.actor) else {
+                faults.append(item+" actor 从 0 起，共 \(cast.count) 名演员")
+                continue
+            }
+            if !(1...90).contains(cue.event.trimmingCharacters(in:.whitespacesAndNewlines).count) {
+                faults.append(item+" event 写 1…90 字的可见变化")
+            }
+            if DirectorPartLayout.freeOwner(cue.part)==nil && !["衣带","尾"].contains(cue.part) {
+                faults.append(item+" part 仅用 头、躯干、近臂、远臂、近腿、远腿之一后接英文加号和 1…24 的整数，或写独立骨链 衣带、尾。物件名称写进 event")
+            } else if !names[cue.actor,default:[]].insert(cue.part).inserted {
+                faults.append(item+" 同一演员的同一独立层重复，请合并镜号")
+            } else if names[cue.actor,default:[]].count>4 {
+                faults.append(item+" 超出该演员四层上限")
+            }
+            if cue.shots.isEmpty || cue.shots.count>shots.count ||
+                !cue.shots.allSatisfy({ $0>=1 && $0<=shots.count }) ||
+                !zip(cue.shots,cue.shots.dropFirst()).allSatisfy({ $0<$1 }) {
+                faults.append(item+" shots 须在 1…\(shots.count) 中选实际发生运动的镜号，至少一项，严格递增")
+            }
+        }
+        guard faults.isEmpty else { throw bad(faults.prefix(6).joined(separator:"。")+"。") }
         #if ANIMUSE_GLM_LIVE
         if GLM54LiveTest.enabled {
             print("Online moving paint plan · \(movingInk.count) parts · \(movingInk.reduce(0){ $0+$1.shots.count }) animated exposures")
@@ -5251,6 +5283,7 @@ struct DirectorService {
     func ask<T:Decodable>(_ type:T.Type, system:String, input:String, reviewPNGs:[Data] = [],
                          groundFeet:Bool = false,finishInk:Bool = false,detailInk:Bool=false,separateGrip:Bool=false,
                          revision:DirectorStoryReview.LocalRevision? = nil,novelLayout:Bool=false,
+                         requiredRows:Int?=nil,
                          amend: (@MainActor (DirectorBoard) -> (board:DirectorBoard, omitted:[Int], revisit:Int?))? = nil,
                          validate:@MainActor (T)throws -> Void,
                          allButLastAttempt: (@MainActor (T)throws -> Void)? = nil) async throws -> T {
@@ -5328,6 +5361,10 @@ struct DirectorService {
         // A malformed pose on a single curve should not spend the
         // remaining opportunity to repair reach at actual shot speed.
         var keyCredit:Int { keyRequests>0 ? 1 : 0 }
+        // A contact or timing correction can be the first time the
+        // endpoints become testable. Reserve at most one local reply
+        // for the measured cut, never another pass over all actions.
+        var joinCredit=0
         var exposureCredit=0,gradeCredit=0
         // Index-only repairs do not consume the opportunity to fix
         // geometry first measurable after the index has been approved.
@@ -5337,7 +5374,7 @@ struct DirectorService {
         let maxContinuations=drawing ? 5 : 0
         var continuations=0
         var completedRows=Set<String>()
-        var paintLimit:Int { regularLimit+extra+submittedCuts.count+keyCredit+exposureCredit+gradeCredit+registrationReceipts.count+continuations }
+        var paintLimit:Int { regularLimit+extra+submittedCuts.count+keyCredit+joinCredit+exposureCredit+gradeCredit+registrationReceipts.count+continuations }
         // Facial registration is checked against the final accepted head.
         // Reserve two narrowly scoped revisions even after a long sequence
         // of limb repairs. These cannot request another body or head.
@@ -5404,7 +5441,7 @@ struct DirectorService {
             }
             return result
         }
-        for attempt in 1...(attempts+(layoutRepair ? 24 : drawing ? 3+maxContinuations : (acting || finishing ? 1 : 0))) {
+        for attempt in 1...(attempts+(layoutRepair ? 24 : drawing ? 3+maxContinuations : (acting ? 2 : (finishing ? 1 : 0)))) {
             guard attempt<=attempts else { break }
             try Task.checkCancellation()
             let label=type==DirectorNovelAdaptation.self ? "改编小说" : stage
@@ -5776,7 +5813,7 @@ struct DirectorService {
                 if drawing {
                     var repairs=0
                     func prepare(_ pieces:inout [DirectorDrawing.Piece]) throws {
-                        try DirectorInk.check(pieces)
+                        try DirectorInk.check(pieces,registration:issued?.registration)
                         repairs=DirectorDrawing.repairBindingHints(&pieces,groundFeet:groundFeet)
                     }
                     if var actor=value as? DirectorDrawing {
@@ -5789,6 +5826,7 @@ struct DirectorService {
                     if repairs>0 { trace.step("角色原画 · 本机修正 \(repairs) 个部件的绑定标记，继续校验") }
                 }
                 if var board = value as? DirectorBoard {
+                    try board.requireShotRows(requiredRows)
                     if layoutRepair,case let .fields(unit)=correction,
                        let i=unit.index,board.shots.indices.contains(i),!submittedCuts.contains(i) {
                         let entry=board.shots[i]
@@ -6054,6 +6092,7 @@ struct DirectorService {
                     switch (error as? DirectionFailure)?.correction {
                     case let .run(_,_,blocked)? where blocked != nil: exposureCredit=1
                     case .tonePatch?: exposureCredit=1
+                    case .runBatch? where (error as? DirectionFailure)?.lostFloor != nil: exposureCredit=1
                     default: break
                     }
                 }
@@ -6068,6 +6107,12 @@ struct DirectorService {
                         }
                     default: break
                     }
+                }
+                if acting,decoded,joinCredit==0,attempt==attempts,
+                   case let .joins(rows)?=(error as? DirectionFailure)?.correction,
+                   let proposal=previous as? DirectorGestures,!rows.isEmpty,
+                   DirectorInk.Correction.joins(rows).input(proposal) != nil {
+                    joinCredit=1
                 }
                 if attempt == attempts {
                     if additive { throw rejectedPass(reason) }
@@ -6101,7 +6146,7 @@ struct DirectorService {
                     }
                 }
                 heldStrokes=nil
-                if attempt>=regularLimit+submittedCuts.count+keyCredit+registrationReceipts.count+continuations {
+                if attempt>=regularLimit+submittedCuts.count+keyCredit+joinCredit+registrationReceipts.count+continuations {
                     let fault=error as? DirectionFailure
                     let action=fault?.correction ?? (decoded ? nil : correction)
                     let canClose=detail && (polish ? action?.addressedLines==true : (fault?.close != nil || action?.localDrawing==true))
@@ -6664,7 +6709,7 @@ extension DirectorService {
     /// `cuts` gives each shot its real frame range under the caller's clock. It
     /// decides whether an optional performance is fast enough for its shot.
     func reviewedBoard(system:String,input:String,brief:String,continuity:String? = nil,novelLayout:Bool=false,
-                       citations:String="",
+                       citations:String="",requiredRows:Int?=nil,
                        cuts: (@MainActor (DirectorBoard) -> [Range<Int>])? = nil,
                        validate:@escaping @MainActor (DirectorBoard)throws -> Void) async throws -> DirectorBoard {
         let clock: @MainActor (DirectorBoard) -> [Range<Int>] = cuts ?? { $0.cuts(12) }
@@ -6704,7 +6749,7 @@ extension DirectorService {
                 if novelLayout { try $0.verifyContacts(board,brief:brief) }
             }
         }
-        let first = try await ask(DirectorBoard.self,system:system,input:input,novelLayout:novelLayout,amend:amend,validate:validateOriginal)
+        let first = try await ask(DirectorBoard.self,system:system,input:input,novelLayout:novelLayout,requiredRows:requiredRows,amend:amend,validate:validateOriginal)
         let firstReview = try await review(first)
         if firstReview.isApproved { return first }
         let wire=CloudProvider.resolved(provider,baseURL:url)
@@ -6716,7 +6761,7 @@ extension DirectorService {
             "\nReturn the full revised storyboard. Copy originalLook exactly and preserve all explicit story requirements." : ""
         let revision = try await ask(DirectorBoard.self,system:system + Self.revisionHint(firstReview) + scope,
                                      input:input + "\nPrevious proposal (data):\n" + (try DirectorStoryReview.input(brief:brief,board:first)),
-                                     revision:patch,novelLayout:novelLayout,amend:amend) { candidate in
+                                     revision:patch,novelLayout:novelLayout,requiredRows:requiredRows,amend:amend) { candidate in
             try validateOriginal(candidate)
             try firstReview.checkRevision(candidate, of: first)
             if novelLayout {

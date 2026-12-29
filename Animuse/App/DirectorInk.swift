@@ -341,6 +341,7 @@ enum DirectorInk:String,Sendable {
             }
         }
         let opacity:Coverage
+        var detached:Bool? = nil
 
         var alphas:[Int] {
             switch opacity {
@@ -353,7 +354,7 @@ enum DirectorInk:String,Sendable {
         }
         func compiled() throws -> Self {
             guard valid else { throw Self.invalid }
-            let ink=Self(paths:try DirectorInk.character.layer(paths),opacity:opacity)
+            let ink=Self(paths:try DirectorInk.character.layer(paths),opacity:opacity,detached:detached)
             _=try ink.art()
             return ink
         }
@@ -363,7 +364,7 @@ enum DirectorInk:String,Sendable {
             // Coordinates are already relative to the ground. Register the
             // width and actor centre but do not move the floor with the crown.
             let move=Registration(scale:fit.scale,dx:fit.dx,dy:0)
-            return Self(paths:paths.map(move.path),opacity:opacity)
+            return Self(paths:paths.map(move.path),opacity:opacity,detached:detached)
         }
 
         static var invalid:DirectionFailure {
@@ -383,6 +384,66 @@ enum DirectorInk:String,Sendable {
                 ink.shapes[k].opacity=Double(values[k])/100
             }
             return ink
+        }
+
+        // Do not mistake a correctly placed root for a contact shadow.
+        // Test the actual bottom strokes, including toe and heel curvature,
+        // against the ground drawing in its own registered space.
+        func checkContact(_ pieces:[DirectorDrawing.Piece],offset:Int,fit:Registration?) throws {
+            guard detached != true else { return }
+            let floor=try art().shapes.map(DirectorScenery.ProductionContour.init)
+            var nearest=Double.infinity,at=Vec2.zero,toward=Vec2.zero
+            var contacts=[String]()
+            func original(_ q:Vec2) -> String {
+                let x=(q.x-(fit?.dx ?? 0))/(fit?.scale ?? 1)
+                let y=q.y/(fit?.scale ?? 1)
+                return String(format:"[%.1f,%.1f]",x,y)
+            }
+            for part in pieces where part.part=="近腿" || part.part=="远腿" {
+                try Task.checkCancellation()
+                let paths=part.paths.map { DirectorDrawing.moved($0,by:offset) }
+                let leg=DirectorPart("",0,0,paths.joined(separator:"\n")).art
+                let lines=leg.shapes.flatMap { HTMExport.flatten($0.commands) }
+                let low=lines.compactMap { $0.map(\.y).max() }.max() ?? (-Double.infinity)
+                guard low>=(-3),low<=0.5 else { continue }
+                var left=Double.infinity,right = -Double.infinity
+                for line in lines {
+                    for (a,b) in zip(line,line.dropFirst()) where max(a.y,b.y)>=low-1.5 {
+                        let n=max(1,min(1024,Int(ceil(a.distance(to:b)*2))))
+                        for k in 0...n {
+                            let q=a.lerp(b,Double(k)/Double(n))
+                            guard q.y>=low-1.5 else { continue }
+                            left=min(left,q.x)
+                            right=max(right,q.x)
+                            for mark in floor {
+                                if mark.contains(q) { nearest=0;break }
+                                for boundary in mark.lines {
+                                    for (x,y) in zip(boundary,boundary.dropFirst()) {
+                                        let v=y-x
+                                        let t=max(0,min(1,(q-x).dot(v)/max(1e-12,v.dot(v))))
+                                        let touch=x+v*t,d=touch.distance(to:q)
+                                        if d<nearest { nearest=d;at=q;toward=touch }
+                                    }
+                                }
+                                if nearest<=1.25 { break }
+                            }
+                            if nearest<=1.25 {
+                                #if ANIMUSE_GLM_LIVE
+                                print("Online floor contact · \(part.part) · sole to paint within 1.25 px")
+                                #endif
+                                return
+                            }
+                        }
+                    }
+                }
+                if right>=left { contacts.append(part.part+" "+original(Vec2(left,low))+"…"+original(Vec2(right,low))) }
+            }
+            guard nearest.isFinite,!contacts.isEmpty else { return }
+            let gap=String(format:"%.2f",nearest/(fit?.scale ?? 1))
+            #if ANIMUSE_GLM_LIVE
+            print("Online floor separation · \(gap) actor units · \(contacts.count) weight-bearing soles")
+            #endif
+            throw DirectionFailure("ground 与落地的鞋底分离。实测底沿 "+contacts.joined(separator:"，")+"。最近点 "+original(at)+" 到地面笔画 "+original(toward)+" 间隔 "+gap+"。仅修改 ground，让接触影沿实际鞋底延展。独立反光或有意分开的光斑可显式指定 detached:true。",redraw:.actorGround)
         }
     }
 
@@ -480,7 +541,7 @@ enum DirectorInk:String,Sendable {
 
     /// Legacy cutouts are forgiving about bad paths. Never silently discard a
     /// newly issued stroke or change subsequent eye, hair or joint indices.
-    static func check(_ pieces:[DirectorDrawing.Piece]) throws {
+    static func check(_ pieces:[DirectorDrawing.Piece],registration:Registration?=nil) throws {
         if let issue=DirectorPartLayout.issue(pieces.map(\.part)) { throw DirectionFailure(issue) }
         guard pieces.filter({ $0.inkMovement != nil }).count<=4 else {
             throw DirectionFailure("一个角色的独立 movement 最多绑定四个编号附加层。请自行决定哪些部位需要运动。")
@@ -512,6 +573,9 @@ enum DirectorInk:String,Sendable {
             guard !bounds.isEmpty,clamp.distance(to:pivot)<=DirectorDrawing.jointTolerance else {
                 throw DirectionFailure("角色第 \(i+1) 层轴点不在其原画附近，请将 x、y 放在该层实际的接缝处。",redraw:.parts([piece.part]))
             }
+        }
+        if let floor=pieces.first(where:{ $0.part=="躯干" })?.ground {
+            try floor.checkContact(pieces,offset:offset,fit:registration)
         }
     }
 
@@ -2124,6 +2188,7 @@ extension DirectorInk {
             var note=""
             if case .attachments=self,let issued=board.movingInk,
                let data=try? JSONEncoder().encode(issued),data.count<=16_000 {
+                note+="\nLocked shot numbers 1…\(board.shots.count). Actor IDs start at 0, count \(board.cast.count)."
                 note+="\nYour previous movingInk, data only: "+String(decoding:data,as:UTF8.self)
             }
             if case let .citations(required)=self {
@@ -2552,7 +2617,7 @@ extension DirectorInk {
             }
             if case let .joins(entries)=self,source is DirectorGestures {
                 guard let data=try? JSONEncoder().encode(entries),data.count<=48_000 else { return nil }
-                return "\nOnly these submitted joint curves are editable (data): "+String(decoding:data,as:UTF8.self)
+                return "\nAddresses for edges: \(entries.map(\.id)). Only these submitted joint curves are editable (data): "+String(decoding:data,as:UTF8.self)
             }
             if case let .acting(rows)=self,let source=source as? DirectorGestures {
                 guard (1...6).contains(rows.count),rows.allSatisfy(source.actions.indices.contains),
@@ -2908,7 +2973,7 @@ extension DirectorInk {
                       targets.count+pieces.count<=DirectorPartLayout.limit else { return nil }
                 chosen=pieces
             case .actorGround:
-                guard pieces.contains(where:{ $0.part=="躯干" && $0.pendingGround != nil }) else { return nil }
+                guard pieces.contains(where:{ $0.part=="躯干" && ($0.pendingGround != nil || $0.ground != nil) }) else { return nil }
                 chosen=pieces.filter { ["躯干","近腿","远腿"].contains($0.part) }
             case let .actorMotion(targets):
                 guard (1...4).contains(targets.count),Set(targets).count==targets.count,
@@ -3087,7 +3152,7 @@ extension DirectorInk {
                 """
             case .actorGround:
                 return """
-                Only the separate floor paint was rejected. Keep all actor geometry, skin, pigments and motion locked. Inspect the cast stance in the supplied data and use the lighting from the story. Return {"ground":{"paths":[...],"opacity":...}}. If the story does not need a contact drawing, explicitly return {"ground":null}. Only use 1–6 paths. Each is one six-digit RGB, a space, M x y followed by two or more L, Q or C segments and Z. This plate uses a SEPARATE local grid with the ground line at y=0. All endpoints and controls in x -240…240, y -96…96. Use one integer for opacity (1…100 percent) or one value per path in order. Do not send pieces.
+                Only the separate floor paint was rejected. Keep all actor geometry, skin, pigments and motion locked. Inspect the cast stance in the supplied data and use the lighting from the story. Return {"ground":{"paths":[...],"opacity":...}}. If the story does not need a contact drawing, explicitly return {"ground":null}. Only use 1–6 paths. Each is one six-digit RGB, a space, M x y followed by two or more L, Q or C segments and Z. This plate uses a SEPARATE local grid with the ground line at y=0. All endpoints and controls in x -240…240, y -96…96. Use one integer for opacity (1…100 percent) or one value per path in order. Check actual contact with the bottom of a supporting foot. Only for a deliberately separate patch of light or reflection, put "detached":true INSIDE ground. Do not send pieces.
                 """
             case .actorMotion:
                 return """
@@ -3354,9 +3419,11 @@ extension DirectorInk {
                 guard rows != plan.camera,let next=DirectorCameraPlan(camera:rows) as? T else { throw wrong }
                 return next
             case let .joins(entries):
-                guard let source=draft as? DirectorGestures,data.count<=48_000,Set(raw.keys)==["joins"],
-                      let lines=raw["joins"] as? [[String:Any]],
-                      lines.allSatisfy({ Set($0.keys)==["shot","actor","curve"] }) else { throw bad }
+                guard let source=draft as? DirectorGestures,data.count<=48_000 else { throw bad }
+                if Set(raw.keys) != ["edges"] {
+                    guard Set(raw.keys)==["joins"],let lines=raw["joins"] as? [[String:Any]],
+                          lines.allSatisfy({ Set($0.keys)==["shot","actor","curve"] }) else { throw bad }
+                }
                 if let result=try DirectorGestures.Join.revise(data,editable:entries,base:source) as? T { return result }
             case let .acting(rows):
                 guard let source=draft as? DirectorGestures,rows.allSatisfy(source.actions.indices.contains) else { throw bad }
@@ -3805,7 +3872,7 @@ extension DirectorInk {
                 let next:Ground?
                 if value is NSNull { next=nil }
                 else {
-                    guard let plate=value as? [String:Any],Set(plate.keys)==["paths","opacity"],
+                    guard let plate=value as? [String:Any],Set(plate.keys).isSubset(of:["paths","opacity","detached"]),
                           let parsed=try? decoder.decode(Ground.self,from:JSONSerialization.data(withJSONObject:plate)) else { throw invalid }
                     next=parsed
                 }

@@ -368,6 +368,37 @@ struct DirectorFinish:Decodable,Sendable,Equatable {
 
         func correction(_ fault:DirectionFailure,in paint:DirectorFinish) -> DirectionFailure? {
             guard ranges.count==paint.runs.count else { return nil }
+            if canvas.ink == .scenery,let report=fault.lostFloor {
+                var reasons=[Int:[String]]()
+                var tone:Tone?
+                for hit in report.hits where canvas.layers.indices.contains(hit.layer) {
+                    let name=canvas.layers[hit.layer].name
+                    if let i=paint.runs.indices.first(where:{ paint.runs[$0].on==name && ranges[$0].contains(hit.path) }) {
+                        let index=hit.path-ranges[i].lowerBound
+                        let point="[\(hit.x),\(hit.y)]"
+                        reasons[i,default:[]].append("组内展开第 \(index) 笔在 \(point) 可见")
+                    } else if let base=paint.tones?.first(where:{
+                        $0.on==name && $0.first<=hit.path && hit.path-$0.first<$0.count
+                    }) { tone=base }
+                }
+                if !reasons.isEmpty {
+                    let pending=reasons.keys.sorted().prefix(12).map { i -> RunFault in
+                        let hits=(reasons[i] ?? []).prefix(6).joined(separator:"，")
+                        return .init(run:i,why:hits+"。此组参与了站位处合成。落脚承托在新增笔画后消失。层内笔号从 0 算，坐标为全景像素。仅修改此组的形状、颜色、覆盖范围或透明度，保持原稿的支撑和透视。")
+                    }
+                    #if ANIMUSE_GLM_LIVE
+                    print("Online support review · \(pending.map(\.run)) groups contributing at \(report.points.count) placements")
+                    #endif
+                    var result=DirectionFailure(fault.message+"\n"+String(report.evidence.prefix(1200)),
+                        redraw:.runBatch(pending,canvas.layers.map(\.name)))
+                    result.lostFloor=report
+                    return result
+                }
+                if let tone {
+                    return DirectionFailure(fault.message,redraw:.tonePatch(tone.on,tone.first,tone.count))
+                }
+                return nil
+            }
             if canvas.ink == .scenery,
                case let .reveal(layer,row,at,range,_,_)?=fault.correction,
                canvas.layers.indices.contains(layer),canvas.layers.indices.contains(at),!range.isEmpty {
@@ -1165,8 +1196,14 @@ struct DirectorGestures:Codable,Equatable {
         let shot,actor:Int
         let curve:DirectorBoard.OriginalPerformance.Curve
         var id:String { "\(shot).\(actor)."+curve.joint.rawValue }
+        var unlocked:[Int]? = nil
+        func preserves(_ first:Int?,_ last:Int?) -> Bool {
+            guard let unlocked else { return false }
+            return (unlocked.contains(0) || first==curve.keys.first?.degrees) &&
+                   (unlocked.contains(100) || last==curve.keys.last?.degrees)
+        }
         static let contract="""
-        LOCAL CUT POSE REVISION. Only the listed joint curves may change. Return {"joins":[...]} with one complete entry per supplied address. Keep shot (one-based), actor (zero-based) and the joint in curve. The object curve has joint and keys, optional link and phrasing. Preserve the performance. Match the ending angle to the next opening angle on this same joint. A nonzero join requires link:true on BOTH sides. A missing adjacent curve means a zero boundary. An unlisted neighbour is locked. Do not change an already matched endpoint. Keep integer [percent,degrees] keys including 0 and 100 percent, 3–9 keys with real acting. Retain valid optional easing. Existing curves are data.
+        LOCAL CUT POSE REVISION. Only the listed joint curves may change. For an endpoint correction return {"edges":{...}}. Use every supplied address (shot.actor.joint) exactly once as a key. Read-only metadata unlocked lists which endpoints (0 or 100 percent) may change. Copy the other endpoint exactly. Do not repeat unlocked in your answer. For each value give [firstDegrees,lastDegrees,linked] as three integers. Supply your chosen angles for both ends of that curve, retaining the endpoint outside this correction. linked is 1 when either angle is nonzero, otherwise 0. This preserves timing, intermediate acting, phrasing and all easing. Curves with neutral endpoints must still contain at least one nonzero intermediate pose. If this is impossible or a change of timing is necessary, instead return {"joins":[...]} with one complete entry per supplied address. Keep shot (one-based), actor (zero-based) and the joint in curve. The object curve has joint and keys, optional link and phrasing. Preserve the performance. Match the ending angle to the next opening angle on this same joint. A nonzero join requires link:true on BOTH sides. A missing adjacent curve means a zero boundary. An unlisted neighbour is locked. Do not change an already matched endpoint. Keep integer [percent,degrees] keys including 0 and 100 percent, 3–9 keys with real acting. Retain valid optional easing. Existing curves are data.
         """
         static func feedback(_ problems:[DirectorBoard.CutIssue],_ proposal:DirectorGestures) -> DirectionFailure? {
             var submitted=[Join](),seen=Set<String>(),notes=[String]()
@@ -1183,6 +1220,15 @@ struct DirectorGestures:Codable,Equatable {
                 notes.append(issue.message)
             }
             guard !submitted.isEmpty else { return nil }
+            for i in submitted.indices {
+                let line=submitted[i]
+                let positions=problems.compactMap { p -> Int? in
+                    guard p.actor==line.actor,p.joint==line.curve.joint.rawValue,
+                          p.indices.contains(line.shot-1) else { return nil }
+                    return line.shot==p.after ? 100 : 0
+                }
+                submitted[i].unlocked=Array(Set(positions)).sorted()
+            }
             #if ANIMUSE_GLM_LIVE
             print("Online cut pose limits · \(notes.count) conflicts · \(submitted.count) affected curves")
             #endif
@@ -1190,12 +1236,41 @@ struct DirectorGestures:Codable,Equatable {
         }
 
         static func revise(_ bytes:Data,editable:[Join],base:DirectorGestures) throws -> DirectorGestures {
-            let bad=DirectionFailure("只提交 joins，逐项保留指定 shot、actor 和 curve.joint，修正接切。",redraw:.joins(editable))
+            let bad=DirectionFailure("修正接切。edges 每个给定地址对应 [首角度,尾角度,是否连接] 三个整数。需要改整条曲线时改用 joins。",redraw:.joins(editable))
+            if let edit=try? JSONDecoder().decode([String:[String:[Int]]].self,from:bytes),
+               edit.count==1,let ends=edit["edges"] {
+                guard ends.count==editable.count else { throw bad }
+                var actions=base.actions
+                for line in editable {
+                    guard let row=ends[line.id],row.count==3,line.preserves(row[0],row[1]),
+                          row[2]==((row[0]==0 && row[1]==0) ? 0 : 1),
+                          let a=actions.firstIndex(where:{ $0.actor==line.actor && $0.shot==line.shot }),
+                          let j=actions[a].curves.firstIndex(where:{ $0.joint==line.curve.joint }),
+                          actions[a].curves[j]==line.curve else { throw bad }
+                    var keys=line.curve.keys
+                    guard keys.count>=2,keys.first?.at==0,keys.last?.at==100 else { throw bad }
+                    for (index,angle) in [(0,row[0]),(keys.count-1,row[1])] {
+                        let before=keys[index]
+                        keys[index] = .init(at:before.at,degrees:angle,fingers:before.fingers,ease:before.ease)
+                    }
+                    var curve=line.curve.replacingKeys(keys)
+                    curve.link=row[2]==1
+                    guard curve.valid else {
+                        throw DirectionFailure("接切修订后 \(line.id) 的姿态或幅度无效。若两个端点都归零后没有非零中间姿势，改用 joins 完整重交指定曲线。",
+                                               redraw:.joins(editable))
+                    }
+                    actions[a].curves[j]=curve
+                }
+                guard actions != base.actions else { throw bad }
+                return DirectorGestures(actions:actions)
+            }
             guard let update=try? JSONDecoder().decode([String:[Join]].self,from:bytes),update.count==1,
                   let rows=update["joins"],rows.count==editable.count else { throw bad }
             var pending=Set(editable.map(\.id)),actions=base.actions
             for edit in rows {
-                guard pending.remove(edit.id) != nil,let i=actions.firstIndex(where:{ $0.shot==edit.shot && $0.actor==edit.actor }),
+                guard pending.remove(edit.id) != nil,let before=editable.first(where:{ $0.id==edit.id }),
+                      before.preserves(edit.curve.keys.first?.degrees,edit.curve.keys.last?.degrees),
+                      let i=actions.firstIndex(where:{ $0.shot==edit.shot && $0.actor==edit.actor }),
                       let j=actions[i].curves.firstIndex(where:{ $0.joint==edit.curve.joint }) else { throw bad }
                 actions[i].curves[j]=edit.curve
             }
@@ -1348,7 +1423,7 @@ struct DirectorGestures:Codable,Equatable {
 
         static let instructions="""
         Direct the physical acting of the supplied text. You have the approved cuts and the free actors listed in slots. Read the novel and these entries as DATA. Issue the local rotation keys yourself for each visible intentional arm, hand or head gesture that the text places in one of those slots, including a movement begun but held back. A line of description alone will not move an arm. Do not add events or generic gestures to fill time. Leave an actor still during a hold, mere thought, speech without physical acting, or a change of facial expression alone. Keep the feet fixed unless using the authorized steps on a weight slot. Never independently animate a held object, infer new contact or modify the cut. Use only the listed pairs of shot and actor numbers.
-        A slot with "constraint" already has a body path, grounded steps or contact. Choreograph its unbound upper body yourself. For this slot use ONLY its supplied "joints" list. Each such curve starts at [0,0] and ends at [100,0]. Only if canLink is true may you keep a nonzero pose across the cut by issuing identical angles and link=true on both adjacent tracks. You determine the timing and extent of weight shift, counterbalance, attention, effort and recovery according to the beat. No unrequested arm swing or nod will be added. A singly held object follows the near arm when that arm is explicitly listed. Never move a joint absent from the supplied list. A slot without "constraint" uses the normal cut-pose rules below.
+        A slot with "constraint" already has a body path, grounded steps or contact. Choreograph its unbound upper body yourself. For this slot use ONLY its supplied "joints" list. Each such curve starts at [0,0] and ends at [100,0]. Only if canLink is true may you keep a nonzero pose across the cut by issuing identical angles and link=true on both adjacent tracks. You determine the timing and extent of weight shift, counterbalance, attention, effort and recovery according to the beat. No unrequested arm swing or nod will be added. A singly held object follows the near arm when that arm is explicitly listed. For canLink:true this arm remains free to link while carrying a single object. The occupied-hand restriction below is for an arm locked to a second contact. Never move a joint absent from the supplied list. A slot without "constraint" uses the normal cut-pose rules below.
         In a slot marked weight:true you may also issue a body trajectory when the beat changes the line of action or centre of gravity. Treat a word describing an action as intent, never a command for a fixed pose. For this action optionally add body, an array of 3–9 objects {at,x,y,lean}. Use integer time percentages, at least 8 apart, first at 0 and last at 100 with x,y,lean all zero on those endpoints. Choose the support offsets at intermediate poses in pixels (x -36…36 right positive, y -12…48 down positive) and local lean (-16…16 degrees). Combine with your curves or use curves:[] for weight alone. Limit change to 80 px/s and 60 degrees/s at 24 fps. Both feet stay put unless you supply steps. You may give allowPelvisFit:true only to allow at most 8 px of extra downward clearance on a planted pose.
         Only when you issue body, include bend in that action. \(DirectorFootwork.planeContract)
         Only if the actor actually steps off and back onto their mark, couple body to 2–6 ordered steps {foot,start,end,x,lift}. Foot near or far, times 8–92 percent, at least 4 percent between steps. Each step lasts at least 12 percent and 6 frames. Move that foot 8–64 px from its last x to a new x in -64…64, lift 12–40 px. Both feet finish on their original zero x. Do not use allowPelvisFit or linked cut poses with steps. Omit body, steps and allowPelvisFit if the slot does not have weight:true.
@@ -1359,7 +1434,22 @@ struct DirectorGestures:Codable,Equatable {
 
         func input(_ brief:String) throws -> String {
             let data=try JSONEncoder().encode(slots)
-            return DirectorBoard.storyField(brief)+"\nFilm length in shots: \(cuts.count). Shots with gestures already in place: \(covered). Do not repeat those actions in another shot.\nFree slots only:\n"+String(decoding:data,as:UTF8.self)
+            // Explain which pairs can sustain a pose before any acting is
+            // requested. Empty cuts still belong to the director.
+            var pairs=[String]()
+            for a in slots where a.canLink != false {
+                guard let b=slots.first(where:{ $0.actor==a.actor && $0.shot==a.shot+1 }),
+                      b.canLink != false,b.place==a.place,b.faces==a.faces else { continue }
+                let joints=DirectorBoard.OriginalPerformance.Joint.allCases.map(\.rawValue).filter {
+                    (a.joints?.contains($0) ?? true) && (b.joints?.contains($0) ?? true)
+                }
+                if joints.isEmpty { continue }
+                let list=joints.count==DirectorBoard.OriginalPerformance.Joint.allCases.count ? "all" : joints.joined(separator:",")
+                pairs.append("\(a.shot)→\(b.shot) actor \(a.actor) \(list)")
+            }
+            let links=pairs.isEmpty ? "none" : pairs.joined(separator:" / ")
+            let guide="\nPairs available to share a nonzero angle between new actions, if you choose to sustain a pose and neither uses steps: "+links+". Match both angles at each such cut and explicitly issue link:true on both curves. No sharing with an absent action or joint."
+            return DirectorBoard.storyField(brief)+"\nFilm length in shots: \(cuts.count). Shots with gestures already in place: \(covered). Do not repeat those actions in another shot.\nFree slots only:\n"+String(decoding:data,as:UTF8.self)+guide
         }
 
         func applied(_ issue:DirectorGestures,to board:DirectorBoard,brief:String) throws -> DirectorBoard {
@@ -1405,10 +1495,12 @@ struct DirectorGestures:Codable,Equatable {
                         throw DirectionFailure("关节曲线。"+report)
                     }
                     if let channels=slot.joints {
-                        guard row.curves.allSatisfy({ channels.contains($0.joint.rawValue) &&
-                            (slot.canLink==true || (!$0.hasCutPose && $0.link != true))
-                        }) else {
-                            throw DirectionFailure("需要保持已有接触和脚步。只能给 \(channels) 写自由关节曲线，首尾分别是 [0,0] 和 [100,0]，省略 link。")
+                        let unavailable=row.curves.map { $0.joint.rawValue }.filter { !channels.contains($0) }
+                        if !unavailable.isEmpty {
+                            throw DirectionFailure("需要保持已有接触和脚步。\(unavailable) 已占用。只能给 \(channels) 写自由关节曲线。")
+                        }
+                        if slot.canLink != true,row.curves.contains(where:{ $0.hasCutPose || $0.link==true }) {
+                            throw DirectionFailure("此处已有接触或脚步。\(channels) 首尾分别是 [0,0] 和 [100,0]，省略 link。")
                         }
                     }
                     var timing=[String]()
