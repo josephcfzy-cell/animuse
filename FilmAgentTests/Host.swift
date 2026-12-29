@@ -39,7 +39,7 @@ actor GLM54LiveTest {
         if prompt.hasPrefix("PERSPECTIVE PAINT.") || prompt.contains("FULL HUMAN FIGURE") {
             return "preset"
         }
-        if let artStage,["finish","gestures","detail","polish","portraitInk","figureForm","figureRough","insert","rehearsal","reach","balance","camera","handling","expression","gripInk","contactPass","posture","embrace","meeting","eyePass","objectLinks"].contains(artStage) || DirectorInk(rawValue:artStage) != nil { return artStage }
+        if let artStage,["finish","gestures","detail","polish","portraitInk","figureForm","figureRough","insert","rehearsal","reach","balance","camera","handling","expression","gripInk","claspInk","contactPass","posture","embrace","meeting","eyePass","objectLinks"].contains(artStage) || DirectorInk(rawValue:artStage) != nil { return artStage }
         if prompt.contains("CONTACT CONTINUITY.") { return "contactRuns" }
         if prompt.contains("Adapt these ordered events") { return "adaptation" }
         if prompt.contains("continuity editor") { return "review" }
@@ -250,6 +250,13 @@ actor GLM54LiveTest {
                let a=text.firstIndex(of:"{"),let b=text.lastIndex(of:"}"),a<b {
                 expressionBytes.append(Data(text[a...b].utf8))
                 if expressionBytes.count>3 { expressionBytes.removeFirst() }
+            }
+        }
+        if stage=="claspInk" {
+            claspBytes=nil
+            if let text=try? CloudWire.extractText(provider:.anthropic,data:data),
+               let a=text.firstIndex(of:"{"),let b=text.lastIndex(of:"}"),a<b {
+                claspBytes=Data(text[a...b].utf8)
             }
         }
         if stage=="gripInk" {
@@ -1181,6 +1188,8 @@ actor GLM54LiveTest {
         handlingBytes=[]
         approvedHandling=nil
         signedHandling=[:]
+        signedClasp=[:]
+        claspBytes=nil
         gripInkBytes=nil
         expressionBytes=[]
         eyeBytes=nil
@@ -1566,6 +1575,27 @@ actor GLM54LiveTest {
         print("Online expression receipt · actor \(issue.actor) · \(issue.poses.count) poses · \(issue.keys.count) keys")
     }
 
+    private var signedClasp=[Int:DirectorClasp]()
+    private var claspBytes:Data?
+    func confirmClasp(_ issue:DirectorClasp,study:DirectorClasp.Study) throws {
+        guard let raw=claspBytes,try JSONDecoder().decode(DirectorClasp.self,from:raw)==issue,
+              issue.shot==study.shot,signedClasp[study.shot]==nil,
+              !study.held.isEmpty,issue.cels.count<=study.limit else { throw FilmRequestError.failed }
+        for cel in issue.cels {
+            try Self.checkFills(cel.paths,medium:.character,magnification:1/study.scale)
+        }
+        signedClasp[study.shot]=issue
+        claspBytes=nil
+        print("Online clasp receipt · shot \(study.shot) · \(study.held.count) held frames · actor \(study.front) in front · \(issue.cels.map { $0.paths.count }) contours · exact response")
+    }
+
+    private func verifyClasp(_ board:DirectorBoard) throws {
+        guard board.shots.compactMap(\.inkClasp).count==signedClasp.count,
+              board.shots.enumerated().allSatisfy({ i,row in row.inkClasp==signedClasp[i+1] }) else {
+            throw FilmRequestError.failed
+        }
+    }
+
     private var gripInkBytes:Data?
     func confirmGripInk(_ issue:DirectorGripInk,object:String,exposures:Int) throws {
         guard let raw=gripInkBytes,try JSONDecoder().decode(DirectorGripInk.self,from:raw)==issue,
@@ -1684,6 +1714,7 @@ actor GLM54LiveTest {
     }
 
     private func checkFrames(_ p:Project,_ board:DirectorBoard,_ cuts:[Range<Int>]) throws {
+        try verifyClasp(board)
         guard signedCamera==board.inkCamera,signedHandling==(board.inkHandling ?? [:]),
               signedExpressions==(board.inkActing ?? []) else {
             throw FilmRequestError.failed
@@ -2838,6 +2869,107 @@ actor GLM54LiveTest {
     /// Recover both edges of each deposited ribbon at every authored
     /// pressure knot. Check the implied softness and source-over alpha
     /// before applying the independently checked projection and clip.
+    private static func nibStations(_ line:String) throws -> ([Vec2],[Vec2],[Double]) {
+        let bad=FilmRequestError.failed
+        let words=line.split { $0.isWhitespace || $0=="," }
+        guard words.count>=3 else { throw bad }
+        let points:[Vec2],directions:[Vec2],diameters:[Double]
+        let numbers=words.dropFirst(2).compactMap { Double($0) }
+        if words[1]=="T" {
+            let p:[Vec2]
+            if let k=words.firstIndex(of:"W") {
+                let n=(k-2)/2
+                guard n>=2,numbers.count>2*n else { throw bad }
+                let vertices=(0..<n).map { Vec2(numbers[2*$0],numbers[2*$0+1]) }
+                let ds=Array(numbers.dropFirst(2*n))
+                if n==2,ds.count==3 {
+                    p=[vertices[0],vertices[0].lerp(vertices[1],0.5),vertices[1]]
+                } else { p=vertices }
+                diameters=ds.count==1 ? Array(repeating:ds[0],count:n) : ds
+            } else {
+                let n=numbers.count/3
+                guard n>=2 else { throw bad }
+                p=(0..<n).map { Vec2(numbers[3*$0],numbers[3*$0+1]) }
+                diameters=(0..<n).map { numbers[3*$0+2] }
+            }
+            points=p
+            let tangents=zip(p,p.dropFirst()).map { ($0.1-$0.0).normalized }
+            directions=p.indices.map { i in
+                let before=tangents[max(0,i-1)],after=tangents[min(tangents.count-1,i)]
+                return (before+after).normalized
+            }
+        } else {
+            let n=words.firstIndex(of:"W").map { $0-2 } ?? (numbers.count-3)
+            guard words[1]=="K",n==6 || n==8,numbers.count>n else { throw bad }
+            let ds=Array(numbers.dropFirst(n))
+            diameters=ds.count==1 ? Array(repeating:ds[0],count:3) : ds
+            let a=Vec2(numbers[0],numbers[1]),b=Vec2(numbers[2],numbers[3]),c=Vec2(numbers[4],numbers[5])
+            if n==6 {
+                points=[a,(a+b*2+c)/4,c]
+                directions=[b-a,c-a,c-b]
+            } else {
+                let d=Vec2(numbers[6],numbers[7])
+                points=[a,(a+b*3+c*3+d)/8,d]
+                directions=[b-a,c+d-a-b,d-c]
+            }
+        }
+        guard points.count==diameters.count else { throw bad }
+        return (points,directions,diameters)
+    }
+
+    /// Compare the exact three pressure stations with the closed rails
+    /// in the assembled command stream, before any further projection.
+    private static func checkCurvedNib(_ run:DirectorFinish.Run,ink:DirectorFinish.Brush.Paint) throws {
+        let bad=FilmRequestError.failed
+        guard let tip=run.brush,tip.tip != .soft else { throw bad }
+        let radians=(tip.angle ?? 0)*Angle.deg2rad
+        var peak=0.0,probes=0
+        for (i,line) in run.paths.enumerated() {
+            let words=line.split { $0.isWhitespace || $0=="," }
+            if words.count<2 || words[1] != "K" {
+                guard ink.curveRows[i]==nil else { throw bad }
+                continue
+            }
+            guard let range=ink.curveRows[i],range.lowerBound>=0,range.upperBound<=ink.rows.count,
+                  range.count==(tip.tip == .bristle ? 8 : 1) else { throw bad }
+            let (points,axes,widths)=try nibStations(line)
+            guard points.count==3 else { throw bad }
+            var rng=SeededRandom(seed:((tip.seed ?? 1)+i)%1_000_001)
+            for (strand,row) in range.enumerated() {
+                guard let shape=DirectorPart("",0,0,ink.rows[row]).art.shapes.first else { throw bad }
+                let anchors:[Vec2]=shape.commands.compactMap {
+                    switch $0 {
+                    case .move(let p),.line(let p),.cubic(_,_,let p):return p
+                    default:return nil
+                    }
+                }
+                let split=tip.tip == .bristle ? VectorBrush.Strand(strand,count:3,rng:&rng) : nil
+                for k in points.indices {
+                    var mid=points[k]
+                    let radius=widths[k]/2
+                    let edge:Vec2
+                    if let split {
+                        let n=axes[k].normalized.perpendicular
+                        mid=mid+n.rotated(by:radians)*(radius*split.offset[k])
+                        edge=n*(radius*split.radius*split.gain[k])
+                    } else {
+                        // Ellipse support at the normal of this tangent.
+                        let angle=radians-0.68
+                        let n=axes[k].normalized.perpendicular.rotated(by:-angle)
+                        let q=Vec2(n.x,n.y*0.29).normalized
+                        edge=Vec2(q.x,q.y*0.29).rotated(by:angle)*radius
+                    }
+                    for expected in [mid+edge,mid-edge] {
+                        guard let distance=anchors.map({ $0.distance(to:expected) }).min(),distance<=0.0016 else { throw bad }
+                        peak=max(peak,distance)
+                        probes+=1
+                    }
+                }
+            }
+        }
+        if probes>0 { print("Online curved nib · \(probes) rail anchors · peak error \(peak) px") }
+    }
+
     private static func checkSoftPressure(_ run:DirectorFinish.Run,ink:DirectorFinish.Brush.Paint) throws {
         let bad=FilmRequestError.failed
         guard let tip=run.brush,let hard=tip.hardness,let opacity=tip.opacity else { throw bad }
@@ -2845,49 +2977,7 @@ actor GLM54LiveTest {
         guard (3...10).contains(count),ink.rows.count==count*run.paths.count,ink.bands.count==ink.rows.count else { throw bad }
         var peak=0.0,delta=0.0,probes=0
         for (s,line) in run.paths.enumerated() {
-            let words=line.split { $0.isWhitespace || $0=="," }
-            guard words.count>=3 else { throw bad }
-            let points:[Vec2],directions:[Vec2],diameters:[Double]
-            let numbers=words.dropFirst(2).compactMap { Double($0) }
-            if words[1]=="T" {
-                let p:[Vec2]
-                if let k=words.firstIndex(of:"W") {
-                    let n=(k-2)/2
-                    guard n>=2,numbers.count>2*n else { throw bad }
-                    let vertices=(0..<n).map { Vec2(numbers[2*$0],numbers[2*$0+1]) }
-                    let ds=Array(numbers.dropFirst(2*n))
-                    if n==2,ds.count==3 {
-                        p=[vertices[0],vertices[0].lerp(vertices[1],0.5),vertices[1]]
-                    } else { p=vertices }
-                    diameters=ds.count==1 ? Array(repeating:ds[0],count:n) : ds
-                } else {
-                    let n=numbers.count/3
-                    guard n>=2 else { throw bad }
-                    p=(0..<n).map { Vec2(numbers[3*$0],numbers[3*$0+1]) }
-                    diameters=(0..<n).map { numbers[3*$0+2] }
-                }
-                points=p
-                let tangents=zip(p,p.dropFirst()).map { ($0.1-$0.0).normalized }
-                directions=p.indices.map { i in
-                    let before=tangents[max(0,i-1)],after=tangents[min(tangents.count-1,i)]
-                    return (before+after).normalized
-                }
-            } else {
-                let n=words.firstIndex(of:"W").map { $0-2 } ?? (numbers.count-3)
-                guard words[1]=="K",n==6 || n==8,numbers.count>n else { throw bad }
-                let ds=Array(numbers.dropFirst(n))
-                diameters=ds.count==1 ? Array(repeating:ds[0],count:3) : ds
-                let a=Vec2(numbers[0],numbers[1]),b=Vec2(numbers[2],numbers[3]),c=Vec2(numbers[4],numbers[5])
-                if n==6 {
-                    points=[a,(a+b*2+c)/4,c]
-                    directions=[b-a,c-a,c-b]
-                } else {
-                    let d=Vec2(numbers[6],numbers[7])
-                    points=[a,(a+b*3+c*3+d)/8,d]
-                    directions=[b-a,c+d-a-b,d-c]
-                }
-            }
-            guard points.count==diameters.count else { throw bad }
+            let (points,directions,diameters)=try nibStations(line)
             var remaining=1.0
             for level in 0..<count {
                 let slot=s*count+level,band=ink.bands[slot]
@@ -3319,6 +3409,7 @@ actor GLM54LiveTest {
                 }
                 if let brush,let request=run.brush {
                     if request.tip == .soft { try Self.checkSoftPressure(run,ink:brush) }
+                    else { try Self.checkCurvedNib(run,ink:brush) }
                     let plane=try DirectorFinish.Surface(run.quad,on:source,pen:canvas.ink)
                     var expected=brush.rows
                     if let plane { expected=try expected.map(plane.project) }
@@ -4015,6 +4106,7 @@ actor GLM54LiveTest {
 
     func checkDraftDirection(_ board:DirectorBoard,props:[String:DirectorPropDrawing]) throws {
         guard board.issuedBindings==true else { return }
+        try verifyClasp(board)
         guard signedCamera==board.inkCamera,signedHandling==(board.inkHandling ?? [:]),
               signedExpressions==(board.inkActing ?? []) else {
             print("Online draft mismatch · camera \(signedCamera==board.inkCamera) · handling \(signedHandling==(board.inkHandling ?? [:])) · acting \(signedExpressions==(board.inkActing ?? []))")
@@ -6024,6 +6116,74 @@ actor GLM54LiveTest {
         return error
     }
 
+    private static func inspectClasp(_ issue:DirectorClasp?,shot:Int,cut:Range<Int>,path:[[Int]],
+                                     hands:[(Layer,Bone)],project p:Project) throws {
+        let prefix=DirectorClasp.tag+String(shot)+":"
+        let layers=p.layers.filter { $0.tags.contains { $0.hasPrefix(prefix) } }
+        guard layers.count==(issue?.cels.count ?? 0) else { throw FilmRequestError.failed }
+        guard let issue,!issue.cels.isEmpty else { return }
+        guard issue.shot==shot,let first=path.first,let last=path.last,hands.count==2 else { throw FilmRequestError.failed }
+        let held=cut.filter {
+            let x=($0-cut.lowerBound)*100
+            return x >= first[0]*(cut.count-1) && x <= last[0]*(cut.count-1)
+        }
+        guard !held.isEmpty else { throw FilmRequestError.failed }
+        let front=hands[0].0.order>hands[1].0.order ? 0 : 1
+        let scale=hands.map { $0.1.length }.max()!*3.2/960
+        var expected=[VectorArt]()
+        for (j,cel) in issue.cels.enumerated() {
+            guard layers[j].tags==[prefix+String(j)],layers[j].parentID==hands[front].0.parentID,
+                  layers[j].boundBoneIDs==[hands[front].1.id],layers[j].order>hands[front].0.order else {
+                throw FilmRequestError.failed
+            }
+            let raw=try DirectorInk.character.layer(cel.paths,magnification:1/scale)
+            expected.append(DirectorPart("",0,0,raw.joined(separator:"\n")).art)
+        }
+        func anchors(_ shape:VectorShape) -> [Vec2] {
+            var result=[Vec2]()
+            for command in shape.commands {
+                switch command {
+                case .move(let a),.line(let a):result.append(a)
+                case .quad(let a,let b):result+=[a,b]
+                case .cubic(let a,let b,let c):result+=[a,b,c]
+                case .close:break
+                }
+            }
+            return result
+        }
+        var samples=0,worst=0.0
+        var shown=Set<Int>()
+        for f in cut {
+            try Task.checkCancellation()
+            let time=p.frameClock.seconds(f)
+            let visible=layers.indices.filter { layers[$0].anim.opacity.value(at:time)>0.5 }
+            guard let h=held.firstIndex(of:f) else {
+                guard visible.isEmpty else { throw FilmRequestError.failed }
+                continue
+            }
+            guard let i=issue.cels.lastIndex(where:{ $0.at*held.count<=h*100 }),
+                  visible==[i] else { throw FilmRequestError.failed }
+            shown.insert(i)
+            let pose=Pose.unprojected(project:p,time:time)
+            let (arm,bone)=hands[front]
+            guard let place=pose.layerTransform[arm.id],pose.isVisible(layers[i]),
+                  let ink=VectorPointPose(layer:layers[i],pose:pose)?.canvas,
+                  ink.shapes.count==expected[i].shapes.count else { throw FilmRequestError.failed }
+            let center=place.apply(pose.boneTail(bone))
+            for (a,b) in zip(expected[i].shapes,ink.shapes) {
+                let source=anchors(a),actual=anchors(b)
+                guard source.count==actual.count,a.fillHex==b.fillHex else { throw FilmRequestError.failed }
+                for (u,v) in zip(source,actual) {
+                    let intended=center+(u-Vec2(480,480))*scale
+                    worst=max(worst,intended.distance(to:v))
+                    samples+=1
+                }
+            }
+        }
+        print("Online clasp playback · \(shown.count) cels · \(held.count) frames · \(samples) control points · error \(worst) px")
+        guard samples>0,worst<0.01,shown.count==issue.cels.count else { throw FilmRequestError.failed }
+    }
+
     private static func inspectPalmPath(_ p:Project,_ board:DirectorBoard,_ cuts:[Range<Int>]) throws {
         guard board.novelLayout==true else { return }
         for (i,shot) in board.shots.enumerated() where shot.moves.contains("握手") {
@@ -6098,6 +6258,7 @@ actor GLM54LiveTest {
             }
             if let angles=axes { print("Online meeting axes · \(angles) · maximum error \(turn) degrees") }
             print("Online palm path · \(rows.count) authored keys · \(samples) palms · maximum error \(worst) px")
+            try inspectClasp(shot.inkClasp,shot:i+1,cut:cuts[i],path:rows,hands:hands,project:p)
         }
     }
 

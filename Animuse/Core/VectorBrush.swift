@@ -199,6 +199,32 @@ enum VectorBrush {
     }
 
     /// Used by the live preview, Shelf's pressure test card, touch commit and AI.
+    static func nibTransform(_ radians:Double) -> AffineTransform {
+        .rotation(radians:radians-0.68) * .scale(1,0.29)
+    }
+
+    /// The same split nib for sampled gestures and analytic brush paths.
+    /// Each station consumes the original two signed pressure samples.
+    struct Strand {
+        let offset,gain:[Double]
+        let radius,opacity:Double
+        init(_ strand:Int,count:Int,rng:inout SeededRandom) {
+            let centre=Double(strand)/3.9-0.89+rng.range(-0.035,0.035)
+            let size=rng.range(0.065,0.158)
+            var offsets=[Double](),radii=[Double]()
+            offsets.reserveCapacity(count)
+            radii.reserveCapacity(count)
+            for _ in 0..<count {
+                offsets.append(centre+rng.range(-0.045,0.045))
+                radii.append(rng.range(0.55,1.22))
+            }
+            offset=offsets
+            radius=size
+            gain=radii
+            opacity=rng.range(0.52,0.98)
+        }
+    }
+
     static func footprint(tip: Tip, points: [Vec2], pressure: [Double] = [], width: Double, color: String,
                           spacing: Double = 1, angle: Double = 0, seed: Int = 1, texture: String? = nil,
                           imageStamp: ImageStamp? = nil, pressureOpacity: Int = 0, fixedWidth: Bool = false,
@@ -239,7 +265,7 @@ enum VectorBrush {
         case .blob, .eraser, .chisel:
             let simple = diameters == nil ? reduced(knots, tolerance: min(0.45, width*0.04)) : knots
             let transform: AffineTransform = tip == .chisel
-                ? .rotation(radians: rad - 0.68) * .scale(1, 0.29) : .identity
+                ? nibTransform(rad) : .identity
             let inverse = transform.inverted
             let samples = simple.map { Dab(p: inverse.apply($0.p), r: $0.r) }
             let path = VectorArt.transformed(sweep(samples), by: transform)
@@ -248,16 +274,15 @@ enum VectorBrush {
             var rng = SeededRandom(seed: seed)
             let simple = diameters == nil ? reduced(knots, tolerance: min(0.7, width*0.065)) : knots
             for strand in 0..<8 {
-                let offset = Double(strand)/3.9 - 0.89 + rng.range(-0.035,0.035)
-                let radius = rng.range(0.065, 0.158)
+                let fibre=Strand(strand,count:simple.count,rng:&rng)
                 var trace = [Dab]()
                 for i in simple.indices {
                     let a = simple[max(0,i-1)], b = simple[min(i+1,simple.count-1)], d = simple[i]
                     let normal = (a.p == b.p ? Vec2.unitY : (b.p-a.p).normalized.perpendicular).rotated(by: rad)
-                    let q = d.p + normal * (d.r * (offset + rng.range(-0.045,0.045)))
-                    trace.append(Dab(p:q,r:d.r*radius*rng.range(0.55,1.22)))
+                    let q = d.p + normal * (d.r*fibre.offset[i])
+                    trace.append(Dab(p:q,r:d.r*fibre.radius*fibre.gain[i]))
                 }
-                shapes.append(VectorShape(fillHex: color, commands: sweep(trace), opacity: rng.range(0.52,0.98)))
+                shapes.append(VectorShape(fillHex: color, commands: sweep(trace), opacity:fibre.opacity))
             }
         case .leaf, .star, .chalk, .stamp:
             var rng = SeededRandom(seed: seed)

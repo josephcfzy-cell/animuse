@@ -2105,6 +2105,7 @@ struct DirectorBoard: Codable, Equatable {
         var linkKeys:[[Int]]? = nil
         var inkEmbrace:DirectorEmbrace? = nil
         var inkMeeting:DirectorMeeting? = nil
+        var inkClasp:DirectorClasp? = nil
         var throwArc:ThrowArc? = nil
         /// Unlike legacy high/low arcs, all quantities belong to the
         /// film. Gravity is solved from the two evaluated hand positions,
@@ -4666,8 +4667,8 @@ struct DirectorBoard: Codable, Equatable {
         }
         for (i,shot) in shots.enumerated() {
             let label="第 \(i+1) 镜"
-            guard shot.inkMeeting==nil else {
-                throw DirectionFailure(label+"初稿保留 palmPath 与 palmAngles。先不填 inkMeeting，等双方近臂画好再选世界坐标。")
+            guard shot.inkMeeting==nil,shot.inkClasp==nil else {
+                throw DirectionFailure(label+"初稿保留 palmPath 与 palmAngles。先不填 inkClasp 和 inkMeeting，等双方近臂画好再选世界坐标。")
             }
             guard shot.inkEmbrace==nil else {
                 throw DirectionFailure(label+"暂不交 inkEmbrace，等双方原画实测后再给四手落点。")
@@ -5301,6 +5302,7 @@ struct DirectorService {
     /// the second had no chance left (2026-12-19, a leg with two packed contours).
     func ask<T:Decodable>(_ type:T.Type, system:String, input:String, reviewPNGs:[Data] = [],
                          groundFeet:Bool = false,finishInk:Bool = false,detailInk:Bool=false,separateGrip:Bool=false,
+                         headTurns:[Int]=[],
                          revision:DirectorStoryReview.LocalRevision? = nil,novelLayout:Bool=false,
                          requiredRows:Int?=nil,
                          amend: (@MainActor (DirectorBoard) -> (board:DirectorBoard, omitted:[Int], revisit:Int?))? = nil,
@@ -5323,7 +5325,8 @@ struct DirectorService {
         let embrace=type == DirectorEmbrace.self
         let posture=type == DirectorEmbrace.Posture.self
         let mount=type == DirectorPropDrawing.Mount.self
-        let handInk=type == DirectorGripInk.self
+        let clasp=type == DirectorClasp.self
+        let handInk=type == DirectorGripInk.self || clasp
         let expression=type == DirectorExpression.self
         let eyePass=type == DirectorEyePass.self
         let handling=type == DirectorHandling.self
@@ -5348,7 +5351,7 @@ struct DirectorService {
         let additive=finishing || gestures || detail || pen || form || mount || rough
         let artwork = visual || handInk || detail || pen || rough || form || mount || finishing || scenery || prop || type == DirectorDrawing.self || type == DirectorDrawing.Speaking.self
         let budget:FilmCloudPlanner.Budget = artwork ? .artwork : .storyboard
-        let stage = mount ? "持物轮廓连接" : rough ? "人物轮廓起稿" : form ? "人物形体复核" : meeting ? "双掌接触落点" : posture ? "双人重心与头部" : embrace ? "四手接触原画" : eyePass ? "实测眉眼表演" : contactPass ? "实测关节接触" : handInk ? "持物手部近景原画" : expression ? "口部表演原画" : handling ? "实测持物比例与转角" : framing ? "原画构图与运镜" : balance ? "重心与脚步复核" : pen ? "特写用笔" : polish ? "原画特写复核" : gripReview ? "共同握点复核" : insert ? "布景特写精绘" : detail ? "特写精绘" : gestures ? (rehearsal ? "动作复核" : "动作原画") : finishing ? "原画精描" : visual ? "视觉审片" : type == DirectorStoryReview.self ? "剧情语义审查" : scenery ? "原创场景绘制" : prop ? "原创道具绘制" : artwork ? "角色绘制" : "分镜"
+        let stage = mount ? "持物轮廓连接" : rough ? "人物轮廓起稿" : form ? "人物形体复核" : meeting ? "双掌接触落点" : posture ? "双人重心与头部" : embrace ? "四手接触原画" : eyePass ? "实测眉眼表演" : contactPass ? "实测关节接触" : handInk ? (clasp ? "双掌接触原画" : "持物手部近景原画") : expression ? "口部表演原画" : handling ? "实测持物比例与转角" : framing ? "原画构图与运镜" : balance ? "重心与脚步复核" : pen ? "特写用笔" : polish ? "原画特写复核" : gripReview ? "共同握点复核" : insert ? "布景特写精绘" : detail ? "特写精绘" : gestures ? (rehearsal ? "动作复核" : "动作原画") : finishing ? "原画精描" : visual ? "视觉审片" : type == DirectorStoryReview.self ? "剧情语义审查" : scenery ? "原创场景绘制" : prop ? "原创道具绘制" : artwork ? "角色绘制" : "分镜"
         var hint = ""
         let drawing = type == DirectorDrawing.self || type == DirectorDrawing.Speaking.self
         let glm=CloudWire.GLM54Messages.matches(wire,url,model)
@@ -5510,7 +5513,7 @@ struct DirectorService {
             do {
                 raw = try await FilmCloudPlanner.text(request,budget:pondered ? .artwork : budget,
                                                       protocolClass:protocolClass,directorBoard:type == DirectorBoard.self,
-                                                      artStage:mount ? "objectLinks" : rough ? "figureRough" : form ? "figureForm" : meeting ? "meeting" : posture ? "posture" : embrace ? "embrace" : eyePass ? "eyePass" : contactPass ? "contactPass" : handInk ? "gripInk" : expression ? "expression" : handling ? "handling" : framing ? "camera" : balance ? "balance" : pen ? "portraitInk" : polish ? "polish" : gripReview ? "reach" : insert ? "insert" : detail ? "detail" : gestures ? (rehearsal ? "rehearsal" : "gestures") : finishing ? "finish" : ink?.rawValue)
+                                                      artStage:mount ? "objectLinks" : rough ? "figureRough" : form ? "figureForm" : meeting ? "meeting" : posture ? "posture" : embrace ? "embrace" : eyePass ? "eyePass" : contactPass ? "contactPass" : handInk ? (clasp ? "claspInk" : "gripInk") : expression ? "expression" : handling ? "handling" : framing ? "camera" : balance ? "balance" : pen ? "portraitInk" : polish ? "polish" : gripReview ? "reach" : insert ? "insert" : detail ? "detail" : gestures ? (rehearsal ? "rehearsal" : "gestures") : finishing ? "finish" : ink?.rawValue)
                 await activity?(nil)
             }
             catch {
@@ -5694,7 +5697,14 @@ struct DirectorService {
                         }
                     } else { throw DirectionFailure("请给出一个完整的 floorInk 或单个 footwork 对象。") }
                 }
-                if handInk {
+                if clasp {
+                    guard document.count<=42000,
+                          let root=try JSONSerialization.jsonObject(with:document) as? [String:Any],
+                          Set(root.keys)==["shot","cels"],let cels=root["cels"] as? [[String:Any]],
+                          cels.allSatisfy({ Set($0.keys)==["at","paths"] }) else {
+                        throw DirectionFailure("双掌接触局部只接受 shot 和 cels。每个画格里只写 at 与 paths。")
+                    }
+                } else if handInk {
                     guard document.count<=22_000,
                           let root=try JSONSerialization.jsonObject(with:document) as? [String:Any],
                           Set(root.keys).isSubset(of:names(DirectorGripInk.CodingKeys.self)),
@@ -6039,7 +6049,7 @@ struct DirectorService {
                             value=study.0
                             ticket=study.1
                         }
-                        if detailInk,let area=DirectorDetail.Window(value),
+                        if detailInk,let area=DirectorDetail.Window(value,turns:headTurns),
                            let study=try await detailPass(value,area:area,input:input,proof:proof,validate:validate) {
                             value=study.0
                             ticket=study.1
@@ -8380,7 +8390,7 @@ extension DirectorService {
         return sheet
     }
 
-    func drawFigure<T:Decodable>(_ type:T.Type,construction:Bool,system:String,input:String,
+    func drawFigure<T:Decodable>(_ type:T.Type,construction:Bool,turns:[Int],system:String,input:String,
                                   groundFeet:Bool,finishInk:Bool,detailInk:Bool,separateGrip:Bool,
                                   validate:@MainActor (T)throws -> Void,
                                   allButLastAttempt:@escaping @MainActor (T)throws -> Void) async throws -> T {
@@ -8389,7 +8399,7 @@ extension DirectorService {
         let contract=sketch==nil ? "" : DirectorRough.contract
         return try await DirectorRough.current.withValue(sketch) {
             try await ask(type,system:system+contract,input:input+(sketch?.note ?? ""),
-                groundFeet:groundFeet,finishInk:finishInk,detailInk:detailInk,separateGrip:separateGrip,
+                groundFeet:groundFeet,finishInk:finishInk,detailInk:detailInk,separateGrip:separateGrip,headTurns:turns,
                 validate:validate,allButLastAttempt:allButLastAttempt)
         }
     }
@@ -8399,6 +8409,7 @@ extension DirectorService {
     async throws -> (DirectorDetail,T)? {
         let subject=try area.applied(face)
         guard let study=try area.penStudy(face,subject:subject,brief:brief) else { return nil }
+        let previous=Set(try area.loosePaint(face,subject).flatMap(\.addresses))
         let room=area.accentRoom(subject)
         let decision:DirectorDetail.Inking
         do {
@@ -8406,6 +8417,7 @@ extension DirectorService {
                 let next=try plan.drawing(face,room:room)
                 do {
                     let result=try area.applied(next)
+                    try area.checkJoins(next,subject:result,approved:previous)
                     try validate(result.originalType(T.self))
                 } catch let failure as DirectionFailure {
                     if case let .localLines(lines)?=failure.correction {
@@ -8473,6 +8485,9 @@ extension DirectorService {
                     let next=try patch.revising(issue,room:room)
                     do {
                         let applicant=try area.applied(next)
+                        let kept=Set(patch.intentional ?? [])
+                        let approved=Set(report.loose.filter { kept.contains($0.root) }.map(\.root))
+                        try area.checkJoins(next,subject:applicant,approved:approved)
                         try validate(applicant.originalType(T.self))
                     } catch let failure as DirectionFailure {
                         throw patch.correction(failure,original:issue)
@@ -8742,6 +8757,23 @@ extension DirectorService {
 }
 
 extension DirectorService {
+    func directClasp(_ study:DirectorClasp.Study,brief:String) async throws -> DirectorClasp? {
+        do {
+            let ink=try await ask(DirectorClasp.self,system:DirectorClasp.instructions,input:study.input(brief)) { reply in
+                _=try study.compile(reply)
+            }
+            try Task.checkCancellation()
+            return ink
+        } catch let rejected as DirectorFinish.Rejected {
+            try Task.checkCancellation()
+            try await authorize?()
+            let note="双掌局部没有通过画面或落点复核，保留已签发的两只手 · "+rejected.note
+            trace.step(note,failed:true)
+            await inkReport?(note)
+            return nil
+        }
+    }
+
     func directGripInk(_ window:DirectorGripInk.Window,brief:String) async throws -> DirectorGripInk? {
         do {
             var targets:[[Int]]?

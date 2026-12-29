@@ -10432,7 +10432,17 @@ struct DirectorPropDrawing: Codable, Sendable {
             guard !item.operates,item.grasp != nil || item.grips != nil else { return [] }
             let art=try item.pathArt()
             guard art.shapes.count==item.paths.count,art.shapes.count<=48 else { throw DirectorInk.required }
-            let outlines=art.shapes.map(DirectorScenery.ProductionContour.init)
+            var contact=[Vec2]()
+            if let point=try item.palmBinding(art)?.point { contact.append(point) }
+            if item.grips != nil { contact=try item.sharedBinding(art).points }
+            return try components(art.shapes,contact:contact)
+        }
+
+        /// Same winding, segment intersections and gap measurement for
+        /// figures and hand props. An overlapping box is not a paint join.
+        static func components(_ shapes:[VectorShape],contact:[Vec2]=[]) throws -> [Report] {
+            guard shapes.count<=128 else { throw DirectorInk.required }
+            let outlines=shapes.map(DirectorScenery.ProductionContour.init)
             let active=outlines.indices.filter { outlines[$0].opacity>0.01 && !outlines[$0].bounds.isEmpty }
             guard let first=active.first else { return [] }
             // The same flattening tolerance as native fill hit-testing.
@@ -10451,9 +10461,6 @@ struct DirectorPropDrawing: Codable, Sendable {
             }
             let sets=Dictionary(grouping:active,by:{ component[$0] })
             guard sets.count>1 else { return [] }
-            var contact=[Vec2]()
-            if let point=try item.palmBinding(art)?.point { contact.append(point) }
-            if item.grips != nil { contact=try item.sharedBinding(art).points }
             var main=component[first],weight=0.0
             for id in sets.keys.sorted() {
                 guard let indices=sets[id] else { continue }

@@ -2841,6 +2841,8 @@ extension AppModel {
                             #endif
                             let description = role.name + " · " + role.design + " facing " + direction + "\nShared art direction: " + board.sharedAssetDirection + board.figureBrief(i) + board.drawingCues(i) + lighting + details + "\nActing list in approved order (story data only)\n" + list + board.contactReference(i,originalProps)
                             let separateGrip = !board.boundObjects(i).isEmpty
+                            let moves=board.shots.flatMap(\.stagedMotion).filter { $0.actor==i }
+                            let headTurns=moves.flatMap(\.curves).filter { $0.joint == .head }.flatMap(\.keys).map(\.degrees)
                             // A silent listener can use a closed switch and optional eye guides.
                             // Never request an extra redraw of a pinned actor for this.
                             let reacts = paragraph && board.shots.contains {
@@ -2853,7 +2855,7 @@ extension AppModel {
                                     acting += "\n" + DirectorDrawing.Speaking.expressionInstructions
                                 }
                                 let drawing = try await client.drawFigure(DirectorDrawing.Speaking.self,
-                                    construction:board.novelLayout==true && board.issuedBindings==true,
+                                    construction:board.novelLayout==true && board.issuedBindings==true,turns:headTurns,
                                     system:specification + refined + "\n" + DirectorDrawing.Speaking.instructions + acting,
                                     input:description,groundFeet:groundFeet,finishInk:board.originalLook != nil,detailInk:detail,separateGrip:separateGrip,
                                     validate:{ drawing in
@@ -2885,7 +2887,7 @@ extension AppModel {
                                 sources.append(.drawing(art.parts))
                             } else {
                                 let drawing = try await client.drawFigure(DirectorDrawing.self,
-                                    construction:board.novelLayout==true && board.issuedBindings==true,
+                                    construction:board.novelLayout==true && board.issuedBindings==true,turns:headTurns,
                                     system:specification + refined,input:description,groundFeet:groundFeet,finishInk:board.originalLook != nil,
                                     detailInk:board.novelLayout==true && board.offersHeadDrawing(i),separateGrip:separateGrip,
                                     validate:{ drawing in
@@ -3491,7 +3493,10 @@ extension AppModel {
             // Let the original artist see palm and object separately in
             // their *posed* registration. Never sample user assets, resumed
             // drawings or a previous episode for this optional paint pass.
-            if !freshGrips.isEmpty,board.novelLayout==true,board.issuedBindings==true,
+            let claspShots=board.shots.indices.filter {
+                board.shots[$0].inkMeeting != nil && board.shots[$0].inkClasp==nil
+            }
+            if !freshGrips.isEmpty || !claspShots.isEmpty,board.novelLayout==true,board.issuedBindings==true,
                dubbing==nil,resume==nil,saved==nil,!assets.hasBackdrop,!isEpisode,!reusedAssembledArt,script.shotRepair==nil {
                 let manual=configured.trimmingCharacters(in:.whitespacesAndNewlines)
                 if let model=manual.isEmpty ? CloudWire.pickModel(detectedModels) : manual,!model.isEmpty {
@@ -3528,6 +3533,25 @@ extension AppModel {
                         }
                         filmAgent.steps.append(count==0 ? "模型保留原持握笔画" : "模型按实测握点补画 \(count) 笔手部细节")
                     }
+                    for i in claspShots {
+                        try check()
+                        guard let study=try await worker.claspWindow(board,index:i,cut:proofCuts[i],project:film) else { continue }
+                        update("按双掌实际交叠复核手指",0.395)
+                        guard let issue=try await artist.directClasp(study,brief:brief) else { continue }
+                        try check()
+                        let next=try await worker.addClasp(issue,study:study,in:film)
+                        try check()
+                        #if ANIMUSE_GLM_LIVE
+                        try await GLM54LiveTest.shared.confirmClasp(issue,study:study)
+                        #endif
+                        board.shots[i].inkClasp=issue
+                        script.board.shots[i].inkClasp=issue
+                        voiceScript.board.shots[i].inkClasp=issue
+                        film=next
+                        restaged=true
+                        let count=issue.cels.reduce(0) { $0+$1.paths.count }
+                        filmAgent.steps.append(count==0 ? "模型保留双方手稿" : "模型按实际接触绘制 \(issue.cels.count) 张双掌手稿，共 \(count) 笔")
+                    }
                 }
             }
             if board.issuedBindings==true,board.inkHandling?.isEmpty==false {
@@ -3542,6 +3566,7 @@ extension AppModel {
                     snapshot.board.shots[i].originalPerformance=board.shots[i].originalPerformance
                     snapshot.board.shots[i].floorInk=board.shots[i].floorInk
                     snapshot.board.shots[i].footwork=board.shots[i].footwork
+                    snapshot.board.shots[i].inkClasp=board.shots[i].inkClasp
                 }
                 snapshot.board.inkHandling=board.inkHandling
                 snapshot.board.inkCamera=board.inkCamera
@@ -5730,6 +5755,16 @@ private actor FilmAgentWorker {
     func gripWindow(_ name:String,board:DirectorBoard,model:DirectorPropDrawing,
                     sources:[DirectorStage.Source],project:Project,cuts:[Range<Int>]) throws -> DirectorGripInk.Window? {
         try DirectorGripInk.Window(name,board:board,model:model,sources:sources,project:project,cuts:cuts)
+    }
+
+    func claspWindow(_ board:DirectorBoard,index:Int,cut:Range<Int>,project:Project) throws -> DirectorClasp.Study? {
+        try DirectorClasp.Study(board,index:index,cut:cut,in:project)
+    }
+
+    func addClasp(_ issue:DirectorClasp,study:DirectorClasp.Study,in p:Project) throws -> Project {
+        var next=p
+        try DirectorStage.addClasp(issue,study:study,in:&next)
+        return next
     }
 
     func addGripInk(_ issue:DirectorGripInk,window:DirectorGripInk.Window,in p:Project) throws -> Project {

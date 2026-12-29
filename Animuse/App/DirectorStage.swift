@@ -12489,6 +12489,15 @@ enum DirectorStage {
                 try addGripInk(wrap,object:name,arm:arm,palm:palm,in:&p)
             }
         }
+        // Rebuild signed cels from the saved board when timing or other
+        // production edits require the original scene to be compiled again.
+        for i in board.shots.indices {
+            guard let ink=board.shots[i].inkClasp,!ink.cels.isEmpty else { continue }
+            guard let study=try DirectorClasp.Study(board,index:i,cut:cuts[i],in:p) else {
+                throw DirectionFailure("镜 \(i+1) 双掌登记或画格容量改变，请重新核对接触原画。")
+            }
+            try addClasp(ink,study:study,in:&p)
+        }
         if let name=board.heldInsert,board.caseAction(for:name) {
             guard let model=originalProps?[name],model.operates,let slot=possessions[name]?.layer else {
                 throw DirectionFailure("开合道具缺少可动盖面或持有者。")
@@ -15187,6 +15196,38 @@ enum DirectorStage {
 
     /// Reuse the measured hand rig and the model's original depth order.
     /// Stencil coverage comes from the new artist strokes, never a proxy.
+    static func addClasp(_ issue:DirectorClasp,study:DirectorClasp.Study,in p:inout Project) throws {
+        let plates=try study.compile(issue)
+        guard !plates.isEmpty else { return }
+        let prefix=DirectorClasp.tag+String(study.shot)+":"
+        guard !p.layers.contains(where:{ layer in layer.tags.contains { $0.hasPrefix(prefix) } }),
+              let arm=p.layers.first(where:{ $0.id==study.armID }),
+              let owner=arm.parentID,let i=p.layers.firstIndex(where:{ $0.id==owner }),
+              let position=p.layers[i].childIDs.firstIndex(of:arm.id),
+              let bone=arm.boundBoneIDs.last,arm.boundBoneIDs.count==3,
+              p.bone(bone)?.tags.contains("director:hand")==true else { throw DirectorInk.required }
+        for k in p.layers.indices where p.layers[k].parentID==owner && p.layers[k].order>arm.order {
+            p.layers[k].order+=plates.count
+        }
+        for plate in plates {
+            try Task.checkCancellation()
+            let label="双掌接触 · \(study.shot) · \(plate.index+1)"
+            var ink=vector(label,plate.art.shapes,arm.order+plate.index+1)
+            ink.parentID=owner
+            ink.pivot=arm.pivot
+            ink.anim=arm.anim
+            var exposure=Track(defaultValue:0,isDiscrete:true)
+            exposure.setKey(time:0,value:0,easing:.segmentStep)
+            exposure.setKey(time:p.frameClock.seconds(plate.range.lowerBound),value:1,easing:.segmentStep)
+            exposure.setKey(time:p.frameClock.seconds(plate.range.upperBound),value:0,easing:.segmentStep)
+            ink.anim.opacity=exposure
+            ink.boundBoneIDs=[bone]
+            ink.tags=[prefix+String(plate.index)]
+            p.layers[i].childIDs.insert(ink.id,at:position+plate.index+1)
+            p.layers.append(ink)
+        }
+    }
+
     static func addGripInk(_ wrap:DirectorGripInk,object:String,arm:Layer,
                            palm:DirectorGripInk.Socket,in p:inout Project) throws {
         let tag=DirectorGripInk.tag+object

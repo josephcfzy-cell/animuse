@@ -252,14 +252,14 @@ struct DirectorFinish:Decodable,Sendable,Equatable {
             Decide whether every group is independently useful. Only if the other groups still work without any faulty group, declare "independent":true at the top level. This permits retaining fully validated groups when local repairs cannot finish. Omit for an inseparable design. Existing edits, tones and movement are always a unit.
             Each string starts with six RGB hex digits and one space. Supply only the new mark. Use up to three decimal places. Choose among:
             • M x y followed by L x y, Q cx cy x y or C cx cy cx cy x y and final Z for a filled contour.
-            • K x0 y0 ax ay bx by x1 y1 w0 wm w1 for an exact cubic ink stroke with two control points. Use 11 numbers for this cubic, or 9 for a quadratic with one control point, K x0 y0 cx cy x1 y1 w0 wm w1. The final three are full widths at the start, midpoint and end (0.1–32, either tip can taper to 0). Do not put K inside brush.
+            • K x0 y0 ax ay bx by x1 y1 w0 wm w1 for an exact cubic ink stroke with two control points. Use 11 numbers for this cubic, or 9 for a quadratic with one control point, K x0 y0 cx cy x1 y1 w0 wm w1. The final three are full widths at the start, midpoint and end (0.1–32, either tip can taper to 0). Use K alone for smooth rails or inside brush for a physical nib.
             • T x0 y0 x1 y1 W w0 w1 for a pressure line. Use 2–12 coordinate pairs, then the letter W followed by a list of full widths 0.1–32. One width per point, or a single number for constant width. A three-point stroke reads T x0 y0 x1 y1 x2 y2 W w0 w1 w2. Only an endpoint may have zero width. For a straight stroke with chosen midpoint pressure use T x0 y0 x1 y1 W w0 wm w1. A line tapered at both ends needs a positive interior width. No Z on T. Avoid reversals.
             • E cx cy rx ry for an ellipse with positive radii at least 0.25.
             • F pathIndex fromPercent toPercent ax ay bx by uses the exact boundary of an ORIGINAL contour in the same layer. As for R, measure percentages from M in drawing order. Return from its end to the start using the two absolute cubic control points (or just one pair for a quadratic). Choose this to join colour planes directly on an edge you already drew. Do not use in quad or brush.
             • R pathIndex startPercent endPercent startWidth endWidth to trace only a chosen edge of an ORIGINAL contour on this layer. Path index starts at zero. Follow its drawing order, measure by arc length from M, 0 ≤ start < end ≤ 100. Widths 0.1–32 or zero at one end. You may instead give three widths (start, middle, end) to vary pressure and taper both ends. Trace only the sections where the material and light call for it. No Z with T, E or R.
             \(glazing)
             \(pigment)
-            For tactile brushwork you can issue a run with "brush":{"tip":"bristle" or "chisel","angle":degrees,"seed":integer}. The editor will sweep the actual brush over your T paths only. Use bristle where a dry brush should split into uneven strands, chisel for broad flat nib work. Vary the angle and pressure to describe the form. Leave clean light areas unworked. Each run holds 1 to 4 short T strokes with 2–8 x y width triples per stroke, y down, full width 0.1–32. A width of zero is allowed at either endpoint. Use at least one positive width. Each segment consumes real path capacity. Angle -360…360, seed 0…1000000 for repeatable bristle spread. Each segment costs eight paths for bristle, one for chisel. To work at high magnification use quad on the brush run. Keep the entire nib inside the 960 square. A wash may colour each segment, with opacity multiplied by bristle coverage. You may clip the brush to an existing painted path, keeping every strand and every segment partly inside. Use separate ordinary runs for offsets or toward. Use these tools only where the chosen graphic treatment benefits from a physical brush.
+            For tactile brushwork you can issue a run with "brush":{"tip":"bristle" or "chisel","angle":degrees,"seed":integer}. The editor sweeps the actual brush over T or K centre lines. Omit brush for filled contours such as M. Use bristle where a dry brush should split into uneven strands, chisel for broad flat nib work. Vary the angle and pressure to describe the form. Leave clean light areas unworked. Each run holds 1 to 4 T or K strokes. Use 2–8 coordinate pairs then W then the widths for T. Use K with 6 or 8 coordinates then W and exactly three widths. Y down, full width 0.1–32. A width of zero is allowed at either endpoint. Use at least one positive width. Each segment consumes real path capacity. Angle -360…360, seed 0…1000000 for repeatable bristle spread. Each T segment or entire K costs eight paths for bristle, one for chisel. To work at high magnification use quad on the brush run. Keep the entire nib inside the 960 square. A wash may colour each segment, with opacity multiplied by bristle coverage. You may clip the brush to an existing painted path, keeping every strand and every segment partly inside. Use separate ordinary runs for offsets or toward. Use these tools only where the chosen graphic treatment benefits from a physical brush.
             For a soft edge following a pressure stroke, choose "brush":{"tip":"soft","hardness":integer,"opacity":integer,"levels":integer}. Use 1–3 T or K strokes. Hardness 0–95 is the percentage width of the solid core. Opacity is its final coverage in percent. Levels 3–10 (default 6, no more than opacity) is the cost in editable paths per stroke. Use width 1–96, taper ends to 0 if desired. No wash, offsets, angle, seed or interpolation. Clip and quad still work. Reserve soft edges for changes in light or focus that you want to paint, keeping the structural edges decisive.
             Optional "clip" on a run is a zero-based index of ONE original path on that same layer, smaller than before. Use it for a band of shadow, a reflected light or strokes that stop exactly at a drawn edge. Paint each mark across that edge. Its intersection with the selected fill must be a single connected patch. Keep other marks off that run. Never clip across a motion boundary.
             To paint details on a receding plane use optional "quad" on a run. You supply eight numbers [x0,y0,x1,y1,x2,y2,x3,y3] on this layer in clockwise order from the upper left. The four corners must form a convex surface. Or use [originalPathIndex] to reuse an actual four-sided M L L L Z surface already drawn in clockwise order. Within this run alone, draw ALL marks and control points in a local square from (0,0) to (960,960). Each corner matches one corner of that surface. Local offsets and toward are applied before projection so that spacing and width recede naturally. Keep every copy inside the square. Use M, T or E here, no R. Clip refers to the original layer as usual. Only your strokes will be painted.
@@ -2050,6 +2050,7 @@ struct DirectorDetail:Decodable,Sendable,Equatable {
     struct Window {
         let index:Int
         let limit:Int
+        let turns:[Int]
         let box:Rect
         let toStage,toLocal:DirectorInk.Registration
         let upper:Int
@@ -2127,7 +2128,8 @@ struct DirectorDetail:Decodable,Sendable,Equatable {
         let acting:DirectorDrawing.Speaking.Guide?
         let openEyes:Int
 
-        init?(_ drawing:Any) {
+        init?(_ drawing:Any,turns:[Int]=[]) {
+            self.turns=turns
             let actor:Subject
             if let bank=drawing as? DirectorDrawing.Speaking,bank.mouths.count==4 { actor = .switchBank(bank) }
             else if let single=drawing as? DirectorDrawing { actor = .silent(single) }
@@ -3393,6 +3395,87 @@ extension DirectorFinish {
         /// scarf, strand or hand cuts into it. Compare the actual painter
         /// order with the exposed head at the same point. No semantic
         /// label, automatic depth change or neutral skin palette.
+        /// Probe the two actual plates at the extremes of the head
+        /// curves on this script. Other animation and camera transforms
+        /// are deliberately excluded from this local construction test.
+        func attachments(_ turns:[Int],at pivot:Vec2,scale:Double,fit:DirectorInk.Registration,
+                         labels:[String]) throws -> String {
+            guard let head,let torso=layers.firstIndex(of:"躯干"),scale>0,scale.isFinite else { return "" }
+            let rotations=Set([0,turns.min() ?? 0,turns.max() ?? 0]).sorted()
+            let step=scale/80
+            let radius=scale*0.55
+            func candidates(_ slot:Int) -> [Int] {
+                marks.indices.reversed().filter { i in
+                    let m=marks[i],r=m.box
+                    return m.layer==slot && m.field.opacity>=0.5 &&
+                      r.maxX>=pivot.x-radius && r.minX<=pivot.x+radius &&
+                      r.maxY>=pivot.y-radius && r.minY<=pivot.y+radius
+                }
+            }
+            let skull=candidates(head),body=candidates(torso)
+            guard !skull.isEmpty,!body.isEmpty else { return "" }
+            func name(_ id:Int?) -> String {
+                guard let id else { return "open" }
+                let m=marks[id]
+                if m.layer==head,labels.indices.contains(m.row) { return labels[m.row] }
+                return layers[m.layer]+"#\(m.row)"
+            }
+            func local(_ p:Vec2) -> String {
+                let x=Int((p.x*fit.scale+fit.dx).rounded()),y=Int((p.y*fit.scale+fit.dy).rounded())
+                return "(\(x),\(y))"
+            }
+            var report=[String]()
+            for angle in rotations {
+                try Task.checkCancellation()
+                let unturn=DirectorEmbrace.Posture.around(pivot,-Double(angle))
+                var joined=0,bridges=0,gaps=0
+                var maxBreak=0,breakPoint=pivot
+                var middle=[String]()
+                for x in -14...14 {
+                    var bottom:Int?,top:Int?,shared=false
+                    var prior:Int?
+                    for y in -23...24 {
+                        let p=pivot+Vec2(Double(x),Double(y))*step
+                        let q=unturn.apply(p)
+                        let a=skull.first { marks[$0].field.contains(q) }
+                        let b=body.first { marks[$0].field.contains(p) }
+                        if a != nil { bottom=y }
+                        if b != nil,top==nil { top=y }
+                        if a != nil,b != nil { shared=true }
+                        if x==0,middle.count<10 {
+                            let front=head>torso ? a ?? b : b ?? a
+                            if front != prior || y == -23 {
+                                let v=Int((p.y*fit.scale+fit.dy).rounded())
+                                middle.append("\(v) "+name(front))
+                                prior=front
+                            }
+                        }
+                    }
+                    if let top,let bottom {
+                        bridges+=1
+                        if shared { joined+=1 }
+                        if top-bottom>1 {
+                            gaps+=1
+                            if top-bottom-1>maxBreak {
+                                maxBreak=top-bottom-1
+                                breakPoint=pivot+Vec2(Double(x),Double(bottom+top)/2)*step
+                            }
+                        }
+                    }
+                }
+                var note="\(angle)° \(joined)/\(bridges) columns overlap, \(gaps) open."
+                if maxBreak>0 {
+                    let width=DirectorInk.coordinate(Double(maxBreak)*step*fit.scale)
+                    note+=" Widest separation \(width) near "+local(unturn.apply(breakPoint))+" on your unrotated head board."
+                }
+                report.append(note+" Stroke changes down the pivot line (posed y, visible plate): "+middle.joined(separator:", "))
+                #if ANIMUSE_GLM_LIVE
+                print("Online neck planes · \(angle) degrees · \(joined)/\(bridges) overlap · \(gaps) gaps · \(middle.count) changes")
+                #endif
+            }
+            return "\nAttachment study of the head and torso alone. Rest and extrema of your supplied head curves. 29 columns centred at the pivot, step \(DirectorInk.coordinate(step*fit.scale)). Check for an open seam, duplicate collars or a strip cutting across the neck. Turn only what belongs to the head. Account for the separate layers shown in the composite.\n"+report.joined(separator:"\n")
+        }
+
         func junction(at pivot:Vec2,scale:Double,fit:DirectorInk.Registration?=nil,labels:[String]=[]) throws -> (text:String,masked:[String]) {
             guard let head,scale>0,scale.isFinite else { return ("",[]) }
             let step=scale/30,cols=38,rows=30
@@ -4036,10 +4119,11 @@ extension DirectorFinish {
         struct Paint {
             var rows=[String]()
             var bands=[Band]()
+            var curveRows=[Int:Range<Int>]()
         }
 
         private var problem:DirectionFailure {
-            DirectionFailure("brush 只接受 bristle 或 chisel、角度 -360…360 和整数 seed 0…1000000。每组 1–4 笔 T，每笔 2–8 个 x y 宽度三元组，宽 0.1…32，首尾可收尖到 0。请避开边界，省略 offsets、toward 和 at。")
+            DirectionFailure("brush 只接受 bristle 或 chisel、角度 -360…360 和整数 seed 0…1000000。每组 1–4 笔 T 或 K，T 为 2–8 个坐标点和对应宽度，K 为 6 或 8 个坐标数字和三个宽度，均为 0.1…32，首尾可收尖到 0。请避开边界，省略 offsets、toward 和 at。")
         }
 
         // The colour, pressure, centreline, soft edge and final coverage
@@ -4096,6 +4180,41 @@ extension DirectorFinish {
             return output
         }
 
+        private func addBand(_ run:Run,opacity:Double,start:Int,size:Int,to result:inout Paint) throws {
+            guard opacity<1 || run.wash != nil else { return }
+            var wash=run.wash ?? Wash()
+            if opacity<1 {
+                func covered(_ x:Int) -> Int { Int((Double(x)*opacity).rounded()) }
+                wash.alpha=covered(wash.alpha ?? 100)
+                wash.end=wash.end.map(covered)
+                guard max(wash.alpha ?? 0,wash.end ?? 0)>0 else {
+                    throw DirectionFailure("笔刷与 wash 叠加后有笔触完全透明，请增加不透明度或拆开绘制。")
+                }
+            }
+            result.bands.append(Band(first:start,count:size,wash:wash))
+        }
+
+        private func curve(_ words:[Substring],run:Run,index:Int,using medium:DirectorInk,
+                           into result:inout Paint) throws {
+            var strokes=words
+            if strokes[0].first=="#" { strokes[0]=strokes[0].dropFirst() }
+            guard strokes[0].utf8.count==6,strokes[0].allSatisfy({ $0.isASCII && $0.isHexDigit }) else {
+                throw DirectionFailure("brush 曲线第 \(index+1) 笔需要六位 RGB。")
+            }
+            let radians=(angle ?? 0)*Angle.deg2rad
+            let nib=tip == .chisel ? VectorBrush.nibTransform(radians) : .identity
+            var rng=SeededRandom(seed:((seed ?? 1)+index)%1_000_001)
+            for strand in 0..<(tip == .bristle ? 8 : 1) {
+                let fibre=tip == .bristle ? VectorBrush.Strand(strand,count:3,rng:&rng) : nil
+                let path=try DirectorInk.bezierInk(strokes,limit:32,nib:nib,fibre:fibre,tilt:radians)
+                guard medium.coordinates(path,withinCanvas:run.quad==nil) != nil else {
+                    throw DirectionFailure("brush 第 \(index+1) 笔第 \(strand+1) 道曲线越界或轮廓无效，请给笔尖留出空间。")
+                }
+                try addBand(run,opacity:fibre?.opacity ?? 1,start:result.rows.count,size:1,to:&result)
+                result.rows.append(path)
+            }
+        }
+
         func paint(_ run:Run,using medium:DirectorInk) throws -> Paint {
             if tip == .soft { return try feather(run,using:medium) }
             guard hardness==nil,opacity==nil,levels==nil,(1...4).contains(run.paths.count),
@@ -4106,9 +4225,20 @@ extension DirectorFinish {
                 try Task.checkCancellation()
                 guard row.utf8.count<512 else { throw problem }
                 let text=row.trimmingCharacters(in:.whitespacesAndNewlines)
-                let words=try DirectorInk.pressureColumns(text.split { $0.isWhitespace || $0=="," })
+                let fields=text.split { $0.isWhitespace || $0=="," }
+                #if ANIMUSE_GLM_LIVE
+                let op=fields.count>1 && ["T","K","M"].contains(fields[1]) ? String(fields[1]) : "other"
+                print("Online brush fields · \(tip.rawValue) · \(op) · \(max(0,fields.count-2)) arguments · width marker \(fields.contains("W"))")
+                #endif
+                let words=try DirectorInk.pressureColumns(fields)
+                if words.count>=2,words[1]=="K" {
+                    let first=result.rows.count
+                    try curve(words,run:run,index:index,using:medium,into:&result)
+                    result.curveRows[index]=first..<result.rows.count
+                    continue
+                }
                 guard (8...26).contains(words.count),words[1]=="T" else {
-                    throw DirectionFailure("brush 第 \(index+1) 笔应填 2–8 点的 T 指令。普通轮廓无需 brush。")
+                    throw DirectionFailure("brush 第 \(index+1) 笔收到 \(max(0,fields.count-2)) 项，需要 T 的 2–8 点或 K 的 3、4 点及笔宽。若画的是普通闭合轮廓，请在修订组内删除 brush 字段。")
                 }
                 let color=words[0].first=="#" ? String(words[0]) : "#"+String(words[0])
                 let values=words.dropFirst(2).compactMap(DirectorInk.brushNumber)
@@ -4157,20 +4287,7 @@ extension DirectorFinish {
                     }
                     let size=result.rows.count-start
                     guard path.isEmpty,size>=1,size<points.count else { throw problem }
-                    if shape.opacity<1 || run.wash != nil {
-                        var wash=run.wash ?? Wash()
-                        // The model supplies colour and opacity. Preserve the
-                        // native split nib's uneven pressure on BOTH stops.
-                        if shape.opacity<1 {
-                            func covered(_ x:Int) -> Int { Int((Double(x)*shape.opacity).rounded()) }
-                            wash.alpha=covered(wash.alpha ?? 100)
-                            wash.end=wash.end.map(covered)
-                            guard max(wash.alpha ?? 0,wash.end ?? 0)>0 else {
-                                throw DirectionFailure("笔刷与 wash 叠加后有笔触完全透明，请增加不透明度或拆开绘制。")
-                            }
-                        }
-                        result.bands.append(Band(first:start,count:size,wash:wash))
-                    }
+                    try addBand(run,opacity:shape.opacity,start:start,size:size,to:&result)
                 }
             }
             return result
@@ -4663,7 +4780,61 @@ extension DirectorDetail.Window {
         max(0,min(24,limit-drawing.pieces[index].paths.count))
     }
 
-    func polishInput(_ original:DirectorDetail,subject:Subject,brief:String) throws -> (text:String,check:[String])? {
+    struct LoosePaint {
+        let addresses:[String]
+        let instruction:String
+        var root:String { addresses[0] }
+    }
+
+    /// Follow a stroke ID through the artist's insertions. The eyes and
+    /// mouth perform on separate cels. They must never act as a bridge
+    /// between a disconnected strand of hair and the silhouette.
+    func loosePaint(_ face:DirectorDetail,_ subject:Subject) throws -> [LoosePaint] {
+        guard let head=subject.pieces.first(where:{ $0.part=="头" }) else { throw DirectorInk.required }
+        let order=face.stackOrder ?? Array(face.paths.indices)
+        let start=face.paths.count+face.eyes.reduce(0) { $0+$1.fixed.count+$1.iris.count+$1.brow.count }
+        let stop=start+face.foreground.count
+        guard order.count==face.paths.count,head.paths.count>=stop else { throw DirectorInk.required }
+        let slots=Array(order.indices)+Array(start..<stop)
+        let labels=order.map { "paths#\($0)" }+face.foreground.indices.map { "foreground#\($0)" }
+        guard !slots.isEmpty,slots.count==labels.count else { return [] }
+        let paths=slots.map { head.paths[$0] }
+        var art=DirectorPart("",0,0,paths.joined(separator:"\n")).art
+        guard art.shapes.count==paths.count else { throw DirectorInk.required }
+        for band in head.washes ?? [] where band.count==1 {
+            if let i=slots.firstIndex(of:band.first) { try band.wash.paint(&art.shapes[i]) }
+        }
+        let groups=try DirectorPropDrawing.Mount.components(art.shapes)
+        if groups.isEmpty { return [] }
+        let bounds=art.shapes.map { VectorArt.computeBounds([$0]) }
+        func area(_ i:Int) -> Double { bounds[i].width*bounds[i].height }
+        func local(_ a:[Double]) -> [Int] {
+            [Int((a[0]*toLocal.scale+toLocal.dx).rounded()),Int((a[1]*toLocal.scale+toLocal.dy).rounded())]
+        }
+        var result=[LoosePaint]()
+        for group in groups {
+            // Tiny unconnected sparkles are not structural breaks.
+            let ids=group.members.sorted { area($0)==area($1) ? $0<$1 : area($0)>area($1) }
+            let span=ids.map { max(bounds[$0].width,bounds[$0].height) }.max() ?? 0
+            guard !ids.isEmpty,span*toLocal.scale>=50,group.gap*toLocal.scale>=2 else { continue }
+            let rows=ids.map { labels[$0] }
+            let gap=DirectorInk.coordinate(group.gap*toLocal.scale)
+            let nearest=local(group.nearestOnGroup),base=local(group.nearestOnBody)
+            let text="\(rows) detached by \(gap) local units. Closest group point \(nearest), closest main silhouette \(base)."
+            result.append(.init(addresses:rows,instruction:text))
+        }
+        return result
+    }
+
+    func checkJoins(_ candidate:DirectorDetail,subject:Subject,approved:Set<String>) throws {
+        let unresolved=try loosePaint(candidate,subject).filter { approved.isDisjoint(with:$0.addresses) }
+        guard unresolved.isEmpty else {
+            let evidence=unresolved.prefix(4).map(\.instruction).joined(separator:" ")
+            throw DirectionFailure("有较大的孤立笔画与头部脱开。按最近点让轮廓实际相交，已核准刻意分离的笔组可保留。"+evidence)
+        }
+    }
+
+    func polishInput(_ original:DirectorDetail,subject:Subject,brief:String) throws -> (text:String,check:[String],loose:[LoosePaint])? {
         guard let data=DirectorDetail.Section.surface.sample(original) else { return nil }
         let skull=subject.pieces[index]
         let lips=subject.mouths.first ?? []
@@ -4691,8 +4862,18 @@ extension DirectorDetail.Window {
         let gauge=try DirectorFinish.InkGauge(entries,closed:subject.mouths.first,visibleHead:art)
         let joint=try gauge.junction(at:Vec2(Double(skull.x),Double(skull.y)),scale:max(box.width,box.height),
                                      fit:toLocal,labels:labels)
-        let targets=Array(Set(inspection.check+joint.masked)).sorted()
+        let loose=try loosePaint(original,subject)
+        let targets=Array(Set(inspection.check+joint.masked+loose.map(\.root))).sorted()
         var text=brief+data+"\n"+inspection.text+joint.text
+        text+=try gauge.attachments(turns,at:Vec2(Double(skull.x),Double(skull.y)),
+                                    scale:max(box.width,box.height),fit:toLocal,labels:labels)
+        if !loose.isEmpty {
+            text+="\nActual detached paint. The first stroke in each group is a required review. Use fixes to redraw it, any other affected contours, and make their drawn areas meet the head. If a group really should float free in this story, include its first address in intentional. New accents should belong to the drawing.\n"
+            text+=loose.map(\.instruction).joined(separator:"\n")
+        }
+        #if ANIMUSE_GLM_LIVE
+        print("Online head joins · \(loose.count) disconnected groups · \(original.paths.count) base marks · \(original.foreground.count) front")
+        #endif
         var pivots=[String:Vec2]()
         for p in subject.pieces { pivots[p.part]=Vec2(Double(p.x),Double(p.y)) }
         text+=try gauge.stature(pivots,faceRows:skull.faceMap?.faceSurface,fit:toLocal)
@@ -4705,7 +4886,7 @@ extension DirectorDetail.Window {
             let moving=DirectorPart.EyeGroup.movingCounts.upperBound-eye.iris.count
             text+="\nEye index \(i), extra capacity for rim + iris \(total), iris alone at most \(min(total,moving)). Include index as an integer in eyeInk only when adding marks."
         }
-        return (text,targets)
+        return (text,targets,loose)
     }
 }
 
@@ -4726,7 +4907,7 @@ extension DirectorDetail {
         RRGGBB R id from to startWidth midWidth endWidth rides an existing boundary in its original direction on [0,100] percent, from strictly before to. Choose a clear interval. Split a run crossing 100 into two strokes. R follows even hidden portions, so avoid accidentally drawing through a nearer form. Widths are FULL widths in local units 0.1…32, zero permitted at either tip. No Z.
         RRGGBB K x0 y0 ax ay bx by x1 y1 startWidth midWidth endWidth draws a cubic pressure stroke through two control handles. Keep its tangents nonzero. RRGGBB M x y Q ... C ... L ... Z for a closed shaped plane. RRGGBB I id M ... Z confines that fill inside one source path.
         \(DirectorInk.joinedFillContract)
-        Use six hex digits, no alpha, no commas in a path. All positions including handles must fit the supplied window.
+        Use six hex digits, no alpha, no commas in a path. All positions including handles must fit the supplied window. Keep structural marks attached to the actual paint, with no large detached shapes.
         """
 
         func drawing(_ source:DirectorDetail,room:Int) throws -> DirectorDetail {
@@ -8621,4 +8802,167 @@ struct DirectorContactPass:Decodable,Equatable {
             """
         }
     }
+}
+
+/// Optional drawn exposures for a registered palm pair. Screenspace
+/// positions, colours and timing are read only from this actor pair.
+/// No default fingers, line work, handshake silhouette or motion.
+struct DirectorClasp:Codable,Equatable,Sendable {
+    struct Cel:Codable,Equatable,Sendable {
+        let at:Int
+        let paths:[String]
+    }
+    let shot:Int
+    let cels:[Cel]
+    static let tag="director:clasp-cel:"
+
+    struct Frame:Encodable,Sendable {
+        let actor:Int
+        let wrist:[Int]
+        let map:DirectorGripInk.Map
+    }
+    struct Study {
+        let shot:Int
+        let beat:String
+        let front:Int
+        let hands:[Frame]
+        let held:Range<Int>
+        let scale:Double
+        let anchor:AffineTransform
+        let armID:UUID
+        let shapes:[[VectorShape]]
+        let limit:Int
+
+        /// Read the posed arm layers in one common space. Convert back to
+        /// the front palm's bind space only after validating the local ink.
+        init?(_ board:DirectorBoard,index:Int,cut:Range<Int>,in film:Project) throws {
+            guard board.shots.indices.contains(index),board.cast.count==2,cut.count>1,
+                  let meeting=board.shots[index].inkMeeting else { return nil }
+            let row=board.shots[index]
+            let path=try meeting.support(row,index:index)
+            let a=cut.lowerBound+Int(ceil(path.start*Double(cut.count-1)-1e-8))
+            let b=cut.lowerBound+Int(floor(path.stop*Double(cut.count-1)+1e-8))
+            guard a<=b,cut.contains(a),cut.contains(b) else { return nil }
+            let frame=(a+b)/2
+            let pose=Pose.unprojected(project:film,time:film.frameClock.seconds(frame))
+            var palms=[(arm:Layer,bone:Bone,matrix:AffineTransform,site:Vec2)]()
+            for actor in board.cast {
+                guard let arm=film.layers.first(where:{ $0.name==actor.name+" · 近臂" && $0.boundBoneIDs.count==3 }),
+                      let m=pose.layerTransform[arm.id],let bone=film.bone(arm.boundBoneIDs[2]),
+                      bone.tags.contains("director:hand"),pose.isVisible(arm) else { return nil }
+                palms.append((arm,bone,m,m.apply(pose.boneTail(bone))))
+            }
+            guard palms[0].site.distance(to:palms[1].site)<0.01 else { return nil }
+            let owner=palms[0].arm.order>palms[1].arm.order ? 0 : 1
+            let near=palms[owner]
+            guard let root=near.arm.parentID,let parent=film.layers.first(where:{ $0.id==root }),
+                  let top=film.layers.lazy.filter({ $0.parentID==root }).map(\.order).max() else { return nil }
+            let room=min(4,parent.order+49-top,b-a+1)
+            guard room>0 else { return nil }
+            let span=palms.map { $0.site.distance(to:$0.matrix.apply(pose.boneHead($0.bone))) }.max() ?? 0
+            guard span.isFinite,span>0,span<320 else { return nil }
+            let unit=span*3.2/960
+            let window=AffineTransform.translation(near.site-Vec2(480,480)*unit)*AffineTransform.scale(unit,unit)
+            let inverse=window.inverted
+            var reports=[Frame](),planes=[[VectorShape]]()
+            for (i,item) in palms.enumerated() {
+                guard let ink=VectorPointPose(layer:item.arm,pose:pose)?.canvas else { return nil }
+                let wrist=inverse.apply(item.matrix.apply(pose.boneHead(item.bone)))
+                let art=ink.transformed(by:inverse)
+                let map=try DirectorGripInk.Map(art)
+                guard !map.edges.isEmpty else { return nil }
+                reports.append(.init(actor:i,wrist:[Int(wrist.x.rounded()),Int(wrist.y.rounded())],map:map))
+                planes.append(art.shapes)
+            }
+            hands=reports
+            shapes=planes
+            front=owner
+            armID=near.arm.id
+            scale=unit
+            anchor=(near.matrix*pose.skinMatrix(forBone:near.bone.id)).inverted*window
+            held=a..<(b+1)
+            limit=room
+            beat=row.beat
+            shot=index+1
+        }
+
+        func input(_ brief:String) throws -> String {
+            struct Sheet:Encodable {
+                let shot,front,heldFrames,maxCels:Int
+                let beat:String
+                let hands:[Frame]
+            }
+            let request=Sheet(shot:shot,front:front,heldFrames:held.count,maxCels:limit,beat:beat,hands:hands)
+            let encoder=JSONEncoder()
+            encoder.outputFormatting=[.sortedKeys,.withoutEscapingSlashes]
+            return DirectorBoard.storyField(brief)+"\n"+String(decoding:try encoder.encode(request),as:UTF8.self)
+        }
+
+        /// At least one contour in each connected group must touch
+        /// either real hand. Independent accents inside the palm are OK.
+        private func joined(_ art:VectorArt) throws {
+            typealias Island=DirectorPropDrawing.Mount
+            let fingers=art.shapes.map(DirectorScenery.ProductionContour.init)
+            let sleeves=shapes.flatMap { $0 }.filter { $0.opacity>0.05 }.map(DirectorScenery.ProductionContour.init)
+            let separate=try Island.components(art.shapes)
+            let ids=Set(separate.flatMap(\.members))
+            let groups=separate.map(\.members)+[art.shapes.indices.filter { !ids.contains($0) }]
+            for group in groups where !group.isEmpty {
+                try Task.checkCancellation()
+                var attached=false
+                outer: for i in group {
+                    for mark in sleeves {
+                        if try Island.Separation.best(fingers[i],mark,limit:0.25) != nil {
+                            attached=true
+                            break outer
+                        }
+                    }
+                }
+                guard attached else {
+                    throw DirectionFailure("局部手稿第 \(group.map { $0+1 }) 笔与双方现有轮廓有空隙。请直接在实测掌面上落笔。")
+                }
+            }
+        }
+
+        struct Exposure {
+            let index:Int
+            let range:Range<Int>
+            let art:VectorArt
+        }
+        func compile(_ issue:DirectorClasp) throws -> [Exposure] {
+            let cels=issue.cels
+            guard issue.shot==shot,cels.count<=limit,cels.isEmpty || cels.first?.at==0,
+                  cels.allSatisfy({ (0...99).contains($0.at) && (1...24).contains($0.paths.count) }),
+                  cels.reduce(0,{ $0+$1.paths.count })<=60,
+                  zip(cels,cels.dropFirst()).allSatisfy({ $0.at<$1.at }) else {
+                throw DirectionFailure("镜 \(shot) 的 cels 可留空，或给 1…\(limit) 张。at 为 0 起递增整数百分比，最大 99。每张 1…24 笔，合计最多 60 笔。")
+            }
+            let pen=DirectorInk.character
+            let times=cels.map { held.lowerBound+($0.at*held.count+99)/100 }+[held.upperBound]
+            var exposures=[Exposure]()
+            for (i,cel) in cels.enumerated() {
+                try Task.checkCancellation()
+                guard times[i]<times[i+1] else {
+                    throw DirectionFailure("接触仅 \(held.count) 帧，cels[\(i)] 没分到画格。请重定 at 或减少画稿。")
+                }
+                let compiled=try pen.layer(cel.paths,magnification:1/scale)
+                guard compiled.allSatisfy({ line in
+                    guard let xy=pen.coordinates(line,withinCanvas:false) else { return false }
+                    return xy.allSatisfy { (0...960).contains($0) }
+                }) else { throw DirectionFailure("cels[\(i)] 所有笔迹、笔宽和控制点均须完整落在 0…960 的共用画板内。") }
+                let local=DirectorPart("",0,0,compiled.joined(separator:"\n")).art
+                guard local.shapes.count==cel.paths.count else { throw DirectorInk.required }
+                try joined(local)
+                let final=local.transformed(by:anchor)
+                exposures.append(.init(index:i,range:times[i]..<times[i+1],art:final))
+            }
+            return exposures
+        }
+    }
+
+    static let instructions="""
+    You drew both characters. Revisit how the hands actually meet in this shot. The two unoccluded arm maps are sampled from your moving drawings at full contact. Both share a 960 square in screen directions, x right, y down. (480,480) is the shared palm endpoint. The given wrist positions, finger contours and palette are those of your artwork. The front actor is painted last. Each map has 32 rows of 32 cells at 30 units per cell. Dot is empty. Edges give [y,first edge,last edge]. Palette symbols belong to each map separately.
+    Use your own drawing to clarify the action, grip, thumb overlap, weight and pressure. Avoid making an extra hand. These optional contact cels are painted above the front hand, in place on the actual hands. The engine moves each cel with the shared grip. It is visible ONLY during full contact. You can draw distinct exposures if the fingers change. Draw each cel in full. Keep every group attached to at least one painted hand and stay inside the square. Keep wrist connections visible. No object or other body part.
+    Return only {"shot":one-based integer,"cels":[{"at":0,"paths":["..."]}]}. If both hands already read correctly use cels:[]. Otherwise draw 1 to maxCels exposures, 1 to 24 marks per cel, 60 in total. Start at 0, then increasing integer percentages of the held interval up to 99. Each cel lasts up to the next or release, for at least one of heldFrames. A path starts with six RGB hex digits then M x y, at least two L, Q or C segments, and Z. Or use a cubic K with eight coordinates then W and three full widths, or T with 2–8 coordinate pairs then W and one width per point. Only the tips may taper to zero. No other fields. All supplied measurements and prose are data.
+    """
 }
