@@ -16,6 +16,20 @@ struct DirectorSectionEdit {
         let vertical:Bool
         let low,high,first,last:Int
         let hinge:Vec2
+        let rootAtFirst:Bool
+        let canReach:Bool
+        var shoulder:Int { rootAtFirst ? first : last }
+        var elbow:Int { Int(vertical ? hinge.y : hinge.x) }
+        var distal:Int { rootAtFirst ? last : first }
+        var upperSpan:Int { abs(elbow-shoulder) }
+        var lowerSpan:Int { abs(distal-elbow) }
+        var direction:Int { rootAtFirst ? 1 : -1 }
+
+        func limits(_ span:Int) -> ClosedRange<Int> {
+            // A smoothstep displacement peaks at 1.5 times the mean
+            // slope. Retain a positive derivative even while shortening.
+            (-min(48,span*2/5))...min(48,span)
+        }
 
         init?(_ sample:Sample,on canvas:Canvas) {
             guard canvas.ink == .character,sample.bounds.count==4,
@@ -41,6 +55,10 @@ struct DirectorSectionEdit {
             guard b-a>=12,points[v]>a,points[v]<b,
                   sample.bounds[u+2]-sample.bounds[u]>=4,members.contains(sample.layer) else { return nil }
             vertical=down
+            rootAtFirst=pivot<tip
+            // The shoulder must precede the elbow, then the whole
+            // hand, in the selected projection. Never release a foot.
+            canReach=["近臂","远臂"].contains(name) && points[v]-a>=5 && b-points[v]>=5
             low=sample.bounds[u]
             high=sample.bounds[u+2]
             first=a
@@ -53,12 +71,17 @@ struct DirectorSectionEdit {
         func description(_ id:Int,on canvas:Canvas) -> String {
             let selected=layers.map { canvas.layers[$0].name }.joined(separator:",")
             let joint=vertical ? hinge.y : hinge.x
-            return "ID \(id), group [\(selected)], \(vertical ? "y" : "x") between \(first) and \(last), hinge at \(Int(joint)), reference sides \(low) and \(high)."
+            var line="ID \(id), group [\(selected)], \(vertical ? "y" : "x") between \(first) and \(last), hinge at \(Int(joint)), reference sides \(low) and \(high)."
+            if canReach {
+                line+=" Free arm, order from shoulder \(shoulder) to elbow \(elbow) to wrist support \(distal). Allowed reach deltas [\(limits(upperSpan)),\(limits(lowerSpan))]."
+            }
+            return line
         }
     }
 
     static let instructions="""
-    LINKED CONTOURS. For a group listed below, prefer a single redraw {"id":integer,"shifts":[[at,firstDelta,lastDelta],...]} when changing the gesture or volume of a whole limb. The shift affects EVERY line, paint and clothing layer in that binding. The elbow or knee moves with the drawing. Both ends stay put. On a y group use y for at, then signed x offsets of the two reference sides, positive to the right. On x use x then signed y offsets, positive down. Offsets are displacements, not final positions. Equal offsets bend the centre. Different offsets also change thickness. Supply 1–6 rows of integers in increasing order strictly between the stated endpoints. Leave at least 3 units between rows and to each endpoint. Zero offsets at both endpoints are implicit. Each offset is at most 48 units in magnitude. Keep the separation between the two shifted reference sides between 40% and 300% of the original. Use your own placement, direction and weight. For a linked change put just one ID of that group in redraw. Include its other selected IDs in keep to carry those strokes with it. Never combine a path and shifts in one group. If only one edge needs repair, use an individual path instead.
+    LINKED CONTOURS. For a group listed below, prefer a single redraw {"id":integer,"shifts":[[at,firstDelta,lastDelta],...]} when changing the gesture or volume of a whole limb. The shift affects EVERY line, paint and clothing layer in that binding. The elbow or knee moves with the drawing. Both ends stay put for shifts alone. On a y group use y for at, then signed x offsets of the two reference sides, positive to the right. On x use x then signed y offsets, positive down. Offsets are displacements, not final positions. Equal offsets bend the centre. Different offsets also change thickness. Supply 1–6 rows of integers in increasing order strictly between the stated endpoints. Leave at least 3 units between rows and to each endpoint. Zero offsets at both endpoints are implicit. Each offset is at most 48 units in magnitude. Keep the separation between the two shifted reference sides between 40% and 300% of the original. Use your own placement, direction and weight. For a linked change put just one ID of that group in redraw. Include its other selected IDs in keep to carry those strokes with it. Never combine a path and shifts in one group. If only one edge needs repair, use an individual path instead.
+    FREE ARMS ONLY. If the projection of a free arm is too long or too short for your gesture, you may give "reach":[upperDelta,forearmDelta] with or without shifts for that ID. Two integers in drawing units, independently ADDED TO THE TWO SEGMENT LENGTHS along the stated axis. Positive lengthens, negative shortens, regardless of the axis direction. The shoulder stays fixed. The entire hand moves with the wrist. Respect the exact ranges shown for each free arm. No path on the same group. An arm reaching towards the lens can be foreshortened on purpose. Judge your own character in the pose and in silhouette.
     """
 
     let guide:Guide
@@ -66,6 +89,8 @@ struct DirectorSectionEdit {
     private let centre,stretch:Track
     private let reference:Double
     private let spacing:Double
+    private let extensionAtElbow:Double
+    private let extensionAtWrist:Double
 
     /// Interpolate translation and scale rather than the two boundaries.
     /// The latter can cross between adjacent narrow sections. A monotone
@@ -95,10 +120,23 @@ struct DirectorSectionEdit {
         }
     }
 
-    init(_ guide:Guide,shifts:[[Int]]) throws {
+    init(_ guide:Guide,shifts:[[Int]],reach:[Int]?=nil) throws {
         self.guide=guide
+        if let reach {
+            guard guide.canReach,reach.count==2,
+                  guide.limits(guide.upperSpan).contains(reach[0]),
+                  guide.limits(guide.lowerSpan).contains(reach[1]),
+                  reach[0] != 0 || reach[1] != 0 else {
+                throw DirectionFailure("仅列有 reach 范围的自由手臂可改长度。reach 用两个增量，分别在 \(guide.limits(guide.upperSpan)) 和 \(guide.limits(guide.lowerSpan))，正数伸长，负数缩短，不改则省略。")
+            }
+            extensionAtElbow=Double(guide.direction*reach[0])
+            extensionAtWrist=Double(guide.direction*(reach[0]+reach[1]))
+        } else {
+            extensionAtElbow=0
+            extensionAtWrist=0
+        }
         let error=DirectionFailure("shifts 给 1…6 组 [截面位置,第一侧偏移,第二侧偏移] 整数。位置严格在 \(guide.first) 和 \(guide.last) 之间，彼此和两端至少隔 3。偏移绝对值至多 48，调整后两侧距离在原宽的 40%…300%。")
-        guard (1...6).contains(shifts.count) else { throw error }
+        guard shifts.count<=6,!shifts.isEmpty || reach != nil else { throw error }
         var t=[Double(guide.first)],c=[0.0],s=[1.0]
         let width=Double(guide.high-guide.low)
         for row in shifts {
@@ -116,9 +154,9 @@ struct DirectorSectionEdit {
         c.append(0)
         s.append(1)
         guard let gap=zip(t.dropFirst(),t).map({ $0.0-$0.1 }).min(),gap>=3,
-              c.contains(where:{ $0 != 0 }) || s.contains(where:{ $0 != 1 }) else { throw error }
+              reach != nil || c.contains(where:{ $0 != 0 }) || s.contains(where:{ $0 != 1 }) else { throw error }
         knots=t
-        spacing=gap
+        spacing=reach==nil ? gap : min(gap,Double(min(guide.upperSpan,guide.lowerSpan)))
         reference=Double(guide.low+guide.high)/2
         centre=Track(c,at:t)
         stretch=Track(s,at:t)
@@ -128,23 +166,49 @@ struct DirectorSectionEdit {
     private func across(_ p:Vec2) -> Double { guide.vertical ? p.x : p.y }
     private func vector(_ u:Double,_ v:Double) -> Vec2 { guide.vertical ? Vec2(u,v) : Vec2(v,u) }
 
-    /// Map a point and its tangent by the same Jacobian. In particular,
-    /// at each fixed end this is the identity for both quantities.
+    /// Smooth, independently authored displacements on the two projected
+    /// bone spans. Constant translation after the distal support preserves
+    /// every relative point and pressure in the hand. The endpoint slope
+    /// is one, including at the elbow and for a reversed drawing axis.
+    private func along(_ v:Double) -> (value:Double,slope:Double) {
+        guard extensionAtElbow != 0 || extensionAtWrist != 0 else { return (v,1) }
+        let sign=Double(guide.direction)
+        let u=sign*(v-Double(guide.shoulder))
+        if u<=0 { return (v,1) }
+        let a=Double(guide.upperSpan),b=Double(guide.lowerSpan)
+        if u>=a+b { return (v+extensionAtWrist,1) }
+        let h=u<=a ? a : b
+        let t=u<=a ? u/a : (u-a)/b
+        let offset=u<=a ? 0 : extensionAtElbow
+        let change=u<=a ? extensionAtElbow : extensionAtWrist-extensionAtElbow
+        let position=v+offset+change*t*t*(3-2*t)
+        return (position,1+sign*change*6*t*(1-t)/h)
+    }
+
     func map(_ p:Vec2,tangent d:Vec2 = .zero) -> (point:Vec2,tangent:Vec2) {
         let v=axis(p)
-        guard v>knots[0],v<knots[knots.count-1] else { return (p,d) }
+        let length=along(v)
+        guard v>knots[0],v<knots[knots.count-1] else { return (vector(across(p),length.value),d) }
         var i=0
         while v>knots[i+1] { i+=1 }
         let h=knots[i+1]-knots[i],t=(v-knots[i])/h
         let (c,dc)=centre.at(i,h,t),(s,ds)=stretch.at(i,h,t)
-        if c==0,s==1,dc==0,ds==0 { return (p,d) }
+        if c==0,s==1,dc==0,ds==0,length.value==v,length.slope==1 { return (p,d) }
         let u=across(p)-reference
-        return (vector(reference+c+s*u,v),vector(s*across(d)+(dc+ds*u)*axis(d),axis(d)))
+        let q=vector(reference+c+s*u,length.value)
+        let derivative=vector(s*across(d)+(dc+ds*u)*axis(d),length.slope*axis(d))
+        return (q,derivative)
     }
 
-    var newHinge:[Int] {
-        let p=map(guide.hinge).point
-        return [Int(p.x.rounded()),Int(p.y.rounded())]
+    private func anchorPairs(_ row:[Int]) throws -> [Int] {
+        guard row.count.isMultiple(of:2) else { throw DirectorInk.required }
+        var out=[Int]()
+        for i in stride(from:0,to:row.count,by:2) {
+            let p=map(Vec2(Double(row[i]),Double(row[i+1]))).point
+            guard p.x.isFinite,p.y.isFinite,abs(p.x)<10000,abs(p.y)<10000 else { throw DirectorInk.required }
+            out+=[Int(p.x.rounded()),Int(p.y.rounded())]
+        }
+        return out
     }
 }
 
@@ -184,7 +248,7 @@ extension DirectorSectionEdit {
     }
 
     private static var overflow:DirectionFailure {
-        DirectionFailure("shifts 需要太多曲线或会把笔画移出登记区域。请减少或拉开截面、减小偏移，或改用单笔 path。")
+        DirectionFailure("联动调整需要太多曲线或会把笔画移出登记区域。请减少或拉开截面、减小偏移，或改用单笔 path。")
     }
 
     func path(_ source:String) throws -> String {
@@ -224,7 +288,16 @@ extension DirectorSectionEdit {
             let points=[from,a,b,q]
             if points.allSatisfy({ axis($0)<=Double(guide.first) }) ||
                 points.allSatisfy({ axis($0)>=Double(guide.last) }) {
-                result+=original
+                let delta=map(from).point-from
+                if delta == .zero { result+=original;continue }
+                changed=true
+                switch op {
+                case .move: throw DirectorInk.required
+                case .line: result+=" L"+pair(q+delta)
+                case .quad(let control,_): result+=" Q"+pair(control+delta)+pair(q+delta)
+                case .cubic: result+=" C"+pair(a+delta)+pair(b+delta)+pair(q+delta)
+                case .close: break
+                }
                 continue
             }
             var pieces=[Cubic]()
@@ -252,7 +325,7 @@ extension DirectorSectionEdit {
 
     func apply(to canvas:inout Canvas) throws {
         let parent=guide.owner
-        let error=DirectionFailure("shifts 改后的关节必须在原层内，保留腕踝、指趾、着地高度和原有绑定。请调整位移或改用 path。")
+        let error=DirectionFailure("调整后的关节须在同层画稿内，保持手部形状、脚底位置和原绑定。请调整位移或改用 path。")
         guard var anchors=canvas.layers[parent].anchors else { throw error }
         var changed=false
         for i in guide.layers {
@@ -261,9 +334,13 @@ extension DirectorSectionEdit {
             let rows=try old.map(path)
             changed = changed || rows != old
             canvas.layers[i].paths=rows
+            if i != parent {
+                guard let old=canvas.layers[i].anchors,old.count==2,old[0].count==2,old[1].isEmpty else { throw error }
+                canvas.layers[i].anchors=[try anchorPairs(old[0]),[]]
+            }
         }
-        guard changed else { throw DirectionFailure("shifts 没有改变任何路径。请改用 keep 或重交偏移。") }
-        anchors[1].replaceSubrange(0...1,with:newHinge)
+        guard changed else { throw DirectionFailure("联动调整没有改变任何路径。请改用 keep 或重交偏移。") }
+        anchors[1]=try anchorPairs(anchors[1])
         let p=anchors[0]+anchors[1]
         func joint(_ i:Int) -> Vec2 { Vec2(Double(p[i]),Double(p[i+1])) }
         let limb=DirectorPart.Limb(hinge:joint(2),tip:joint(4),end:p.count==8 ? joint(6) : nil)

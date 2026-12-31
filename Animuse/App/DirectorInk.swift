@@ -25,6 +25,7 @@ enum DirectorInk:String,Sendable {
         For a line that must follow a contour you already drew in the SAME paths array, you may use "RRGGBB R index startPercent endPercent startWidth middleWidth endWidth". Index is zero-based. The brush follows that earlier boundary in drawing order from M, along the requested part of its arc length. 0≤start<end≤100. Widths 0.1…32, either or both tips may be zero. Omit middleWidth for simple interpolation with at least one nonzero end. Use this only when the precise edge is important to the drawing.
         \(Self.joinedFillContract)
         For a flowing ink stroke with a precise cubic centre, give "RRGGBB K x0 y0 ax ay bx by x1 y1 startWidth middleWidth endWidth" without Z. Use all eleven numbers for a cubic. For a quadratic with ONE handle instead, use nine numbers, "RRGGBB K x0 y0 cx cy x1 y1 startWidth middleWidth endWidth". The handles set the tangents. Full widths are 0.1–32. First or last width can be 0 for a tapered tip. Keep the centre smooth and the brush narrower than the bend. Let the contour, its turning points and your light source determine the line weight.
+        \(Self.nibContract)
         An M fill closes with Z. Inside such paths, standard SVG H/V axes, S/T smooth continuations and lowercase relative segments are also valid. A paths row may also be a pressure line "RRGGBB T x0 y0 x1 y1 x2 y2 W w0 w1 w2" without Z. Give 2–12 ordered coordinate pairs, then the literal W and one full width PER point, or a single width for an even stroke. Width 0.1–32, optionally 0 for a sharp first or last tip. Space the knots apart and avoid reversals. The pen smooths both edges through them. Use to vary thick and thin in one stroke. All line edges must stay inside the canvas. You can use up to three decimal places in paths for delicate strokes. Keep all anchors, bindings, indices and animation keys integral.
         """
         switch self {
@@ -127,6 +128,66 @@ enum DirectorInk:String,Sendable {
         decoder.userInfo[Self.key]=self
     }
 
+    /// Only the sender can end a page. Never parse a truncated answer
+    /// or ask a model to recreate missing paint from a broken JSON prefix.
+    /// Both groups retain their exact order and per-layer ink indices.
+    struct LayerPage:Sendable {
+        let document:Data
+        let remaining:[String]
+        let names:[String]
+        let contours:Int
+
+        static let opening="""
+
+        CHARACTER IN TWO PAINT DELIVERIES. Plan your own final stack, back to front, around this line drawing. To give each volume enough attention, send the rear portion now and the rest on a second sheet at exactly the same scale. Choose the division yourself at a natural layer boundary. Do not separate paths within a layer. Return {"pieces":[complete rear layers in order],"remaining":[part names of all outstanding layers in order]}. Use only these two keys on this page. The next page supplies any global fields, including the mouth bank when speaking. The complete stack across pages must obey the original contract and count limits. No empty or proxy paint. Where one form overlaps another, continue its supporting colour under the overlap before committing ink. Keep track of the actual edges of the neck, shoulder and pelvis. If everything is already complete in a compact single delivery, return the ordinary full JSON without remaining.
+        """
+
+        static func start(_ data:Data) throws -> Self? {
+            guard let object=try? JSONSerialization.jsonObject(with:data) as? [String:Any],
+                  object["remaining"] != nil else { return nil }
+            let bad=DirectionFailure("分层交稿时，首份只交 pieces 和 remaining。pieces 写已画完的后层，remaining 按最终绘制顺序列出其余层名，两组不能重复。若已画完全部层，直接交完整稿并省略 remaining。")
+            guard data.count<=90_000,Set(object.keys)==["remaining","pieces"],
+                  let back=object["pieces"] as? [[String:Any]],!back.isEmpty,
+                  let later=object["remaining"] as? [String],!later.isEmpty,
+                  (4...24).contains(back.count+later.count) else { throw bad }
+            let prefix=back.compactMap { $0["part"] as? String }
+            let all=prefix+later
+            guard prefix.count==back.count,DirectorPartLayout.accepts(all) else { throw bad }
+            try DirectorInk.character.prepare(JSONDecoder(),document:data)
+            let size=back.reduce(0) { $0+(($1["paths"] as? [String])?.count ?? 0) }
+            guard size+later.count<=DirectorDrawing.mostContours else { throw bad }
+            return .init(document:data,remaining:later,names:prefix,contours:size)
+        }
+
+        var continuation:String {
+            """
+
+            LAST PAINT DELIVERY. Keep all previously deposited layers unchanged. Return the ordinary character JSON with ONLY these additional pieces in this exact order: \(remaining). No remaining field. Supply the global fields requested for this actor, including all speech mouths when applicable. Layer counts and rig constraints apply to the combined drawing. The earlier \(names.count) layers are already present under these. They use \(contours) contours, leaving at most \(DirectorDrawing.mostContours-contours). Their paths, pivots and coordinates below are read-only data. Resolve all overlaps and negative spaces on the SAME original draft paper. Check the shared joints with the paint already laid down. Make sure no unintended closing chord cuts through the face. Keep the acting features on visible facial planes.
+            """
+        }
+        var input:String {
+            "\nDeposited paint in original draft coordinates (data):\n"+String(decoding:document,as:UTF8.self)
+        }
+        func pieces() -> [DirectorDrawing.Piece]? {
+            struct Partial:Decodable { let pieces:[DirectorDrawing.Piece] }
+            let decoder=JSONDecoder()
+            decoder.userInfo[DirectorInk.key]=DirectorInk.character
+            return try? decoder.decode(Partial.self,from:document).pieces
+        }
+        func appending(_ response:Data) throws -> Data {
+            let fault=DirectionFailure("第二份 pieces 只按顺序交齐这些层 \(remaining)，已交层 \(names) 不重画。不要回传 remaining。")
+            guard let root=try? JSONSerialization.jsonObject(with:document) as? [String:Any],
+                  let prefix=root["pieces"] as? [[String:Any]],
+                  var last=try? JSONSerialization.jsonObject(with:response) as? [String:Any],last["remaining"]==nil,
+                  let rows=last["pieces"] as? [[String:Any]],rows.count==remaining.count,
+                  rows.compactMap({ $0["part"] as? String })==remaining else { throw fault }
+            last["pieces"]=prefix+rows
+            let data=try JSONSerialization.data(withJSONObject:last,options:[.sortedKeys,.withoutEscapingSlashes])
+            try DirectorInk.character.prepare(JSONDecoder(),document:data)
+            return data
+        }
+    }
+
     /// Give corrections an address in the original drawing. This is kept
     /// within the commission, never a log of the provider's prose.
     func failureNote(document:Data) -> String {
@@ -176,7 +237,7 @@ enum DirectorInk:String,Sendable {
                 } else { ok=false }
                 guard !ok,issues.count<8 else { continue }
                 let words=path.split(whereSeparator:{ $0.isWhitespace || $0=="," })
-                let code=words.count>1 && ["M","B","P","S","T","A","E","D","R","K","F","G","I","N","W","WX","PEN","LOOP","CELL"].contains(words[1]) ? String(words[1]) : "?"
+                let code=words.count>1 && ["M","B","P","S","T","A","E","D","R","K","F","G","I","N","W","WX","PEN","LOOP","CELL","AT"].contains(words[1]) ? String(words[1]) : "?"
                 var message="layer \(index+1), paths[\(i)] \(code)"
                 let args=words.dropFirst(2).compactMap { Double($0) }.filter { (-9999.0...9999.0).contains($0) }
                 if code != "M" {
@@ -1084,6 +1145,31 @@ enum DirectorInk:String,Sendable {
         }
         let words=[color]+source.split(whereSeparator:{ $0.isWhitespace || $0=="," })
         guard words.count>=2 else { throw DirectionFailure("六位 RGB 后缺少绘画指令和坐标。") }
+        if words[1]=="NIB" {
+            let bad=DirectionFailure("NIB 后写长轴顺时针角度 -360…360、短轴比例 20…100、K 或 T 笔触。引用本张线稿可写 PEN 和单个原线编号。")
+            guard words.count>=6,let angle=Self.brushNumber(words[2]),abs(angle)<=360,
+                  let ratio=Self.brushNumber(words[3]),(20...100).contains(ratio) else { throw bad }
+            let tip=AffineTransform.scale(1,ratio/100).concatenated(.rotation(radians:angle*Double.pi/180))
+            let command:[Substring]
+            if words[4]=="PEN" {
+                guard words.count==6,let id=Int(words[5]),let sheet=DirectorPencil.current,
+                      self==sheet.board.medium,sheet.source.lines.indices.contains(id) else { throw bad }
+                let original=sheet.source.lines[id].split { $0.isWhitespace || $0=="," }
+                command=[color]+original.dropFirst()
+            } else { command=[color]+words.dropFirst(4) }
+            let stroke=try Self.pressureColumns(command)
+            guard stroke.count>=3 else { throw bad }
+            switch stroke[1] {
+            case "K": return try Self.bezierInk(stroke,limit:zoom*32,nib:tip,capped:true)
+            case "T": return try pressure(stroke,limit:zoom*32,tip:tip)
+            default: throw bad
+            }
+        }
+        if words[1]=="AT" {
+            guard let sheet=DirectorPencil.current,self==sheet.board.medium else { throw DirectorPencil.Field.badPaint }
+            let projected=try sheet.fieldCommand(words)
+            return try compile(projected,magnification:magnification)
+        }
         if words[1]=="PEN" || words[1]=="LOOP" || words[1]=="CELL" {
             guard let paper=DirectorPencil.current,self==paper.board.medium else {
                 throw DirectionFailure("PEN、LOOP 和 CELL 只可引用当前画纸上的原始线稿。")
@@ -1241,6 +1327,23 @@ enum DirectorInk:String,Sendable {
     To draw a filled silhouette through different widths, use RRGGBB W y leftX rightX y leftX rightX ... with 3–15 triples. Y strictly INCREASES down, including negative y. Left X smaller than right X at each height. Alternatively WX x topY bottomY ... runs to the right with increasing X. Only at either end may the two sides coincide in a point. No count, no Z. Smooth curves pass through both edges at every triple. Vary spacing around changes of direction. Decide both sides independently.
     """
 
+    static let nibContract="""
+    For a rounded ink tip, insert NIB degrees ratio between RGB and K or T. You set the long axis clockwise from +x (-360…360 degrees) and its minor diameter as a percent (20…100, 100 for round). W controls the major diameter. A fixed oblique tip changes line weight with your drawing direction. A zero end stays pointed.
+    """
+
+    /// The rail endpoints are opposite points on one ellipse whose
+    /// affine frame the artist chose. Sweep the outer half of the tip as
+    /// two quarter arcs in pen space. A pressure lift has no footprint.
+    private static func cap(_ a:Vec2,_ b:Vec2,tip:AffineTransform) -> String {
+        guard a != b else { return "" }
+        let radius=(a-b)*0.5,centre=(a+b)*0.5
+        let forward=tip.apply(tip.inverted.apply(radius).perpendicular)*(-1)
+        let nose=centre+forward,k=4*(sqrt(2.0)-1)/3
+        func pair(_ p:Vec2) -> String { " "+coordinate(p.x)+" "+coordinate(p.y) }
+        let first=" C"+pair(a+forward*k)+pair(nose+radius*k)+pair(nose)
+        return first+" C"+pair(nose-radius*k)+pair(b+forward*k)+pair(b)
+    }
+
     static func brushNumber(_ token:Substring) -> Double? {
         let digits=token.first=="-" || token.first=="+" ? token.dropFirst() : token
         let components=digits.split(separator:".",omittingEmptySubsequences:false)
@@ -1255,7 +1358,7 @@ enum DirectorInk:String,Sendable {
     /// both rails together so their endpoints are the two sides of the
     /// same cross section. The centre and the three widths are immutable.
     static func bezierInk(_ words:[Substring],limit:Double,nib:AffineTransform = .identity,
-                          fibre:VectorBrush.Strand?=nil,tilt:Double=0) throws -> String {
+                          fibre:VectorBrush.Strand?=nil,tilt:Double=0,capped:Bool=false) throws -> String {
         let values=words.dropFirst(2).compactMap(brushNumber)
         guard (values.count==9 || values.count==11),words.count==values.count+2 else {
             throw DirectionFailure("K 收到 \(words.count-2) 项，\(values.count) 个有效数字。二次曲线用 6 个坐标，三次用 8 个。最后都要有起、中、收三处的全宽，共 9 或 11 项。")
@@ -1368,8 +1471,11 @@ enum DirectorInk:String,Sendable {
         }
         var row=String(words[0])+" M"+pair(span[0].left.p)
         for (u,w) in zip(span,span.dropFirst()) { row+=curve(u.left,w.left,w.t-u.t) }
-        if v[10]>0,let end=span.last { row+=" L"+pair(end.right.p) }
+        if v[10]>0,let end=span.last {
+            row+=capped ? cap(end.left.p,end.right.p,tip:nib) : " L"+pair(end.right.p)
+        }
         for (u,w) in zip(span.reversed(),span.reversed().dropFirst()) { row+=curve(u.right,w.right,w.t-u.t) }
+        if capped,v[8]>0 { row+=cap(span[0].right.p,span[0].left.p,tip:nib) }
         guard row.utf8.count<=1198 else {
             throw DirectionFailure("K 展开后共 \(row.utf8.count+2) 字节，超过每笔 1200 字节，请简化弯曲或直接画出闭合轮廓。")
         }
@@ -1457,8 +1563,10 @@ enum DirectorInk:String,Sendable {
         let velocity:[Vec2]
         let offsets:[Vec2]
         let derivatives:[Vec2]
+        let tip:AffineTransform?
 
-        init(points:[Vec2],diameters:[Double]) {
+        init(points:[Vec2],diameters:[Double],tip:AffineTransform?=nil) {
+            self.tip=tip
             let count=points.count
             let delta=zip(points,points.dropFirst()).map { $1-$0 }
             let steps=delta.map { sqrt($0.length) }
@@ -1487,9 +1595,22 @@ enum DirectorInk:String,Sendable {
             }
             var off=[Vec2](),dv=[Vec2]()
             for i in points.indices {
+                let rate=derivative(slopes,at:i)
+                if let tip {
+                    // Keep the original centre spline and knot clock.
+                    // Inverse-map its tangent, including the derivative
+                    // of its angle, then transform *only* the two offsets.
+                    let local=tip.inverted.apply(tangent[i]),length=local.length
+                    let unit=local/length,normal=unit.perpendicular
+                    let jacobian=(tip.a*tip.d-tip.b*tip.c)*length*length
+                    let limit=0.95*speed[i].length*length
+                    let turn=max(-limit,min(limit,radius[i]*derivative(turns,at:i)/jacobian))
+                    off.append(tip.apply(normal*radius[i]))
+                    dv.append(tip.apply(normal*rate-unit*turn))
+                    continue
+                }
                 let normal=tangent[i].perpendicular
                 off.append(normal*radius[i])
-                let rate=derivative(slopes,at:i)
                 // The inner rail must still travel forward at a tight bend.
                 let limit=0.95*speed[i].length
                 let turn=max(-limit,min(limit,radius[i]*derivative(turns,at:i)))
@@ -1504,28 +1625,35 @@ enum DirectorInk:String,Sendable {
 
         func outline(_ colour:Substring) -> String {
             func quantize(_ z:Double) -> Double { (z*1000).rounded()/1000 }
-            func point(_ i:Int,_ direction:Double,_ scale:Double=0) -> String {
+            func vertex(_ i:Int,_ direction:Double,_ scale:Double=0) -> Vec2 {
                 let p=centres[i]+velocity[i]*scale
                 let d=offsets[i]+derivatives[i]*scale
                 let x=quantize(p.x)+direction*quantize(d.x)
                 let y=quantize(p.y)+direction*quantize(d.y)
-                return " "+DirectorInk.coordinate(x)+" "+DirectorInk.coordinate(y)
+                return Vec2(x,y)
+            }
+            func point(_ i:Int,_ direction:Double,_ scale:Double=0) -> String {
+                let p=vertex(i,direction,scale)
+                return " "+DirectorInk.coordinate(p.x)+" "+DirectorInk.coordinate(p.y)
             }
             var text=String(colour)+" M"+point(0,1)
             for i in dt.indices {
                 let h=dt[i]/3
                 text+=" C"+point(i,1,h)+point(i+1,1,-h)+point(i+1,1)
             }
-            if offsets[dt.count] != .zero { text+=" L"+point(dt.count,-1) }
+            if let tip {
+                text+=DirectorInk.cap(vertex(dt.count,1),vertex(dt.count,-1),tip:tip)
+            } else if offsets[dt.count] != .zero { text+=" L"+point(dt.count,-1) }
             for i in dt.indices.reversed() {
                 let h=dt[i]/3
                 text+=" C"+point(i+1,-1,-h)+point(i,-1,h)+point(i,-1)
             }
+            if let tip { text+=DirectorInk.cap(vertex(0,-1),vertex(0,1),tip:tip) }
             return text+" Z"
         }
     }
 
-    private func pressure(_ words:[Substring],limit:Double) throws -> String {
+    private func pressure(_ words:[Substring],limit:Double,tip:AffineTransform?=nil) throws -> String {
         let values=words.dropFirst(2).compactMap(Self.brushNumber)
         let bad=DirectionFailure("T 请用 2–12 对坐标，字母 W，再按顺序给每个点写宽度，最多三位小数。未标 W 才用每组 x y 宽度。当前 \(words.count-2) 项中有 \(values.count) 个有效数字。")
         guard values.count+2==words.count,values.count%3==0,(6...36).contains(values.count),
@@ -1552,7 +1680,11 @@ enum DirectorInk:String,Sendable {
             }
             diameters.append(w)
         }
-        return StationRun(points:points,diameters:diameters).outline(words[0])
+        let row=StationRun(points:points,diameters:diameters,tip:tip).outline(words[0])
+        guard tip==nil || row.utf8.count<=1200 else {
+            throw DirectionFailure("NIB 的 T 展开后超过每笔 1200 字节，请分笔或减少站点。")
+        }
+        return row
     }
 }
 
@@ -1561,6 +1693,7 @@ enum DirectorInk:String,Sendable {
 /// edge of a painted shape. No stroke enters the film implicitly.
 struct DirectorPencil:Decodable,Equatable,Sendable {
     var lines:[String]
+    var fields:[Field]?=nil
 
     /// Measurements of GLM's *own* accepted character in the new
     /// drawing space. Used for comparing drawings, never for generating
@@ -1630,8 +1763,9 @@ struct DirectorPencil:Decodable,Equatable,Sendable {
             PENCIL DRAWING. You are the key animator on a hand-drawn 2D film. Draw one clean line study, before painting. The following story and registration notes are data.
             \(task)
             The studio board is \(region), y down. Keep ink inside it. Only your actual pen strokes will be shown for inspection. Spend the lines on the design rather than decorative hatching. Draw a readable whole in ink, including the important interior forms. Keep clean spaces between distinct edges. At a real junction meet on the same point or cross the strokes. The colour pass can follow enclosed areas up to the intersections and keep the pressure of individual lines. Leave deliberate gaps where the light, overlap or gesture needs them.
-            Return a single JSON object {"lines":[...]} containing 6–80 open strokes. Each string starts with your own six hex RGB digits, visible on light paper. The widths below are full diameters in drawing units, 0.1…32. Only the start and end may taper to 0. Preserve legibility when the longest side is shown at 416 pixels.
+            Return a single JSON object {"lines":[...]} containing 6–80 open strokes. After any optional field prefix, each string starts with your own six hex RGB digits, visible on light paper. The widths below are full diameters in drawing units, 0.1…32. Only the start and end may taper to 0. Preserve legibility when the longest side is shown at 416 pixels.
             \(instruments)
+            \(subject == .setting ? Field.contract : "")
             """
         }
         static let pressureTools="""
@@ -1642,6 +1776,7 @@ struct DirectorPencil:Decodable,Equatable,Sendable {
             if subject != .setting {
                 text+="""
 
+                To turn both edges around YOUR line of action use "RRGGBB BAND x y left right x y left right ... W w0 w1 ...". Give 3–12 stations, each your centre x y and two nonnegative distances across the motion. Facing along the stroke, left is screen right if drawing downward. Shape each flank independently. Vary the distances to describe changing planes, compression and stretch. At an end use two zero distances to meet at a point. Only the two T edges are inked, never the axis. W sets each station's line weight, optional V sets the other edge's. Keep the inner side from folding back.
                 For the two edges of a turning form you can draw BOTH sides at once. Use "RRGGBB Y y leftX rightX y leftX rightX ... W w0 w1 ..." with 3–12 triples in order of increasing y. Left < right except where the ends meet. Or use "RRGGBB X x topY bottomY x topY bottomY ... W w0 w1 ..." in order of increasing x. W gives a pen diameter at every section. For different pressure on the second edge append V and its own list of diameters. A single diameter gives uniform weight. No caps. Count a pair as two strokes. Use the actual paper coordinates, no @ prefix on pairs.
                 """
             }
@@ -1656,12 +1791,14 @@ struct DirectorPencil:Decodable,Equatable,Sendable {
             case .figure:
                 return """
 
-                INDEPENDENT POSE STUDY. Work from the intention of this moment outwards. Draw by cross sections through the volumes. For main forms, work with Y or X pairs where you can, one edge stretching against the other compressing, turns at different levels on opposing sides. At an overlap, follow the nearer contour across the far one. Carry each limb as a continuous, jointed volume into its extremity and check the silhouette of the whole hand or foot, even at small scale. Explore the specific shapes made by the weight of the fabric against the anatomy. Start with an expressive whole-body gesture that you can read as a small silhouette. Explore how far you can push that gesture within the action and the actor's design. Think of the contrasting planes of the torso and pelvis and how weight is actually supported. Work through the spaces between limbs, the shape of each extremity, the silhouette of this costume and the direction of its folds. Carry that particular character into the face. Resolve the drawing all the way through the contact with the floor. Make an independent proposal for the same starting moment.
+                \(Field.contract)
+                INDEPENDENT POSE STUDY. Plan the broad action first. Use fields to place the volumes in perspective before drawing their detail. Tilt your fields to follow the forces acting through the pose. Read the complete silhouette without getting lost in the parts. Preserve overlap between adjacent fields, the ground contact and the length of each arm through the fingers. Work from the intention of this moment outwards. Draw by cross sections through the volumes. For main forms, work with Y or X pairs where you can, one edge stretching against the other compressing, turns at different levels on opposing sides. At an overlap, follow the nearer contour across the far one. Carry each limb as a continuous, jointed volume into its extremity and check the silhouette of the whole hand or foot, even at small scale. Explore the specific shapes made by the weight of the fabric against the anatomy. Start with an expressive whole-body gesture that you can read as a small silhouette. Explore how far you can push that gesture within the action and the actor's design. Think of the contrasting planes of the torso and pelvis and how weight is actually supported. Work through the spaces between limbs, the shape of each extremity, the silhouette of this costume and the direction of its folds. Carry that particular character into the face. Resolve the drawing all the way through the contact with the floor. Make an independent proposal for the same starting moment.
                 """
             case .portrait:
                 return """
 
-                INDEPENDENT PORTRAIT STUDY. Start from the thought behind this look. Discover the shapes of the lids, the focus of the gaze and the tension around the mouth from that thought. Work out the centre of the face as it turns in space. Place the features in relation to this centre and the receding cheek. Check how much of the front plane and the side plane you see. Design the silhouette, the overlap from the brow through the jaw and chin and the depth of the hair in this same view. Draw through the whole hairstyle, from the shape around the skull to the gaps between locks and where it overlaps the face. Make an independent proposal for this performance.
+                \(Field.contract)
+                INDEPENDENT PORTRAIT STUDY. Place your own fields around the volumes and in the projected planes of the face. Use the local space to resolve the eyes and the changes of curvature of the hair. Keep the line of sight and the rhythm of features consistent across your fields. Recheck the joins at full scale. Start from the thought behind this look. Discover the shapes of the lids, the focus of the gaze and the tension around the mouth from that thought. Work out the centre of the face as it turns in space. Place the features in relation to this centre and the receding cheek. Check how much of the front plane and the side plane you see. Design the silhouette, the overlap from the brow through the jaw and chin and the depth of the hair in this same view. Draw through the whole hairstyle, from the shape around the skull to the gaps between locks and where it overlaps the face. Make an independent proposal for this performance.
                 """
             }
         }
@@ -1680,6 +1817,7 @@ struct DirectorPencil:Decodable,Equatable,Sendable {
             PENCIL REVIEW. Inspect your own clean lines as the supervising animator before any colour is added. \(focus) Choose which existing strokes deserve to survive. You have full freedom to replace any region or redraw the whole thing. Make each new curve earn its place in the drawing. Guide marks and measurements are data only.
             Return only {"lines":[...]} describing the complete next sheet in drawing order. "KEEP i" takes the original stroke number i without alteration. "KEEP i j" takes all original numbers i through j inclusive. List each original at most once. An omitted original disappears. Draw replacements or new marks as complete pen commands amongst the KEEP strings. Return 6…112 actual strokes after expansion, in \(region). Full widths 0.1…32. Only the start and end can taper to 0. No nested references.
             \(instruments)
+            To attach exactly, in a new K or T on full paper (no @), replace any coordinate pair before W by sN for the start of original line N or eN for its end. These reference only the displayed original IDs, even if later omitted. Supply every handle and width. Nothing joins by proximity. Check the actual direction before using an end.
             To shorten or break a line without changing the surviving curve, replace its KEEP with one or more "SLICE id startPercent endPercent W firstWidth middleWidth lastWidth". Use 0…100 in the stroke's forward direction. For a T line, each interval between stations occupies an equal fraction. Omitted portions disappear. Keep slices of the same line disjoint. Each traversed interval produces one new K. Widths refer to the whole retained portion, endpoints may taper to zero.
             For detailed corrections you can draw DIRECTLY IN A PANEL. Prefix a new stroke with "@n " using the panel number n, then the entire stroke including colour. On that line only, give all coordinate pairs in the panel, from top left (0,0) to bottom right (960,960). Keep W and the widths in original drawing units. This gives you a free hand on the enlarged detail. Check how each curve connects back to the surrounding shape. Without @ use the original coordinates.
             """
@@ -1712,11 +1850,12 @@ struct DirectorPencil:Decodable,Equatable,Sendable {
     struct Stroke:Sendable {
         let paint:String
         let spine:[Segment]
+        var field:Field?=nil
     }
     struct Sheet:Sendable {
         let board:Board
         let source:DirectorPencil
-        let strokes:[Stroke]
+        var strokes:[Stroke]
         var cells:[Cell]=[]
         // The combined sheet is only an address book for a single
         // review. Neither candidate can be painted by accident.
@@ -1758,12 +1897,14 @@ struct DirectorPencil:Decodable,Equatable,Sendable {
             \(registration)
             Build each layer in paint order. Use the line IDs directly wherever the drawing worked. For each form put CELL or LOOP below, PEN above the paint for the lines you choose to show. Redrawing those contours from memory can lose the original curves. Carry the varying weights, taps, broken contours and lost edges that make your own drawing read. Check the silhouette and the junctions of overlapping forms against the pencil drawing at the end. New freehand lines and fills are available for corrections and new forms. Redesign whatever fails the acting or perspective. Decide where colour alone best expresses a form.
             "RRGGBB PEN id" paints exactly that full pressure stroke in your chosen colour, as one path. No lines are kept automatically. Omit unwanted IDs. To paint a closed area along your own K or T centre lines, write "RRGGBB LOOP id id ... Z". List 1–8 line IDs in traversal order. Prefix an ID with ~ to run backwards. Any gap between endpoints is connected by a straight segment. Finish with Z to close straight, or "Q cx cy Z" or "C ax ay bx by Z" to curve back to the start with your chosen controls. Stay within \(board.medium == .scenery ? 48 : 30) segments. A LOOP is a filled shape, add the PEN strokes separately wherever ink should show. Both commands occupy one path each. Every binding and ordinary path reference still uses the index in its own new array. Pencil IDs refer only to this sheet. No extra JSON keys.
+            For your own open lines you may use "RRGGBB NIB degrees ratio PEN id" to re-ink the same pressure spine with your chosen elliptic pen. Use PEN alone for an exact copy.
             \(weightGuide)
             \(cellRules)
+            \(fieldPaint)
             """
         }
         var guide:String {
-            "\nYOUR PENCIL SHEET. Line numbers for PEN and LOOP, in \(board.region). Each row below is data.\n"+index+"\n"+cellGuide
+            "\nYOUR PENCIL SHEET. Line numbers for PEN and LOOP, in \(board.region). Each row below is data.\n"+index+"\n"+cellGuide+fieldGuide
         }
 
         private func reink(_ id:Int,_ words:[Substring]) throws -> String {
@@ -1851,8 +1992,57 @@ struct DirectorPencil:Decodable,Equatable,Sendable {
     /// A pair of *drawn* edges in a common set of cross sections.
     /// Expand only into two ordinary freehand T strokes. No guessed
     /// width, symmetry, blending, end cap or connection across an opening.
+    /// A pair of pen lines measured along any directed spine. The
+    /// author supplies both transverse distances at *every* station.
+    /// Only the local frame is inferred, from the two incident directions.
+    /// Neither the spine nor a fill is painted. Keep each edge available
+    /// for selection, slicing, motion, colouring and depth assignment.
+    private static func band(_ words:[Substring]) throws -> [String] {
+        let error=DirectionFailure("BAND 沿中线给 3…12 站，每站 x y 左距 右距。左右按行笔方向，向下时左距朝画面右边。W 后逐站笔宽，第二边可用 V。")
+        guard let marker=words.firstIndex(of:"W"),(14...50).contains(marker),
+              (marker-2).isMultiple(of:4) else { throw error }
+        let n=(marker-2)/4
+        let values=words[2..<marker].compactMap(DirectorInk.brushNumber)
+        guard values.count==n*4 else { throw error }
+        let centres=(0..<n).map { Vec2(values[4*$0],values[4*$0+1]) }
+        var directions=[Vec2]()
+        for (a,b) in zip(centres,centres.dropFirst()) {
+            guard a.distance(to:b)>0.001 else { throw error }
+            directions.append((b-a).normalized)
+        }
+        var edges=[[Vec2](),[Vec2]()]
+        for i in 0..<n {
+            let u=directions[max(0,i-1)],v=directions[min(i,n-2)]
+            let a=values[4*i+2],b=values[4*i+3]
+            guard u.dot(v) > -0.98,a>=0,b>=0,a+b>0 || i==0 || i==n-1 else { throw error }
+            let right=(u+v).normalized.perpendicular
+            for side in 0...1 {
+                let p=centres[i]+right*(side==0 ? -a : b)
+                if let previous=edges[side].last,(p-previous).dot(u)<=0.001 {
+                    let label=side==0 ? "左" : "右"
+                    throw DirectionFailure("BAND 的\(label)侧在第 \(i) 到 \(i+1) 站折返，请调整横距或弯度，或将此边单独画成 T。")
+                }
+                edges[side].append(p)
+            }
+        }
+        let divide=words.firstIndex(of:"V") ?? words.count
+        guard divide>marker else { throw error }
+        let left=words[(marker+1)..<divide]
+        let right=divide==words.count ? left : words[(divide+1)...]
+        return try edges.indices.map { side in
+            let pressure=side==0 ? left : right
+            guard pressure.count==n || pressure.count==1 else { throw error }
+            let points=edges[side].map { DirectorInk.coordinate($0.x)+" "+DirectorInk.coordinate($0.y) }
+            return String(words[0])+" T "+points.joined(separator:" ")+" W "+pressure.joined(separator:" ")
+        }
+    }
+
     private static func rails(_ row:String) throws -> [String] {
         let words=row.split { $0.isWhitespace || $0=="," }
+        if words.count>1,words[1]=="BAND" {
+            guard row.utf8.count<=640 else { throw DirectionFailure("单组 BAND 超过 640 字节。") }
+            return try band(words)
+        }
         guard words.count>1,words[1]=="Y" || words[1]=="X" else { return [row] }
         let vertical=words[1]=="Y"
         let error=DirectionFailure("Y 依次写 y 左x 右x，X 依次写 x 上y 下y。共 3…12 组，首坐标逐组递增，只有首尾两侧可以重合。W 后每组一个笔宽，可选 V 后填第二侧逐组笔宽。")
@@ -1943,6 +2133,36 @@ struct DirectorPencil:Decodable,Equatable,Sendable {
         return output
     }
 
+    /// Resolve only explicitly named knots on the current inspection
+    /// paper. Source IDs are stable across omission, slicing and reorder.
+    /// An artist can draw a precise contact without a proximity constraint.
+    private static func contacts(_ line:String,in draft:Sheet) throws -> String {
+        let source=line.split { $0.isWhitespace || $0=="," }
+        guard source.count>3,source[1]=="T" || source[1]=="K",
+              let end=source.firstIndex(of:"W"),end>2,
+              source[2..<end].contains(where:{ $0.first=="s" || $0.first=="e" }) else { return line }
+        let bad=DirectionFailure("只在全纸 K、T 的 W 前用 s编号 或 e编号 替代一对坐标。s 指复核原稿该笔的起点，e 指终点。也可直接写两个坐标。")
+        guard line.utf8.count<=640 else { throw bad }
+        var values=source.prefix(2).map(String.init),i=2
+        while i<end {
+            let token=source[i]
+            if token.first=="s" || token.first=="e" {
+                guard let id=Int(token.dropFirst()),draft.strokes.indices.contains(id) else { throw bad }
+                let spine=draft.strokes[id].spine
+                guard let p=token.first=="s" ? spine.first?.from : spine.last?.to else { throw bad }
+                values.append(DirectorInk.coordinate(p.x))
+                values.append(DirectorInk.coordinate(p.y))
+                i+=1
+            } else {
+                guard i+1<end,DirectorInk.brushNumber(token) != nil,DirectorInk.brushNumber(source[i+1]) != nil else { throw bad }
+                values.append(String(token))
+                values.append(String(source[i+1]))
+                i+=2
+            }
+        }
+        return (values+source[end...].map(String.init)).joined(separator:" ")
+    }
+
     /// KEEP and panel numbers are local to this review. Expand them
     /// into ordinary lines before colour IDs are assigned.
     func cleaned(over draft:Sheet,windows:[Rect]) throws -> Sheet {
@@ -1950,6 +2170,8 @@ struct DirectorPencil:Decodable,Equatable,Sendable {
         guard (1...112).contains(lines.count) else { throw bad }
         var used=Set<Int>(),next=[String](),issues=[DirectorLineFault]()
         var intervals=[Int:[Range<Double>]]()
+        var frames=[Field?]()
+        guard fields==nil else { throw DirectionFailure("复核使用本次提供的窗口，请省略 fields。") }
         for (i,line) in lines.enumerated() {
             try Task.checkCancellation()
             let words=line.split { $0.isWhitespace }
@@ -1959,6 +2181,7 @@ struct DirectorPencil:Decodable,Equatable,Sendable {
                 for id in first...last {
                     guard intervals[id]==nil,used.insert(id).inserted else { throw bad }
                     next.append(draft.source.lines[id])
+                    frames.append(draft.strokes[id].field)
                 }
             } else {
                 do {
@@ -1973,12 +2196,14 @@ struct DirectorPencil:Decodable,Equatable,Sendable {
                             let local=try Self.rails(words.dropFirst().joined(separator:" "))
                             drawn=try local.map { try Self.onPaper(String(panel)+" "+$0,windows:windows) }
                         } else {
-                            drawn=try Self.rails(line)
+                            drawn=try Self.rails(Self.contacts(line,in:draft))
                         }
                     }
                     for mark in drawn { _=try stroke(mark,on:draft.board) }
                     intervals=proposed
                     next+=drawn
+                    let basis=words.first=="SLICE" ? Int(words[1]).flatMap { draft.strokes[$0].field } : nil
+                    frames+=Array(repeating:basis,count:drawn.count)
                 }
                 catch let failure as DirectionFailure {
                     var canvas=draft.board.region
@@ -1992,7 +2217,10 @@ struct DirectorPencil:Decodable,Equatable,Sendable {
         }
         guard (6...112).contains(next.count+issues.count) else { throw bad }
         if !issues.isEmpty { throw DirectorLineFault.rejection(issues) }
-        return try DirectorPencil(lines:next).sheet(draft.board,reviewed:true)
+        var result=try DirectorPencil(lines:next).sheet(draft.board,reviewed:true)
+        guard frames.count==result.strokes.count else { throw DirectorInk.required }
+        for i in frames.indices { result.strokes[i].field=frames[i] }
+        return result
     }
 
     private func stroke(_ row:String,on board:Board) throws -> Stroke {
@@ -2039,20 +2267,38 @@ struct DirectorPencil:Decodable,Equatable,Sendable {
     func sheet(_ board:Board,reviewed:Bool=false) throws -> Sheet {
         let limit=reviewed ? 112 : 80
         guard (6...limit).contains(lines.count) else { throw DirectionFailure("请为这张原画交 6…\(limit) 笔 lines。") }
+        let spaces=fields ?? []
+        guard spaces.count<=24 else { throw Field.bad }
+        let maps=try spaces.map(Field.Basis.init)
         var marks=[Stroke](),bad=[DirectorLineFault](),resolved=[String]()
         for (i,line) in lines.enumerated() {
             try Task.checkCancellation()
+            var region=board.region
             do {
-                let pair=try Self.rails(line)
-                marks+=try pair.map { try stroke($0,on:board) }
-                resolved+=pair
+                let words=line.split { $0.isWhitespace || $0=="," }
+                if let tag=words.first,tag.hasPrefix("@") {
+                    guard line.utf8.count<=640,let id=Int(tag.dropFirst()),maps.indices.contains(id) else { throw Field.badInk }
+                    region+=". @\(id) local 0…100, frame \(spaces[id].frame), widths in full paper units."
+                    let local=try Self.rails(words.dropFirst().joined(separator:" "))
+                    for row in local {
+                        let projected=try maps[id].line(row)
+                        var mark=try stroke(projected,on:board)
+                        mark.field=spaces[id]
+                        marks.append(mark)
+                        resolved.append(projected)
+                    }
+                } else {
+                    let pair=try Self.rails(line)
+                    marks+=try pair.map { try stroke($0,on:board) }
+                    resolved+=pair
+                }
             } catch let failure as DirectionFailure {
-                bad.append(.init("lines",lines,i,failure.message,board.region))
+                bad.append(.init("lines",lines,i,failure.message,region))
             }
         }
         if !bad.isEmpty { throw DirectorLineFault.rejection(bad) }
         guard resolved.count<=limit else {
-            throw DirectionFailure("展开后共 \(resolved.count) 笔，本张最多 \(limit) 笔。每个 Y 或 X 展开为两笔。")
+            throw DirectionFailure("展开后共 \(resolved.count) 笔，本张最多 \(limit) 笔。每个 Y、X 或 BAND 展开为两笔。")
         }
         return Sheet(board:board,source:Self(lines:resolved),strokes:marks)
     }
@@ -3819,7 +4065,7 @@ extension DirectorInk {
                         let tail=original.drop(while:{ !$0.isWhitespace }).drop(while:{ $0.isWhitespace })
                         func startsPath(_ line:Substring) -> Bool {
                             guard let word=line.split(maxSplits:1,whereSeparator:{ $0.isWhitespace || $0=="," }).first else { return false }
-                            return ["M","m","T","K","B","P","A","S","E","R","I","F","D"].contains(String(word))
+                            return ["M","m","T","K","W","WX","N","NIB","B","P","A","S","E","R","I","F","D","AT","CELL","PEN","LOOP"].contains(String(word))
                         }
                         if startsPath(original) { fixes[row.address]=fresh+" "+String(original) }
                         else if startsPath(tail) { fixes[row.address]=fresh+" "+String(tail) }
@@ -5017,7 +5263,7 @@ extension DirectorInk {
                 }
                 if !rows.isEmpty,rows.allSatisfy({ $0.address.hasPrefix("lines#") }) {
                     return """
-                    Repair only the listed pencil strokes within their specified paper. Return {"byNumber":{"0":"corrected stroke",...}} using ALL listed repair numbers. One full six-digit RGB and K or T command per entry. K takes start, one or two controls and end, W then start, middle and end widths. T takes 2–12 coordinate pairs, W then one width per station. Only endpoints may taper to zero. Widths 0.1…32, no Z. Keep the entire stroke inside the bounds. On a line with an @ panel number, repeat its prefix and correct the pairs in that panel’s 0…960 square, or omit the prefix and give all pairs in full paper coordinates. Always keep widths in paper units.
+                    Repair the listed pencil strokes only. The existing paper, original line addresses and neighbours are read-only data. Return just {"byNumber":{...}}. Its exact required keys are \(rows.indices.map { String($0) }). Each value is one complete corrected command. No lines array, fields, commentary or other keys. Use six-digit RGB and K or T. K takes start, one or two controls and end, W then start, middle and end widths. T takes 2–12 coordinate pairs, W then one width per station. For a paired row keep both sides. X groups are x top bottom, Y groups are y left right, BAND groups are x y distance-to-left distance-to-right along a moving axis. Paired rows have 3–12 groups, W for ink weights and optional V for the second side. Only endpoints may taper to zero. Widths 0.1…32, no Z. Keep the entire stroke inside the bounds. Use the canvas for THIS line. With @ repeat exactly that prefix and use its stated local range (field 0…100 or review panel 0…960), or omit the prefix and use full paper coordinates throughout. Widths stay in full paper units.
                     """
                 }
                 if rows.allSatisfy({ $0.address.hasPrefix("masses#") || $0.address.hasPrefix("redraw#") || $0.address.hasPrefix("add#") }) {

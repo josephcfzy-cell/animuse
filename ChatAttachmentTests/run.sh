@@ -39,7 +39,7 @@ while IFS= read -r -d '' source; do sources+=("$source"); done < <(
 )
 sources+=(
   Animuse/Audio/{AudioMixEngine,VoiceSamples,AudioEnvelope}.swift Animuse/IO/{PortableMediaFiles,ChatAttachmentImporter,DocumentLibrary}.swift
-  Animuse/App/{ChatAttachment,ChatAttachmentDraft}.swift "$film"/{DirectorArt,DirectorPortrait,DirectorFigure,DirectorSetDrawing,DirectorInk,DirectorSectionEdit,DirectorFinish,DirectorStage,FilmAgentStory,FilmSceneContinuity,FilmActionMatch,FilmDialogueOverlap}.swift
+  Animuse/App/{ChatAttachment,ChatAttachmentDraft}.swift "$film"/{DirectorArt,DirectorPortrait,DirectorFigure,DirectorSetDrawing,DirectorInk,DirectorSectionEdit,DirectorInkField,DirectorFinish,DirectorStage,FilmAgentStory,FilmSceneContinuity,FilmActionMatch,FilmDialogueOverlap}.swift
   ChatAttachmentTests/Host.swift "$work/Methods.swift" ChatAttachmentTests/{StockStory,Checks,ProfileChecks,StoryPlateChecks}.swift
   # The neutral two-actor drawing for a named actor without an attachment.
   StudioChatTests/DirectorFixture.swift )

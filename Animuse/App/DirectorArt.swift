@@ -3812,9 +3812,9 @@ struct DirectorDrawing:Decodable {
                     guard g.range(in:head.art) != nil,let span=g.boxes(in:head.art)?.eye else { continue }
                     let end=g.first+g.eye
                     let range=(g.pupil>0 ? end-g.pupil : g.first)..<end
-                    let box=g.pupil==0 ? span : VectorArt(shapes:Array(head.art.shapes[range])).bounds
-                    let seen=readEye(range,in:box,painter:painter,composite:true).seen
-                    if seen.count>=2 { eyes.append((i,seen.map(\.point))) }
+                    let box=g.pupil==0 ? span : DirectorInk.paintBox(Array(head.art.shapes[range]))
+                    let seen=readEye(range,in:box,painter:painter,composite:true,resolution:g.pupil==0 ? 6 : 18).seen
+                    if seen.count>=(g.pupil==0 ? 2 : 18) { eyes.append((i,seen.map(\.point))) }
                 }
             }
             var layer=Layer(name:part.joint,kind:.vector,order:0,art:part.art,pivot:part.pivot,
@@ -4150,9 +4150,10 @@ struct DirectorDrawing:Decodable {
             let proof=eyeExposure(head,painter:painter)
             if let failure=proof.firstIndex(where:{ !$0.visible }) {
                 let sample=proof[failure]
+                let site:DirectorInk.Correction=head.inkIndex==nil ? .parts(["头"]) : .eyeBinding(eyes.count)
                 let why=sample.eye<3 ? "眼形仅 \(sample.eye)/36 格可见，至少需要 3 格" :
                     "可动瞳孔仅 \(sample.iris ?? 0)/36 格可见，至少需要 2 格"
-                throw DirectionFailure("原画精制 · 标记的眼睛或可动瞳孔在最终画稿中不可见。第 \(failure+1) 组 \(why)。\(sample.cause)请检查眼白和瞳孔对比、发丝遮挡、眼下底色及路径顺序，只标记实际露出的眼睛。",redraw:.parts(["头"]),close:.eye(failure))
+                throw DirectionFailure("原画精制 · 标记的眼睛或可动瞳孔在最终画稿中不可见。第 \(failure+1) 组 \(why)。\(sample.cause)请检查眼白和瞳孔对比、发丝遮挡、眼下底色及路径顺序，只标记实际露出的眼睛。",redraw:site,close:.eye(failure))
             }
         }
         let support=try loadedPaint(parts,painter:painter)
@@ -5412,12 +5413,13 @@ struct DirectorDrawing:Decodable {
     }
 
     private static func readEye(_ contour:Range<Int>,in box:Rect,painter:[ArtProbe],
-                                matching pigment:Pigment?=nil,composite:Bool) -> EyeRead {
+                                matching pigment:Pigment?=nil,composite:Bool,resolution:Int=6) -> EyeRead {
         var report=EyeRead()
         guard !box.isEmpty else { return report }
-        for y in 0..<6 {
-            for x in 0..<6 {
-                let p=Vec2(box.minX+box.width*(Double(x)+0.5)/6,box.minY+box.height*(Double(y)+0.5)/6)
+        let n=Double(resolution)
+        for y in 0..<resolution {
+            for x in 0..<resolution {
+                let p=Vec2(box.minX+box.width*(Double(x)+0.5)/n,box.minY+box.height*(Double(y)+0.5)/n)
                 guard let top=painter.lastIndex(where:{ $0.contains(p,includeEdge:false) }) else { continue }
                 let face=painter[top],onTop=face.layer=="头" && contour.contains(face.slot)
                 if !onTop {
@@ -5808,10 +5810,39 @@ struct DirectorDrawing:Decodable {
             var irisSeen:Int?,cause=seen<3 ? socket.note : "",through=socket.through
             if group.pupil>0 {
                 let moving=(end-group.pupil)..<end
-                let iris=VectorArt(shapes:Array(head.art.shapes[moving])).bounds
-                let result=readEye(moving,in:iris,painter:painter,composite:direct)
-                irisSeen=result.seen.count
-                if result.seen.count<2,seen>=3 { cause=result.note }
+                // The editor bounds include handles and a one-unit
+                // picking margin on each side. Neither is iris paint.
+                // Measure against the entire authored iris, *not* just
+                // the portion exposed by the animated aperture. Keep
+                // the 2/36 visibility threshold with 9x finer coverage.
+                let shapes=Array(head.art.shapes[moving])
+                let iris=direct ? DirectorInk.paintBox(shapes) : VectorArt(shapes:shapes).bounds
+                let grid=direct ? 18 : 6,unit=grid*grid/36
+                let result=readEye(moving,in:iris,painter:painter,composite:direct,resolution:grid)
+                irisSeen=result.seen.count/unit
+                if direct {
+                    let contours=shapes.compactMap { shape -> ArtProbe? in
+                        let ring=LiveCloth.polygon(shape)
+                        guard ring.count>=3 else { return nil }
+                        return ArtProbe(slot:0,layer:"头",owner:"头",ring:ring,bounds:Rect.bounding(points:ring),field:nil)
+                    }
+                    var raw=0
+                    for y in 0..<grid {
+                        for x in 0..<grid {
+                            let p=Vec2(iris.minX+iris.width*(Double(x)+0.5)/Double(grid),
+                                       iris.minY+iris.height*(Double(y)+0.5)/Double(grid))
+                            if contours.contains(where:{ $0.contains(p,includeEdge:false) }) { raw+=1 }
+                        }
+                    }
+                    if result.seen.count<2*unit,seen>=3 {
+                        cause="虹膜笔 \(moving.lowerBound)…\(moving.upperBound-1)，共 \(grid*grid) 格，原笔命中 \(raw)，眼白裁切后 \(result.hit)，叠色可辨 \(result.seen.count)，至少 \(2*unit)。"+result.note
+                    }
+                    #if ANIMUSE_GLM_LIVE
+                    let wide=VectorArt(shapes:shapes).bounds
+                    let old=readEye(moving,in:wide,painter:painter,composite:true)
+                    print("Online aperture · \(moving.lowerBound) · \(raw) raw · \(result.hit) clipped · \(result.seen.count)/324 distinct · padded \(old.seen.count)/36")
+                    #endif
+                } else if result.seen.count<2,seen>=3 { cause=result.note }
                 through+=result.through
             }
             #if ANIMUSE_FILM_HOST
@@ -8585,10 +8616,63 @@ extension DirectorScenery {
                      covered:cover.isEmpty ? nil : Rect.bounding(points:cover))
     }
 
+    /// Trace a hypothetical opaque mark at the top of the selected run,
+    /// including places where the artist has not yet put down any paint.
+    /// The order and the threshold are the same as readFocus(ignoreSiblings:).
+    /// We never change depth, place a mark or fill a hole from this survey.
+    private static func openForInk(_ p:Vec2,above slots:Range<Int>,in index:Int,plates:[ProductionPiece]) -> Bool {
+        let plane=plates[index]
+        guard p.x>=0,p.x<=1920,p.y>=0,p.y<=1080,!plane.holes.contains(where:{ $0.contains(p) }) else { return false }
+        var light=plane.opacity
+        for i in plane.ink.indices.reversed() {
+            if i<slots.upperBound { break }
+            let contour=plane.ink[i]
+            if contour.contains(p) {
+                light*=1-contour.color(p).a*contour.opacity
+                if light<0.06 { return false }
+            }
+        }
+        for i in plates.indices where i>index {
+            if let (_,paint)=plates[i].hit(p) {
+                light*=1-paint.a*plates[i].opacity
+                if light<0.06 { return false }
+            }
+        }
+        return light>=0.06
+    }
+
+    /// Local coordinates, not grid indices. Compress rows into pairs of
+    /// inclusive sample positions. Thin horizontal subjects need samples
+    /// within their own height, even when they miss the coarse light grid.
+    private static func openRows(_ w:DirectorInsertDrawing.Window,positions:[Int],slots:Range<Int>,
+                                 plane:Int,plates:[ProductionPiece]) throws -> [[Int]] {
+        var result=[[Int]]()
+        for y in positions {
+            try Task.checkCancellation()
+            var row=[y],inside=false
+            for x in stride(from:0,through:1024,by:16) {
+                let p=Vec2(w.toStage.dx+Double(x)*w.toStage.scale,w.toStage.dy+Double(y)*w.toStage.scale)
+                let free=openForInk(p,above:slots,in:plane,plates:plates)
+                if free != inside {
+                    row.append(free ? x : x-16)
+                    inside=free
+                }
+            }
+            if inside { row.append(1024) }
+            result.append(row)
+        }
+        return result
+    }
+
+    struct InsertSurvey {
+        var visible=[Int:[String]]()
+        var openings=[Int:[[Int]]]()
+    }
+
     /// Return the signal that actually reaches the camera from the model's
     /// selected contours. The rest of the painting supplies occlusion and
     /// colour context only. No object class, drawing or geometry is inferred.
-    func focusSamples(_ windows:[DirectorInsertDrawing.Window]) throws -> [Int:[String]] {
+    func focusSamples(_ windows:[DirectorInsertDrawing.Window]) throws -> InsertSurvey {
         let plates=try productionPlates(layers(),requireDepth:false)
         let base=HexColor.parse(background)
         let back=base.r*0.21+base.g*0.72+base.b*0.07
@@ -8596,14 +8680,23 @@ extension DirectorScenery {
             !w.shots.isEmpty ? 0 : (!w.sight.isEmpty ? 1 : 2)
         }
         let ordered=windows.sorted { (priority($0),$0.id)<(priority($1),$1.id) }
-        var result=[Int:[String]]()
-        for w in ordered.prefix(6) {
+        var result=InsertSurvey()
+        for (rank,w) in ordered.prefix(12).enumerated() {
             guard pieces.indices.contains(w.layer),
                   let index=plates.firstIndex(where:{ $0.name==pieces[w.layer].name }) else { continue }
             let selected=plates[index]
             guard w.slots.lowerBound>=0,w.slots.upperBound<=selected.ink.count else { continue }
+            let radius=min(496,max(8,Int((w.extent.height*w.toLocal.scale*0.61).rounded())))
+            let ys=(-5...5).map { 512+$0*radius/5 }
+            let openings=try Self.openRows(w,positions:ys,slots:w.slots,plane:index,plates:plates)
+            if openings.contains(where:{ $0.count != 3 || $0[1] != 0 || $0[2] != 1024 }) {
+                result.openings[w.id]=openings
+            }
+            guard rank<6 else { continue }
             func sample(_ p:Vec2) -> Character {
-                guard selected.ink[w.slots].contains(where:{ $0.contains(p) }) else { return "." }
+                guard selected.ink[w.slots].contains(where:{ $0.contains(p) }) else {
+                    return Self.openForInk(p,above:w.slots,in:index,plates:plates) ? "." : "#"
+                }
                 var light=back,amount=0.0
                 for (i,plate) in plates.enumerated() {
                     guard let (_,paint)=plate.hit(p) else { continue }
@@ -8634,11 +8727,16 @@ extension DirectorScenery {
                 }
                 map.append(line)
             }
-            result[w.id]=map
+            result.visible[w.id]=map
         }
         #if ANIMUSE_FILM_HOST
         if GLM54LiveTest.enabled {
-            print("Online local readback · \(result.count) scanned · \(windows.count) windows · \(windows.filter { !$0.sight.isEmpty }.count) gaze")
+            var blocked=0
+            for grid in result.visible.values {
+                for row in grid { blocked+=row.filter { $0=="#" }.count }
+            }
+            print("Online local readback · \(result.visible.count) scanned · \(windows.count) windows · \(windows.filter { !$0.sight.isEmpty }.count) gaze")
+            print("Online empty paper · \(blocked) covered blank samples · \(result.openings.count) windows with interrupted exposure")
         }
         #endif
         return result
@@ -12024,7 +12122,7 @@ extension DirectorScenery {
     throws -> DirectorInsertDrawing.Fault? {
         let w=group.window,patch=group.patch
         let allowed=Set(patch.covered ?? [])
-        var rows=[Int](),notes=[String]()
+        var rows=[Int](),notes=[String](),levels=Set<Int>()
         let fit=w.toLocal
         func local(_ r:Rect) -> [Int] {
             [r.minX*fit.scale+fit.dx,r.minY*fit.scale+fit.dy,
@@ -12041,6 +12139,8 @@ extension DirectorScenery {
             guard read.samples>=6,read.exposed*2<read.samples,let b=read.covered else { continue }
             rows.append(k)
             if notes.count>=8 { continue }
+            let y=Int((b.center.y*fit.scale+fit.dy).rounded())
+            levels.insert(max(0,min(1024,y)))
             var value="\(k) 露出 \(read.exposed)/\(read.samples)，被盖区 \(local(b))"
             if let above=read.obstruction,let item=read.stroke,plates[above].ink.indices.contains(item) {
                 value+="，遮挡笔画包围盒 \(local(plates[above].ink[item].bounds))"
@@ -12049,8 +12149,9 @@ extension DirectorScenery {
         }
         guard slot==group.range.upperBound else { throw DirectorInk.required }
         if rows.isEmpty { return nil }
+        let open=try Self.openRows(w,positions:levels.sorted(),slots:group.range,plane:plane,plates:plates)
         let reason="按本窗口 paths 从 0 起算（KEEP 占一位），\(rows) 静止时被组外绘画或遮片覆盖过半。位置为 1024 坐标 [左,上,右,下]。" +
-            notes.joined(separator:"。")+"。检查运动中是否有意露出。可用 offsets 移动成组细节、有意保留时用 covered 确认笔号，或重画此窗口。"
+            notes.joined(separator:"。")+"。叠好本次所有新图层后，按 [y,可见起点x,终点x,…] 每16单位实测的不透明新笔可见区（只有y表示全挡）：\(open)。检查运动中是否有意露出。可用 offsets 移动成组细节、有意保留时用 covered 确认笔号，或重画此窗口。"
         return .init(id:w.id,reason:reason)
     }
 

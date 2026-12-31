@@ -5577,7 +5577,10 @@ struct DirectorService {
         // endpoints become testable. Reserve at most one local reply
         // for the measured cut, never another pass over all actions.
         var joinCredit=0
-        var exposureCredit=0,gradeCredit=0,seamRows=0
+        var exposureCredit=0,gradeCredit=0,seamRows=0,firstContact=0
+        var layerPage:DirectorInk.LayerPage?
+        var layerCredit=0
+        var pageReview:DirectorInkProof?
         // Index-only repairs do not consume the opportunity to fix
         // geometry first measurable after the index has been approved.
         var registrationReceipts=Set<String>()
@@ -5590,7 +5593,7 @@ struct DirectorService {
         let maxContinuations=drawing ? 5 : 0
         var continuations=0
         var completedRows=Set<String>()
-        var paintLimit:Int { regularLimit+extra+independentCredit+submittedCuts.count+keyCredit+joinCredit+exposureCredit+gradeCredit+seamRows+registrationReceipts.count+continuations }
+        var paintLimit:Int { regularLimit+extra+independentCredit+submittedCuts.count+keyCredit+joinCredit+exposureCredit+gradeCredit+seamRows+firstContact+registrationReceipts.count+continuations+layerCredit }
         // Facial registration is checked against the final accepted head.
         // Reserve two narrowly scoped revisions even after a long sequence
         // of limb repairs. These cannot request another body or head.
@@ -5635,7 +5638,7 @@ struct DirectorService {
         var bindingOffered=false,footOffered=false,legRequests=0,graded=[String:Int](),bridged=Set<String>()
         var facialChecks=0
         var objectSeen=false
-        var eyeSupportSeen=false
+        var eyeSupportSeen=false,seamProofSeen=false
         var previous:T?
         var reference=""
         #if ANIMUSE_GLM_LIVE
@@ -5676,11 +5679,19 @@ struct DirectorService {
             var request = CloudWire.ChatInput(provider:wire,baseURL:url,apiKey:key,model:model,
                                                system:baseContract+(reviewDraft?.contract ?? "")+hint,
                                                user:input+(reviewDraft?.input ?? keyDraft?.input ?? heldStrokes?.input ?? reference))
+            let openPage=glm && drawing && finishInk && protocolClass==nil && layerCredit==0 && attempt<=2 &&
+                previous==nil && correction==nil && heldStrokes==nil && DirectorPencil.current?.board.subject == .figure
             if let sheet=DirectorPencil.current,correction==nil,heldStrokes==nil,
                drawing && sheet.board.subject == .figure || type==DirectorDetail.self && sheet.board.head ||
                 scenery && sheet.board.subject == .setting {
                 request.system+=sheet.colourRules
                 request.user+=sheet.guide
+                if let page=layerPage {
+                    request.system+=page.continuation
+                    request.user+=page.input
+                } else if openPage {
+                    request.system+=DirectorInk.LayerPage.opening
+                }
             }
             if let lipDraft { request.user+=lipDraft.input }
             if let rehearsalDraft {
@@ -5725,7 +5736,8 @@ struct DirectorService {
             // a different subject or set of IDs and must never inherit it.
             let sameProof=attempt==2 && repeatInk && correction==nil && reviewDraft==nil && rehearsalDraft==nil &&
                 keyDraft==nil && heldStrokes==nil && reference.isEmpty
-            var proof=(attempt==1 || sameProof) ? inkView : nil
+            var proof=(attempt==1 || sameProof) ? inkView : pageReview
+            pageReview=nil
             #if ANIMUSE_GLM_LIVE
             if sameProof,let proof,GLM54LiveTest.enabled {
                 try await GLM54LiveTest.shared.recheckPreview(proof.png,invalid:repeatAfterInvalid)
@@ -5748,6 +5760,12 @@ struct DirectorService {
                let page=try DirectorInkProof.eyeSupport(previous) {
                 proof=page
                 eyeSupportSeen=true
+            }
+            if glm,ink == .character,inspectOwnInk,protocolClass==nil,reviewPNGs.isEmpty,
+               proof==nil,!seamProofSeen,heldStrokes==nil,case let .seams(names)?=correction,let previous,
+               let view=try DirectorInkProof.jointSupport(previous,names:names) {
+                proof=view
+                seamProofSeen=true
             }
             if let proof {
                 guard glm,inspectOwnInk,protocolClass==nil,request.reviewPNGs.isEmpty,proof.fitsInkReview else {
@@ -5791,7 +5809,7 @@ struct DirectorService {
                 // authorization checks and per-response token ceiling.
                 let boardRetry=glm && type==DirectorBoard.self
                 if let failure = error as? FilmRequestError, case .cutOff = failure,
-                   attempt<paintLimit,attempt<standardAttempts || correction?.metadataOnly==true,
+                   attempt<paintLimit,attempt<standardAttempts || correction?.metadataOnly==true || (layerPage != nil && attempt<standardAttempts+1),
                    attempt==1 || (glm && (drawing || scenery)) || boardRetry {
                     truncatedArtwork=artwork || gestures || expression
                     repeatInk=attempt==1 && inkView != nil
@@ -5800,7 +5818,9 @@ struct DirectorService {
                     if !hint.contains(truncated) {
                         hint += truncated
                         if let revision { hint+=revision.contract }
-                        else if boardRetry {
+                        else if layerPage != nil {
+                            hint+="\nOnly reissue the outstanding page. Do not repeat any deposited layers."
+                        } else if boardRetry {
                             hint += "\n分镜请直接给出紧凑 JSON。按原文顺序保留所有指定镜头、必填字段、对白和动作。共用设计只在顶层写一次，beat 只写本镜可见的变化。省略无关的可选字段、分析和备选方案。"
                         } else if finishing {
                         hint += "\nComplete the structural corrections and focal groups first. Keep the draft, submit only new runs and necessary edits. Use a single run for a family of marks on the same surface. Use compact offsets for identical repetitions. Keep any planned motion. Omit optional fields you do not use."
@@ -5896,6 +5916,31 @@ struct DirectorService {
                     paintedBatch=draft.faults.count==DirectorInk.StrokeDraft.capacity
                     completedRows.formUnion(draft.faults.map(\.address))
                     heldStrokes=nil
+                } else if let page=layerPage {
+                    // Re-run the exact same decoder and whole-actor checks
+                    // as a single delivery, including local repair routing.
+                    document=try page.appending(response)
+                    #if ANIMUSE_GLM_LIVE
+                    try await GLM54LiveTest.shared.confirmLayerPages(page,reply:response,final:document)
+                    #endif
+                    layerPage=nil
+                    hint=""
+                    completedRows.removeAll()
+                } else if openPage,let page=try DirectorInk.LayerPage.start(response) {
+                    try Task.checkCancellation()
+                    if inspectOwnInk,let current=DirectorPencil.current {
+                        pageReview=try DirectorInkProof.deposited(page,paper:current)
+                    }
+                    layerPage=page
+                    layerCredit=1
+                    let note="角色分层上色 · 已收 \(page.names.count) 层，继续绘制其余 \(page.remaining.count) 层"
+                    trace.step(note)
+                    await inkReport?(note)
+                    // The next delivery is a new drawing, not a retry of
+                    // the previous page or its potentially lower effort.
+                    truncatedArtwork=false
+                    hint=""
+                    continue
                 } else {
                     completedRows.removeAll()
                     document=response
@@ -6068,10 +6113,13 @@ struct DirectorService {
                           let rows=raw["redraw"] as? [[String:Any]],rows.count<=10,
                           rows.allSatisfy({ entry in
                               let keys=Set(entry.keys)
-                              return keys==["id","path"] ||
-                                  (!setForm && keys==["id","shifts"] && entry["shifts"] is [[Int]])
+                              if keys==["id","path"] { return true }
+                              guard !setForm,keys.contains("id"),keys.count>=2,
+                                    keys.isSubset(of:["id","shifts","reach"]) else { return false }
+                              if keys.contains("shifts"),entry["shifts"] as? [[Int]] == nil { return false }
+                              return !keys.contains("reach") || entry["reach"] is [Int]
                           }) else {
-                        let extra=setForm ? "仅透光复核可附 opacity。指定运动主体复核时另交 reveal。" : "联动组的一个可用 ID 可用 shifts 整数三元组数组代替 path。"
+                        let extra=setForm ? "仅透光复核可附 opacity。指定运动主体复核时另交 reveal。" : "联动组的一个可用 ID 可用 shifts 整数三元组数组代替 path。自由手臂有标明范围时还可以用 reach 两项整数增量。"
                         throw DirectionFailure("轮廓复核请交 redraw 和 keep 两个数组。redraw 中每项只写 id 和 path。keep 只填整数编号。"+extra)
                     }
                 }
@@ -6107,8 +6155,14 @@ struct DirectorService {
                 if pencil,correction==nil {
                     guard document.count<=40_000,
                           let raw=try JSONSerialization.jsonObject(with:document) as? [String:Any],
-                          Set(raw.keys)==["lines"],raw["lines"] is [String] else {
-                        throw DirectionFailure("手绘线稿只交 lines 字符串数组，每项一笔带色号的线。")
+                          Set(raw.keys).isSubset(of:["lines","fields"]),raw["lines"] is [String] else {
+                        throw DirectionFailure("手绘线稿请交 lines 字符串数组，每项一笔带色号的线。起稿如需局部坐标可另交 fields。")
+                    }
+                    if let sample=raw["fields"] {
+                        guard inkView==nil,let frames=sample as? [[String:Any]],frames.count<=24,
+                              frames.allSatisfy({ Set($0.keys)==["name","frame"] && $0["name"] is String && $0["frame"] is [Int] }) else {
+                            throw DirectorPencil.Field.bad
+                        }
                     }
                 }
                 if focal {
@@ -6585,6 +6639,19 @@ struct DirectorService {
                     default: break
                     }
                 }
+                // A first contact check can become actionable only after
+                // other issues have been settled, including eye indexing.
+                // Give that measured local patch one chance at the limit.
+                // No extension for another body, repeated seams or a retry
+                // that has not produced a complete drawing.
+                if drawing,glm,finishInk,decoded,bridged.isEmpty,firstContact==0,attempt==paintLimit,
+                   case let .seams(names)?=(error as? DirectionFailure)?.correction,let previous,
+                   DirectorInk.Correction.seams(names).input(previous) != nil {
+                    firstContact=1
+                    #if ANIMUSE_GLM_LIVE
+                    print("Online late joint review · \(names.count) first contact patches")
+                    #endif
+                }
                 if drawing,finishInk,decoded {
                     // At most one credit per kind of prior local repair,
                     // only after a valid reply and a different next fault.
@@ -6657,7 +6724,7 @@ struct DirectorService {
                     }
                 }
                 heldStrokes=nil
-                if attempt>=regularLimit+submittedCuts.count+keyCredit+joinCredit+registrationReceipts.count+continuations {
+                if attempt>=regularLimit+submittedCuts.count+keyCredit+joinCredit+registrationReceipts.count+continuations+layerCredit {
                     let fault=error as? DirectionFailure
                     let action=fault?.correction ?? (decoded ? nil : correction)
                     let canClose=detail && ((polish || pen) ? action?.addressedLines==true : (fault?.close != nil || action?.localDrawing==true))
@@ -6788,6 +6855,11 @@ struct DirectorService {
                     }
                     correction=nil
                     reference=""
+                }
+                if let page=layerPage {
+                    guard attempt<standardAttempts+1 else { throw DirectionFailure(reason) }
+                    hint="\nRevise the outstanding page only. Required part sequence \(page.remaining). "+reason
+                    continue
                 }
                 guard attempt<standardAttempts else {
                     if additive { throw rejectedPass(reason) }
@@ -8812,7 +8884,7 @@ extension DirectorService {
         #if ANIMUSE_GLM_LIVE
         try await GLM54LiveTest.shared.verifyForm(issued,study:study,base:proof,final:verified)
         #endif
-        let linked=issued.redraw.filter { $0.shifts != nil }.count
+        let linked=issued.redraw.filter { $0.shifts != nil || $0.reach != nil }.count
         var message="模型复核"+title+" · 重画 \(issued.redraw.count-linked) 笔"
         if linked>0 { message+="，联动调整 \(linked) 组" }
         else { message+="，保留 \(issued.keep.count) 笔" }

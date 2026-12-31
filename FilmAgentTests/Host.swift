@@ -165,6 +165,21 @@ actor GLM54LiveTest {
             guard detail.isEmpty || (detail.count==2 && detail[0]==detail[1]) else { throw FilmRequestError.failed }
             print("Online gaze proof · \(panels.count) exact panels · \(detail.count) matched eye details")
         }
+        if question.contains("Right shows only your deposited paint") {
+            guard stage=="character",w==480,[240,480].contains(h),
+                  let system=json["system"] as? String,system.contains("LAST PAINT DELIVERY."),
+                  question.contains("Deposited paint in original draft coordinates"),
+                  question.contains("YOUR PENCIL SHEET."),!question.contains("Your open lines before colour.") else {
+                throw FilmRequestError.failed
+            }
+            print("Online paint page · approved pencil and current rear paint on the same paper")
+        }
+        if question.contains("Right isolates only the layers awaiting joint repair") {
+            guard stage=="character",w==480,[240,480].contains(h),
+                  let system=json["system"] as? String,system.contains("DIRECT INK JOINT REPAIR."),
+                  !question.contains("Your open lines before colour.") else { throw FilmRequestError.failed }
+            print("Online contact proof · draft vs requested repair layers · same crop")
+        }
         if question.contains("Check the eye registration on your current head.") {
             guard stage=="character",w==480,h==240,
                   question.contains("Approved head geometry. Actual zero-based path numbers"),
@@ -183,6 +198,9 @@ actor GLM54LiveTest {
                 guard w==416,h==234,question.contains("Entire 1920 by 1080 layout") else { throw FilmRequestError.failed }
             }
             let indexed=question.contains("CELL numbers only, distinct from pen numbers.")
+            guard question.contains("Fields of surviving marks")==system.contains("RRGGBB AT fieldID") else {
+                throw FilmRequestError.failed
+            }
             guard indexed==system.contains("RRGGBB CELL id"),
                   !system.contains("CELL numbers only, distinct from pen numbers.") else { throw FilmRequestError.failed }
         }
@@ -1223,7 +1241,7 @@ actor GLM54LiveTest {
               formStage==(ink == .scenery ? "setForm" : "figureForm"),
               accepted[ink]?.contains(where:{ $0.partNames==base.partNames && $0.rows==base.rows && $0.mouths==base.mouths })==true,
               final.registration==nil,base.partNames==final.partNames,
-              final.contacts==base.contacts,final.eyeGroups==base.eyeGroups,final.faceMap==base.faceMap,
+              final.contacts==Self.placedContacts(base),final.eyeGroups==base.eyeGroups,final.faceMap==base.faceMap,
               base.cel==final.cel,final.washes==base.washes,
               base.backing.map({ group in group.map { base.registration?.path($0) ?? $0 } })==final.backing,
               base.ground.map({ $0?.placed(base.registration) })==final.ground,
@@ -1282,26 +1300,79 @@ actor GLM54LiveTest {
             guard rows.indices.contains(i),rows[i].indices.contains(j),slots.insert([i,j]).inserted,
                   target.on==layers[i],target.path==rows[i][j],ink == .scenery || target.on != "头",
                   base.movement[i]==nil else { throw bad }
-            if let shifts=change.shifts {
+            if change.shifts != nil || change.reach != nil {
+                let shifts=change.shifts ?? []
                 guard change.path==nil,ink == .character,
                       let guide=DirectorSectionEdit.Guide(target,on:study.canvas),
                       groups.insert(guide.owner).inserted,bound.isDisjoint(with:guide.layers),
                       joints[guide.owner].count>=6 else { throw bad }
                 bound.formUnion(guide.layers)
-                let edit=try DirectorSectionEdit(guide,shifts:shifts)
+                let edit=try DirectorSectionEdit(guide,shifts:shifts,reach:change.reach)
+                let marks=joints[guide.owner]
+                let axis=guide.vertical ? 1 : 0
+                let start=Double(marks[axis]),elbow=Double(marks[axis+2]),wrist=Double(marks[axis+4])
+                let palm=marks.count==8 ? Double(marks[axis+6]) : wrist
+                let sign=start<wrist ? 1.0 : -1.0
+                let end=sign>0 ? min(wrist,palm) : max(wrist,palm)
+                let amounts=change.reach ?? [0,0]
+                guard amounts.count==2,change.reach==nil || (layers[guide.owner].hasSuffix("臂") &&
+                    base.contacts[guide.owner]==nil && (elbow-start)*sign>=5 && (end-elbow)*sign>=5) else { throw bad }
+
+                // Independent cubic ease using Bernstein weights. Check
+                // the whole longitudinal derivative, not just the two joints.
+                func issuedAxis(_ v:Double) -> Double {
+                    func ease(_ f:Double) -> Double {
+                        let t=min(1,max(0,f))
+                        return 3*(1-t)*t*t+t*t*t
+                    }
+                    let first=Double(amounts[0])*ease((v-start)/(elbow-start))
+                    let second=Double(amounts[1])*ease((v-elbow)/(end-elbow))
+                    return v+sign*(first+second)
+                }
+                if let reach=change.reach {
+                    let advance=guide.vertical ? Vec2(0,1) : Vec2(1,0)
+                    var peak=0.0
+                    for step in -8...104 {
+                        let v=start+(end-start)*Double(step)/96
+                        let point=advance*v
+                        let test=edit.map(point,tangent:advance)
+                        let gradient=(issuedAxis(v+0.00001)-issuedAxis(v-0.00001))/0.00002
+                        guard gradient>0.39,abs(test.point.dot(advance)-issuedAxis(v))<1e-7 else { throw bad }
+                        peak=max(peak,abs(gradient-test.tangent.dot(advance)))
+                    }
+                    guard peak<0.00003 else { throw bad }
+                    print("Online arm length · \(layers[guide.owner]) · \(reach) · wrist and palm displacement \(issuedAxis(wrist)-wrist) · peak derivative error \(peak)")
+                }
                 for row in shifts {
                     for edge in 0...1 {
                         let v=Double(row[0]),u=Double(edge==0 ? guide.low : guide.high)
                         let shifted=u+Double(row[edge+1])
                         let before=guide.vertical ? Vec2(u,v) : Vec2(v,u)
-                        let after=guide.vertical ? Vec2(shifted,v) : Vec2(v,shifted)
+                        let pos=issuedAxis(v)
+                        let after=guide.vertical ? Vec2(shifted,pos) : Vec2(pos,shifted)
                         guard edit.map(before).point.distance(to:after)<1e-8 else { throw bad }
                     }
                 }
-                let hinge=edit.map(guide.hinge).point
-                joints[guide.owner][2]=Int(hinge.x.rounded())
-                joints[guide.owner][3]=Int(hinge.y.rounded())
                 for k in guide.layers {
+                    let old=joints[k]
+                    guard old.count.isMultiple(of:2) else { throw bad }
+                    for offset in stride(from:0,to:old.count,by:2) {
+                        let p=Vec2(Double(old[offset]),Double(old[offset+1]))
+                        let q=edit.map(p).point
+                        let destination=Double(old[offset+axis])
+                        let forward=guide.vertical ? q.y : q.x
+                        guard abs(issuedAxis(destination)-forward)<1e-8 else { throw bad }
+                        if k==guide.owner {
+                            if offset==0 { guard p==q else { throw bad } }
+                            if offset>=4 {
+                                let amount=sign*Double(amounts[0]+amounts[1])
+                                let d=guide.vertical ? Vec2(0,amount) : Vec2(amount,0)
+                                guard (q-p).distance(to:d)<1e-8 else { throw bad }
+                            }
+                        }
+                        joints[k][offset]=Int(q.x.rounded())
+                        joints[k][offset+1]=Int(q.y.rounded())
+                    }
                     guard base.movement[k]==nil,base.backing[k].isEmpty,
                           rows[k]==study.canvas.layers[k].paths,rows[k].count==final.rows[k].count else { throw bad }
                     for s in rows[k].indices {
@@ -1802,6 +1873,39 @@ actor GLM54LiveTest {
     /// reusing the compiler's coordinate or pressure decomposition.
     private static func expectedEdges(_ raw:String) throws -> [String] {
         let tokens=raw.split { $0.isWhitespace || $0=="," }.map(String.init)
+        if tokens.count>1,tokens[1]=="BAND" {
+            guard let w=tokens.firstIndex(of:"W"),(14...50).contains(w),(w-2)%4==0 else { throw FilmRequestError.failed }
+            let sizes=tokens[(w+1)...].split(separator:"V",omittingEmptySubsequences:false)
+            let n=(w-2)/4
+            let numbers=tokens[2..<w].compactMap(Double.init)
+            guard (1...2).contains(sizes.count),sizes.allSatisfy({ $0.count==1 || $0.count==n }),
+                  numbers.count==n*4 else { throw FilmRequestError.failed }
+            let centre=(0..<n).map { Vec2(numbers[4*$0],numbers[4*$0+1]) }
+            var edges=[[tokens[0],"T"],[tokens[0],"T"]]
+            for i in centre.indices {
+                let j=max(i-1,0),k=min(n-1,i+1)
+                let a=(centre[j+1]-centre[j]).normalized,b=(centre[k]-centre[k-1]).normalized
+                let axis=(a+b).normalized
+                let point=centre[i]
+                for side in edges.indices {
+                    let width=numbers[4*i+2+side]
+                    let d=side==0 ? width : -width
+                    let x=DirectorInk.coordinate(point.x+axis.y*d),y=DirectorInk.coordinate(point.y-axis.x*d)
+                    guard let u=Double(x),let v=Double(y) else { throw FilmRequestError.failed }
+                    let shift=Vec2(u,v)-point
+                    // Independently check signed distance, equal angle
+                    // to each incident normal and the travel direction.
+                    guard abs(shift.length-width)<0.00072,
+                          abs(shift.dot(a)+shift.dot(b))<0.00145,
+                          abs(shift.dot(axis.perpendicular)+d)<0.00072 else { throw FilmRequestError.failed }
+                    edges[side]+=[x,y]
+                }
+            }
+            print("Online band · \(n) stations · \(2*n) signed lateral offsets checked")
+            return edges.indices.map { i in
+                (edges[i]+["W"]+Array(sizes[min(i,sizes.count-1)])).joined(separator:" ")
+            }
+        }
         guard tokens.count>1,tokens[1]=="X" || tokens[1]=="Y" else { return [raw] }
         guard let w=tokens.firstIndex(of:"W"),(11...38).contains(w),(w-2)%3==0 else {
             throw FilmRequestError.failed
@@ -1822,9 +1926,65 @@ actor GLM54LiveTest {
         }
     }
 
+    // Reconstruct each affine image from the wire's three landmarks
+    // using barycentric weights. Compare the supplied widths verbatim.
+    private static func checkField(_ field:DirectorPencil.Field,raw:[Substring],landed:String) throws {
+        let bad=FilmRequestError.failed
+        let v=field.frame.map(Double.init)
+        guard v.count==4 || v.count==6 else { throw bad }
+        let origin=Vec2(v[0],v[1])
+        let x=v.count==6 ? Vec2(v[2],v[3]) : Vec2(v[2],v[1])
+        let y=v.count==6 ? Vec2(v[4],v[5]) : Vec2(v[0],v[3])
+        let saved=landed.split(separator:" ")
+        guard saved.count==raw.count,saved.count>=7,
+              raw.prefix(2).elementsEqual(saved.prefix(2)),["K","T","M"].contains(raw[1]) else { throw bad }
+        var i=2
+        while i<raw.count {
+            if raw[i]=="W" {
+                guard raw[i...].elementsEqual(saved[i...]) else { throw bad }
+                return
+            }
+            if ["L","C","Q","Z"].contains(raw[i]) {
+                guard raw[1]=="M",raw[i]==saved[i] else { throw bad }
+                i+=1
+                continue
+            }
+            guard i+1<raw.count,let u=Double(raw[i]),let w=Double(raw[i+1]),
+                  (0...100).contains(u),(0...100).contains(w),
+                  let px=Double(saved[i]),let py=Double(saved[i+1]) else { throw bad }
+            let q=(origin*(100-u-w)+x*u+y*w)/100
+            guard abs(q.x-px)<0.000501,abs(q.y-py)<0.000501 else { throw bad }
+            i+=2
+        }
+        guard raw.last=="Z" else { throw bad }
+    }
+
     func checkPencilEdges(_ paper:DirectorPencil.Sheet) throws {
-        guard let raw=receivedPencil,try raw.lines.flatMap(Self.expectedEdges)==paper.source.lines else {
-            throw FilmRequestError.failed
+        guard let raw=receivedPencil,paper.strokes.count==paper.source.lines.count else { throw FilmRequestError.failed }
+        var n=0,local=0
+        for row in raw.lines {
+            let parts=row.split { $0.isWhitespace || $0=="," }
+            if let tag=parts.first,tag.hasPrefix("@") {
+                guard let i=Int(tag.dropFirst()),let fields=raw.fields,fields.indices.contains(i) else {
+                    throw FilmRequestError.failed
+                }
+                for edge in try Self.expectedEdges(parts.dropFirst().joined(separator:" ")) {
+                    guard paper.strokes.indices.contains(n),paper.strokes[n].field==fields[i] else { throw FilmRequestError.failed }
+                    try Self.checkField(fields[i],raw:edge.split(separator:" "),landed:paper.source.lines[n])
+                    n+=1
+                    local+=1
+                }
+            } else {
+                for stroke in try Self.expectedEdges(row) {
+                    guard paper.strokes.indices.contains(n),paper.strokes[n].field==nil,
+                          paper.source.lines[n]==stroke else { throw FilmRequestError.failed }
+                    n+=1
+                }
+            }
+        }
+        guard n==paper.strokes.count else { throw FilmRequestError.failed }
+        if let fields=raw.fields {
+            print("Online free fields · \(paper.board.target) · \(fields.count) authored · \(local) local lines verified · \(n-local) full board")
         }
         let pairs=paper.strokes.count-raw.lines.count
         if pairs>0 {
@@ -1912,12 +2072,14 @@ actor GLM54LiveTest {
         var local=0
         for raw in edits.lines {
             let tokens=raw.split { $0.isWhitespace }
+            let parts=raw.split { $0.isWhitespace || $0=="," }
             if tokens.first=="KEEP" {
                 let indices=tokens.dropFirst().compactMap { Int($0) }
                 guard let first=indices.first,let last=indices.last,first>=0,first<=last,
                       last<original.strokes.count else { throw FilmRequestError.failed }
                 for id in first...last {
                     guard ids.insert(id).inserted,expected.count<revised.strokes.count,
+                          revised.strokes[expected.count].field==original.strokes[id].field,
                           revised.strokes[expected.count].paint==original.strokes[id].paint else {
                         throw FilmRequestError.failed
                     }
@@ -1950,6 +2112,28 @@ actor GLM54LiveTest {
                     expected.append(issued)
                     local+=1
                 }
+            } else if parts.count>=3,["K","T"].contains(parts[1]),
+                      parts.dropFirst(2).contains(where:{ $0.first=="s" || $0.first=="e" }) {
+                guard let cut=parts.firstIndex(of:"W"),cut>2 else { throw FilmRequestError.failed }
+                var path=parts.prefix(2).map(String.init),hits=0
+                for (index,token) in parts[2..<cut].enumerated() {
+                    if token.first=="s" || token.first=="e" {
+                        guard (index+hits)%2==0,let id=Int(token.dropFirst()),original.source.lines.indices.contains(id) else {
+                            throw FilmRequestError.failed
+                        }
+                        let input=try Self.pressureTerms(original.source.lines[id])
+                        let terms=try DirectorInk.pressureColumns(input)
+                        let stop=terms.count-(terms[1]=="T" ? 3 : 5)
+                        let start=token.first=="s" ? 2 : stop
+                        guard start>=2,start+1<terms.count,let x=Double(terms[start]),let y=Double(terms[start+1]) else {
+                            throw FilmRequestError.failed
+                        }
+                        path+=[DirectorInk.coordinate(x),DirectorInk.coordinate(y)]
+                        hits+=1
+                    } else { path.append(String(token)) }
+                }
+                expected.append((path+parts[cut...].map(String.init)).joined(separator:" "))
+                print("Online pencil contacts · \(hits) knots from original commands")
             } else { expected+=try Self.expectedEdges(raw) }
         }
         guard expected==revised.source.lines else { throw FilmRequestError.failed }
@@ -2475,10 +2659,21 @@ actor GLM54LiveTest {
             if let key=signature(raw) { source[key,default:[]].append(i) }
         }
         var originals=Set<Int>(),reink=Set<Int>(),frames=Set<Int>()
-        var pressure=0,copied=0,loops=0,cells=0,explicit=0
+        var pressure=0,copied=0,loops=0,cells=0,explicit=0,retipped=0
         for path in paths {
-            let raw=path.split { $0.isWhitespace || $0=="," }
+            var raw=path.split { $0.isWhitespace || $0=="," }
             guard raw.count>=3 else { continue }
+            if raw[1]=="NIB" {
+                guard raw.count>=6 else { throw FilmRequestError.failed }
+                retipped+=1
+                if raw[4]=="PEN" {
+                    guard let id=Int(raw[5]),paper.strokes.indices.contains(id) else { throw FilmRequestError.failed }
+                    explicit+=1
+                    reink.insert(id)
+                    continue
+                }
+                raw=[raw[0]]+raw.dropFirst(4)
+            }
             switch raw[1] {
             case "PEN":
                 guard let id=Int(raw[2]),paper.strokes.indices.contains(id) else { throw FilmRequestError.failed }
@@ -2511,7 +2706,7 @@ actor GLM54LiveTest {
         let intact=originals.count,weighted=reink.subtracting(originals).count
         let touched=frames.union(originals).union(reink)
         guard touched.isSubset(of:paper.strokes.indices) else { throw FilmRequestError.failed }
-        print("Online source ink · \(stage) · \(touched.count)/\(paper.source.lines.count) distinct IDs · PEN \(explicit) · identical \(intact) · pressure or slice \(weighted) · reused centres \(copied)/\(pressure) K/T · LOOP \(loops) · CELL \(cells) · registration \(scale) [\(shift.x), \(shift.y)]")
+        print("Online source ink · \(stage) · \(touched.count)/\(paper.source.lines.count) distinct IDs · PEN \(explicit) · identical \(intact) · pressure or slice \(weighted) · reused centres \(copied)/\(pressure) K/T · LOOP \(loops) · CELL \(cells) · NIB \(retipped) · registration \(scale) [\(shift.x), \(shift.y)]")
     }
 
     func confirmDetail(_ documents:[Data],detail:DirectorDetail) throws {
@@ -4186,6 +4381,32 @@ actor GLM54LiveTest {
     private var checkedRows=[Data:Data]()
     private var addressedRows=[Data:Set<String>]()
 
+    // Prove that every row in the combined actor came from the named
+    // live messages and that the second reply cannot modify prior ink.
+    func confirmLayerPages(_ page:DirectorInk.LayerPage,reply:Data,final:Data) throws {
+        let fault=FilmRequestError.failed
+        guard pending[.character]==reply,recentSheets.last==reply,recentSheets.dropLast().contains(page.document),
+              let first=try JSONSerialization.jsonObject(with:page.document) as? [String:Any],
+              let second=try JSONSerialization.jsonObject(with:reply) as? [String:Any],
+              var joined=try JSONSerialization.jsonObject(with:final) as? [String:Any],
+              Set(first.keys)==["pieces","remaining"],second["remaining"]==nil,
+              let before=first["pieces"] as? [[String:Any]],let after=second["pieces"] as? [[String:Any]],
+              let combined=joined.removeValue(forKey:"pieces") as? [[String:Any]],
+              let requested=first["remaining"] as? [String],!before.isEmpty,!after.isEmpty,
+              combined.count==before.count+after.count,requested.count==after.count,
+              requested==after.compactMap({ $0["part"] as? String }),requested==page.remaining else { throw fault }
+        var metadata=second
+        metadata.removeValue(forKey:"pieces")
+        guard (metadata as NSDictionary).isEqual(to:joined) else { throw fault }
+        for i in combined.indices {
+            let exact=i<before.count ? before[i] : after[i-before.count]
+            guard (exact as NSDictionary).isEqual(to:combined[i]) else { throw fault }
+        }
+        if checkedRows.count>=20 { checkedRows.removeAll();addressedRows.removeAll() }
+        checkedRows[final]=reply
+        print("Online layer page receipt · \(before.count) retained · \(after.count) issued · exact command order and bindings")
+    }
+
     func confirmStrokes(_ draft:DirectorInk.StrokeDraft,reply:Data,final:Data) throws {
         let first=checkedRows[draft.original] ?? draft.original
         guard pending[draft.medium]==reply,recentSheets.last==reply,recentSheets.dropLast().contains(first),
@@ -4200,7 +4421,7 @@ actor GLM54LiveTest {
                 if received.utf8.count==6,received.allSatisfy({ $0.isASCII && $0.isHexDigit }) {
                     let tokens=line.line.split(maxSplits:1,whereSeparator:{ $0.isWhitespace })
                     guard let first=tokens.first else { throw FilmRequestError.failed }
-                    let verbs:Set<String>=["M","m","T","K","W","WX","N","B","P","A","S","E","R","I","F","D"]
+                    let verbs:Set<String>=["M","m","T","K","W","WX","N","NIB","B","P","A","S","E","R","I","F","D","AT","CELL","PEN","LOOP"]
                     let body:Substring
                     if verbs.contains(String(first.prefix(while:{ $0 != "," }))) { body=line.line[first.startIndex...] }
                     else {
@@ -5057,12 +5278,113 @@ actor GLM54LiveTest {
         print("Online cell fill · \(used.count) regions · \(shape.commands.count-2) perimeter arcs · \(shared) shared arcs removed")
     }
 
+    /// Measure the actual two rails using the support function of the
+    /// requested ellipse. This works in paper space, independently of the
+    /// compiler's inverse transform and adaptive curve subdivision.
+    private static func checkNib(_ words:[Substring],raw:String,medium:DirectorInk) throws {
+        let bad=FilmRequestError.failed
+        guard words.count>=6,let degrees=Double(words[2]),let ratio=Double(words[3]),
+              (20...100).contains(ratio) else { throw bad }
+        let angle=degrees*Double.pi/180,short=ratio/100
+        let major=Vec2(cos(angle),sin(angle)),minor=major.perpendicular
+        let profile:[Substring]
+        if words[4]=="PEN" {
+            guard words.count==6,let paper=DirectorPencil.current,let index=Int(words[5]),
+                  paper.source.lines.indices.contains(index) else { throw bad }
+            profile=try pressureTerms(paper.source.lines[index])
+        } else { profile=try pressureTerms(([words[0]]+words.dropFirst(4)).joined(separator:" ")) }
+        let row=try DirectorInk.pressureColumns(profile)
+        let values=row.dropFirst(2).compactMap { Double($0) }
+        guard values.count+2==row.count else { throw bad }
+        let line=try medium.resolve(raw,over:[],magnification:8)
+        guard let shape=DirectorPart("",0,0,line).art.shapes.first else { throw bad }
+        var nodes=[Vec2](),arcs=[[Vec2]]()
+        for command in shape.commands {
+            switch command {
+            case let .move(p): nodes.append(p)
+            case let .cubic(a,b,p): nodes.append(p);arcs.append([a,b,p])
+            case .close: break
+            default: throw bad
+            }
+        }
+        let points,derivatives:[Vec2],diameters:[Double]
+        if row[1]=="K" {
+            guard [9,11].contains(values.count) else { throw bad }
+            let a=Vec2(values[0],values[1]),b=Vec2(values[2],values[3]),c=Vec2(values[4],values[5])
+            if values.count==9 {
+                points=[a,(a+b*2+c)/4,c]
+                derivatives=[b-a,c-a,c-b]
+            } else {
+                let d=Vec2(values[6],values[7])
+                points=[a,(a+b*3+c*3+d)/8,d]
+                derivatives=[b-a,b-a+(c-b)*2+(d-c),d-c]
+            }
+            diameters=Array(values.suffix(3))
+        } else {
+            guard row[1]=="T",values.count>=6,values.count%3==0 else { throw bad }
+            let knots=stride(from:0,to:values.count,by:3).map { Vec2(values[$0],values[$0+1]) }
+            points=knots
+            diameters=stride(from:2,to:values.count,by:3).map { values[$0] }
+            derivatives=knots.indices.map { i in
+                let p=knots[i]
+                let a=i==0 ? p*2-knots[1] : knots[i-1]
+                let b=i==knots.count-1 ? p*2-knots[i-1] : knots[i+1]
+                let u=sqrt(a.distance(to:p)),v=sqrt(b.distance(to:p))
+                return (p-a)/u-(b-a)/(u+v)+(b-p)/v
+            }
+        }
+        let last=points.count-1
+        let begin=diameters[0]>0 ? 2 : 0,end=diameters[last]>0 ? 2 : 0
+        let length=arcs.count-begin-end,sections=length/2
+        guard nodes.count==arcs.count+1,sections>0,length==2*sections,
+              row[1]=="K" || sections==last else { throw bad }
+        for i in points.indices {
+            let tangent=derivatives[i].normalized,normal=tangent.perpendicular,r=diameters[i]*0.5
+            let x=normal.dot(major),y=normal.dot(minor)
+            let support=(major*x+minor*(short*short*y))*(r/sqrt(x*x+y*y*short*short))
+            for edge in [points[i]+support,points[i]-support] {
+                guard nodes.contains(where:{ $0.distance(to:edge)<0.0016 }) else { throw bad }
+            }
+            if r>0,i==0 || i==last {
+                // Check the outward half, its extremity and both joins,
+                // including when the opposite end has zero pressure.
+                let first=i==0 ? arcs.count-2 : sections
+                guard arcs.indices.contains(first),arcs.indices.contains(first+1) else { throw bad }
+                let u=tangent.dot(major),v=tangent.dot(minor)/short
+                let front=tangent*((i==0 ? -r : r)/sqrt(u*u+v*v))
+                let tip=points[i]+front,offset=i==0 ? support*(-1) : support
+                let k=0.5522847498307936
+                let actual=[nodes[first]]+arcs[first]+arcs[first+1]
+                let start=points[i]+offset,finish=points[i]-offset
+                let wanted=[start,start+front*k,tip+offset*k,tip,tip-offset*k,finish+front*k,finish]
+                guard zip(actual,wanted).allSatisfy({ $0.distance(to:$1)<0.007 }) else { throw bad }
+            }
+        }
+        print("Online nib · \(profile[1]) · \(points.count) verified pressure stations · \((begin+end)/2) elliptic caps")
+    }
+
     private static func checkBezierInk(_ commands:[String],medium:DirectorInk) throws {
         var count=0,quadratic=0,peak=0.0
         var separated=0,stations=0,maxDiameterError=0.0,maxCentreError=0.0
         for raw in commands {
             let words=try pressureTerms(raw)
             guard words.count>=2 else { continue }
+            if words[1]=="NIB" {
+                try checkNib(words,raw:raw,medium:medium)
+                continue
+            }
+            if words[1]=="AT" {
+                guard words.count>=5,let source=DirectorPencil.current,source.board.medium==medium,
+                      let id=Int(words[2]),source.localFields.indices.contains(id) else { throw FilmRequestError.failed }
+                var terms=words
+                if terms[0].hasPrefix("#") { terms[0]=terms[0].dropFirst() }
+                let resolved=try source.fieldCommand(terms)
+                try checkField(source.localFields[id].field,raw:[terms[0]]+terms.dropFirst(3),landed:resolved)
+                guard try medium.compile(raw)==medium.compile(resolved) else { throw FilmRequestError.failed }
+                try checkBezierInk([resolved],medium:medium)
+                print("Online pressure field · \(source.board.target) · \(id) · local \(words[3]) reproduces issued path")
+                continue
+            }
             if words[1]=="PEN" || words[1]=="LOOP" || words[1]=="CELL" {
                 guard let sheet=DirectorPencil.current,medium==sheet.board.medium else { throw FilmRequestError.failed }
                 let path=try medium.compile(raw)

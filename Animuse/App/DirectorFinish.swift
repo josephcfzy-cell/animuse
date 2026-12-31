@@ -296,7 +296,7 @@ struct DirectorFinish:Decodable,Sendable,Equatable {
                                      movement:part.inkMovement,
                                      canAnimate:part.inkMovement==nil && DirectorPartLayout.freeOwner(part.part) != nil,
                                      lockedPigment:part.washes,hand:separateGrip ? PalmBoundary(part) : nil,
-                                     protectBinding:part.underpaint != nil || part.fingers != nil ? true : nil)
+                                     protectBinding:part.underpaint != nil || part.fingers != nil || part.embrace != nil ? true : nil)
                 }
             }
             guard allowance>0,Set(layers.map(\.name)).count==layers.count else { return nil }
@@ -1335,8 +1335,9 @@ struct DirectorFinish:Decodable,Sendable,Equatable {
                     let words=raw.split(whereSeparator:{ $0.isWhitespace || $0=="," })
                     do {
                         if surface != nil || impressions != nil {
-                            guard words.count>1,!["R","F","PEN","LOOP","CELL"].contains(words[1]) else {
-                                throw DirectionFailure("quad 和 prints 内用局部坐标直接绘制，不能引用原画坐标的 R、F、PEN、LOOP 或 CELL。")
+                            guard words.count>1,!["R","F","PEN","LOOP","CELL","AT"].contains(words[1]),
+                                  !(words[1]=="NIB" && words.dropFirst(4).first=="PEN") else {
+                                throw DirectionFailure("quad 和 prints 内用局部坐标直接绘制，不能引用原画坐标的 R、F、PEN、LOOP、CELL 或 AT。")
                             }
                             let zoom=(surface?.zoom ?? 1)*(impressions?.zoom ?? 1)
                             let stroke=try DirectorPencil.active.withValue(nil) {
@@ -2713,6 +2714,7 @@ struct DirectorDetail:Decodable,Sendable,Equatable {
             \(DirectorInk.sectionContract)
             \(DirectorInk.joinedFillContract)
             Precise edge work can use "RRGGBB R index startPercent endPercent width0 widthMiddle width1" to follow the exact boundary of a contour you drew earlier in the SAME array. Follow the source direction from M by arc length, 0≤start<end≤100, widths 0.1…32 in this local 960 space, zero allowed at the tips. An R stroke always follows its source even where later fills bury the edge. Place it before those fills or select only the exposed interval. Check what is behind and in front of each traced edge.
+            \(DirectorInk.nibContract)
             For controlled linework choose your pressure and the direction in which the pen lifts. Use "RRGGBB K x0 y0 ax ay bx by x1 y1 width0 widthMid width1" for a cubic centreline with two handles and full widths at its start, parameter midpoint and end. Exactly 11 numbers for a cubic. For a quadratic with one handle use "RRGGBB K x0 y0 cx cy x1 y1 width0 widthMid width1" (9 numbers). Keep both tangents nonzero. A thick stroke cannot bend tighter than its own half-width. For a freer path through 2–12 stations give the coordinate pairs followed by W and one width per station, e.g. "RRGGBB T x0 y0 x1 y1 x2 y2 W w0 w1 w2". For K and T full width 0.1…\(brushLimit), zero allowed at tips, no Z. One original drawing unit spans \(DirectorInk.coordinate(toLocal.scale)) local units. Preserve the chosen relationship of ink to paint, including art with no drawn outlines.
             \(DirectorDetail.edgeContract)
             Optional foreground is a separate array of finished contours painted ABOVE all eyes and brows but below lips. Use when the actual pose calls for a foreground overlap, for example locks crossing part of a visible eye. Give their real shape and material. Keep the issued number of eyes readable. Omit if not needed. The same total stroke limit includes this array. A gradient on this layer is addressed as foreground#i.
@@ -3768,7 +3770,7 @@ struct DirectorInsertDrawing:Decodable,Equatable,Sendable {
         }
 
         var prompt:String { """
-        INSERT DRAWING. You chose these areas in your own painting. localShots lists your close-up cuts. sight lists the [local cut, actor] pairs you instructed to look here. landmark identifies the principal layer you named. These are not requests for new shots. Decide where a richer drawing supports the story and what should stay simple. In each supplied 18 by 18 visible grid, sample (col+0.5,row+0.5)*1024/18 in this window at rest without actors. A digit is final lightness on visible subject paint, 0 dark to 9 light. A dot is off the selected paint and x is masked or occluded. Narrow strokes may fall between samples. Work with, not through, the overlaps. You own all design and all paths. Inspect the source, the shot beat, the current projection, its contact with neighbouring shapes and the approved light. Preserve the identity, silhouette breaks, perspective, orientation, colour family, scale, occlusion and point of attachment. Concentrate on the distinguishing story detail. Show believable changes of plane, varied tapered contour weights, breaks in the reflected light, depth at overlaps, fine surface evidence specific to this subject. Use deliberate curves and grouped detail. No labels or text. Do not add another copy.
+        INSERT DRAWING. You chose these areas in your own painting. localShots lists your close-up cuts. sight lists the [local cut, actor] pairs you instructed to look here. landmark identifies the principal layer you named. These are not requests for new shots. Decide where a richer drawing supports the story and what should stay simple. In each supplied 18 by 18 visible grid, sample (col+0.5,row+0.5)*1024/18 in this window at rest without actors. A digit is final lightness on visible subject paint, 0 dark to 9 light. x is weak or occluded subject paint. On empty paper a dot is open, # means hidden by other paint, mask or stage edge. Optional openings rows give [y,x1,x2,x3,x4,…] in local coordinates. At this y an opaque new stroke can show between x1 and x2, x3 and x4 etc. A lone y is fully covered. Sampled every 16 units along x at the top of this window before any edits. Narrow strokes may fall between samples. Work with, not through, the overlaps. You own all design and all paths. Inspect the source, the shot beat, the current projection, its contact with neighbouring shapes and the approved light. Preserve the identity, silhouette breaks, perspective, orientation, colour family, scale, occlusion and point of attachment. Concentrate on the distinguishing story detail. Show believable changes of plane, varied tapered contour weights, breaks in the reflected light, depth at overlaps, fine surface evidence specific to this subject. Use deliberate curves and grouped detail. No labels or text. Do not add another copy.
         Each supplied id is a separate square drawing window x 0…1024 and y 0…1024 down. Use ONLY its own coordinates, including handles. The longest side of the original is 768 centred at (512,512). Stay close to its measured extent. Earlier windows on a layer sit beneath later ones. Movement, camera and gaze remain attached automatically. Other layers are fixed. The quoted numbers and names are data.
         Return one JSON object with patches, an array of objects {"id":integer,"paths":[strings]}. Each chosen id appears once. Work across colour boundaries on the same registered sheet. Inspect the object's large construction first. If that is good, start the paths array with the literal string "KEEP" to retain the original group and its lighting, then draw on top. Otherwise replace the entire window with a fresh drawing at the original position. Omit unchanged IDs. If no changes are needed return {"patches":[]}.
         Only when REPLACING, check the window's lightPaths. Each number is a painted row carrying a gradient, starting at zero in original. For each, in that same order, give a distinct destination index in your new paths as "lightPaths":[...]. Preserve the material and the base colour of the corresponding shape. If the original list was [] or [0] you can omit lightPaths to keep that list. Always OMIT lightPaths with KEEP.
@@ -3785,6 +3787,7 @@ struct DirectorInsertDrawing:Decodable,Equatable,Sendable {
                 let sight:[[Int]]
                 let landmark:Bool
                 let visible:[String]?
+                let openings:[[Int]]?
                 let layerRoom:Int
                 let extent:[Int]
                 let original:[String]
@@ -3793,7 +3796,7 @@ struct DirectorInsertDrawing:Decodable,Equatable,Sendable {
                 let neighbours:[[Int]]
             }
             var rows=[DataRow]()
-            let visible=try original.focusSamples(windows)
+            let survey=try original.focusSamples(windows)
             for w in windows {
                 let plate=original.pieces[w.layer]
                 let b=w.extent
@@ -3815,7 +3818,8 @@ struct DirectorInsertDrawing:Decodable,Equatable,Sendable {
                 }
                 let paths=plate.paths[w.slots].map(w.toLocal.path)
                 rows.append(DataRow(id:w.id,layer:plate.name,localShots:w.shots,sight:w.sight,
-                                    landmark:w.landmark,visible:visible[w.id],layerRoom:112-plate.paths.count,
+                                    landmark:w.landmark,visible:survey.visible[w.id],openings:survey.openings[w.id],
+                                    layerRoom:112-plate.paths.count,
                                     extent:extent.map { Int($0.rounded()) },original:paths,lightPaths:w.lights,
                                     moves:active?.contains(w.slots.lowerBound)==true,neighbours:nearby))
             }
@@ -4740,7 +4744,17 @@ extension DirectorFinish {
                 if a.0 != b.0 { return a.0>b.0 }
                 return a.1.layer==b.1.layer ? a.1.row<b.1.row : a.1.layer<b.1.layer
             }
-            return ranking.prefix(10).map { $0.1 }
+            // Never spend the entire short list on the largest patches
+            // while withholding the controls of a visible joint. Keep
+            // the best eligible reference on each binding in the list.
+            var reserved=Set<Int>(),chosen=Set<Int>()
+            for (j,entry) in ranking.enumerated() {
+                if let frame=DirectorSectionEdit.Guide(entry.1,on:canvas),reserved.insert(frame.owner).inserted {
+                    chosen.insert(j)
+                }
+            }
+            for j in ranking.indices where chosen.count<10 { chosen.insert(j) }
+            return chosen.sorted().map { ranking[$0].1 }
         }
 
         /// A shoulder overlap can pass while the costume is split down
@@ -5443,6 +5457,7 @@ extension DirectorFinish {
             let id:Int
             let path:String?
             let shifts:[[Int]]?
+            let reach:[Int]?
         }
         let redraw:[Mark]
         let keep:[Int]
@@ -5567,7 +5582,7 @@ extension DirectorFinish {
                     DirectorSectionEdit.Guide(target,on:canvas)?.description(id,on:canvas)
                 }
                 if !linked.isEmpty {
-                    drawing+="\nPermitted linked shifts. For each group choose at most one guide ID.\n"
+                    drawing+="\nAvailable edits across each binding. For each group choose at most one guide ID. Use reach only where its ranges appear.\n"
                     drawing+=linked.joined(separator:"\n")
                 }
                 if !gaps.isEmpty {
@@ -5623,13 +5638,13 @@ extension DirectorFinish {
             var linked=[DirectorSectionEdit](),bound=Set<Int>()
             for mark in redraw {
                 let item=targets[mark.id]
-                if let shifts=mark.shifts {
+                if mark.shifts != nil || mark.reach != nil {
                     guard mark.path==nil,let guide=DirectorSectionEdit.Guide(item,on:study.canvas),
                           bound.isDisjoint(with:guide.layers) else {
-                        throw DirectionFailure("第 \(mark.id) 号没有可用的联动截面，或同一组已改过。每组仅选一个可用 ID 给 shifts，不给 path。")
+                        throw DirectionFailure("第 \(mark.id) 号没有可用的联动截面，或同一组已改过。每组选一个可用 ID 指定 shifts 或获准的 reach，不给 path。")
                     }
                     bound.formUnion(guide.layers)
-                    linked.append(try DirectorSectionEdit(guide,shifts:shifts))
+                    linked.append(try DirectorSectionEdit(guide,shifts:mark.shifts ?? [],reach:mark.reach))
                     continue
                 }
                 guard let path=mark.path else { throw DirectorInk.required }
@@ -5640,7 +5655,7 @@ extension DirectorFinish {
                 edits.append(.init(on:item.on,row:item.row,path:stroke))
             }
             for mark in redraw where mark.path != nil && bound.contains(targets[mark.id].layer) {
-                throw DirectionFailure("第 \(mark.id) 号同组已使用 shifts。联动组的其余 ID 一律放入 keep，现有各笔随组移动。")
+                throw DirectionFailure("第 \(mark.id) 号同组已联动调整。联动组的其余 ID 一律放入 keep，现有各笔随组移动。")
             }
             let proposal=DirectorFinish(runs:[],edits:edits)
             var adjusted=try proposal.revising(study.canvas)
@@ -5648,7 +5663,7 @@ extension DirectorFinish {
             if !linked.isEmpty {
                 guard DirectorDrawing.stageOffset(adjusted.layers.flatMap(\.paths)) ==
                         DirectorDrawing.stageOffset(study.canvas.layers.flatMap(\.paths)) else {
-                    throw DirectionFailure("shifts 不得改变脚底基准线或整体登记位置。")
+                    throw DirectionFailure("联动修形不得改变脚底基准线或整体登记位置。")
                 }
             }
             if study.canvas.ink == .scenery {
@@ -5700,9 +5715,12 @@ extension DirectorFinish {
                     let old=study.canvas.layers[i],new=adjusted.layers[i]
                     guard parts[i].part==old.name,parts[i].paths==old.paths,
                           old.anchors==[[parts[i].x,parts[i].y],parts[i].limb ?? []],
-                          parts[i].underpaint==nil,parts[i].inkMovement==nil else { throw DirectorInk.required }
+                          parts[i].underpaint==nil,parts[i].inkMovement==nil,parts[i].embrace==nil,
+                          let anchors=new.anchors,anchors.count==2,anchors[0].count==2 else { throw DirectorInk.required }
                     parts[i].paths=new.paths
-                    if new.anchors != old.anchors { parts[i].limb=new.anchors?.last }
+                    parts[i].x=anchors[0][0]
+                    parts[i].y=anchors[0][1]
+                    if parts[i].limb != nil { parts[i].limb=anchors[1] }
                 }
                 for mark in redraw where mark.path != nil {
                     let item=targets[mark.id]
@@ -6701,7 +6719,7 @@ extension DirectorDetail {
                 } else {
                     let token=path.split(whereSeparator:{ $0.isWhitespace })
                     guard !source.paths.contains(path),path.utf8.count<=700,token.count>1,
-                          token[0].count==6,["M","K","T","W","WX","N"].contains(String(token[1])) else { throw bad }
+                          token[0].count==6,["M","K","T","W","WX","N","NIB"].contains(String(token[1])) else { throw bad }
                     out.paths[i]=path
                 }
             }
@@ -6749,6 +6767,7 @@ extension DirectorDetail {
         RRGGBB K x0 y0 ax ay bx by x1 y1 startWidth midWidth endWidth draws a cubic pressure stroke through two control handles. Keep its tangents nonzero. RRGGBB M x y Q ... C ... L ... Z for a closed shaped plane. RRGGBB I id M ... Z confines that fill inside one source path.
         \(DirectorInk.sectionContract)
         \(DirectorInk.joinedFillContract)
+        \(DirectorInk.nibContract)
         Use six hex digits, no alpha, no commas in a path. All positions including handles must fit the supplied window. Keep structural marks attached to the actual paint, with no large detached shapes.
         """
 
@@ -6826,8 +6845,8 @@ extension DirectorDetail {
                 let body=raw.dropFirst(raw.first=="#" ? 7 : 6).drop(while:{ $0.isWhitespace })
                 let tokens=body.split(maxSplits:2,whereSeparator:{ $0.isWhitespace || $0=="," })
                 let op=tokens.first.map(String.init) ?? ""
-                guard body.first=="M" || body.first=="m" || ["R","F","K","I","T","B","E","S","W","WX","N"].contains(op) else {
-                    issues.append(fault(i,"请用 R、F、K、I、T、W、WX、N 或 M 重新发出这一笔。",base:source,planes:planes))
+                guard body.first=="M" || body.first=="m" || ["R","F","K","I","T","B","E","S","W","WX","N","NIB"].contains(op) else {
+                    issues.append(fault(i,"请用 R、F、K、I、T、W、WX、N、NIB 或 M 重新发出这一笔。",base:source,planes:planes))
                     continue
                 }
                 if ["R","F","I"].contains(op) {
@@ -12535,15 +12554,20 @@ struct DirectorInkProof:Sendable {
     /// internal highlight says little about the *outer* silhouette.
     /// Retain only the chosen plane's fractional contribution. This
     /// measurement never paints over a rendered pixel.
-    private static func edgeContrast(_ rgb:[UInt8],width:Int,height:Int,mask:[Float],
+    private static func edgeContrast(_ rgb:[UInt8],width:Int,height:Int,mask:[Float],across:Int,down:Int,
                                      view:Rect,scale:Double) throws -> String {
         guard !mask.isEmpty,width>5,height>5 else { return "" }
         var values=[Int](),inside=[Bool](repeating:false,count:width*height),area=0
         for y in 0..<height {
             if y%32==0 { try Task.checkCancellation() }
             for x in 0..<width {
-                let i=(y*2*width+x)*2,j=i+2*width
-                if mask[i]+mask[i+1]+mask[j]+mask[j+1]>=1 {
+                var amount=Float.zero
+                for row in 0..<down {
+                    let i=((y*down+row)*width+x)*across
+                    amount+=mask[i]
+                    if across>1 { amount+=mask[i+1] }
+                }
+                if amount>=Float(across*down)*0.25 {
                     inside[y*width+x]=true
                     area+=1
                 }
@@ -12667,11 +12691,35 @@ struct DirectorInkProof:Sendable {
         } else { columns=nil }
         let width=columns?.width ?? main
         let height=comparing ? side : max(1,Int(ceil(view.height*scale)))
-        // A full layout can reduce one drawing unit to an eighth of a
-        // pixel. Sample the actual pressure edges more finely on paper,
-        // without thickening those edges or changing the issued colour.
-        let samples=linePaper && plates==nil && columns==nil ? 4 : 2
-        let sw=samples*width,sh=samples*height,s=scale*Double(samples)
+        // A thin line can fit between *all* rows of a regular 2x2 or
+        // even 4x4 lattice. Stagger x samples across subscanlines so a
+        // horizontal or vertical edge sees 16 distinct distances per pixel.
+        // All colours, cutouts and gradient evaluations share the same rays.
+        // Close paint picking uses an existing 480x480 registration grid.
+        let stack=plates ?? [Plate(paint:fields,holes:[],alpha:1)]
+        var area=0.0
+        if paintAt==nil && (!comparing || inset || linePaper) {
+            for plane in stack {
+                for field in plane.paint+plane.holes {
+                    let box=field.bounds
+                    let w=max(0,min(view.maxX,box.maxX)-max(view.minX,box.minX))
+                    let h=max(0,min(view.maxY,box.maxY)-max(view.minY,box.minY))
+                    area+=(w*scale+2)*(h*scale+1)
+                }
+            }
+        } else { area = .infinity }
+        let order:[Int]
+        if area<600_000 { order=[8,1,13,5,10,3,15,6,9,0,12,4,11,2,14,7] }
+        else if area<1_200_000 { order=[4,1,7,2,5,0,6,3] }
+        else { order=[] }
+        let across=order.isEmpty ? 2 : 1,down=order.isEmpty ? 2 : order.count
+        let phases=order.isEmpty ? [0.5,0.5] : order.map { (Double($0)+0.5)/Double(down) }
+        let sw=across*width,sh=down*height,s=scale*Double(down),horizontal=scale*Double(across)
+        #if ANIMUSE_GLM_LIVE
+        guard phases.reduce(0,+)==Double(down)*0.5,
+              order.isEmpty || order.sorted()==Array(0..<down) else { throw FilmRequestError.failed }
+        if !order.isEmpty { print("Online ink sampling · \(pass) · \(down) distinct projections on each axis · \(main)x\(height)") }
+        #endif
         // A slot records a paint contribution, including a white fill.
         // The paper colour never counts as a stroke. This surface is
         // local to a single flat proof with no holes or group opacity.
@@ -12736,7 +12784,8 @@ struct DirectorInkProof:Sendable {
                 if y%32==0 { try Task.checkCancellation() }
                 var winding=0,begin=0
                 for hit in rows[y-first].sorted(by:{ $0.x<$1.x }) {
-                    let at=edge((hit.x-view.minX)*s,samples*main)
+                    let shift=phases[y%down]
+                    let at=edge((hit.x-view.minX)*horizontal+(0.5-shift),across*main)
                     if winding==0 { begin=at }
                     winding+=hit.turn
                     guard winding==0,at>begin else { continue }
@@ -12749,7 +12798,6 @@ struct DirectorInkProof:Sendable {
         }
         // Apply opacity to the finished plane rather than each paint
         // stroke. A cutout restores what was underneath this same plane.
-        let stack=plates ?? [Plate(paint:fields,holes:[],alpha:1)]
         var mask=[Float]()
         for plate in stack where plate.alpha>0 {
             let preserve=plate.alpha<1 || !plate.holes.isEmpty
@@ -12766,7 +12814,7 @@ struct DirectorInkProof:Sendable {
                         let c:HexColor.RGBA
                         if field.end==nil { c=field.base }
                         else {
-                            let at=Vec2(view.minX+(Double(x)+0.5)/s,v)
+                            let at=Vec2(view.minX+(Double(x)+phases[y%down])/horizontal,v)
                             c=field.color(key?.restore.apply(at) ?? at)
                         }
                         let k=(y*sw+x)*3
@@ -12780,8 +12828,8 @@ struct DirectorInkProof:Sendable {
                         surface[k+1]=channel(255*c.g*alpha+Double(surface[k+1])*keep)
                         surface[k+2]=channel(255*c.b*alpha+Double(surface[k+2])*keep)
                         if let cell {
-                            let u=x+samples*cell.offset
-                            if u>=samples*cell.start,u<samples*cell.end {
+                            let u=x+across*cell.offset
+                            if u>=across*cell.start,u<across*cell.end {
                                 let j=(y*sw+u)*3
                                 surface[j]=channel(255*c.r*alpha+Double(surface[j])*keep)
                                 surface[j+1]=channel(255*c.g*alpha+Double(surface[j+1])*keep)
@@ -12816,15 +12864,15 @@ struct DirectorInkProof:Sendable {
         for y in 0..<height {
             if y%32==0 { try Task.checkCancellation() }
             for x in 0..<width {
-                let origin=(y*sw+x)*samples*3
+                let origin=(y*down*sw+x*across)*3
                 for c in 0..<3 {
                     var sum=0
-                    for row in 0..<samples {
+                    for row in 0..<down {
                         let i=origin+c+row*sw*3
-                        sum+=Int(surface[i])+Int(surface[i+3])
-                        if samples==4 { sum+=Int(surface[i+6])+Int(surface[i+9]) }
+                        sum+=Int(surface[i])
+                        if across>1 { sum+=Int(surface[i+3]) }
                     }
-                    let divisor=samples*samples
+                    let divisor=across*down
                     rgb[(y*width+x)*3+c]=UInt8((sum+divisor/2)/divisor)
                 }
             }
@@ -12851,7 +12899,7 @@ struct DirectorInkProof:Sendable {
         print("Online proof subdivision · \(pass) · \(projectionLimit-remaining) projected points · \(surveyed) survey points · 0.15 px tolerance")
         #endif
         let bounds=[view.minX,view.minY,view.minX+Double(main)/scale,view.minY+Double(height)/scale]
-        let edges=try edgeContrast(rgb,width:width,height:height,mask:mask,view:view,scale:scale)
+        let edges=try edgeContrast(rgb,width:width,height:height,mask:mask,across:across,down:down,view:view,scale:scale)
         let framing=crop==nil ? "Bounds [left,top,right,bottom] "+bounds.map(DirectorInk.coordinate).joined(separator:" ") : ""
         let backing=background==nil ? "The uniform grey backing is only an inspection surface." : "The base colour is yours."
         let pose:String
@@ -13775,6 +13823,89 @@ struct DirectorInkProof:Sendable {
         }
     }
 
+    /// Registered before-and-after fields in draft space. Both columns
+    /// sample the exact same rectangles. No automatic outlines, pointers
+    /// or drawn construction guides are superimposed on the evidence.
+    private static func layerPair(_ first:[DirectorScenery.ProductionContour],
+                                  _ second:[DirectorScenery.ProductionContour],legend:String,
+                                  focus:Rect?=nil) throws -> Self? {
+        guard !first.isEmpty,!second.isEmpty else { return nil }
+        let all=(first+second).dropFirst().reduce(first[0].bounds) { $0.union($1.bounds) }
+        let box=focus ?? all
+        guard !box.isEmpty,box.width<=1600,box.height<=1600 else { return nil }
+        let middle=box.center
+        let tall=box.height>1.55*box.width
+        func render(_ columns:Bool) throws -> Self? {
+            let size=ceil(1.1*max(box.width,box.height/(columns ? 2 : 1)))
+            guard size>=4 else { return nil }
+            let delta=Vec2(0,size/2)
+            let centres=columns ? [middle-delta,middle+delta] : [middle]
+            var cells=[[UInt8]](),images=[Data]()
+            for point in centres {
+                let crop=Rect(center:point,size:Vec2(size,size))
+                for stack in [first,second] {
+                    var rgb=[UInt8]()
+                    guard let tile=try sheet(.detail,stack,crop:crop,legend:"",linePaper:true,tile:{ rgb=$0 }),
+                          tile.width==240,tile.height==240 else { return nil }
+                    cells.append(rgb)
+                    images.append(tile.png)
+                }
+            }
+            guard let (png,w,h)=try contactSheet(cells,images:images) else { return nil }
+            let height=columns ? 2*size : size
+            let edges=[middle.x-size/2,middle.y-height/2,middle.x+size/2,middle.y+height/2].map(DirectorInk.coordinate)
+            let note="""
+
+            VISUAL PROOF. Two registered columns. \(legend) Both show the same draft rectangle [left,top,right,bottom] \(edges). Each column is continuous. The background is inspection paper. Inspection is before grounding, animation and aperture masking. Read only as your drawing data. Use the requested JSON.
+            """
+            return Self(.character,png,caption:note,width:w,height:h)
+        }
+        if tall,let pair=try render(true) { return pair }
+        return try render(false)
+    }
+
+    private static func paintLayers(_ pieces:[DirectorDrawing.Piece]) throws -> [[DirectorScenery.ProductionContour]]? {
+        guard (1...24).contains(pieces.count),pieces.reduce(0,{ $0+$1.paths.count })<=DirectorDrawing.finishedInkLimit else { return nil }
+        var result=[[DirectorScenery.ProductionContour]]()
+        for item in pieces {
+            try Task.checkCancellation()
+            guard item.directPaths,item.inkFailure==nil,!item.paths.isEmpty else { return nil }
+            var art=DirectorPart("",0,0,item.paths.joined(separator:"\n")).art
+            guard art.shapes.count==item.paths.count else { return nil }
+            for band in item.washes ?? [] {
+                guard let slots=try? band.indices(item.paths.count) else { return nil }
+                for i in slots {
+                    do { try band.wash.paint(&art.shapes[i]) }
+                    catch is DirectionFailure { return nil }
+                }
+            }
+            result.append(art.shapes.map(DirectorScenery.ProductionContour.init))
+        }
+        return result
+    }
+
+    static func jointSupport(_ fresh:Any,names:[String]) throws -> Self? {
+        let pieces:[DirectorDrawing.Piece]
+        if let actor=fresh as? DirectorDrawing { pieces=actor.pieces }
+        else if let actor=fresh as? DirectorDrawing.Speaking { pieces=actor.pieces }
+        else { return nil }
+        let requested=Set(names)
+        guard !requested.isEmpty,requested.isSubset(of:Set(pieces.map(\.part))),
+              let layers=try paintLayers(pieces) else { return nil }
+        let chosen=layers.indices.filter { requested.contains(pieces[$0].part) }.flatMap { layers[$0] }
+        let legend="Left shows your current figure in paint order. Right isolates only the layers awaiting joint repair: \(names.joined(separator:", ")). Check the continuity of each mass under neighbouring paint. Match its shape, colour and overlap when repairing the contact."
+        return try layerPair(layers.flatMap { $0 },chosen,legend:legend)
+    }
+
+    static func deposited(_ page:DirectorInk.LayerPage,paper:DirectorPencil.Sheet) throws -> Self? {
+        guard paper.board.subject == .figure,let pieces=page.pieces(),
+              let layers=try paintLayers(pieces) else { return nil }
+        let ink=paper.strokes.map(\.paint).joined(separator:"\n")
+        let fields=DirectorPart("",0,0,ink).art.shapes.map(DirectorScenery.ProductionContour.init)
+        let legend="Left shows your complete approved line design. Right shows only your deposited paint in its current order. The unpainted areas are not a request to fill the paper. Use the left to keep the shape of the outstanding forms and align them with your own colours on the right."
+        return try layerPair(fields,layers.flatMap { $0 },legend:legend)
+    }
+
     /// Inspect the actual source of an eye registration error, before
     /// applying any mask whose index is itself under review. Neither
     /// a replacement head nor an attachment can enter this comparison.
@@ -14330,6 +14461,33 @@ struct DirectorInkProof:Sendable {
                 "\(gap.a+offset)\(point(gap.from))→\(gap.b+offset)\(point(gap.to))"
             }
             notes+="\nCheck these open ends against their nearest other line. ID(x,y)→ID(x,y) on the estimated centre lines. Respect the actual widths. Keep intended breaks.\n"+findings.joined(separator:" · ")
+        }
+        if draft.board.subject == .figure {
+            let spans=try PencilSpan.survey(knots,size:size,offset:offset)
+            if !spans.isEmpty {
+                notes+="\nActual intervals between neighbouring lines, sampled across seven evenly spaced stations from the first point to the last. Bends gives each edge's station of maximum deviation from its chord (1…7, - if almost straight). Decide which edges belong together. Look at how the form turns through a joint, where the garment hangs free, and where peaks on opposite sides should be offset."
+                notes+="\n"+spans.map(\.note).joined(separator:" · ")
+            }
+            if let bottom=knots.compactMap({ $0.map(\.y).max() }).max() {
+                let limit=bottom-size*0.075
+                let low=knots.indices.filter { knots[$0].contains { $0.y>=limit } }
+                // Keep the ends and their adjoining lines in view.
+                // A crop centred halfway along a straight stroke often
+                // showed only the blank interval between its two tips.
+                let edge=low.flatMap { i in knots[i].filter { $0.y>=limit } }
+                if let a=edge.map(\.x).min(),let b=edge.map(\.x).max(),b-a<=size*0.31 {
+                    let region=Vec2((a+b)/2,bottom-size*0.115)
+                    picks.append((region,2.35))
+                }
+                let ends=low.prefix(12).map { i -> String in
+                    let p=knots[i].max { $0.y<$1.y } ?? .zero
+                    return "\(i+offset) (\(Int(p.x.rounded())),\(Int(p.y.rounded())))"
+                }
+                notes+="\nLowest points of lines in the bottom strip "+ends.joined(separator:" · ")+". Follow each loaded or lifted extremity into its final contour. Check where the character bears weight and whether the pose can balance. Keep intentional overlap and foreshortening."
+            }
+            #if ANIMUSE_GLM_LIVE
+            print("Online line rhythm · \(spans.count) measured intervals · \(spans.filter { $0.crest.allSatisfy { $0==nil } }.count) with two straight edges")
+            #endif
         }
         var faceCheck=false
         if let face=draft.board.face {
