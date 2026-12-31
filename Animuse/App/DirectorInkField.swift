@@ -501,6 +501,7 @@ extension DirectorPencil {
             \(Field.contract(study:false))
             \(frame)\(board.axisRequest)
             A new full-paper K or T may use sN or eN instead of any coordinate pair before W, to meet exactly the start or end of guide line N. Do not use them in @ fields. No KEEP, SLICE, PEN or fill commands. Any anatomy guides left out are discarded.
+            \(DirectorPencil.Board.junctions)
             """
         }
     }

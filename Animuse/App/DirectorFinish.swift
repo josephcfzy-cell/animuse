@@ -13256,7 +13256,7 @@ struct DirectorInkProof:Sendable {
     fileprivate static func sheet(_ pass:Pass,_ fields:[DirectorScenery.ProductionContour],
                                   crop:Rect?=nil,background:String?=nil,plates:[Plate]?=nil,
                                   layers:[String]?=nil,legend:String,insetSize:Int=204,linePaper:Bool=false,
-                                  headKey:HeadKey?=nil,requestedCrop:Bool=false,
+                                  headKey:HeadKey?=nil,requestedCrop:Bool=false,span:Int=416,
                                   paintAt:(([Int16])->Void)?=nil,
                                   tile:(([UInt8])->Void)?=nil) throws -> Self? {
         try Task.checkCancellation()
@@ -13280,7 +13280,9 @@ struct DirectorInkProof:Sendable {
         guard !comparing || (abs(view.width-view.height)<0.0001 && tile != nil) else { return nil }
         guard !inset || (128...204).contains(insetSize) else { return nil }
         let side=inset ? insetSize : 240
-        let scale=(comparing ? Double(side) : 416.0)/max(view.width,view.height)
+        guard span==416 || ((128...320).contains(span) && pass == .character && !comparing &&
+                            crop != nil && background != nil && layers==nil && plates != nil && tile != nil) else { return nil }
+        let scale=(comparing ? Double(side) : Double(span))/max(view.width,view.height)
         let main=comparing ? side : max(1,Int(ceil(view.width*scale)))
         let columns:Columns?
         if let layers,crop==nil,background==nil,plates==nil,pass == .proportion || pass == .form || pass == .character {
@@ -15261,7 +15263,7 @@ struct DirectorInkProof:Sendable {
             ends.append((i,to))
             knots.append(points)
         }
-        var gaps=[(a:Int,b:Int,d:Double,from:Vec2,to:Vec2)]()
+        var gaps=[(a:Int,b:Int,d:Double,from:Vec2,to:Vec2,at:Double)]()
         let profiles=knots.map { PencilProfile($0,size:size) }
         var repeated=[[Int]](),seen=Set<Int>()
         for i in profiles.indices where !seen.contains(i) {
@@ -15282,19 +15284,44 @@ struct DirectorInkProof:Sendable {
         }
         for (id,p) in ends {
             try Task.checkCancellation()
-            var best=size*0.04,other:Int?,target=p
+            var best=size*0.04,other:Int?,target=p,time=0.0
             for j in knots.indices where id != j && fields[j].bounds.insetBy(-best,-best).contains(p) {
                 let points=knots[j]
-                for (a,b) in zip(points,points.dropFirst()) {
-                    let v=b-a
+                for k in points.indices.dropLast() {
+                    let a=points[k],v=points[k+1]-a
                     let along=min(1,max(0,(p-a).dot(v)/max(1e-12,v.dot(v))))
                     let near=a+v*along,d=p.distance(to:near)
-                    if d<best { best=d;other=j;target=near }
+                    if d<best {
+                        best=d
+                        other=j
+                        target=near
+                        time=(Double(k)+along)*100/Double(points.count-1)
+                    }
                 }
             }
             let mass=ends.reduce(0) { $0+($1.1.distance(to:p)<0.12*size ? 1 : 0) }
             if let j=other,best>size*0.005,!fields[j].contains(p),!fields[id].contains(target) {
-                gaps.append((id,j,best,p,target))
+                // Refine the suggested attachment on the true curve in
+                // the closest sampled interval. Never weld two marks.
+                let curve=draft.strokes[j]
+                let radius=12.5/Double(curve.spine.count)
+                var lo=max(0,time-radius),hi=min(100,time+radius)
+                for _ in 0..<20 {
+                    let a=lo+(hi-lo)/3,b=hi-(hi-lo)/3
+                    guard let left=curve.station(a),let right=curve.station(b) else { break }
+                    if p.distance(to:left.point)<p.distance(to:right.point) { hi=b }
+                    else { lo=a }
+                }
+                let times=[time,lo,hi,(lo+hi)*0.5,0,100]
+                best = .infinity
+                for value in times {
+                    let percent=(value*1000).rounded()/1000
+                    guard let sample=curve.station(percent) else { continue }
+                    let distance=p.distance(to:sample.point)
+                    if distance<best { best=distance;target=sample.point;time=percent }
+                }
+                guard best>size*0.005,best<size*0.04,!fields[id].contains(target) else { continue }
+                gaps.append((id,j,best,p,target,time))
                 picks.append((p,1+best*7/size+Double(mass)/Double(ends.count)))
             } else { picks.append((p,Double(mass)/Double(ends.count))) }
         }
@@ -15338,9 +15365,9 @@ struct DirectorInkProof:Sendable {
         if !gaps.isEmpty {
             func point(_ p:Vec2) -> String { "(\(Int(p.x.rounded())),\(Int(p.y.rounded())))" }
             let findings=gaps.sorted { $0.d>$1.d }.prefix(10).map { gap in
-                "\(gap.a+offset)\(point(gap.from))→\(gap.b+offset)\(point(gap.to))"
+                "\(gap.a+offset)\(point(gap.from))→p\(gap.b+offset):\(DirectorInk.coordinate(gap.at))\(point(gap.to))"
             }
-            notes+="\nCheck these open ends against their nearest other line. ID(x,y)→ID(x,y) on the estimated centre lines. Respect the actual widths. Keep intended breaks.\n"+findings.joined(separator:" · ")
+            notes+="\nCheck these open ends against their nearest other line. ID(x,y)→pID:percent(x,y). Coordinates rounded for reading. The p token before parentheses lands on the actual other stroke. Respect the actual widths. Keep intended breaks.\n"+findings.joined(separator:" · ")
         }
         let sections=try draft.pencilSections(knots,offset:offset,size:size)
         notes+=sections.note
@@ -15675,7 +15702,7 @@ struct DirectorInkProof:Sendable {
                          crop:crop,background:"F9F9F9",legend:note,linePaper:true)
     }
 
-    static func pencil(_ draft:DirectorPencil.Sheet) throws -> Self? {
+    static func pencil(_ draft:DirectorPencil.Sheet,pixels:(([UInt8])->Void)?=nil) throws -> Self? {
         let layer=DirectorPart("",0,0,draft.strokes.map(\.paint).joined(separator:"\n")).art
         guard layer.shapes.count==draft.strokes.count else { return nil }
         let pass:Pass,crop:Rect?,paper:String
@@ -15695,7 +15722,78 @@ struct DirectorInkProof:Sendable {
         }
         return try sheet(pass,layer.shapes.map(DirectorScenery.ProductionContour.init),
                          crop:crop,background:"F9F9F9",
-                         legend:"Your open lines before colour. \(paper) The light paper is for inspection only. Look at the drawing, identify false connections and lost edges, and make structural changes before painting. Use the PEN and LOOP references only on the lines that work.",linePaper:true)
+                         legend:"Your open lines before colour. \(paper) The light paper is for inspection only. Look at the drawing, identify false connections and lost edges, and make structural changes before painting. Use the PEN and LOOP references only on the lines that work.",linePaper:true,tile:pixels)
+    }
+
+    /// Before the first colours are chosen, place the actual, unfilled
+    /// lines at this actor's stage mark. The original paper is never
+    /// resampled or painted over. Only the consented thumbnail includes
+    /// this turn's set. A very wide drawing retains the entire paper.
+    static func colourBoard(_ draft:DirectorPencil.Sheet,local:Self,pixels:[UInt8],
+                            light:Surround) throws -> Self? {
+        let mark=light.register,scene=light.scene
+        let gap=8,room=min(304,480-local.width-gap)
+        guard draft.board.subject == .figure,local.pass == .character,room>=144,
+              pixels.count==local.width*local.height*3,scene.issuedInk==true,
+              mark.shot>0,(0...1920).contains(mark.x),(0...1080).contains(mark.y) else { return nil }
+        let floor=Vec2(Double(mark.x),Double(mark.y))
+        guard let (planes,_,_)=try setInk(scene,task:.finish,origin:floor),
+              !planes.isEmpty,planes.count==scene.pieces.count else { return nil }
+        let shapes=DirectorPart("",0,0,draft.strokes.map(\.paint).joined(separator:"\n")).art.shapes
+        let pen=shapes.map(DirectorScenery.ProductionContour.init)
+        guard shapes.count==draft.strokes.count,!pen.isEmpty else { return nil }
+        let behind=planes.filter { !$0.foreground },front=planes.filter(\.foreground)
+        guard !behind.isEmpty else { return nil }
+        let stage=behind+front
+        let proof=behind+[Plate(paint:pen,holes:[],alpha:1)]+front
+        let field=Rect(minX:0-floor.x,minY:0-floor.y,maxX:1920-floor.x,maxY:1080-floor.y)
+        let base=DirectorInk.paintBox(shapes)
+        let side=ceil(max(base.width,base.height)*1.16)
+        guard !base.isEmpty,side>1 else { return nil }
+        let crop=Rect(center:base.center,size:Vec2(side,side))
+        var wide=[UInt8](),detail=[UInt8]()
+        guard let location=try sheet(.character,stage.flatMap { $0.paint+$0.holes },crop:field,
+            background:scene.background,plates:stage,legend:"",span:room/16*16,tile:{ wide=$0 }) else { return nil }
+        let size=min(room,480-gap-location.height)
+        guard let close=try sheet(.character,proof.flatMap { $0.paint+$0.holes },crop:crop,
+            background:scene.background,plates:proof,legend:"",span:size,tile:{ detail=$0 }) else { return nil }
+        let right=max(close.width,location.width),w=local.width+gap+right
+        let h=max(local.height,location.height+gap+close.height)
+        guard w<=480,h<=480 else { return nil }
+        var result=[UInt8](repeating:249,count:w*h*3)
+        func place(_ src:[UInt8],_ view:Self,_ x:Int,_ y:Int) throws {
+            let row=view.width*3
+            guard x>=0,y>=0,view.width<=w-x,view.height<=h-y,
+                  src.count==row*view.height else { throw DirectorInk.required }
+            for j in 0..<view.height {
+                let start=((y+j)*w+x)*3
+                result.replaceSubrange(start..<(start+row),with:src[(row*j)..<(row*j+row)])
+            }
+            #if ANIMUSE_GLM_LIVE
+            var copy=[UInt8]()
+            for j in 0..<view.height {
+                let offset=((y+j)*w+x)*3
+                copy.append(contentsOf:result[offset..<(offset+row)])
+            }
+            guard APNGEncoder.previewRGB(copy,width:view.width,height:view.height)==view.png else {
+                throw FilmRequestError.failed
+            }
+            #endif
+        }
+        let x=local.width+gap
+        try place(pixels,local,0,(h-local.height)/2)
+        try place(wide,location,x+(right-location.width)/2,0)
+        try place(detail,close,x+(right-close.width)/2,location.height+gap)
+        guard let png=APNGEncoder.previewRGB(result,width:w,height:h) else { return nil }
+        let legend=local.caption+"""
+
+        LEFT is your original clear drawing sheet. Its bounds and line numbers are unchanged. RIGHT shows only your current scene and those same strokes. Upper right is the set before animation or camera. Lower right places the unfilled lines at the mark for shot \(mark.shot), stage \(mark.x),\(mark.y). The scene shows THROUGH the unpainted figure. These two panels are colour references only, never drawing coordinates. Decide which edges need separation and where the background light can be carried into your inks and shadows. Keep the colour relationships of the chosen style.
+        """
+        let board=Self(.character,png,caption:legend,width:w,height:h)
+        #if ANIMUSE_GLM_LIVE
+        print("Online colour board · \(local.width)x\(local.height) original · \(location.width)x\(location.height) set · \(close.width)x\(close.height) unfilled at mark · 3 panels exact")
+        #endif
+        return board.fitsInkReview ? board : nil
     }
 
     static func rough(_ draft:DirectorRough.Sheet,checking:Bool) throws -> Self? {

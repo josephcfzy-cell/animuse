@@ -5636,10 +5636,11 @@ struct DirectorService {
         var layerPage:DirectorInk.LayerPage?
         var layerCredit=0
         var pageReview:DirectorInkProof?
-        // Ground visibility can first be measured after the last palette,
-        // plane or attachment edit. Keep one opportunity to add paint to
-        // a reachable layer, never a fresh set or a repeated late patch.
-        var askedFloor=false,floorCredit=0
+        // Independent faults can become measurable only after a previous
+        // local repair has compiled. Never ask for a fresh set on credit.
+        let setAllowance=scenery && glm ? 3 : 0
+        var setRequests=Set<DirectorInk.Correction.SetUnit>()
+        var setCredit=0
         // Index-only repairs do not consume the opportunity to fix
         // geometry first measurable after the index has been approved.
         var registrationReceipts=Set<String>()
@@ -5652,7 +5653,7 @@ struct DirectorService {
         let maxContinuations=drawing ? 5 : 0
         var continuations=0
         var completedRows=Set<String>()
-        var paintLimit:Int { regularLimit+extra+independentCredit+submittedCuts.count+keyCredit+joinCredit+exposureCredit+gradeCredit+seamRows+firstContact+registrationReceipts.count+continuations+layerCredit+floorCredit }
+        var paintLimit:Int { regularLimit+extra+independentCredit+submittedCuts.count+keyCredit+joinCredit+exposureCredit+gradeCredit+seamRows+firstContact+registrationReceipts.count+continuations+layerCredit+setCredit }
         // Facial registration is checked against the final accepted head.
         // Reserve two narrowly scoped revisions even after a long sequence
         // of limb repairs. These cannot request another body or head.
@@ -5693,6 +5694,8 @@ struct DirectorService {
         if let revision { instructions+=revision.contract }
         var correction:DirectorInk.Correction?
         var heldStrokes:DirectorInk.StrokeDraft?
+        var heldLights:DirectorInk.LightDraft?
+        var lampRevisions=0
         var lineRequests=0
         var bindingOffered=false,footOffered=false,legRequests=0,graded=[String:Int](),bridged=Set<String>()
         var facialChecks=0
@@ -5725,13 +5728,14 @@ struct DirectorService {
         var truncatedArtwork=false
         var repeatInk=false
         var repeatAfterInvalid=false
-        for attempt in 1...(attempts+(layoutRepair ? 24 : drawing ? 4+maxContinuations : (acting ? 2 : ((finishing || scenery) ? 1 : 0)))) {
+        for attempt in 1...(attempts+(layoutRepair ? 24 : drawing ? 4+maxContinuations : (acting ? 2 : (finishing ? 1 : setAllowance)))) {
             guard attempt<=attempts else { break }
             try Task.checkCancellation()
             let label=type==DirectorNovelAdaptation.self ? "改编小说" : stage
             try await authorize?()
             trace.step("\(T.self) · \(wire.rawValue) · \(ProductionTrace.token(model)) · 第 \(attempt) 次")
-            let contract=lipDraft != nil ? DirectorExpression.HeldTiming.instructions :
+            let contract=heldLights != nil ? DirectorInk.LightDraft.instructions :
+                lipDraft != nil ? DirectorExpression.HeldTiming.instructions :
                 keyDraft != nil ? DirectorGestures.KeyDraft.instructions : heldStrokes==nil ?
                 (correction?.contract(speaking:type==DirectorDrawing.Speaking.self) ?? instructions) :
                 DirectorInk.StrokeDraft.instructions
@@ -5741,7 +5745,7 @@ struct DirectorService {
                                                user:input+(reviewDraft?.input ?? keyDraft?.input ?? heldStrokes?.input ?? reference))
             let openPage=glm && drawing && finishInk && protocolClass==nil && layerCredit==0 && attempt<=2 &&
                 previous==nil && correction==nil && heldStrokes==nil && DirectorPencil.current?.board.subject == .figure
-            if let sheet=DirectorPencil.current,correction==nil,heldStrokes==nil,
+            if let sheet=DirectorPencil.current,correction==nil,heldStrokes==nil,heldLights==nil,
                drawing && sheet.board.subject == .figure || type==DirectorDetail.self && sheet.board.head ||
                 scenery && sheet.board.subject == .setting {
                 request.system+=sheet.colourRules
@@ -5753,6 +5757,7 @@ struct DirectorService {
                     request.system+=DirectorInk.LayerPage.opening
                 }
             }
+            if let heldLights { request.user+=heldLights.input }
             if let lipDraft { request.user+=lipDraft.input }
             if let rehearsalDraft {
                 request.user+=rehearsalDraft.input
@@ -5795,7 +5800,7 @@ struct DirectorService {
             // once on an immediate full retry. A local correction uses
             // a different subject or set of IDs and must never inherit it.
             let sameProof=attempt==2 && repeatInk && correction==nil && reviewDraft==nil && rehearsalDraft==nil &&
-                keyDraft==nil && heldStrokes==nil && reference.isEmpty
+                keyDraft==nil && heldStrokes==nil && heldLights==nil && reference.isEmpty
             var proof=(attempt==1 || sameProof) ? inkView : pageReview
             pageReview=nil
             #if ANIMUSE_GLM_LIVE
@@ -5997,6 +6002,12 @@ struct DirectorService {
                     try await GLM54LiveTest.shared.confirmKeyDraft(draft,reply:response,final:document)
                     #endif
                     keyDraft=nil
+                } else if let draft=heldLights {
+                    document=try draft.applying(response)
+                    #if ANIMUSE_GLM_LIVE
+                    try await GLM54LiveTest.shared.confirmLights(draft,reply:response,final:document)
+                    #endif
+                    heldLights=nil
                 } else if let draft=heldStrokes {
                     document=try draft.applying(response)
                     #if ANIMUSE_GLM_LIVE
@@ -6712,6 +6723,26 @@ struct DirectorService {
                     GLM54LiveTest.drawingFailure(reason,notes:notes)
                     #endif
                 }
+                if glm,scenery,!decoded,correction==nil {
+                    if let draft=heldLights {
+                        guard attempt<standardAttempts,lampRevisions<2 else { throw DirectionFailure(reason) }
+                        lampRevisions+=1
+                        hint="\nRevise the same \(draft.sites.count) records only. "+reason
+                        continue
+                    }
+                    if lampRevisions==0,error is DecodingError,let submitted,
+                       attempt<standardAttempts,let draft=DirectorInk.LightDraft(submitted) {
+                        lampRevisions=1
+                        heldLights=draft
+                        reference=""
+                        hint="\nField to check: "+reason
+                        trace.step("布景光照 · 保留笔画，仅校对 \(draft.sites.count) 条记录")
+                        #if ANIMUSE_GLM_LIVE
+                        print("Online lights retained · \(draft.sites.count) unreadable light records · original ink locked")
+                        #endif
+                        continue
+                    }
+                }
                 if rehearsal,glm,decoded,correction==nil,attempt<standardAttempts,
                    let slots=(error as? DirectionFailure)?.rehearsalRows,
                    let retained=submitted.flatMap({ DirectorRehearsal.Repair($0,slots:slots) }) {
@@ -6822,13 +6853,14 @@ struct DirectorService {
                     #endif
                     continue
                 }
-                let firstFloor:Bool
-                if scenery,glm,decoded,!askedFloor,
-                   case let .surfacePaint(report)?=(error as? DirectionFailure)?.correction,
-                   let previous,DirectorInk.Correction.surfacePaint(report).input(previous) != nil {
-                    firstFloor=true
-                    if attempt==attempts { floorCredit=1 }
-                } else { firstFloor=false }
+                let firstSetUnit:Bool
+                if scenery,glm,decoded,attempt>=standardAttempts+2,
+                   let site=(error as? DirectionFailure)?.correction,
+                   let unit=site.setUnit,!setRequests.contains(unit),
+                   let previous,site.input(previous) != nil {
+                    firstSetUnit=true
+                    if attempt==attempts,setCredit<setAllowance { setCredit+=1 }
+                } else { firstSetUnit=false }
                 if attempt == attempts {
                     if additive { throw rejectedPass(reason) }
                     throw DirectionFailure(reason)
@@ -6861,7 +6893,7 @@ struct DirectorService {
                     }
                 }
                 heldStrokes=nil
-                if attempt>=regularLimit+submittedCuts.count+keyCredit+joinCredit+registrationReceipts.count+continuations+layerCredit+floorCredit {
+                if attempt>=regularLimit+submittedCuts.count+keyCredit+joinCredit+registrationReceipts.count+continuations+layerCredit+setCredit {
                     let fault=error as? DirectionFailure
                     let action=fault?.correction ?? (decoded ? nil : correction)
                     let canClose=detail && ((polish || pen) ? action?.addressedLines==true : (fault?.close != nil || action?.localDrawing==true))
@@ -6977,13 +7009,18 @@ struct DirectorService {
                     if attempt>=paintLimit {
                         guard case .faceMap?=site else { throw DirectionFailure(reason) }
                     }
-                    if let site,attempt<standardAttempts || site.metadataOnly || (acting && site.actingOnly) || (scenery && site.surfacePatch && (attempt<standardAttempts+2 || firstFloor)) ||
+                    if let site,attempt<standardAttempts || site.metadataOnly || (acting && site.actingOnly) || (scenery && site.surfacePatch && (attempt<standardAttempts+2 || firstSetUnit)) ||
                        (detail && site.localDrawing) || (finishing && site.localFinish) || (drawing && site.smallActorPatch) || (prop && site.propOnly),
                        let data=site.input(previous) {
                         correction=site
                         reference=data
+                        if scenery,let unit=site.setUnit {
+                            setRequests.insert(unit)
+                            #if ANIMUSE_GLM_LIVE
+                            print("Online set repair · \(unit.rawValue) · attempt \(attempt+1) · new late fault \(firstSetUnit) · credits \(setCredit)")
+                            #endif
+                        }
                         if case let .surfacePaint(report)=site {
-                            askedFloor=true
                             #if ANIMUSE_GLM_LIVE
                             print("Online ground paint request · attempt \(attempt+1) · \(report.points.count) sites · \(report.layers.count) allowed layers · late \(attempt>=standardAttempts+2)")
                             #endif
@@ -9279,14 +9316,30 @@ extension DirectorService {
             // Give paint commands the final line IDs only, after the
             // artist has selected, replaced or discarded its drafts.
             try paper.identifyCells()
-            let local=inspectOwnInk || showPencil != nil ? try DirectorInkProof.pencil(paper) : nil
-            let proof=inspectOwnInk ? local : nil
+            var pixels=[UInt8]()
+            let place=inspectOwnInk && paper.board.subject == .figure && illumination != nil
+            let sample:(([UInt8])->Void)?=place ? { pixels=$0 } : nil
+            let local=inspectOwnInk || showPencil != nil ? try DirectorInkProof.pencil(paper,pixels:sample) : nil
+            var proof=inspectOwnInk ? local : nil
+            var colourSet:DirectorInkProof.Surround?
+            if place,let local,let illumination {
+                do {
+                    if let board=try DirectorInkProof.colourBoard(paper,local:local,pixels:pixels,light:illumination) {
+                        proof=board
+                        colourSet=illumination
+                        trace.step("人物上色 · 对照同轮布景与原线稿")
+                    }
+                } catch is DirectionFailure {
+                    try Task.checkCancellation()
+                    trace.step("人物上色 · 仅回看原线稿")
+                }
+            }
             if inspectOwnInk,proof==nil {
                 trace.step(name+"未能生成回看图，沿用原画流程",failed:true)
                 return nil
             }
             #if ANIMUSE_GLM_LIVE
-            try await GLM54LiveTest.shared.checkPaper(paper,proof:proof,local:local)
+            try await GLM54LiveTest.shared.checkPaper(paper,proof:proof,local:local,light:colourSet)
             #endif
             if let local { try await showPencil?(name,local.png) }
             let cells=paper.cells.isEmpty ? "" : "，\(paper.cells.count) 个闭合区可上色"

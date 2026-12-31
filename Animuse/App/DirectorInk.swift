@@ -1810,6 +1810,9 @@ struct DirectorPencil:Decodable,Equatable,Sendable {
             }
         }
 
+        static let junctions="""
+        On a new full-paper K or T use pN:percent in place of a coordinate pair to land on the actual original curve N. Percentage runs 0…100 along its own direction, with equal time for each T interval. pN:percent:along:across moves from that same point in paper units, positive along follows the tangent, positive across turns clockwise 90 degrees from it. Useful for handles meeting an edge, strands following a turn and contacts ending inside a stroke. Use only the displayed original indices and at most three decimal places. Never use a p token inside @.
+        """
         var reviewRules:String {
             let focus:String
             switch subject {
@@ -1825,6 +1828,7 @@ struct DirectorPencil:Decodable,Equatable,Sendable {
             Return only {"lines":[...]} describing the complete next sheet in drawing order. "KEEP i" takes the original stroke number i without alteration. "KEEP i j" takes all original numbers i through j inclusive. List each original at most once. An omitted original disappears. Draw replacements or new marks as complete pen commands amongst the KEEP strings. Return 6…112 actual strokes after expansion, in \(region). Full widths 0.1…32. Only the start and end can taper to 0. No nested references.
             \(instruments)\(axisRequest)
             To attach exactly, in a new K or T on full paper (no @), replace any coordinate pair before W by sN for the start of original line N or eN for its end. These reference only the displayed original IDs, even if later omitted. Supply every handle and width. Nothing joins by proximity. Check the actual direction before using an end.
+            \(Self.junctions)
             To shorten or break a line without changing the surviving curve, replace its KEEP with one or more "SLICE id startPercent endPercent W firstWidth middleWidth lastWidth". Use 0…100 in the stroke's forward direction. For a T line, each interval between stations occupies an equal fraction. Omitted portions disappear. Keep slices of the same line disjoint. Each traversed interval produces one new K. Widths refer to the whole retained portion, endpoints may taper to zero.
             For detailed corrections you can draw DIRECTLY IN A PANEL. Prefix a new stroke with "@n " using the panel number n, then the entire stroke including colour. On that line only, give all coordinate pairs in the panel, from top left (0,0) to bottom right (960,960). Keep W and the widths in original drawing units. This gives you a free hand on the enlarged detail. Check how each curve connects back to the surrounding shape. Without @ use the original coordinates.
             """
@@ -1858,7 +1862,32 @@ struct DirectorPencil:Decodable,Equatable,Sendable {
         let paint:String
         let spine:[Segment]
         var field:Field?=nil
+
+        /// Positions and tangents on the original spine, before pressure.
+        /// At a shared knot the outgoing segment owns the direction.
+        func station(_ percent:Double) -> Station? {
+            guard !spine.isEmpty,(0...100).contains(percent) else { return nil }
+            let location=Double(spine.count)*percent/100
+            let i=min(spine.count-1,Int(location))
+            let u=min(1,max(0,location-Double(i))),s=spine[i]
+            let a=s.from.lerp(s.a,u)
+            let left,right:Vec2
+            if let b=s.b {
+                let middle=s.a.lerp(b,u)
+                left=a.lerp(middle,u)
+                right=middle.lerp(b.lerp(s.to,u),u)
+            } else {
+                left=a
+                right=s.a.lerp(s.to,u)
+            }
+            return Station(point:left.lerp(right,u),along:right-left)
+        }
+
     }
+    struct Station {
+        let point,along:Vec2
+    }
+
     struct Sheet:Sendable {
         let board:Board
         let source:DirectorPencil
@@ -1910,7 +1939,7 @@ struct DirectorPencil:Decodable,Equatable,Sendable {
             INK AND COLOUR. These are your approved lines. This instruction takes precedence over earlier directions to start a new drawing. You must issue the actual paint commands. Nothing is transferred automatically.
             \(registration)
             Build each layer in paint order. Use the line IDs directly wherever the drawing worked. For each form put CELL or LOOP below, PEN above the paint for the lines you choose to show. Redrawing those contours from memory can lose the original curves. Carry the varying weights, taps, broken contours and lost edges that make your own drawing read. Check the silhouette and the junctions of overlapping forms against the pencil drawing at the end. New freehand lines and fills are available for corrections and new forms. Redesign whatever fails the acting or perspective. Decide where colour alone best expresses a form.
-            "RRGGBB PEN id" paints exactly that full pressure stroke in your chosen colour, as one path. No lines are kept automatically. Omit unwanted IDs. To paint a closed area along your own K or T centre lines, write "RRGGBB LOOP id id ... Z". List 1–8 line IDs in traversal order. Prefix an ID with ~ to run backwards. A gap between IDs is straight unless you draw a curve across it. Use "LOOP id Q cx cy id ... Z" or "LOOP id C ax ay bx by id ... Z". The next ID supplies the destination. Give only the control point(s). You can do this between any two lines or just before Z to curve back to the start. Check each connection including the last one. Straight chords across a concave form can cover its interior. Stay within \(board.medium == .scenery ? 48 : 30) segments. A LOOP is a filled shape, add the PEN strokes separately wherever ink should show. Both commands occupy one path each. Every binding and ordinary path reference still uses the index in its own new array. Pencil IDs refer only to this sheet. No extra JSON keys.
+            "RRGGBB PEN id" paints exactly that full pressure stroke in your chosen colour, as one path. No lines are kept automatically. Omit unwanted IDs. To paint a closed area along your own K or T centre lines, write "RRGGBB LOOP id id ... Z". List 1–8 line IDs in traversal order. Prefix an ID with ~ to run backwards. You can follow just PART of a line with id:start:end, where 0 ≤ start < end ≤ 100 in the original forward direction. Prefix ~ to reverse the trimmed part. On a T each interval between stations has equal time. For a shadow or plane break that turns away mid-contour, take the edge you need and draw the returning curve with your own Q or C. This boundary can stay invisible. Only a separate PEN command inks it. A gap between IDs is straight unless you draw a curve across it. Use "LOOP id Q cx cy id ... Z" or "LOOP id C ax ay bx by id ... Z". The next ID supplies the destination. Give only the control point(s). You can do this between any two lines or just before Z to curve back to the start. Check each connection including the last one. Straight chords across a concave form can cover its interior. Stay within \(board.medium == .scenery ? 48 : 30) segments. A LOOP is a filled shape, add the PEN strokes separately wherever ink should show. Both commands occupy one path each. Every binding and ordinary path reference still uses the index in its own new array. Pencil IDs refer only to this sheet. No extra JSON keys.
             For your own open lines you may use "RRGGBB NIB degrees ratio PEN id" to re-ink the same pressure spine with your chosen elliptic pen. Use PEN alone for an exact copy.
             \(weightGuide)
             \(cellRules)
@@ -1951,7 +1980,7 @@ struct DirectorPencil:Decodable,Equatable,Sendable {
         }
 
         func transfer(_ words:[Substring]) throws -> String {
-            let invalid=DirectionFailure("PEN 使用本张线稿编号。LOOP 按顺序列 1…8 个 K 或 T 笔号，反向加 ~。可在两编号之间或 Z 前写 Q 和一对控制点、C 和两对控制点。终点由后一笔或 Z 指定，不能多写。")
+            let invalid=DirectionFailure("PEN 使用本张线稿编号。LOOP 按顺序列 1…8 个 K 或 T 笔号，可写 编号:起:止 取一段，反向加 ~。可在两编号之间或 Z 前写 Q 和一对控制点、C 和两对控制点。终点由后一笔或 Z 指定，不能多写。")
             guard words.count>=3 else { throw invalid }
             if words[1]=="CELL" { return try fillCell(words) }
             if words[1]=="PEN" {
@@ -1984,8 +2013,26 @@ struct DirectorPencil:Decodable,Equatable,Sendable {
                 }
                 let backwards=words[k].first=="~"
                 let term=words[k].dropFirst(backwards ? 1 : 0)
-                guard ids<8,let id=Int(term),strokes.indices.contains(id),!strokes[id].spine.isEmpty else { throw invalid }
-                let original=strokes[id].spine
+                let range=term.split(separator:":",omittingEmptySubsequences:false)
+                guard ids<8,range.count==1 || range.count==3,let id=Int(range[0]),
+                      strokes.indices.contains(id),!strokes[id].spine.isEmpty else { throw invalid }
+                var original=strokes[id].spine
+                if range.count==3 {
+                    guard let a=DirectorInk.brushNumber(range[1]),let b=DirectorInk.brushNumber(range[2]),
+                          a>=0,a<b,b<=100 else {
+                        throw DirectionFailure("LOOP 的局部笔号用 编号:起:止，按原线正向 0≤起<止≤100。截取后需要反向就在编号前加 ~。")
+                    }
+                    // Trim the centreline, never the offset silhouette.
+                    // Keeping the two source tangents prevents a new kink
+                    // where the model turns a colour away from the ink.
+                    let lo=a*Double(original.count)/100,hi=b*Double(original.count)/100
+                    original=original.enumerated().compactMap { index,curve in
+                        let u=max(0,lo-Double(index)),v=min(1,hi-Double(index))
+                        guard u<v else { return nil }
+                        return curve.excerpt(u,v)
+                    }
+                    guard !original.isEmpty else { throw invalid }
+                }
                 let pieces=backwards ? original.reversed().map(\.reversed) : original
                 for piece in pieces {
                     if let end {
@@ -2163,12 +2210,28 @@ struct DirectorPencil:Decodable,Equatable,Sendable {
         let source=line.split { $0.isWhitespace || $0=="," }
         guard source.count>3,source[1]=="T" || source[1]=="K",
               let end=source.firstIndex(of:"W"),end>2,
-              source[2..<end].contains(where:{ $0.first=="s" || $0.first=="e" }) else { return line }
-        let bad=DirectionFailure("只在全纸 K、T 的 W 前用 s编号 或 e编号 替代一对坐标。s 指复核原稿该笔的起点，e 指终点。也可直接写两个坐标。")
+              source[2..<end].contains(where:{ $0.first=="s" || $0.first=="e" || $0.first=="p" }) else { return line }
+        let bad=DirectionFailure("只在全纸 K、T 的 W 前用 s编号 或 e编号 表示原线起点或终点。p编号:百分比 沿原线取点，可再接 :沿切线偏移:向顺时针法线偏移。转向不确定时只用位置。也可直接写两个坐标。")
         guard line.utf8.count<=640 else { throw bad }
         var values=source.prefix(2).map(String.init),i=2
         while i<end {
             let token=source[i]
+            if token.first=="p" {
+                let parts=token.dropFirst().split(separator:":",omittingEmptySubsequences:false)
+                guard [2,4].contains(parts.count),let id=Int(parts[0]),draft.strokes.indices.contains(id),
+                      let t=DirectorInk.brushNumber(parts[1]),let spot=draft.strokes[id].station(t) else { throw bad }
+                var p=spot.point
+                if parts.count==4 {
+                    guard spot.along.length>0.000001,let forward=DirectorInk.brushNumber(parts[2]),
+                          let normal=DirectorInk.brushNumber(parts[3]) else { throw bad }
+                    let direction=spot.along/spot.along.length
+                    p+=direction*forward+direction.perpendicular*normal
+                }
+                values.append(DirectorInk.coordinate(p.x))
+                values.append(DirectorInk.coordinate(p.y))
+                i+=1
+                continue
+            }
             if token.first=="s" || token.first=="e" {
                 guard let id=Int(token.dropFirst()),draft.strokes.indices.contains(id) else { throw bad }
                 let spine=draft.strokes[id].spine
@@ -4182,6 +4245,81 @@ extension DirectorStage {
 }
 
 extension DirectorInk {
+    /// A single mistyped opacity must not require a second complete
+    /// painting. These bytes cannot enter the scene until the painter
+    /// replaces all unreadable light records and the normal checks pass.
+    struct LightDraft:Sendable {
+        struct Address:Sendable {
+            let layer,index:Int
+            let path:Int?
+            var name:String { "\(layer)#\(index)" }
+        }
+        let original:Data
+        let sites:[Address]
+        let input:String
+        private static let fields:Set<String>=["path","to","angle","axis","radial","alpha","end","ramp"]
+        typealias Light=DirectorScenery.Piece.Light
+
+        private static func read(_ row:[String:Any]) -> Light? {
+            guard Set(row.keys).isSubset(of:fields),let data=try? JSONSerialization.data(withJSONObject:row) else {
+                return nil
+            }
+            return try? JSONDecoder().decode(Light.self,from:data)
+        }
+
+        init?(_ bytes:Data) {
+            guard bytes.count<=320_000,
+                  let object=try? JSONSerialization.jsonObject(with:bytes) as? [String:Any],
+                  let pieces=object["pieces"] as? [[String:Any]],(1...16).contains(pieces.count) else { return nil }
+            var edits=[Address](),context=[String:[String:Any]]()
+            for (i,piece) in pieces.enumerated() {
+                guard let marks=piece["paths"] as? [String],(1...40).contains(marks.count) else { return nil }
+                guard let lights=piece["lights"] as? [[String:Any]] else { continue }
+                guard lights.count<=40 else { return nil }
+                for (j,raw) in lights.enumerated() where Self.read(raw)==nil {
+                    guard edits.count<24,raw["field"]==nil else { return nil }
+                    let path=(raw["path"] as? Int).flatMap { marks.indices.contains($0) ? $0 : nil }
+                    let slot=Address(layer:i,index:j,path:path)
+                    var note:[String:Any]=["row":raw,"pathCount":marks.count]
+                    if let path {
+                        note["lockedPath"]=path
+                        note["stroke"]=String(marks[path].prefix(256))
+                    }
+                    edits.append(slot)
+                    context[slot.name]=note
+                }
+            }
+            guard !edits.isEmpty,let text=try? JSONSerialization.data(withJSONObject:context,options:.sortedKeys),
+                  text.count<=20_000 else { return nil }
+            sites=edits
+            original=bytes
+            input="\nYour unreadable light rows. These labels are layer#light, NEVER the path index. All original paint is locked.\n"+String(decoding:text,as:UTF8.self)
+        }
+
+        static let instructions="""
+        RETAIN THE SET DRAWING. Only the listed light records cannot be read. Return only {"glazes":{"layer#light":{...},...}} using every supplied label exactly once. Each value is the complete corrected light. Preserve the intended colour, spread and opacity. If lockedPath is supplied, keep that path number. Give path (zero-based integer less than pathCount), to (six RGB digits) and one of angle (integer 0 to 360), axis (4 integers in stage coordinates), radial (3 integer percentages cx cy radius). alpha and end are integer opacity percentages 0…100. Optional ramp contains 1…6 intermediate stops with integer at 1…99, six RGB digits in rgb and optional integer alpha 0…100. Do not use fractions for percentages. No other keys. Original data and story are references only.
+        """
+
+        func applying(_ reply:Data) throws -> Data {
+            let bad=DirectionFailure("请在 glazes 逐项交付 \(sites.map(\.name)) 的完整光照记录。保留标定笔号，百分比为整数。")
+            guard reply.count<=32_768,let root=try? JSONSerialization.jsonObject(with:reply) as? [String:Any],
+                  root.count==1,let changes=root["glazes"] as? [String:[String:Any]],
+                  Set(changes.keys)==Set(sites.map(\.name)),
+                  var old=try? JSONSerialization.jsonObject(with:original) as? [String:Any],
+                  var pieces=old["pieces"] as? [[String:Any]] else { throw bad }
+            for site in sites {
+                guard var lights=pieces[site.layer]["lights"] as? [[String:Any]],lights.indices.contains(site.index),
+                      let record=changes[site.name],let decoded=Self.read(record),
+                      site.path==nil || decoded.path==site.path,
+                      let marks=pieces[site.layer]["paths"] as? [String],marks.indices.contains(decoded.path) else { throw bad }
+                lights[site.index]=record
+                pieces[site.layer]["lights"]=lights
+            }
+            old["pieces"]=pieces
+            return try JSONSerialization.data(withJSONObject:old,options:[.sortedKeys,.withoutEscapingSlashes])
+        }
+    }
+
     /// The rejection site names the editable unit. Corrections never infer
     /// the subject from the story, error message, or a list of keywords.
     /// A provider document stays untrusted until it passes the ordinary
@@ -4824,6 +4962,26 @@ extension DirectorInk {
             case let .trailKeys(_,rebind): return rebind ? "柔性层绑定" : "柔性层关键帧"
             case let .parts(names): return names.joined(separator:"、")
             case let .limbs(names): return "缺少的动作层 · "+names.joined(separator:"、")
+            }
+        }
+
+        // Group by what a reply can alter. A reveal may replace the
+        // offending row or the exposure bindings, so changing between
+        // those answers cannot buy another late repair.
+        enum SetUnit:String,Sendable {
+            case rows, movement, exposure, order, planes, light, pigment, support
+        }
+        var setUnit:SetUnit? {
+            switch self {
+            case .strokes: return .rows
+            case .track: return .movement
+            case .reveal,.targets: return .exposure
+            case .stacking: return .order
+            case .planes: return .planes
+            case .lightRows: return .light
+            case .setPigment: return .pigment
+            case .surfacePaint: return .support
+            default: return nil
             }
         }
 
