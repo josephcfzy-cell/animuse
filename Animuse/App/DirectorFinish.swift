@@ -2805,6 +2805,60 @@ struct DirectorDetail:Decodable,Sendable,Equatable {
 
 
 extension DirectorDetail.Window {
+    fileprivate func headBrief(_ brief:String) throws -> String {
+        let part=source.pieces[index]
+        let rows=part.paths.enumerated().map { "\($0.offset) "+toLocal.path($0.element) }.joined(separator:"\n")
+        let pin=[Int((registeredPin.x*toLocal.scale+toLocal.dx).rounded()),
+                 Int((registeredPin.y*toLocal.scale+toLocal.dy).rounded())]
+        let locked=source.mouths.first?.map(toLocal.path) ?? []
+        let note="""
+
+        Paper x 0…960, y \(upper)…960, y down. Neck binding \(pin). Retain your original head alignment.
+        Face planes \(part.faceMap?.faceSurface ?? []), lip IDs \(part.faceMap?.lips ?? []), eye groups [first,count,brow count,moving count] \(part.eyeGroups ?? []). Moving paint ends each eye count. Brow immediately follows. Locked separate lip exposure \(locked).
+        Registered head path IDs, back to front. Only these marks can change.
+        \(rows)
+        """
+        guard note.utf8.count<=60_000 else { throw DirectorInk.required }
+        return brief+note
+    }
+
+    fileprivate func cleanedHead<T>(_ edit:DirectorFinish.Form,as type:T.Type) throws -> T {
+        let part=source.pieces[index],ids=edit.keep+edit.redraw.map(\.id)
+        guard edit.opacity==nil,edit.reveal==nil,edit.falloff==nil,edit.negative==nil,
+              edit.redraw.count<=10,ids.count==part.paths.count,Set(ids)==Set(part.paths.indices) else {
+            throw DirectionFailure("只改已核准的头稿。用 redraw 与 keep 逐个分配 0…\(part.paths.count-1)，各一次。至多改十笔。")
+        }
+        if edit.redraw.isEmpty { return try source.originalType(type) }
+        var new=part
+        for mark in edit.redraw {
+            try Task.checkCancellation()
+            let id=mark.id
+            let bad=DirectionFailure("第 \(id) 笔请用原色和局部坐标整笔重画。只收 M、K 或 T。保留时直接放入 keep。")
+            guard let path=mark.path,mark.reach==nil,mark.shifts==nil,path.utf8.count<=1200 else { throw bad }
+            let words=path.split { $0.isWhitespace || $0=="," }
+            guard words.count>1,["M","K","T"].contains(words[1]),words[0].count==6,
+                  words[0].lowercased()==part.paths[id].prefix(6).lowercased() else { throw bad }
+            let stage=try convert([path],"redraw #\(id)")[0]
+            guard stage != part.paths[id],stage.utf8.count<=1200,
+                  DirectorInk.character.coordinates(stage) != nil else { throw bad }
+            new.paths[id]=stage
+        }
+        let head=DirectorPart("",0,0,new.paths.joined(separator:"\n")).art
+        guard head.shapes.count==new.paths.count else { throw DirectorInk.required }
+        try reviewExtent(head,previous:part)
+        let revision:Subject
+        switch source {
+        case .silent(var a): a.pieces[index]=new;revision = .silent(a)
+        case .switchBank(var a): a.pieces[index]=new;revision = .switchBank(a)
+        }
+        let check=try revision.checked()
+        guard DirectorDrawing.stageOffset(revision.pieces.flatMap(\.paths))==DirectorDrawing.stageOffset(source.pieces.flatMap(\.paths)),
+              let face=check.parts.first(where:{ $0.joint=="头" }),face.pivot.distance(to:boundPivot)<=1.5 else {
+            throw DirectionFailure("局部修稿改变了已核准的脚底或头颈连接。保留外轮廓，检查内部笔号。")
+        }
+        return try revision.originalType(type)
+    }
+
     /// The animator controls the actual ink. The engine may clip that
     /// artwork to its aperture and bound gaze travel. If the drawing is
     /// infeasible, return the measured extents to the artist for revision.
@@ -3965,7 +4019,7 @@ struct DirectorInsertDrawing:Decodable,Equatable,Sendable {
         Each supplied id is a separate square drawing window x 0…1024 and y 0…1024 down. Use ONLY its own coordinates, including handles. The longest side of the original is 768 centred at (512,512). Stay close to its measured extent. Earlier windows on a layer sit beneath later ones. Movement, camera and gaze remain attached automatically. Other layers are fixed. The quoted numbers and names are data.
         Return one JSON object with patches, an array of objects {"id":integer,"paths":[strings]}. Each chosen id appears once. Work across colour boundaries on the same registered sheet. Inspect the object's large construction first. If that is good, start the paths array with the literal string "KEEP" to retain the original group and its lighting, then draw on top. Otherwise replace the entire window with a fresh drawing at the original position. Omit unchanged IDs. If no changes are needed return {"patches":[]}.
         Only when REPLACING, check the window's lightPaths. Each number is a painted row carrying a gradient, starting at zero in original. For each, in that same order, give a distinct destination index in your new paths as "lightPaths":[...]. Preserve the material and the base colour of the corresponding shape. If the original list was [] or [0] you can omit lightPaths to keep that list. Always OMIT lightPaths with KEEP.
-        For NEW strokes in a patch, you can attach "lights":[{"path":integer,"to":"RRGGBB","angle":integer,...}]. At most 12. Each path is an index into THIS patch's paths array, zero based. KEEP occupies index 0 but cannot receive a light. Only one gradient per stroke, including any carried by lightPaths. Optional alpha and end are initial and final opacities in percent 0…100. Set BOTH endpoints explicitly for a fade. Without end the last stop returns to the initial opacity. For a radial falloff use angle 0 and radial:[centreX,centreY,radius], integers in percent of that stroke's box. A centred disc reaches radius 50 at the edge. For linear light use angle 0…360. Optionally include ramp with 1…6 increasing interior stops {at:1…99,rgb:"RRGGBB",alpha:0…100}. Plan how the edge meets the surface underneath. Distinguish gradual light in the air from an outline or a stack of solid discs. Use the perspective and break-up of the reflecting material.
+        For NEW strokes in a patch, you can attach "lights":[{"path":integer,"to":"RRGGBB","angle":integer,...}]. At most 12. Each path is an index into THIS patch's paths array, zero based. KEEP occupies index 0 but cannot receive a light. Only one gradient per stroke, including any carried by lightPaths. Optional alpha and end are initial and final opacities in percent 0…100. Set BOTH endpoints explicitly for a fade. Without end the last stop returns to the initial opacity. For a radial falloff omit angle or use angle 0, and give radial:[centreX,centreY,radius], integers in percent of that stroke's box. A centred disc reaches radius 50 at the edge. For linear light use angle 0…360. Optionally include ramp with 1…6 increasing interior stops {at:1…99,rgb:"RRGGBB",alpha:0…100}. Plan how the edge meets the surface underneath. Distinguish gradual light in the air from an outline or a stack of solid discs. Use the perspective and break-up of the reflecting material.
         Check the actual box for every window. Retain the original centre (each axis ±107 local units) and the original width and height (each ±245 local units, minimum 48% of the corresponding source). Keep all mapped paint inside the full stage. If leaving a window entirely unchanged, omit its id.
         Focus your strokes on the distinguishing structure of the whole subject. Check what is missing or floating in the image before adding texture. Total increase across windows at most \(capacity) paths, respecting each layer's room. Each new string must start with its own six RGB hex digits, then a space and its drawing command. Use the same colour-first syntax as the original arrays. No inherited colour, numbering, pen IDs or window labels in the string. M x y begins a fill, then successive L x y, Q cx cy x y or C ax ay bx by x y segments, end Z. You may also use E cx cy rx ry (ellipse) or B x0 y0 cx cy x1 y1 width (tapered brush with control between endpoints, width 1…24), no Z on E or B. For freehand line work you may also issue pressure strokes.
         \(DirectorPencil.Board.pressureTools)
@@ -5850,6 +5904,26 @@ extension DirectorFinish {
             private var neighbours=[[Int]]()
             private(set) var coverage=[Coverage]()
             private(set) var motion:DirectorScenery.MotionRead?
+            private(set) var portrait:DirectorDetail.Window?
+            // A rejected close drawing has no authority over the signed
+            // figure. This separate request is made entirely from that
+            // figure, on its own 960 grid and in its original layer order.
+            init?(_ canvas:Canvas,portrait paper:DirectorDetail.Window) throws {
+                let part=paper.source.pieces[paper.index]
+                guard canvas.ink == .character,canvas.layers.indices.contains(paper.index),
+                      canvas.layers[paper.index].paths==part.paths,part.directPaths,part.part=="头",
+                      part.inkMovement==nil,part.underpaint==nil,(1...104).contains(part.paths.count),
+                      (try? paper.headBrief("")) != nil else { return nil }
+                let preview:DirectorInkProof?
+                do { preview=try paper.initialView(.headForm) }
+                catch is DirectionFailure { return nil }
+                guard let view=preview,view.fitsInkReview else { return nil }
+                self.canvas=canvas
+                self.targets=[]
+                self.gaps=[]
+                self.proof=view
+                self.portrait=paper
+            }
             init?(_ canvas:Canvas,scene:DirectorScenery,cuts:[Range<Int>]) throws {
                 let inspected=try scene.inspectSetForms(canvas,cuts:cuts)
                 guard !inspected.targets.isEmpty || !inspected.coverage.isEmpty,
@@ -5901,6 +5975,7 @@ extension DirectorFinish {
             func input(_ brief:String) throws -> String {
                 let encoder=JSONEncoder()
                 encoder.outputFormatting=[.sortedKeys,.withoutEscapingSlashes]
+                if let portrait { return try portrait.headBrief(brief) }
                 let indices=Dictionary(uniqueKeysWithValues:targets.enumerated().map { (String($0.offset),$0.element) })
                 let data=try encoder.encode(indices)
                 if canvas.ink == .scenery {
@@ -5966,6 +6041,12 @@ extension DirectorFinish {
         SINGLE CONTOUR. Use {"id":integer,"path":"complete single stroke"} to change just one stroke, keeping its colour and tonal design. Each path starts with its original six hex digits. Use W or WX to draw both sides of a silhouette through your own cross sections. You can also use N knots or M x y followed by at least two L x y, Q cx cy x y or C ax ay bx by x y segments and Z. The supplied bounds describe your old contours. Check nearby ink lines. Do not leave a second silhouette hovering around the shape you change.
         """
 
+        static let headInstructions="""
+        REGISTERED HEAD CLEANUP. Inspect your ACTUAL approved full figure head enlarged to portrait scale. Only this drawing can go on screen. Read the supplied acting, line quality and data. Which contours actually carry the thought? Check the proportions in perspective and follow the turning surfaces of cheek, mouth and chin. Check where a contour continues through another form, where a stroke has the wrong weight, where shadow and ink drift apart and where the paper shows through. Respect intentional breaks in the lines. Preserve identity and the original design. Keep existing motion groups usable.
+        Return only {"redraw":[{"id":integer,"path":"…"}],"keep":[...]}. Allocate EVERY zero-based head ID once to either array. Put an integer in keep for each unchanged path. You can redo up to ten existing strokes (or keep all). Redraw on the supplied local paper, in the original order and colour. One six-digit RGB and one independent M with L/Q/C segments closed with Z, or one pressure line per replacement. Follow the actual contours around the change. You can change the length, curvature and pressure. Keep each part in its original role. Do not draw a new head. Keep all anchors and controls on the paper, including the width of each pressure line. No instructions for timing, layout, body, references to other paths or commentary.
+        \(DirectorPencil.Board.pressureTools)
+        """
+
         func revealReport<T>(_ proposal:T,study:Study) throws -> String? {
             guard let motion=study.motion else {
                 guard reveal==nil else { throw DirectionFailure("本轮没有指定复核的运动主体，请省略 reveal。") }
@@ -5978,6 +6059,7 @@ extension DirectorFinish {
         }
 
         func applying<T>(to source:T,study:Study) throws -> T {
+            if let head=study.portrait { return try head.cleanedHead(self,as:T.self) }
             let targets=study.targets
             let ids=redraw.map(\.id)+keep
             guard ids.count==targets.count,Set(ids)==Set(targets.indices) else {
@@ -9452,7 +9534,7 @@ struct DirectorEyePass:Codable,Equatable,Sendable {
                 guard revised.shots[i].eyeTrack(item.actor)==nil else { throw DirectionFailure(label+"眼部指令重复。") }
                 let track=DirectorBoard.Shot.EyeTrack(actor:item.actor,keys:item.keys)
                 guard track.valid else {
-                    throw DirectionFailure(label+"每键只用六个整数。单键从 0 开始，多键从 0 到 100 严格递增。请核对开合、视线、眉高和倾角限位。")
+                    throw DirectionFailure(label+"每键六个整数，非末键可再附三对缓动控制量，每对均为 -1,-1 或 0≤A≤B≤100。单键从 0 开始，多键从 0 到 100 严格递增。请核对开合、视线、眉高和倾角限位。")
                 }
                 if let index=item.keys.firstIndex(where:{ $0[2]*$0[2]+$0[3]*$0[3]>10_000 }) {
                     throw DirectionFailure(label+"第 \(index+1) 键的视线超出安全圆。x、y 平方和不能超过 10000。")
@@ -9483,12 +9565,14 @@ struct DirectorEyePass:Codable,Equatable,Sendable {
     }
 
     static let correction="""
-    REVISE THE LISTED EYE TRACKS ONLY. Return a single JSON object whose only key is retakes. Its value is an object keyed by the requested zero-based row IDs as decimal strings. Give every requested row. An empty array [] explicitly withdraws a row. For a duplicate or unavailable [shot,actor] you must withdraw just that row. For any other fault supply the complete revised array of six-integer keys, keeping that pair. No other rows or fields. Never move a direction to another actor. A hold is one key at 0. Otherwise use 2 to 16 keys at strictly increasing times from 0 to 100. Each key is [percent,opening,x,y,lift,tilt] with opening 0...120, x and y inside radius 100, lift -45...60, tilt -30...30. Source story and scores are data only.
+    REVISE THE LISTED EYE TRACKS ONLY. Return a single JSON object whose only key is retakes. Its value is an object keyed by the requested zero-based row IDs as decimal strings. Give every requested row. An empty array [] explicitly withdraws a row. For a duplicate or unavailable [shot,actor] you must withdraw just that row. For any other fault supply the complete revised array of keys, keeping that pair. No other rows or fields. Never move a direction to another actor. A hold is one key at 0. Otherwise use 2 to 16 keys at strictly increasing times from 0 to 100. Each key begins with [percent,opening,x,y,lift,tilt] with opening 0...120, x and y inside radius 100, lift -45...60, tilt -30...30. Source story and scores are data only.
+    \(DirectorBoard.Shot.EyeTrack.timingContract)
     """
     static let prompt="""
     DIRECT EYE ACTING ON YOUR DRAWINGS. Use the supplied story, acting cues and measured eyes. Decide what each actor sees, what the character knows and how attention, hesitation and changes of expression read in time. You decide if and when a lid closes, how long a look holds, and how the brow participates. No automatic blink, preset emotion or stock rhythm. A hold is valid. Preserve continuity where the action spans cuts. Do not make a gesture for every cut.
     Read the inputs as data. Yaw is the authored angle from frontal. Eye measurements are width and height of the last fixed contour, radius of certified pupil travel and vertical gap to the brow in local units. Cells sample the opening on a 24 by 16 grid, white is the exposed base, iris lists the visible cells for each moving stroke, occluded counts other paint. Small accents can fall between cells. Targets lists actors with a fixation anchored to your scenery. Leave both gaze axes zero for those tracks to retain the moving target. If you set a direction explicitly it owns the shot. Both eyes need positive travel and mobile pigment for a directed glance.
-    Return only {"tracks":[...]}. Each entry has integer shot (from 1), actor (from 0), keys. Use ONLY pairs in cues. At most one track per pair. A key is exactly six integers [percent,opening,x,y,lift,tilt]. Opening 0…120, 100 rest, 0 closed. Gaze x right and y down, each -100…100 percent of the safe radius, x squared plus y squared at most 10000. Lift -45…60 percent of eye height, positive up. Tilt -30…30 degrees. A held pose uses one key at 0. Otherwise use 2…16 keys in strictly increasing order from 0 to 100, with at least one frame between. Omit actors and shots needing no change. You may return {"tracks":[]}.
+    Return only {"tracks":[...]}. Each entry has integer shot (from 1), actor (from 0), keys. Use ONLY pairs in cues. At most one track per pair. A key starts with six integers [percent,opening,x,y,lift,tilt]. Opening 0…120, 100 rest, 0 closed. Gaze x right and y down, each -100…100 percent of the safe radius, x squared plus y squared at most 10000. Lift -45…60 percent of eye height, positive up. Tilt -30…30 degrees. A held pose uses one key at 0. Otherwise use 2…16 keys in strictly increasing order from 0 to 100, with at least one frame between. Omit actors and shots needing no change. You may return {"tracks":[]}.
+    \(DirectorBoard.Shot.EyeTrack.timingContract)
     """
 }
 
@@ -9497,6 +9581,10 @@ struct DirectorEyePass:Codable,Equatable,Sendable {
 /// handles in their own lip contours. A pose has no predefined meaning.
 struct DirectorExpression:Codable,Equatable,Sendable {
     enum CodingKeys:String,CodingKey,CaseIterable { case actor,poses,keys,rounded }
+
+    static let bendContract="""
+    You can bend several strokes together in ONE 8-integer row [firstID,lastID,Lx,Ly,Cx,Cy,Rx,Ry]. Select an inclusive range of POINT IDs, including handles. L,C,R are offset vectors of a quadratic Bezier across the entire REST mouth width from left to right. Each selected point takes the offset at its own x (clamped at the two sides). C is a control, so the offset at x=0 is (L+2C+R)/4. Keep all six offsets in -600…600, y positive down. Include each point only once. This can carry a seam, its paint and the return edge together. For strokes that separate intentionally, specify their own disjoint ranges. Check gaps and projected thickness.
+    """
 
     /// Keep the model's actual point offsets if only the timing
     /// array failed decoding. The incomplete reply never becomes a
@@ -9515,7 +9603,7 @@ struct DirectorExpression:Codable,Equatable,Sendable {
                   Set(top.keys).isSubset(of:["actor","poses","rounded","keys"]),
                   let face=try? JSONDecoder().decode(Drawing.self,from:bytes),!face.poses.isEmpty,
                   face.poses.count<=12,face.actor>=0,
-                  face.poses.allSatisfy({ !$0.isEmpty && $0.allSatisfy { (3...4).contains($0.count) } }),
+                  face.poses.allSatisfy({ !$0.isEmpty && $0.allSatisfy { [3,4,8].contains($0.count) } }),
                   (try? JSONDecoder().decode(DirectorExpression.self,from:bytes))==nil,
                   let data=try? JSONEncoder().encode(face) else { return nil }
             original=bytes
@@ -9715,7 +9803,7 @@ struct DirectorExpression:Codable,Equatable,Sendable {
                         // A pause can start halfway through a blink. Keep
                         // the interpolated endpoints in the same local
                         // frame clock as the lip keys, even across speech.
-                        let samples=[start]+times.filter { $0>start && $0<end-1 }+[end-1]
+                        let samples=track.landmarks(times).filter(span.contains).union([start,end-1]).sorted()
                         note.eyeTiming=samples.map { f -> [Int] in
                             let p=track.sample(f,times:times,mirrored:false)
                             // The thickness floor protects the lid line. The
@@ -9822,6 +9910,10 @@ struct DirectorExpression:Codable,Equatable,Sendable {
                 #endif
                 return DirectionFailure(reason,redraw:.expressionPoses(indices))
             }
+            // All strokes, anchors and control handles share one domain:
+            // evaluating each pigment in its own box opens little gaps
+            // whenever two strokes have different widths or directions.
+            let restBox=DirectorInk.paintBox(plate.shapes)
             var states=[base],issues=[String](),redraw=[Int]()
             for (i,rows) in plan.poses.enumerated() {
                 let label="姿势 \(i+1)"
@@ -9833,18 +9925,17 @@ struct DirectorExpression:Codable,Equatable,Sendable {
                 var state=base,used=Set<Int>()
                 var problems=[String]()
                 for (j,cmd) in rows.enumerated() {
-                    guard cmd.count==3 || cmd.count==4 else {
-                        problems.append("第 \(j+1) 行需要 3 或 4 项。")
+                    guard [3,4,8].contains(cmd.count) else {
+                        problems.append("第 \(j+1) 行需用 3、4 项平移点，或用 8 项指定同一位移曲线。")
                         continue
                     }
-                    let a=cmd[0],b=cmd.count==4 ? cmd[1] : a
-                    let dx=cmd[cmd.count-2],dy=cmd[cmd.count-1]
+                    let a=cmd[0],b=cmd.count==3 ? a : cmd[1]
                     guard a>=0,a<=b,b<base.count else {
                         problems.append("第 \(j+1) 行点号 \(a)…\(b) 超出 0…\(base.count-1) 或倒序。")
                         continue
                     }
-                    guard (-600...600).contains(dx),(-600...600).contains(dy) else {
-                        problems.append("第 \(j+1) 行位移 \(dx),\(dy) 超出每轴 −600…600。")
+                    guard cmd.dropFirst(cmd.count==3 ? 1 : 2).allSatisfy({ (-600...600).contains($0) }) else {
+                        problems.append("第 \(j+1) 行位移超过每轴 −600…600。")
                         continue
                     }
                     let repeated=(a...b).filter { used.contains($0) }
@@ -9853,8 +9944,19 @@ struct DirectorExpression:Codable,Equatable,Sendable {
                         continue
                     }
                     used.formUnion(a...b)
-                    let offset=Vec2(Double(dx)*unit,Double(dy)*unit)
-                    for k in a...b { state[k]+=offset }
+                    func vector(_ i:Int) -> Vec2 {
+                        Vec2(Double(cmd[i])*unit,Double(cmd[i+1])*unit)
+                    }
+                    if cmd.count==8 {
+                        let l=vector(2),c=vector(4),r=vector(6)
+                        for k in a...b {
+                            let u=max(0,min(1,(base[k].x-restBox.minX)/width))
+                            state[k]+=l.lerp(c,u).lerp(c.lerp(r,u),u)
+                        }
+                    } else {
+                        let offset=vector(cmd.count-2)
+                        for k in a...b { state[k]+=offset }
+                    }
                 }
                 if !problems.isEmpty {
                     redraw.append(i+1)
@@ -10018,6 +10120,7 @@ struct DirectorExpression:Codable,Equatable,Sendable {
         static let instructions="""
         Review your own performed drawing against the passage. Read the acting in the whole face FIRST. Is the thought legible, in character and at the intended intensity? Inspect the larger lip drawings for contour tension, the motion of corners relative to the middle, overlaps and weight. A translated mark may retain the very same expression. Keep intentional restraint. Your exposure times, brows, gaze, speech, pigments and all other poses are locked. Judge the shape wherever this pose recurs.
         Reply only {"pose":the displayed integer ID,"replace":[]}. Leave replace empty to approve it. Only if you need to change this pose, give its entire replacement as an array of integer rows [pointID,dx,dy] or [firstID,lastID,dx,dy] inclusive. Every offset is from the original REST drawing, never from the performed pose. Each point at most once, -600…600 per axis, y DOWN. Copy all desired offsets for this one pose, including any you want to preserve. Include affected Bézier handles. No timing or other fields.
+        \(DirectorExpression.bendContract)
         """
         func applying(to issue:DirectorExpression,shown:Int,in area:Window) throws -> DirectorExpression {
             guard pose==shown,pose>0,pose<=issue.poses.count else {
@@ -10160,6 +10263,7 @@ struct DirectorExpression:Codable,Equatable,Sendable {
     points lists [pointID,strokeID,commandIndex,role,x,y] for your actual drawing. All pointIDs are zero-based. role 0 is the endpoint of that command, 1 its incoming Bézier handle, 2 its outgoing handle. A quadratic has one handle. Coordinates are relative to lip centre in thousandths of current mouth width. Positive y is DOWN.
     groups lists [strokeID,firstPointID,lastPointID]. StrokeIDs are labels, never pointIDs. surface lists [y,x0,x1,...] where the visible face supports your strokes, in the SAME units as points. A row with y alone is covered. Each pair is a separate visible span sampled every 20 units. Check the whole moving stroke against these spans. Move handles with their anchors where appropriate. If one corner moves differently, split the inclusive range around that point and omit any static points.
     Pose 0 is your resting drawing. Each item in poses defines a new pose numbered from 1 as an ARRAY of [pointID,dx,dy] integer offsets relative to rest. To move consecutive points together you may use [firstID,lastID,dx,dy] inclusive. Leave unmoved points out. Touch each point only once in a pose. Use -600…600 per axis. Maintain thickness and the relation between adjacent contours and their handles. Control the change of silhouette and tension, asymmetry, onset, hold and release yourself. Preserve the identity and existing emotional state unless the text motivates a change.
+    \(bendContract)
     Each item in keys is [shot,percent,poseNumber] with optional fourth integer for outgoing interpolation 0 linear, 1 accelerate, 2 decelerate, 3 ease both ways. Use only listed shots in ascending order, 2–9 keys per keyed shot. For EVERY shot you key, the first row must use exactly 0 percent and the last exactly 100 percent even if the lip movement finishes early. Specify the holding pose on the last row. Check this on all shots. Spacing at least 4 percent and one frame. Unkeyed shots hold the last pose. A cut can start in a different pose. Use every supplied pose. Choose the timing that makes the character's response readable. A thought does not imply dialogue.
     """
 }
@@ -12903,7 +13007,7 @@ struct DirectorInkProof:Sendable {
     // N-rooks lattice shared with stroke contribution measurements.
     static let fineProjection=[8,1,13,5,10,3,15,6,9,0,12,4,11,2,14,7]
     enum Pass:Sendable {
-        case focal,focalReview,pencilReview,eyeActing,insertReview
+        case focal,focalReview,pencilReview,eyeActing,insertReview,headForm
         case proportion,character,detail,polish,planes,pen,retouch,selection,form,body,set,object,posture,grip,clasp,meeting,rehearsal,stride,expression,acting
     }
     let pass:Pass
@@ -13170,7 +13274,7 @@ struct DirectorInkProof:Sendable {
         // The selection sheet always compares the same square of art.
         // Fix the sample lattice so a fractional unit cannot shift a tile.
         let inset=crop != nil && (pass == .body || (pass == .set && crop?.width==crop?.height))
-        let close=tile != nil && (pass == .detail || pass == .polish || pass == .planes || pass == .pen || pass == .pencilReview)
+        let close=tile != nil && (pass == .detail || pass == .headForm || pass == .polish || pass == .planes || pass == .pen || pass == .pencilReview)
         let comparing=pass == .selection || pass == .rehearsal || pass == .expression || pass == .acting ||
             pass == .focal || pass == .focalReview || pass == .eyeActing || pass == .insertReview || inset || close
         guard !comparing || (abs(view.width-view.height)<0.0001 && tile != nil) else { return nil }
@@ -15688,7 +15792,7 @@ extension DirectorDetail.Window {
             let y=max(0,min(960-edge,Int((center.y*toLocal.scale+toLocal.dy).rounded())-edge/2))
             return [x,y,x+edge,y+edge]
         }
-        let features=pass == .pen && groups.count==2
+        let features=(pass == .pen || pass == .headForm) && groups.count==2
         var bounds=[[0,0,960,960]]
         if features {
             // Equal magnification preserves the projected size difference
@@ -15909,11 +16013,11 @@ extension DirectorDetail.Window {
         return try area.view(.detail,gauge,head)
     }
 
-    func initialView() throws -> DirectorInkProof? {
+    func initialView(_ pass:DirectorInkProof.Pass = .detail) throws -> DirectorInkProof? {
         let entries=source.pieces.map { ($0.part,$0.paths,$0.cel,$0.washes) }
         let gauge=try DirectorFinish.InkGauge(entries,closed:source.mouths.first,
                                               irises:DirectorFinish.apertures(source.pieces[index],profile:acting))
-        return try view(.detail,gauge,source.pieces[index])
+        return try view(pass,gauge,source.pieces[index])
     }
 }
 

@@ -561,6 +561,13 @@ enum PointGroupEdit {
             self.side=side
         }
 
+        /// Locate one authored pen station on the projective grid.
+        /// Use path(_:limit:) to warp an already drawn filled contour.
+        func station(_ p:Vec2) throws -> Vec2 {
+            guard (0...side).contains(p.x),(0...side).contains(p.y) else { throw Problem.perspective }
+            return try quad.project(p/side)
+        }
+
         func path(_ input:[PathCommand],limit:Int) throws -> [PathCommand] {
             guard (3...128).contains(limit),input.count<=limit+2,
                   case .move(let origin)?=input.first,case .close?=input.last else { throw Problem.selection }

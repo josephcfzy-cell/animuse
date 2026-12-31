@@ -6827,7 +6827,7 @@ struct DirectorScenery: Codable, Sendable {
             func pigment() throws -> DirectorFinish.Wash? {
                 guard axis != nil || radial != nil || ramp != nil || alpha != nil || end != nil else { return nil }
                 guard field==nil,(axis==nil && radial==nil) || angle==0 else {
-                    throw DirectionFailure("lights 用 axis 或 radial 时 angle 写 0。不能使用内置 field。")
+                    throw DirectionFailure("lights 用 axis 或 radial 时省略 angle 或写 0。不能使用内置 field。")
                 }
                 var shade=DirectorFinish.Wash()
                 shade.angle=(axis==nil && radial==nil) ? angle : nil
@@ -10928,6 +10928,28 @@ extension DirectorScenery {
         landmark = try? box.decode(String.self,forKey:.landmark)
         if let flat = try? box.decode([Piece].self, forKey: .pieces) { pieces = flat }
         else { pieces = try box.decode([[Piece]].self, forKey: .pieces).flatMap { $0 } }
+    }
+}
+
+extension DirectorScenery.Piece.Light {
+    init(from decoder:Decoder) throws {
+        let box=try decoder.container(keyedBy:CodingKeys.self)
+        path=try box.decode(Int.self,forKey:.path)
+        to=try box.decode(String.self,forKey:.to)
+        field=try box.decodeIfPresent(Field.self,forKey:.field)
+        axis=try box.decodeIfPresent([Int].self,forKey:.axis)
+        radial=try box.decodeIfPresent([Int].self,forKey:.radial)
+        ramp=try box.decodeIfPresent([DirectorFinish.Wash.ColourKey].self,forKey:.ramp)
+        alpha=try box.decodeIfPresent(Int.self,forKey:.alpha)
+        end=try box.decodeIfPresent(Int.self,forKey:.end)
+        // Only an independently specified geometry has no angle. Keep
+        // the existing on-disk marker, which pigment() maps to nil.
+        // An explicit, conflicting angle still goes through validation.
+        if !box.contains(.angle),field==nil,(axis != nil) != (radial != nil) {
+            angle=0
+        } else {
+            angle=try box.decode(Int.self,forKey:.angle)
+        }
     }
 }
 

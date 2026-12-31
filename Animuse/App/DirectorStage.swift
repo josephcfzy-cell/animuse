@@ -2980,7 +2980,7 @@ enum DirectorStage {
             let offscreen=continuing && board.shots[i].faceBeat==nil
             let authored=commissioned ? board.shots[i].eyeTrack(actor) : nil
             let stamps=try authored?.frames(cut) ?? []
-            let targets=Set(stamps)
+            let targets=authored?.landmarks(stamps) ?? []
             var poses = cut.map { frame -> EyePose in
                 if commissioned {
                     let mirrored=body.anim.scaleX.value(at:clock.seconds(frame))<0

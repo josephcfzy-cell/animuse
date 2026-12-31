@@ -14,21 +14,55 @@ extension DirectorPencil {
                 "You can design your own tilted drawing areas. Fields are optional."
             return """
         LOCAL DRAWING FIELDS. \(opening) "fields" is an array of up to 24 objects {"name":short label,"frame":[x0,y0,x1,y1,x2,y2]}. Use global paper coordinates, integers. Place the origin, end of the horizontal axis, end of the vertical axis. Those three corners represent local (0,0), (100,0), (0,100). A simple upright rectangle can be [left,top,right,bottom]. A field creates no visible marks. Give each an identifying label of 1–24 letters or digits. Place related fields so the forms meet and overlap on the same paper.
+        \(perspective)
         Prefix each local line with "@n " before the colour, n is the zero-based field index. Use the full 0…100 range INSIDE that field for every point and control. Work with K or T and W, or the paired edges X, Y or BAND where available. Station distances are local. Ink widths after W or V remain in GLOBAL paper units. Untagged lines are on the global paper. Do not draw the frame, its label or any guides. Give enough room around each form for the tips and controls. Only the marks must lie on the paper. You design the framing, proportion, silhouette and every internal line.
         """
         }
 
-        static let bad=DirectionFailure("fields 是 1…24 个局部框。name 用 1…24 个字母、汉字或数字，frame 用四个整数表示左上、右下，或六个整数表示原点、横轴端、纵轴端。框的宽和高至少各 3，两个方向不能近乎重合。")
+        static let perspective="""
+        To set depth, frame can instead have 8 integers for a convex plane: global coordinates of local corners (0,0), (100,0), (100,100), (0,100) in order. Or use 7 integers [vanishX,vanishY,farPercent,ax,ay,bx,by]. A and B are the corners at (0,100) and (100,100). The far edge at y=0 is farPercent (2…99) of the distance from that vanishing point towards A and B. Share the same vanishing point across receding planes if they face the same way. Place each pen station AND each handle on this perspective grid. Curves between them are drawn directly on the paper. Widths are paper units throughout. No grids, repeats or perspective lines will be drawn for you.
+        """
+        static let badPlane=DirectionFailure("透视 frame 用八个整数，按 (0,0)、(100,0)、(100,100)、(0,100) 给四个凸角。或用七个整数 [消失点x,y,远边比例2…99,近边起点x,y,近边终点x,y]。每边至少一单位，不可压扁、交叉或穿过消失点。")
+        static let bad=DirectionFailure("fields 是 1…24 个局部框。name 用 1…24 个字母、汉字或数字，frame 用四个整数表示左上、右下，或六个整数表示原点、横轴端、纵轴端。普通框的宽和高至少各 3，两个方向不能近乎重合。透视框另可用七或八个整数。")
         static let badInk=DirectionFailure("局部画纸先写 @编号 再写颜色与 K、T、X、Y 或 BAND。所有点和控制柄在本格 0…100，W 后笔宽用整稿单位。若想用原稿坐标，直接去掉 @编号。")
 
         struct Basis {
             let corner,x,y:Vec2
+            let grid:PointGroupEdit.PatchProjection?
+            let swap:Bool
 
             init(_ field:Field) throws {
                 let v=field.frame
                 guard !field.name.isEmpty,field.name.count<=24,field.name.utf8.count<=96,
                       field.name.allSatisfy({ $0.isLetter || $0.isNumber || $0=="_" || $0=="-" }),
-                      [4,6].contains(v.count),v.allSatisfy({ (-4096...4096).contains($0) }) else { throw Field.bad }
+                      [4,6,7,8].contains(v.count),v.allSatisfy({ (-4096...4096).contains($0) }) else { throw Field.bad }
+                if v.count>6 {
+                    func pair(_ i:Int) -> Vec2 { Vec2(Double(v[i]),Double(v[i+1])) }
+                    let corners:[Vec2]
+                    if v.count==7 {
+                        guard (2...99).contains(v[2]) else { throw Field.badPlane }
+                        let aim=pair(0),width=Double(v[2])/100,a=pair(3),b=pair(5)
+                        corners=[aim.lerp(a,width),aim.lerp(b,width),b,a]
+                    } else { corners=[pair(0),pair(2),pair(4),pair(6)] }
+                    for i in corners.indices {
+                        let a=corners[(i+1)%4]-corners[i],b=corners[(i+3)%4]-corners[i]
+                        guard a.length>=1,abs(a.x*b.y-a.y*b.x)>0.005*a.length*b.length else {
+                            throw Field.badPlane
+                        }
+                    }
+                    corner=corners[0]
+                    x=corners[1]-corner
+                    y=corners[3]-corner
+                    // An artist may number the plane in either direction.
+                    // Transpose both the grid and the local coordinates.
+                    swap=x.x*y.y<x.y*y.x
+                    let clockwise=swap ? [corners[0],corners[3],corners[2],corners[1]] : corners
+                    do { grid=try .init(corners:clockwise,side:100) }
+                    catch { throw Field.badPlane }
+                    return
+                }
+                grid=nil
+                swap=false
                 corner=Vec2(Double(v[0]),Double(v[1]))
                 if v.count==4 {
                     x=Vec2(Double(v[2]-v[0]),0)
@@ -44,7 +78,11 @@ extension DirectorPencil {
             func point(_ a:Substring,_ b:Substring) throws -> String {
                 guard let u=DirectorInk.brushNumber(a),let v=DirectorInk.brushNumber(b),
                       (0...100).contains(u),(0...100).contains(v) else { throw Field.badInk }
-                let p=corner+x*(u/100)+y*(v/100)
+                let p:Vec2
+                if let grid {
+                    do { p=try grid.station(swap ? Vec2(v,u) : Vec2(u,v)) }
+                    catch { throw Field.badInk }
+                } else { p=corner+x*(u/100)+y*(v/100) }
                 return DirectorInk.coordinate(p.x)+" "+DirectorInk.coordinate(p.y)
             }
 
@@ -152,8 +190,9 @@ extension DirectorPencil.Sheet {
 
     var fieldPaint:String {
         guard strokes.contains(where:{ $0.field != nil }) else { return "" }
+        let depth=localFields.contains { $0.field.frame.count>6 } ? "\n"+DirectorPencil.Field.perspective : ""
         return """
-        To draw more inside any surviving field use "RRGGBB AT fieldID M ... Z" with explicit absolute M then L, Q or C, or "RRGGBB AT fieldID K ... W ..." or T with W. Use the fresh field IDs supplied below. Local 0…100. Frame corners are (0,0), (100,0), (0,100) or, for a rectangle, (0,0) and (100,100). Keep widths in paper units. PEN, LOOP and CELL always refer to their own IDs, never use AT with those commands.
+        To draw more inside any surviving field use "RRGGBB AT fieldID M ... Z" with explicit absolute M then L, Q or C, or "RRGGBB AT fieldID K ... W ..." or T with W. Use the fresh field IDs supplied below. Local 0…100. Six-number frames use (0,0), (100,0), (0,100). Rectangles use (0,0) and (100,100). Keep widths in paper units. PEN, LOOP and CELL always refer to their own IDs, never use AT with those commands.\(depth)
         """
     }
 

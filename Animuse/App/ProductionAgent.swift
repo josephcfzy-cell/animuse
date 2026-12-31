@@ -2649,15 +2649,27 @@ struct DirectorBoard: Codable, Equatable {
         struct EyeTrack:Codable,Equatable {
             let actor:Int
             let keys:[[Int]]
+            // The six values after a pose, if present, are its outgoing
+            // spacing chart. Keep both components of a look on one curve.
+            static let timingContract="""
+            To time the transitions yourself, any key EXCEPT the last may have twelve integers. Append [lidA,lidB,lookA,lookB,browA,browB] to the six pose values. These pairs control movement FROM this key to the next, separately for opening, both gaze axes and both brow values. Each pair is either -1,-1 (hold this value until the next key) or 0 <= A <= B <= 100, cubic Bezier progress handles at 1/3 and 2/3 time. Higher handles move earlier, lower later. Six values alone use ease in and out on all channels. Pick the spacing for the performance, including who leads and what follows. Use six values for the last or only key.
+            """
+            private static func spacingOK(_ row:[Int]) -> Bool {
+                guard row.count==12 else { return row.count==6 }
+                return [6,8,10].allSatisfy { i in
+                    let a=row[i],b=row[i+1]
+                    return (a == -1 && b == -1) || (a>=0 && a<=b && b<=100)
+                }
+            }
             var valid:Bool {
-                guard (1...16).contains(keys.count),keys.allSatisfy({ p in
-                    p.count==6 && (0...100).contains(p[0]) && (0...120).contains(p[1]) &&
+                guard (1...16).contains(keys.count),keys.last?.count==6,keys.allSatisfy({ p in
+                    Self.spacingOK(p) && (0...100).contains(p[0]) && (0...120).contains(p[1]) &&
                     (-100...100).contains(p[2]) && (-100...100).contains(p[3]) &&
                     (-45...60).contains(p[4]) && (-30...30).contains(p[5])
                 }),keys.first?[0]==0,keys.count==1 || keys.last?[0]==100 else { return false }
                 return zip(keys,keys.dropFirst()).allSatisfy { $0[0]<$1[0] }
             }
-            var aims:Bool { keys.contains { $0.count==6 && ($0[2] != 0 || $0[3] != 0) } }
+            var aims:Bool { keys.contains { $0.count>=6 && ($0[2] != 0 || $0[3] != 0) } }
             func frames(_ cut:Range<Int>) throws -> [Int] {
                 guard valid,cut.count>0,cut.count<=1440 else { throw DirectionFailure("eyeTracks 的数值或镜头长度格式错误。") }
                 let times=keys.map { cut.lowerBound+((cut.count-1)*$0[0]+50)/100 }
@@ -2666,13 +2678,41 @@ struct DirectorBoard: Codable, Equatable {
                 }
                 return times
             }
+            /// Pin the outgoing hold and sample the interior of a spacing
+            /// chart. Otherwise timing simplification or a lip retake can
+            /// turn a one-frame change into a slow cross-fade.
+            func landmarks(_ times:[Int]) -> Set<Int> {
+                var frames=Set(times)
+                guard times.count==keys.count else { return frames }
+                for i in keys.indices.dropLast() where keys[i].count==12 {
+                    let first=times[i],last=times[i+1],delta=last-first
+                    if delta<2 { continue }
+                    if keys[i].dropFirst(6).contains(-1) { frames.insert(last-1) }
+                    if [6,8,10].contains(where:{ keys[i][$0]>=0 }) {
+                        let d=(delta+1)/3
+                        frames.insert(first+d)
+                        frames.insert(last-d)
+                    }
+                }
+                return frames
+            }
             func sample(_ frame:Int,times:[Int],mirrored:Bool) -> DirectorStage.EyePose {
                 guard !times.isEmpty,times.count==keys.count else { return .init() }
                 let hi=times.firstIndex(where:{ $0>=frame }) ?? times.count-1
                 let lo=max(0,hi-1)
                 let x=max(0,min(1,Double(frame-times[lo])/Double(max(1,times[hi]-times[lo]))))
-                let t=x*x*(3-2*x)
-                func value(_ i:Int) -> Double { Double(keys[lo][i])*(1-t)+Double(keys[hi][i])*t }
+                func progress(_ index:Int) -> Double {
+                    guard keys[lo].count==12 else { return x*x*(3-2*x) }
+                    let a=keys[lo][index],b=keys[lo][index+1]
+                    if a == -1 { return x<1 ? 0 : 1 }
+                    let y=1-x
+                    return x*x*x+3*x*y*(y*Double(a)+x*Double(b))/100
+                }
+                let lid=progress(6),look=progress(8),brow=progress(10)
+                func value(_ i:Int) -> Double {
+                    let t=i==1 ? lid : (i<=3 ? look : brow)
+                    return Double(keys[lo][i])*(1-t)+Double(keys[hi][i])*t
+                }
                 let height=value(1)/100
                 let aim=Vec2(value(2)*(mirrored ? -1 : 1),value(3))/100
                 let unit=aim/max(1,aim.length)
@@ -4912,7 +4952,8 @@ struct DirectorBoard: Codable, Equatable {
     """
 
     static let eyeContract="""
-    Author any visible eyelid, brow or pupil change in shot.eyeTracks. It is an array of { "actor": zero-based index, "keys": [...] }. One track per visible actor. Each key is six integers [timePercent, openness, screenX, screenY, browLift, browTilt]. Openness 0–120 percent of the drawn eye, 100 at rest, 0 fully shut. Direction x and y in -100…100 percent of safe iris travel (right and down positive, limited to the unit disc). Zero x and y throughout allow tracking a drawn target. Brow lift -45…60 percent of eye height (positive up), tilt -30…30 degrees relative to the drawn brow. Use one key at 0 for a held pose or 2–16 ordered keys starting at 0 and ending at 100. Choose timing, glances and closures yourself. No expression or blink will be added. Omit for a neutral hold, hidden eyes or an insert. No faceBeat, listenerReaction, handBeat, handPace or duel. Use joint curves to act and react.
+    Author any visible eyelid, brow or pupil change in shot.eyeTracks. It is an array of { "actor": zero-based index, "keys": [...] }. One track per visible actor. Each key begins with six integers [timePercent, openness, screenX, screenY, browLift, browTilt]. Openness 0–120 percent of the drawn eye, 100 at rest, 0 fully shut. Direction x and y in -100…100 percent of safe iris travel (right and down positive, limited to the unit disc). Zero x and y throughout allow tracking a drawn target. Brow lift -45…60 percent of eye height (positive up), tilt -30…30 degrees relative to the drawn brow. Use one key at 0 for a held pose or 2–16 ordered keys starting at 0 and ending at 100. Choose timing, glances and closures yourself. No expression or blink will be added. Omit for a neutral hold, hidden eyes or an insert. No faceBeat, listenerReaction, handBeat, handPace or duel. Use joint curves to act and react.
+    \(Shot.EyeTrack.timingContract)
     """
 
     static var novelInstructions:String {
@@ -5517,7 +5558,7 @@ struct DirectorService {
         let additive=finishing || gestures || walkingReview || detail || pen || retouch || selection || closeEye || form || mount || rough || inkView?.pass == .meeting
         let artwork = visual || handInk || walkingReview || detail || pen || retouch || selection || closeEye || rough || form || mount || finishing || scenery || prop || type == DirectorDrawing.self || type == DirectorDrawing.Speaking.self
         let budget:FilmCloudPlanner.Budget = artwork ? .artwork : .storyboard
-        let stage = pencil ? "手绘线稿" : mount ? "持物轮廓连接" : rough ? (proportion ? "起稿比例复核" : "人物轮廓起稿") : form ? (setForm ? "布景轮廓复核" : "人物形体复核") : meeting ? "双掌接触落点" : posture ? "双人重心与头部" : embrace ? "四手接触原画" : eyePass ? "实测眉眼表演" : contactPass ? "实测关节接触" : handInk ? (clasp ? "双掌接触原画" : "持物手部近景原画") : actingRead ? "口部表演回看" : expression ? "口部表演原画" : handling ? "实测持物比例与转角" : framing ? "原画构图与运镜" : balance ? "重心与脚步复核" : closeEye ? (focal ? "双眼局部精绘" : "眼神精绘选稿") : selection ? "特写选稿" : retouch ? "特写用笔复看" : pen ? (planes ? "特写分面" : "特写用笔") : polish ? "原画特写复核" : gripReview ? "共同握点复核" : insertReview ? "布景特写选稿" : insert ? "布景特写精绘" : detail ? "特写精绘" : gestures ? (rehearsal ? "动作复核" : "动作原画") : finishing ? "原画精描" : visual ? "视觉审片" : type == DirectorStoryReview.self ? "剧情语义审查" : scenery ? "原创场景绘制" : prop ? "原创道具绘制" : artwork ? "角色绘制" : "分镜"
+        let stage = inkView?.pass == .headForm ? "原头稿局部修订" : pencil ? "手绘线稿" : mount ? "持物轮廓连接" : rough ? (proportion ? "起稿比例复核" : "人物轮廓起稿") : form ? (setForm ? "布景轮廓复核" : "人物形体复核") : meeting ? "双掌接触落点" : posture ? "双人重心与头部" : embrace ? "四手接触原画" : eyePass ? "实测眉眼表演" : contactPass ? "实测关节接触" : handInk ? (clasp ? "双掌接触原画" : "持物手部近景原画") : actingRead ? "口部表演回看" : expression ? "口部表演原画" : handling ? "实测持物比例与转角" : framing ? "原画构图与运镜" : balance ? "重心与脚步复核" : closeEye ? (focal ? "双眼局部精绘" : "眼神精绘选稿") : selection ? "特写选稿" : retouch ? "特写用笔复看" : pen ? (planes ? "特写分面" : "特写用笔") : polish ? "原画特写复核" : gripReview ? "共同握点复核" : insertReview ? "布景特写选稿" : insert ? "布景特写精绘" : detail ? "特写精绘" : gestures ? (rehearsal ? "动作复核" : "动作原画") : finishing ? "原画精描" : visual ? "视觉审片" : type == DirectorStoryReview.self ? "剧情语义审查" : scenery ? "原创场景绘制" : prop ? "原创道具绘制" : artwork ? "角色绘制" : "分镜"
         var hint = ""
         let drawing = type == DirectorDrawing.self || type == DirectorDrawing.Speaking.self
         let glm=CloudWire.GLM54Messages.matches(wire,url,model)
@@ -5536,7 +5577,7 @@ struct DirectorService {
             case .focal: allowed=focal
             case .focalReview: allowed=focalReview
             case .insertReview: allowed=insertReview
-            case .form: allowed=form
+            case .form,.headForm: allowed=form
             case .set: allowed=finishing || setForm || insert || (scenery && DirectorPencil.current?.board.subject == .setting)
             case .body,.object: allowed=finishing
             case .posture: allowed=posture
@@ -5595,6 +5636,10 @@ struct DirectorService {
         var layerPage:DirectorInk.LayerPage?
         var layerCredit=0
         var pageReview:DirectorInkProof?
+        // Ground visibility can first be measured after the last palette,
+        // plane or attachment edit. Keep one opportunity to add paint to
+        // a reachable layer, never a fresh set or a repeated late patch.
+        var askedFloor=false,floorCredit=0
         // Index-only repairs do not consume the opportunity to fix
         // geometry first measurable after the index has been approved.
         var registrationReceipts=Set<String>()
@@ -5607,7 +5652,7 @@ struct DirectorService {
         let maxContinuations=drawing ? 5 : 0
         var continuations=0
         var completedRows=Set<String>()
-        var paintLimit:Int { regularLimit+extra+independentCredit+submittedCuts.count+keyCredit+joinCredit+exposureCredit+gradeCredit+seamRows+firstContact+registrationReceipts.count+continuations+layerCredit }
+        var paintLimit:Int { regularLimit+extra+independentCredit+submittedCuts.count+keyCredit+joinCredit+exposureCredit+gradeCredit+seamRows+firstContact+registrationReceipts.count+continuations+layerCredit+floorCredit }
         // Facial registration is checked against the final accepted head.
         // Reserve two narrowly scoped revisions even after a long sequence
         // of limb repairs. These cannot request another body or head.
@@ -5680,7 +5725,7 @@ struct DirectorService {
         var truncatedArtwork=false
         var repeatInk=false
         var repeatAfterInvalid=false
-        for attempt in 1...(attempts+(layoutRepair ? 24 : drawing ? 4+maxContinuations : (acting ? 2 : (finishing ? 1 : 0)))) {
+        for attempt in 1...(attempts+(layoutRepair ? 24 : drawing ? 4+maxContinuations : (acting ? 2 : ((finishing || scenery) ? 1 : 0)))) {
             guard attempt<=attempts else { break }
             try Task.checkCancellation()
             let label=type==DirectorNovelAdaptation.self ? "改编小说" : stage
@@ -6563,6 +6608,20 @@ struct DirectorService {
                                 guard let updated=try DirectorFinish.Canvas(value) else { throw DirectorInk.required }
                                 canvas=updated
                             }
+                            // A declined close-up can leave a very small
+                            // head exposed at full resolution. Only the
+                            // original signed ink is available to repair.
+                            if drawing,detailInk,!protected,inspectOwnInk,
+                               let paper=DirectorDetail.Window(value,turns:headTurns,yaw:headYaw),
+                               let study=try DirectorFinish.Form.Study(canvas,portrait:paper),
+                               let result=try await refineForm(value,study:study,input:input,proof:ticket,validate:validate) {
+                                value=result.0
+                                ticket=result.1
+                                guard let updated=try DirectorFinish.Canvas(value,separateGrip:separateGrip) else {
+                                    throw DirectorInk.required
+                                }
+                                canvas=updated
+                            }
                             if drawing,let study=try DirectorFinish.Form.Study(canvas,withView:inspectOwnInk),
                                let result=try await refineForm(value,study:study,input:input,proof:ticket,validate:validate) {
                                 value=result.0
@@ -6763,6 +6822,13 @@ struct DirectorService {
                     #endif
                     continue
                 }
+                let firstFloor:Bool
+                if scenery,glm,decoded,!askedFloor,
+                   case let .surfacePaint(report)?=(error as? DirectionFailure)?.correction,
+                   let previous,DirectorInk.Correction.surfacePaint(report).input(previous) != nil {
+                    firstFloor=true
+                    if attempt==attempts { floorCredit=1 }
+                } else { firstFloor=false }
                 if attempt == attempts {
                     if additive { throw rejectedPass(reason) }
                     throw DirectionFailure(reason)
@@ -6795,7 +6861,7 @@ struct DirectorService {
                     }
                 }
                 heldStrokes=nil
-                if attempt>=regularLimit+submittedCuts.count+keyCredit+joinCredit+registrationReceipts.count+continuations+layerCredit {
+                if attempt>=regularLimit+submittedCuts.count+keyCredit+joinCredit+registrationReceipts.count+continuations+layerCredit+floorCredit {
                     let fault=error as? DirectionFailure
                     let action=fault?.correction ?? (decoded ? nil : correction)
                     let canClose=detail && ((polish || pen) ? action?.addressedLines==true : (fault?.close != nil || action?.localDrawing==true))
@@ -6911,11 +6977,17 @@ struct DirectorService {
                     if attempt>=paintLimit {
                         guard case .faceMap?=site else { throw DirectionFailure(reason) }
                     }
-                    if let site,attempt<standardAttempts || site.metadataOnly || (acting && site.actingOnly) || (scenery && site.surfacePatch && attempt<standardAttempts+2) ||
+                    if let site,attempt<standardAttempts || site.metadataOnly || (acting && site.actingOnly) || (scenery && site.surfacePatch && (attempt<standardAttempts+2 || firstFloor)) ||
                        (detail && site.localDrawing) || (finishing && site.localFinish) || (drawing && site.smallActorPatch) || (prop && site.propOnly),
                        let data=site.input(previous) {
                         correction=site
                         reference=data
+                        if case let .surfacePaint(report)=site {
+                            askedFloor=true
+                            #if ANIMUSE_GLM_LIVE
+                            print("Online ground paint request · attempt \(attempt+1) · \(report.points.count) sites · \(report.layers.count) allowed layers · late \(attempt>=standardAttempts+2)")
+                            #endif
+                        }
                         if case .eyeBinding=site {
                             hint="\nInspect your eye indices, revise only the affected eye ink if needed or explicitly request a redraw. Measured issue: "+reason
                         } else if case let .detailSection(section)=site,section.valuePass {
@@ -8943,8 +9015,9 @@ extension DirectorService {
     async throws -> (T,DirectorInk.Proof)? {
         let issued:DirectorFinish.Form
         let scene=study.canvas.ink == .scenery
-        let title=scene ? "布景轮廓" : "人物形体"
-        let instructions=scene ? DirectorFinish.Form.sceneryInstructions : DirectorFinish.Form.instructions
+        let title=scene ? "布景轮廓" : study.portrait != nil ? "原头稿" : "人物形体"
+        let instructions=scene ? DirectorFinish.Form.sceneryInstructions :
+            (study.portrait != nil ? DirectorFinish.Form.headInstructions : DirectorFinish.Form.instructions)
         var exposure:String?
         do {
             issued=try await ask(DirectorFinish.Form.self,system:instructions,
