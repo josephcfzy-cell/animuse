@@ -1695,6 +1695,7 @@ struct DirectorPencil:Decodable,Equatable,Sendable {
     var lines:[String]
     var fields:[Field]?=nil
     var magnify:[[Int]]?=nil
+    var axes:[String:[Double]]?=nil
 
     /// Measurements of GLM's *own* accepted character in the new
     /// drawing space. Used for comparing drawings, never for generating
@@ -1768,7 +1769,7 @@ struct DirectorPencil:Decodable,Equatable,Sendable {
             The studio board is \(region), y down. Keep ink inside it. Only your actual pen strokes will be shown for inspection. Spend the lines on the design rather than decorative hatching. Draw a readable whole in ink, including the important interior forms. Keep clean spaces between distinct edges. At a real junction meet on the same point or cross the strokes. The colour pass can follow enclosed areas up to the intersections and keep the pressure of individual lines. Leave deliberate gaps where the light, overlap or gesture needs them.
             Return a single JSON object \(form) containing 6–80 open strokes. After any field prefix, each string starts with your own six hex RGB digits, visible on light paper. The widths below are full diameters in drawing units, 0.1…32. Only the start and end may taper to 0. Preserve legibility when the longest side is shown at 416 pixels.
             \(instruments)
-            \(local)
+            \(local)\(axisRequest)
             """
         }
 
@@ -1822,7 +1823,7 @@ struct DirectorPencil:Decodable,Equatable,Sendable {
             return """
             PENCIL REVIEW. Inspect your own clean lines as the supervising animator before any colour is added. \(focus) Choose which existing strokes deserve to survive. You have full freedom to replace any region or redraw the whole thing. Make each new curve earn its place in the drawing. Guide marks and measurements are data only.
             Return only {"lines":[...]} describing the complete next sheet in drawing order. "KEEP i" takes the original stroke number i without alteration. "KEEP i j" takes all original numbers i through j inclusive. List each original at most once. An omitted original disappears. Draw replacements or new marks as complete pen commands amongst the KEEP strings. Return 6…112 actual strokes after expansion, in \(region). Full widths 0.1…32. Only the start and end can taper to 0. No nested references.
-            \(instruments)
+            \(instruments)\(axisRequest)
             To attach exactly, in a new K or T on full paper (no @), replace any coordinate pair before W by sN for the start of original line N or eN for its end. These reference only the displayed original IDs, even if later omitted. Supply every handle and width. Nothing joins by proximity. Check the actual direction before using an end.
             To shorten or break a line without changing the surviving curve, replace its KEEP with one or more "SLICE id startPercent endPercent W firstWidth middleWidth lastWidth". Use 0…100 in the stroke's forward direction. For a T line, each interval between stations occupies an equal fraction. Omitted portions disappear. Keep slices of the same line disjoint. Each traversed interval produces one new K. Widths refer to the whole retained portion, endpoints may taper to zero.
             For detailed corrections you can draw DIRECTLY IN A PANEL. Prefix a new stroke with "@n " using the panel number n, then the entire stroke including colour. On that line only, give all coordinate pairs in the panel, from top left (0,0) to bottom right (960,960). Keep W and the widths in original drawing units. This gives you a free hand on the enlarged detail. Check how each curve connects back to the surrounding shape. Without @ use the original coordinates.
@@ -1866,6 +1867,10 @@ struct DirectorPencil:Decodable,Equatable,Sendable {
         // Only the issuing drawing owns these inspection crops. No
         // coordinates are imported into a revision or the paint layers.
         var zoom:[Rect]=[]
+        // Numbered by the animator on the combined alternatives. Store
+        // the indices AFTER KEEP and SLICE have been resolved. Never use
+        // a reservation as an instruction to erase unconditionally.
+        var rework=[[Int]]()
         // The combined sheet is only an address book for a single
         // review. Neither candidate can be painted by accident.
         func appending(_ next:Sheet) -> Sheet {
@@ -1913,7 +1918,7 @@ struct DirectorPencil:Decodable,Equatable,Sendable {
             """
         }
         var guide:String {
-            "\nYOUR PENCIL SHEET. Line numbers for PEN and LOOP, in \(board.region). Each row below is data.\n"+index+"\n"+cellGuide+fieldGuide
+            axisData+"\nYOUR PENCIL SHEET. Line numbers for PEN and LOOP, in \(board.region). Each row below is data.\n"+index+"\n"+cellGuide+fieldGuide
         }
 
         private func reink(_ id:Int,_ words:[Substring]) throws -> String {
@@ -2183,21 +2188,40 @@ struct DirectorPencil:Decodable,Equatable,Sendable {
 
     /// KEEP and panel numbers are local to this review. Expand them
     /// into ordinary lines before colour IDs are assigned.
-    func cleaned(over draft:Sheet,windows:[Rect]) throws -> Sheet {
+    func cleaned(over draft:Sheet,windows:[Rect],reserve:Bool=false,redraw:Bool=false) throws -> Sheet {
         let bad=DirectionFailure("复核只可保留本张已有的 0…\(draft.strokes.count-1) 号线。KEEP i j 含首尾，每号只用一次。展开后共 6…112 笔。")
         guard (1...112).contains(lines.count) else { throw bad }
         var used=Set<Int>(),next=[String](),issues=[DirectorLineFault]()
+        var reservations=[[Int]](repeating:[],count:2)
         var intervals=[Int:[Range<Double>]]()
         var frames=[Field?]()
         guard fields==nil,magnify==nil else { throw DirectionFailure("复核使用本次提供的窗口，请省略 fields 和 magnify。") }
+        if redraw {
+            let excluded=try reworkMask(draft,windows:windows)
+            for id in draft.strokes.indices where !excluded.contains(id) {
+                next.append(draft.source.lines[id])
+                frames.append(draft.strokes[id].field)
+            }
+        }
         for (i,line) in lines.enumerated() {
             try Task.checkCancellation()
             let words=line.split { $0.isWhitespace }
-            if words.first=="KEEP" {
-                guard [2,3].contains(words.count),let first=Int(words[1]),let last=Int(words[words.count-1]),
+            if redraw,words.first=="HOLD" { continue }
+            if words.first=="KEEP" || words.first=="REWORK" {
+                let focus=words.first=="REWORK"
+                let start=focus ? 2 : 1
+                guard !redraw,[start+1,start+2].contains(words.count),
+                      let first=Int(words[start]),let last=Int(words[words.count-1]),
                       first>=0,first<=last,last<draft.strokes.count else { throw bad }
+                var window:Int?
+                if focus {
+                    guard reserve,let n=Int(words[1]),reservations.indices.contains(n),
+                          last-first+1<=32-reservations[n].count else { throw Self.reworkError }
+                    window=n
+                }
                 for id in first...last {
                     guard intervals[id]==nil,used.insert(id).inserted else { throw bad }
+                    if let window { reservations[window].append(next.count) }
                     next.append(draft.source.lines[id])
                     frames.append(draft.strokes[id].field)
                 }
@@ -2235,7 +2259,10 @@ struct DirectorPencil:Decodable,Equatable,Sendable {
         }
         guard (6...112).contains(next.count+issues.count) else { throw bad }
         if !issues.isEmpty { throw DirectorLineFault.rejection(issues) }
-        var result=try DirectorPencil(lines:next).sheet(draft.board,reviewed:true)
+        guard !reservations[0].isEmpty || reservations[1].isEmpty else { throw Self.reworkError }
+        let joints=axes ?? (redraw ? draft.source.axes : nil)
+        var result=try DirectorPencil(lines:next,axes:joints).sheet(draft.board,reviewed:true)
+        result.rework=reservations.filter { !$0.isEmpty }
         guard frames.count==result.strokes.count else { throw DirectorInk.required }
         for i in frames.indices { result.strokes[i].field=frames[i] }
         return result
@@ -2313,7 +2340,11 @@ struct DirectorPencil:Decodable,Equatable,Sendable {
         return Stroke(paint:paint,spine:segments)
     }
 
-    func sheet(_ board:Board,reviewed:Bool=false) throws -> Sheet {
+    func sheet(_ board:Board,reviewed:Bool=false,over guide:Construction?=nil) throws -> Sheet {
+        guard guide==nil || (!reviewed && board.subject==guide?.drawing.board.subject &&
+              board.upper==guide?.drawing.board.upper && board.subject != .setting) else { throw DirectorInk.required }
+        let measured=axes ?? guide?.drawing.source.axes
+        try board.checkAxes(measured)
         var zoom=[Rect]()
         if let magnify {
             let bad=DirectionFailure("magnify 只用于布景起稿，填一到两组 [中心横坐标,中心纵坐标,边长]，中心在画纸内，边长为 16…1280 的整数。")
@@ -2329,7 +2360,7 @@ struct DirectorPencil:Decodable,Equatable,Sendable {
         }
         let limit=reviewed ? 112 : 80
         guard (6...limit).contains(lines.count) else { throw DirectionFailure("请为这张原画交 6…\(limit) 笔 lines。") }
-        let spaces=fields ?? []
+        let spaces=fields ?? guide?.fields ?? []
         guard spaces.count<=24 else { throw Field.bad }
         let maps=try spaces.map(Field.Basis.init)
         var marks=[Stroke](),bad=[DirectorLineFault](),resolved=[String]()
@@ -2350,7 +2381,8 @@ struct DirectorPencil:Decodable,Equatable,Sendable {
                         resolved.append(projected)
                     }
                 } else {
-                    let pair=try Self.rails(line)
+                    let row=try guide.map { try Self.contacts(line,in:$0.drawing) } ?? line
+                    let pair=try Self.rails(row)
                     marks+=try pair.map { try stroke($0,on:board) }
                     resolved+=pair
                 }
@@ -2362,7 +2394,7 @@ struct DirectorPencil:Decodable,Equatable,Sendable {
         guard resolved.count<=limit else {
             throw DirectionFailure("展开后共 \(resolved.count) 笔，本张最多 \(limit) 笔。每个 Y、X 或 BAND 展开为两笔。")
         }
-        return Sheet(board:board,source:Self(lines:resolved),strokes:marks,zoom:zoom)
+        return Sheet(board:board,source:Self(lines:resolved,axes:measured),strokes:marks,zoom:zoom)
     }
 }
 

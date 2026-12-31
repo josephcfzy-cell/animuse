@@ -5434,6 +5434,9 @@ struct DirectorService {
     var performancesOmitted: (@MainActor ([Int]) -> Void)? = nil
     var inkReport: (@MainActor (String) -> Void)? = nil
     var inspectOwnInk=false
+    // Transient, actor-specific registration. The only caller setting it
+    // owns both commissions in this invocation. No project lookup or cache.
+    var illumination:DirectorInkProof.Surround?=nil
     var preparingInk:(@MainActor () throws -> Void)?=nil
     /// Display a newly issued line drawing locally, regardless of whether
     /// any study may also go back to the selected GLM service.
@@ -5450,6 +5453,7 @@ struct DirectorService {
     /// the second had no chance left (2026-12-19, a leg with two packed contours).
     func ask<T:Decodable>(_ type:T.Type, system:String, input:String, reviewPNGs:[Data] = [],
                           inkView:DirectorInkProof?=nil,headPaper:DirectorDetail.Window?=nil,
+                          finishCanvas:DirectorFinish.Canvas?=nil,
                          groundFeet:Bool = false,finishInk:Bool = false,detailInk:Bool=false,separateGrip:Bool=false,focalInk:Bool=false,
                          headTurns:[Int]=[],headYaw:Int?=nil,setCuts:[Range<Int>]=[],setReview:String?=nil,
                          revision:DirectorStoryReview.LocalRevision? = nil,novelLayout:Bool=false,
@@ -5490,6 +5494,7 @@ struct DirectorService {
         let gestures=acting || rehearsal || expression || handInk || eyePass || actingRead
         let finishing=type == DirectorFinish.self
         let insert=type == DirectorInsertDrawing.self
+        let insertReview=type == DirectorInsertDrawing.Pick.self
         let polish=type == DirectorDetail.Polish.self
         let pen=type == DirectorDetail.Inking.self
         let retouch=type == DirectorDetail.Inking.Review.self
@@ -5503,7 +5508,7 @@ struct DirectorService {
         let form=type == DirectorFinish.Form.self
         let setForm=form && inkView?.pass == .set
         let pencil=type == DirectorPencil.self
-        let detail=type == DirectorDetail.self || insert || polish || pen || pencil
+        let detail=type == DirectorDetail.self || insert || insertReview || polish || pen || pencil
         // These stages are commissioned only over a verified board,
         // expression, gaze, grip or drawing. Their callers already accept
         // Rejected by keeping that exact base. Required choreography,
@@ -5512,7 +5517,7 @@ struct DirectorService {
         let additive=finishing || gestures || walkingReview || detail || pen || retouch || selection || closeEye || form || mount || rough || inkView?.pass == .meeting
         let artwork = visual || handInk || walkingReview || detail || pen || retouch || selection || closeEye || rough || form || mount || finishing || scenery || prop || type == DirectorDrawing.self || type == DirectorDrawing.Speaking.self
         let budget:FilmCloudPlanner.Budget = artwork ? .artwork : .storyboard
-        let stage = pencil ? "手绘线稿" : mount ? "持物轮廓连接" : rough ? (proportion ? "起稿比例复核" : "人物轮廓起稿") : form ? (setForm ? "布景轮廓复核" : "人物形体复核") : meeting ? "双掌接触落点" : posture ? "双人重心与头部" : embrace ? "四手接触原画" : eyePass ? "实测眉眼表演" : contactPass ? "实测关节接触" : handInk ? (clasp ? "双掌接触原画" : "持物手部近景原画") : actingRead ? "口部表演回看" : expression ? "口部表演原画" : handling ? "实测持物比例与转角" : framing ? "原画构图与运镜" : balance ? "重心与脚步复核" : closeEye ? (focal ? "双眼局部精绘" : "眼神精绘选稿") : selection ? "特写选稿" : retouch ? "特写用笔复看" : pen ? (planes ? "特写分面" : "特写用笔") : polish ? "原画特写复核" : gripReview ? "共同握点复核" : insert ? "布景特写精绘" : detail ? "特写精绘" : gestures ? (rehearsal ? "动作复核" : "动作原画") : finishing ? "原画精描" : visual ? "视觉审片" : type == DirectorStoryReview.self ? "剧情语义审查" : scenery ? "原创场景绘制" : prop ? "原创道具绘制" : artwork ? "角色绘制" : "分镜"
+        let stage = pencil ? "手绘线稿" : mount ? "持物轮廓连接" : rough ? (proportion ? "起稿比例复核" : "人物轮廓起稿") : form ? (setForm ? "布景轮廓复核" : "人物形体复核") : meeting ? "双掌接触落点" : posture ? "双人重心与头部" : embrace ? "四手接触原画" : eyePass ? "实测眉眼表演" : contactPass ? "实测关节接触" : handInk ? (clasp ? "双掌接触原画" : "持物手部近景原画") : actingRead ? "口部表演回看" : expression ? "口部表演原画" : handling ? "实测持物比例与转角" : framing ? "原画构图与运镜" : balance ? "重心与脚步复核" : closeEye ? (focal ? "双眼局部精绘" : "眼神精绘选稿") : selection ? "特写选稿" : retouch ? "特写用笔复看" : pen ? (planes ? "特写分面" : "特写用笔") : polish ? "原画特写复核" : gripReview ? "共同握点复核" : insertReview ? "布景特写选稿" : insert ? "布景特写精绘" : detail ? "特写精绘" : gestures ? (rehearsal ? "动作复核" : "动作原画") : finishing ? "原画精描" : visual ? "视觉审片" : type == DirectorStoryReview.self ? "剧情语义审查" : scenery ? "原创场景绘制" : prop ? "原创道具绘制" : artwork ? "角色绘制" : "分镜"
         var hint = ""
         let drawing = type == DirectorDrawing.self || type == DirectorDrawing.Speaking.self
         let glm=CloudWire.GLM54Messages.matches(wire,url,model)
@@ -5530,6 +5535,7 @@ struct DirectorService {
             case .selection: allowed=selection
             case .focal: allowed=focal
             case .focalReview: allowed=focalReview
+            case .insertReview: allowed=insertReview
             case .form: allowed=form
             case .set: allowed=finishing || setForm || insert || (scenery && DirectorPencil.current?.board.subject == .setting)
             case .body,.object: allowed=finishing
@@ -5646,7 +5652,8 @@ struct DirectorService {
         var bindingOffered=false,footOffered=false,legRequests=0,graded=[String:Int](),bridged=Set<String>()
         var facialChecks=0
         var objectSeen=false
-        var eyeSupportSeen=false,seamProofSeen=false,toneSeen=false
+        var inspectedHeadRun=false,inspectedHeadOverlap=false
+        var eyeSupportSeen=false,lipSupportSeen=false,seamProofSeen=false,toneSeen=false,pairSeen=false
         var previous:T?
         var reference=""
         #if ANIMUSE_GLM_LIVE
@@ -5768,14 +5775,35 @@ struct DirectorService {
                 toneSeen=true
                 request.user+="\nCurrent head paint for a local value correction. Check the lit and shaded areas against your pose. Keep the locked contours and correct only the stated field."
             }
+            if glm,finishing,inspectOwnInk,protocolClass==nil,reviewPNGs.isEmpty,
+               proof==nil,attempt>1,let finishCanvas,let paint=previous as? DirectorFinish,
+               case let .run(index,_,blocked)?=correction,
+               blocked==nil ? !inspectedHeadRun : !inspectedHeadOverlap,
+               let page=try DirectorInkProof.finishFeedback(paint,on:finishCanvas,run:index,blocked:blocked) {
+                proof=page
+                if blocked==nil { inspectedHeadRun=true } else { inspectedHeadOverlap=true }
+            }
+            if glm,detail,inspectOwnInk,protocolClass==nil,reviewPNGs.isEmpty,
+               !pairSeen,proof==nil,attempt>1,heldStrokes==nil,
+               case let .detailSection(.pair(study))?=correction,let page=try DirectorInkProof.failedEyes(study) {
+                proof=page
+                pairSeen=true
+            }
             // A pencil for an earlier pass cannot show misplaced colour
             // or a mistaken eye index. Inspect this answer in isolation.
             if glm,ink == .character,inspectOwnInk,protocolClass==nil,reviewPNGs.isEmpty,
                proof==nil,!eyeSupportSeen,attempt>1,heldStrokes==nil,
                case .eyeBinding?=correction,let previous,
-               let page=try DirectorInkProof.eyeSupport(previous) {
+               let page=try DirectorInkProof.featureSupport(previous) {
                 proof=page
                 eyeSupportSeen=true
+            }
+            if glm,ink == .character,inspectOwnInk,protocolClass==nil,reviewPNGs.isEmpty,
+               proof==nil,!lipSupportSeen,attempt>1,heldStrokes==nil,
+               case .faceMap?=correction,let previous,
+               let page=try DirectorInkProof.featureSupport(previous,mouth:true) {
+                proof=page
+                lipSupportSeen=true
             }
             if glm,ink == .character,inspectOwnInk,protocolClass==nil,reviewPNGs.isEmpty,
                proof==nil,!seamProofSeen,heldStrokes==nil,case let .seams(names)?=correction,let previous,
@@ -5801,7 +5829,7 @@ struct DirectorService {
             do {
                 raw = try await FilmCloudPlanner.text(request,budget:pondered ? .artwork : budget,
                                                       protocolClass:protocolClass,directorBoard:type == DirectorBoard.self,
-                                                      artStage:pencil ? "pencil" : mount ? "objectLinks" : rough ? (proportion ? "proportion" : "figureRough") : form ? (setForm ? "setForm" : "figureForm") : meeting ? "meeting" : posture ? "posture" : embrace ? "embrace" : eyePass ? "eyePass" : contactPass ? "contactPass" : handInk ? (clasp ? "claspInk" : "gripInk") : actingRead ? "actingRead" : expression ? "expression" : handling ? "handling" : framing ? "camera" : balance ? "balance" : closeEye ? (focal ? "focal" : "focalReview") : selection ? "portraitSelect" : retouch ? "penReview" : pen ? (planes ? "portraitPlanes" : "portraitInk") : polish ? "polish" : gripReview ? "reach" : insert ? "insert" : detail ? "detail" : gestures ? (rehearsal ? "rehearsal" : "gestures") : finishing ? "finish" : ink?.rawValue)
+                                                      artStage:pencil ? "pencil" : mount ? "objectLinks" : rough ? (proportion ? "proportion" : "figureRough") : form ? (setForm ? "setForm" : "figureForm") : meeting ? "meeting" : posture ? "posture" : embrace ? "embrace" : eyePass ? "eyePass" : contactPass ? "contactPass" : handInk ? (clasp ? "claspInk" : "gripInk") : actingRead ? "actingRead" : expression ? "expression" : handling ? "handling" : framing ? "camera" : balance ? "balance" : closeEye ? (focal ? "focal" : "focalReview") : selection ? "portraitSelect" : retouch ? "penReview" : pen ? (planes ? "portraitPlanes" : "portraitInk") : polish ? "polish" : gripReview ? "reach" : insertReview ? "insertReview" : insert ? "insert" : detail ? "detail" : gestures ? (rehearsal ? "rehearsal" : "gestures") : finishing ? "finish" : ink?.rawValue)
                 await activity?(nil)
                 if let proof {
                     let log="GLM‑5.4 已回复看图请求 · \(stage) · \(proof.width)×\(proof.height)"
@@ -6121,10 +6149,11 @@ struct DirectorService {
                     }
                 }
                 if form {
-                    let fields:Set<String>=setForm ? names(DirectorFinish.Form.CodingKeys.self) : ["redraw","keep"]
+                    let fields:Set<String>=setForm ? names(DirectorFinish.Form.CodingKeys.self).subtracting(["negative"]) : ["redraw","keep","negative"]
                     guard let raw=try JSONSerialization.jsonObject(with:document) as? [String:Any],
                           Set(raw.keys).isSubset(of:fields),
                           raw["reveal"]==nil || raw["reveal"] is [Int],
+                          raw["negative"]==nil || raw["negative"] is [Int],
                           raw["keep"] is [Int],raw["opacity"]==nil || raw["opacity"] is [[Int]],
                           raw["falloff"]==nil || raw["falloff"] is [[Int]],
                           let rows=raw["redraw"] as? [[String:Any]],rows.count<=10,
@@ -6172,8 +6201,11 @@ struct DirectorService {
                 if pencil,correction==nil {
                     guard document.count<=40_000,
                           let raw=try JSONSerialization.jsonObject(with:document) as? [String:Any],
-                          Set(raw.keys).isSubset(of:["lines","fields","magnify"]),raw["lines"] is [String] else {
+                          Set(raw.keys).isSubset(of:["lines","fields","magnify","axes"]),raw["lines"] is [String] else {
                         throw DirectionFailure("手绘线稿请交 lines 字符串数组，每项一笔带色号的线。起稿如需局部坐标可另交 fields。")
+                    }
+                    if let axes=raw["axes"],!(axes is [String:[Any]]) {
+                        throw DirectionFailure("axes 用部位名和四对全画纸坐标。")
                     }
                     if let selection=raw["magnify"] {
                         guard inkView==nil,selection is [[Int]] else {
@@ -6181,7 +6213,8 @@ struct DirectorService {
                         }
                     }
                     if let sample=raw["fields"] {
-                        guard inkView==nil,let frames=sample as? [[String:Any]],frames.count<=24,
+                        let underlay=inkView?.pass == .pencilReview && inkView?.paperWindows.isEmpty==true
+                        guard inkView==nil || underlay,let frames=sample as? [[String:Any]],frames.count<=24,
                               frames.allSatisfy({ Set($0.keys)==["name","frame"] && $0["name"] is String && $0["frame"] is [Int] }) else {
                             throw DirectorPencil.Field.bad
                         }
@@ -6193,6 +6226,12 @@ struct DirectorService {
                           Set(raw.keys)==["eyes"],let rows=raw["eyes"] as? [[String:Any]],rows.count<=2,
                           rows.allSatisfy({ Set($0.keys).isSubset(of:names(DirectorDetail.Focal.Group.CodingKeys.self)) }) else {
                         throw DirectionFailure("眼部精绘只交 eyes 数组，按 index 选眼组。每组按需交 rim、mobile、fixes 和 glaze。可交空数组保留原稿。")
+                    }
+                }
+                if insertReview {
+                    guard document.count<=160,let raw=try JSONSerialization.jsonObject(with:document) as? [String:[Int]],
+                          raw.count==1,let ids=raw["revert"],ids.count<=2 else {
+                        throw DirectionFailure("布景特写选稿只交 revert 数组，列出撤回的窗口 id。")
                     }
                 }
                 if focalReview {
@@ -6242,7 +6281,7 @@ struct DirectorService {
                         let fields=names(DirectorDetail.Cel.CodingKeys.self)
                         guard let layers=list as? [[String:Any]],layers.count<=2,
                               layers.allSatisfy({ Set($0.keys).isSubset(of:fields) }) else {
-                            throw DirectionFailure("cels 每层交 part、after、paths、keys，可选 linear、timing、pivot 和 overEyes。")
+                            throw DirectionFailure("cels 每层交 part、after、paths、keys，可选 take、linear、timing、pivot 和 overEyes。")
                         }
                     }
                     if let list=packet["eyeInk"] {
@@ -8757,9 +8796,17 @@ extension DirectorService {
         do {
             let view:DirectorInkProof?
             if !inspectOwnInk { view=nil }
-            else if canvas.ink == .character { view=try DirectorInkProof.body(canvas) }
+            else if canvas.ink == .character {
+                view=try DirectorInkProof.body(canvas,on:illumination)
+                #if ANIMUSE_GLM_LIVE
+                if let illumination,let view,view.caption.contains("Your own set behind this figure") {
+                    try await GLM54LiveTest.shared.confirmSurround(illumination,proof:view,actor:proof)
+                }
+                #endif
+            }
             else { view=try DirectorInkProof.material(base) }
-            extra=try await ask(DirectorFinish.self,system:canvas.prompt(),input:canvas.input(input),inkView:view,validate:{ proposal in
+            extra=try await ask(DirectorFinish.self,system:canvas.prompt(),input:canvas.input(input),inkView:view,
+                                finishCanvas:canvas,validate:{ proposal in
                 let edition=try proposal.compile(on:canvas)
                 let combined:T
                 do { combined=try edition.applying(to:base) }
@@ -9018,19 +9065,50 @@ extension DirectorService {
     /// A revision always starts from a numbered paper, including a
     /// second look after two alternatives have become one actual draft.
     private func inspectPencil(_ initial:DirectorPencil.Sheet,other:DirectorPencil.Sheet?,
-                               view:DirectorInkProof,contract:String,brief:String) async throws -> DirectorPencil.Sheet {
+                               view:DirectorInkProof,contract:String,brief:String,
+                               reserve:Bool=false,redraw:Bool=false) async throws -> DirectorPencil.Sheet {
         #if ANIMUSE_GLM_LIVE
-        try await GLM54LiveTest.shared.expectPencilReview(initial,proof:view,alternative:other)
+        try await GLM54LiveTest.shared.expectPencilReview(initial,proof:view,alternative:other,redraw:redraw)
         #endif
-        let changes=try await ask(DirectorPencil.self,system:contract,
-            input:brief+"\nOpen line numbers on the supplied draft\n"+initial.index,inkView:view) { edition in
-            _=try edition.cleaned(over:initial,windows:view.paperWindows)
+        let instructions=contract+(reserve ? DirectorPencil.commission : "")
+        let data=redraw ? initial.axisData : "\nOpen line numbers on the supplied draft\n"+initial.index
+        let changes=try await ask(DirectorPencil.self,system:instructions,input:brief+data,inkView:view) { edition in
+            _=try edition.cleaned(over:initial,windows:view.paperWindows,reserve:reserve,redraw:redraw)
         }
-        let paper=try changes.cleaned(over:initial,windows:view.paperWindows)
+        let paper=try changes.cleaned(over:initial,windows:view.paperWindows,reserve:reserve,redraw:redraw)
         #if ANIMUSE_GLM_LIVE
-        try await GLM54LiveTest.shared.checkPencilReview(initial,edits:changes,revised:paper,proof:view)
+        try await GLM54LiveTest.shared.checkPencilReview(initial,edits:changes,revised:paper,proof:view,redraw:redraw)
         #endif
         return paper
+    }
+
+    /// A second, independent route to the pose. A failed construction
+    /// can only fall back to a fresh line study from the original brief.
+    private func constructPose(_ board:DirectorPencil.Board,brief:String,first:DirectorPencil.Sheet) async throws
+        -> (plan:DirectorPencil.Construction,proof:DirectorInkProof)? {
+        guard inspectOwnInk,let prompt=DirectorPencil.Construction.brief(board) else { return nil }
+        do {
+            trace.step(board.label+" · 结构草稿")
+            let rough=try await ask(DirectorPencil.self,system:prompt,input:brief) { response in
+                _=try response.sheet(board)
+            }
+            let guide=DirectorPencil.Construction(drawing:try rough.sheet(board),fields:rough.fields ?? [])
+            let view=try DirectorInkProof.construction(guide)
+            #if ANIMUSE_GLM_LIVE
+            try await GLM54LiveTest.shared.confirmConstruction(guide,first:first,proof:view)
+            #endif
+            guard let view else { return nil }
+            try Task.checkCancellation()
+            let note=board.label+" · 模型检查 \(guide.drawing.strokes.count) 笔结构草稿，另纸清稿"
+            trace.step(note)
+            await inkReport?(note)
+            return (guide,view)
+        } catch let error as DirectorFinish.Rejected {
+            try Task.checkCancellation()
+            try await authorize?()
+            trace.step(board.label+"结构草稿未通过，另纸起稿 · "+error.note,failed:true)
+            return nil
+        }
     }
 
     private func pencilPaper(_ board:DirectorPencil.Board,brief:String) async throws
@@ -9055,17 +9133,21 @@ extension DirectorService {
             if inspectOwnInk,let direction=board.alternative {
                 do {
                     trace.step(name+" · 独立构图")
-                    let take=try await ask(DirectorPencil.self,system:board.rules(fieldStudy:true)+direction,input:brief) { study in
-                        _=try study.sheet(board)
+                    let rough=try await constructPose(board,brief:brief,first:paper)
+                    let plan=rough?.plan
+                    let tools=plan?.cleanup ?? board.rules(fieldStudy:true)
+                    let request=brief+(plan?.registration ?? "")
+                    let take=try await ask(DirectorPencil.self,system:tools+direction,input:request,inkView:rough?.proof) { study in
+                        _=try study.sheet(board,over:plan)
                     }
                     try Task.checkCancellation()
-                    let other=try take.sheet(board)
+                    let other=try take.sheet(board,over:plan)
                     if !other.localFields.isEmpty {
                         let placed=other.strokes.filter { $0.field != nil }.count
                         trace.step(name+"独立稿 · \(other.localFields.count) 个自定画板，\(placed) 笔局部线条")
                     }
                     #if ANIMUSE_GLM_LIVE
-                    try await GLM54LiveTest.shared.checkPencilEdges(other)
+                    try await GLM54LiveTest.shared.checkPencilEdges(other,construction:plan)
                     try await GLM54LiveTest.shared.confirmAlternative(paper,other)
                     #endif
                     if let comparison=try DirectorInkProof.pencilPair(paper,other) {
@@ -9083,13 +9165,23 @@ extension DirectorService {
                 let initial=proposal.map { paper.appending($0) } ?? paper
                 let contract=board.reviewRules+(proposal==nil ? "" : DirectorPencil.Sheet.compare)
                 do {
-                    paper=try await inspectPencil(initial,other:proposal,view:review,contract:contract,brief:brief)
+                    paper=try await inspectPencil(initial,other:proposal,view:review,contract:contract,brief:brief,reserve:true)
                     let first=initialLines,second=Set(proposal?.source.lines ?? [])
                     let fromFirst=paper.source.lines.filter { first.contains($0) }.count
                     let fromSecond=paper.source.lines.filter { second.contains($0) && !first.contains($0) }.count
                     let count=paper.strokes.count-fromFirst-fromSecond
                     let reused=proposal==nil ? "沿用 \(fromFirst)" : "两稿对照，第一稿 \(fromFirst)，第二稿 \(fromSecond)"
                     trace.step(name+"复核 · "+reused+"，新画 \(count) 笔")
+                    if !paper.rework.isEmpty,let pair=try DirectorInkProof.pencilRework(paper),pair.fitsInkReview {
+                        try Task.checkCancellation()
+                        let regions=paper.rework.count
+                        let previous=paper.strokes.count
+                        paper=try await inspectPencil(paper,other:nil,view:pair,contract:paper.reworkBrief,
+                                                      brief:brief,redraw:true)
+                        let note=name+" · 模型自选 \(regions) 组局部返工，\(previous) → \(paper.strokes.count) 笔"
+                        trace.step(note)
+                        await inkReport?(note)
+                    }
                     // Only the approved drawing can have local issues here.
                     // Neither the discarded study nor its numbering travels
                     // into this next question. At most one extra inspection.
@@ -9524,15 +9616,55 @@ extension DirectorService {
             return nil
         }
         try Task.checkCancellation()
-        guard let drawing=try sheet.applying(issue),let revised=drawing as? T else {
+        guard let drawing=try sheet.applying(issue),let candidate=drawing as? T else {
             await inkReport?("布景特写精绘 · 模型选择保留原稿")
             return nil
         }
-        let updated=try DirectorInk.scenery.proof(drawing)
+        var chosen=issue
+        if inspectOwnInk,let pair=try DirectorInkProof.insertReview(sheet,issue:issue,after:drawing),
+           pair.proof.fitsInkReview {
+            do {
+                let pick=try await ask(DirectorInsertDrawing.Pick.self,system:DirectorInsertDrawing.Pick.prompt,
+                                       input:input,inkView:pair.proof) { pick in
+                    let choice=try pick.choose(issue,shown:pair.shown)
+                    if !pick.revert.isEmpty {
+                        if let value=try sheet.applying(choice) {
+                            guard let revised=value as? T else { throw DirectorInk.required }
+                            try validate(revised)
+                        } else { try validate(base) }
+                    } else { try validate(candidate) }
+                }
+                try Task.checkCancellation()
+                chosen=try pick.choose(issue,shown:pair.shown)
+                #if ANIMUSE_GLM_LIVE
+                try await GLM54LiveTest.shared.confirmInsertChoice(pick,shown:pair.shown,selected:chosen)
+                #endif
+                let note="布景特写选稿 · 对照 \(pair.shown.count) 处，模型撤回 \(pick.revert.count) 处"
+                trace.step(note)
+                await inkReport?(note)
+            } catch let declined as DirectorFinish.Rejected {
+                try Task.checkCancellation()
+                try await authorize?()
+                try await validate(candidate)
+                let note="布景选稿未通过，保留已验证的模型精绘 · "+declined.note
+                trace.step(note,failed:true)
+                await inkReport?(note)
+            }
+        }
+        let picked=try chosen==issue ? drawing : sheet.applying(chosen)
+        guard let picked,let revised=picked as? T else {
+            #if ANIMUSE_GLM_LIVE
+            try await GLM54LiveTest.shared.checkInsert(sheet,base:proof,final:proof)
+            #endif
+            await inkReport?("布景特写选稿 · 模型选择全部保留原稿")
+            return nil
+        }
+        let updated=try DirectorInk.scenery.proof(picked)
         #if ANIMUSE_GLM_LIVE
         try await GLM54LiveTest.shared.checkInsert(sheet,base:proof,final:updated)
         #endif
-        let note="布景特写精绘 · 模型重画 \(issue.patches.count) 处，布景 \(proof.count) 笔 → \(updated.count) 笔"
+        let changes=chosen.patches.filter { $0.paths != ["KEEP"] }.count
+        let note="布景特写精绘 · 模型重画 \(changes) 处，布景 \(proof.count) 笔 → \(updated.count) 笔"
         trace.step(note)
         await inkReport?(note)
         return (revised,updated)
@@ -9908,8 +10040,12 @@ extension DirectorService {
         do {
             let instructions=DirectorExpression.instructions+(area.onSwitch ? DirectorExpression.pauses : "")
             let view=inspectOwnInk ? try DirectorInkProof.expression(area) : nil
+            let evidence=try area.input(brief)
+            #if ANIMUSE_GLM_LIVE
+            try GLM54LiveTest.checkExpressionTiming(evidence,area:area,board:board,cuts:cuts)
+            #endif
             issue=try await ask(DirectorExpression.self,system:instructions,
-                                input:area.input(brief),inkView:view) { proposal in
+                                input:evidence,inkView:view) { proposal in
                 _=try area.drawing(proposal)
             }
             try Task.checkCancellation()

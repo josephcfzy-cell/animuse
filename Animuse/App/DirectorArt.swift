@@ -3286,6 +3286,9 @@ struct DirectorDrawing:Decodable {
         var accepted=false
         var lower=0,upper=0
         var sharp=0
+        // A failed area test still has measurable geometry. Keep that
+        // separately from the best pair that could actually be graded.
+        var largestComponent=0
     }
 
     fileprivate static func rampEvidence<Ink>(_ grid:[Ink?],surface:[Int],side:Int,minimum:Int,
@@ -3326,6 +3329,7 @@ struct DirectorDrawing:Decodable {
             return nil
         }
         var marked=Array(repeating:false,count:grid.count),best=RampEvidence()
+        var largest=0
         for seed in grid.indices where !marked[seed] && surface[seed]>=0 && grid[seed] != nil {
             let path=surface[seed]
             var cells=[seed],cursor=0
@@ -3341,6 +3345,7 @@ struct DirectorDrawing:Decodable {
             // A wash still needs a single large continuous patch. A hard
             // cel division can be shorter only on a verified main surface:
             // the caller has already excluded every detached component.
+            largest=max(largest,cells.count)
             let broad=cells.count*100>=30*visible
             guard cells.count>=2*minimum,broad || celEdges else { continue }
             cells.sort { luma[$0]==luma[$1] ? $0<$1 : luma[$0]<luma[$1] }
@@ -3385,10 +3390,11 @@ struct DirectorDrawing:Decodable {
             }
             let valid=separated && edges>=4*scale && (broad || sharp>=4*scale)
             let found=RampEvidence(path:path,area:cells.count,difference:max(0,difference),crossings:edges,
-                                   accepted:valid,lower:luma[a],upper:luma[b],sharp:sharp)
+                                   accepted:valid,lower:luma[a],upper:luma[b],sharp:sharp,largestComponent:largest)
             if valid { return found }
             if found.area>best.area { best=found }
         }
+        best.largestComponent=largest
         return best
     }
 
@@ -3486,6 +3492,25 @@ struct DirectorDrawing:Decodable {
         #endif
         let boxStart=xy(Vec2(box.minX,box.minY)),boxEnd=xy(Vec2(box.maxX,box.maxY))
         return "\n实际合成连通域。测量坐标从 \(boxStart) 到 \(boxEnd)，逐行向下。字母为不同连通块，+ 为微小块，~ 表示被遮挡的原画，点为空白。层名#笔号从零开始。坐标为格心，并非要求添加笔画的点。请按设计修正原本应该相连的轮廓。\n"+summary.joined(separator:"\n")+"\n"+grid.joined(separator:"\n")
+    }
+
+    /// A glaze over skin is part of the same volume only when its
+    /// visible paint and every contributing layer down to the opaque
+    /// support were identified as skin by this artist. The colour itself
+    /// comes from compositeInk. A hair lock, eye, unbacked translucent
+    /// patch or pigment on another layer must break connectivity.
+    private static func faceStack(_ painter:[ArtProbe],top:Int,at p:Vec2,ids:Set<Int>) -> [Int]? {
+        var used=[Int]()
+        for index in stride(from:top,through:0,by:-1) {
+            let probe=painter[index]
+            guard index==top || probe.contains(p) else { continue }
+            if let layer=probe.authored,layer.color(p).a*layer.opacity<=0.0001 { continue }
+            guard probe.layer=="头",ids.contains(probe.slot),probe.contains(p,includeEdge:false) else { return nil }
+            used.append(probe.slot)
+            if probe.structural { return used }
+            guard probe.authored != nil else { return nil }
+        }
+        return nil
     }
 
     private static func torsoOrHeadProof(_ part:DirectorPart,painter:[ArtProbe],scale:Int=1) throws -> Int {
@@ -3591,18 +3616,27 @@ struct DirectorDrawing:Decodable {
                face.faceSurface.count>1,scale>1,let main=proof.visibleArea.firstIndex(of:proof.largest) {
                 let ids=Set(face.faceSurface)
                 var material=Array(repeating:-1,count:grid.count),sources=Set<Int>()
-                var colour=[Int:[Int]]()
+                var colour=[Int:[Int]](),overlays=0
                 for cell in frontIDs.indices where proof.region[cell]==main {
                     let j=frontIDs[cell]
                     guard let paint=grid[cell],painter.indices.contains(j) else { continue }
-                    let m=painter[j]
-                    guard m.layer==part.joint,m.structural,ids.contains(m.slot) else { continue }
                     let x=(Double(cell%side)+0.5)/Double(side),y=(Double(cell/side)+0.5)/Double(side)
                     let p=Vec2(box.minX+box.width*x,box.minY+box.height*y)
-                    guard m.contains(p,includeEdge:false) else { continue }
+                    guard let stack=faceStack(painter,top:j,at:p,ids:ids),let slot=stack.first else { continue }
                     material[cell]=0
-                    sources.insert(m.slot)
-                    colour[m.slot,default:[]].append(paint.lightness)
+                    sources.formUnion(stack)
+                    if stack.count>1 { overlays+=1 }
+                    colour[slot,default:[]].append(paint.lightness)
+                    #if ANIMUSE_GLM_LIVE
+                    if stack.count>1 {
+                        guard let base=stack.last,
+                              painter[..<j].contains(where:{ $0.layer=="头" && $0.slot==base && $0.structural &&
+                                  $0.contains(p,includeEdge:false) }),
+                              stack.allSatisfy(ids.contains),compositeInk(painter,through:j,point:p)==paint else {
+                            throw DirectorInk.required
+                        }
+                    }
+                    #endif
                 }
                 if !colour.isEmpty {
                     let values=colour.keys.sorted().prefix(12).compactMap { id -> String? in
@@ -3616,6 +3650,10 @@ struct DirectorDrawing:Decodable {
                     let joint=rampEvidence(grid,surface:material,side:side,minimum:minimum,visible:seen,scale:scale,
                         separation:1300,celEdges:true,lightness:{ $0.lightness },distinct:{ $0.distinguishesPlane($1) })
                     #if ANIMUSE_GLM_LIVE
+                    let hits=material.filter { $0>=0 }.count
+                    guard hits==colour.values.reduce(0,{ $0+$1.count }),overlays<=hits,
+                          joint.largestComponent<=hits,joint.largestComponent>=joint.area else { throw DirectorInk.required }
+                    print("Online face pigment · \(hits) visible · \(overlays) glazed over support · \(joint.largestComponent) continuous · \(2*minimum) needed for two patches")
                     print("Online face surface values · \(sources.count) submitted layers · \(joint.area)/\(seen) joined · separation \(joint.difference)/100 · \(joint.crossings) transitions · \(joint.sharp) cel edges · accepted \(joint.accepted)")
                     if joint.accepted {
                         guard joint.area>=2*minimum,joint.area*100>=30*seen || joint.sharp>=4*scale,
@@ -3625,6 +3663,11 @@ struct DirectorDrawing:Decodable {
                     }
                     #endif
                     if joint.accepted { return seen }
+                    if joint.largestComponent<2*minimum {
+                        grading+=" 当前脸面最大连续区域仅 \(joint.largestComponent) 格，少于两色面合计所需的 \(2*minimum) 格。仅改变这里的亮度无法达成。检查遮挡、漏报的皮肤叠色，或在另一块可见的大面上处理光影。"
+                    } else {
+                        grading+=" 脸面最大连续区域 \(joint.largestComponent) 格。两块相连的大色面实际亮度差 \(String(format:"%.2f",Double(joint.difference)/100))，明暗交界采样 \(joint.crossings)（硬边 \(joint.sharp)），至少 \(4*scale)。"
+                    }
                 }
             }
             if part.inkIndex != nil,glazed>0 {

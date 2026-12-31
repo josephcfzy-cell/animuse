@@ -178,14 +178,18 @@ extension DirectorInkProof {
         let box:Rect
         let sample:Vec2
         let labels:[String]
+        let adjacent:[Int]
+        let probes:[Vec2]
         let count:Int
+        var narrowExit=false
         var note:String {
             let bounds=[box.minX,box.minY,box.maxX,box.maxY].map(DirectorInk.coordinate)
             let point=[sample.x,sample.y].map(DirectorInk.coordinate)
             return "bounds ["+bounds.joined(separator:",")+"], clear at ["+point.joined(separator:",")+"], touching "+labels.joined(separator:", ")
         }
     }
-    static func clearRegions(_ owner:[Int16],in view:Rect,names:[String?]) throws -> [ClearRegion] {
+    static func clearRegions(_ owner:[Int16],in view:Rect,names:[String?],limit:Int=4,
+                             checkEscapes:Bool=false) throws -> [ClearRegion] {
         let side=480
         guard owner.count==side*side,!view.isEmpty else { return [] }
         let dx=view.width/Double(side),dy=view.height/Double(side)
@@ -193,6 +197,7 @@ extension DirectorInkProof {
             Vec2(view.minX+x*dx,view.minY+y*dy)
         }
         var found=[ClearRegion](),seen=[Bool](repeating:false,count:owner.count)
+        var outside=[Bool](repeating:false,count:checkEscapes ? owner.count : 0)
         var queue=[Int]()
         for start in owner.indices where owner[start]<0 && !seen[start] {
             try Task.checkCancellation()
@@ -222,6 +227,7 @@ extension DirectorInkProof {
                     }
                 }
             }
+            if outer,checkEscapes { for p in queue { outside[p]=true } }
             guard !outer,!border.isEmpty,queue.count>=48,x1-x0>=4,y1-y0>=4 else { continue }
             let ids=border.keys.sorted { a,b in
                 let l=border[a] ?? 0,r=border[b] ?? 0
@@ -245,17 +251,61 @@ extension DirectorInkProof {
                 return owner[k] == -1 && x>0 && x<side-1 && y>0 && y<side-1
             }) else { throw FilmRequestError.failed }
             #endif
-            found.append(.init(box:box,sample:sample,labels:ids.compactMap { names[$0] },count:queue.count))
+            // Spread witnesses over the actual empty component. An
+            // isolated dab at its centre cannot account for the whole.
+            let indices=queue.sorted()
+            let probes=(0..<9).map { k -> Vec2 in
+                let p=indices[((2*k+1)*indices.count)/18]
+                return location(Double(p%side)+0.5,Double(p/side)+0.5)
+            }
+            found.append(.init(box:box,sample:sample,labels:ids.compactMap { names[$0] },adjacent:Array(ids),probes:probes,count:queue.count))
         }
         let selected=found.sorted { a,b in
             if a.count != b.count { return a.count>b.count }
             if a.box.minY != b.box.minY { return a.box.minY<b.box.minY }
             return a.box.minX<b.box.minX
-        }.prefix(4)
+        }.prefix(max(0,limit))
         #if ANIMUSE_GLM_LIVE
         print("Online open paper · \(found.count) enclosed areas · \(selected.map(\.count)) samples · eight-way connectivity")
         #endif
-        return Array(selected)
+        guard checkEscapes else { return Array(selected) }
+        // Find background visible through a narrow slit between layers.
+        // Propagate distances from paint on an inspection mask only.
+        // A pocket must reach the paper edge in the ORIGINAL grid, then
+        // lose that route when two samples of clearance are required.
+        // It remains advice. This never closes or labels a path as paint.
+        var clearance=owner
+        for _ in 0..<2 {
+            try Task.checkCancellation()
+            var next=clearance
+            for p in clearance.indices where outside[p] && clearance[p]<0 {
+                let x=p%side,y=p/side
+                search: for row in max(0,y-1)...min(side-1,y+1) {
+                    for q in (row*side+max(0,x-1))...(row*side+min(side-1,x+1)) where clearance[q]>=0 {
+                        next[p]=clearance[q]
+                        break search
+                    }
+                }
+            }
+            clearance=next
+        }
+        let interior=try clearRegions(clearance,in:view,names:names,limit:limit)
+        var result=Array(selected)
+        for var candidate in interior {
+            let x=Int(floor((candidate.sample.x-view.minX)/dx))
+            let y=Int(floor((candidate.sample.y-view.minY)/dy))
+            guard (0..<side).contains(x),(0..<side).contains(y),outside[y*side+x] else { continue }
+            #if ANIMUSE_GLM_LIVE
+            for point in candidate.probes+[candidate.sample] {
+                let i=Int(floor((point.x-view.minX)/dx)),j=Int(floor((point.y-view.minY)/dy))
+                guard (0..<side).contains(i),(0..<side).contains(j),outside[j*side+i],
+                      owner[j*side+i]<0,clearance[j*side+i]<0 else { throw FilmRequestError.failed }
+            }
+            #endif
+            candidate.narrowExit=true
+            result.append(candidate)
+        }
+        return result
     }
 
     static func clearReport(_ regions:[ClearRegion]) -> String {
@@ -357,5 +407,226 @@ extension DirectorInkProof {
             }
             return out
         }
+    }
+}
+
+
+/// The animator can try the pose from the inside out. This sheet has its
+/// own ID space and is never a paint source. No landmark location or body
+/// type is provided by the app. Only the second take uses the construction.
+extension DirectorPencil {
+    struct Construction:Sendable {
+        let drawing:Sheet
+        let fields:[Field]
+
+        static func brief(_ board:Board) -> String? {
+            let study:String
+            switch board.subject {
+            case .setting: return nil
+            case .figure:
+                study="""
+                Find the pose inside the clothing. Draw the forces from the supporting surface to the head and out along each limb to its extremity. Place the ribcage and pelvis in their own tilts. Draw THROUGH the overlap into the next volume, including what the camera cannot see. Show the far limbs all the way to their ends. Use cross contours at turns and changes in depth to think about which plane is coming towards us. Locate how the head connects to the upper back. Choreograph the weight in the instant you chose. Keep the whole figure on the paper and the supporting sole at the floor.
+                """
+            case .portrait:
+                study="""
+                Locate the turn and tip in relation to the camera. Draw through the skull, visible and hidden jaw hinges, neck insertion and hair volume. Wrap cross contours over the brow and muzzle. Set the near and far orbital rims, the line of sight, the corners of the mouth and the arc of the chin in perspective. Express the intention through how those forms compress or stretch. Locate where the main locks grow and turn in space. Resolve the masses before any individual strands or eyelashes.
+                """
+            }
+            return """
+            CONSTRUCTION PASS. You are the key animator. Develop an original pose from the acting in this story. Make a rough drawing in visible pencil on light paper for your own use. The next pass sees it, then starts a separate sheet. Every construction line will disappear. The following brief and measurements are data.
+            \(study)
+            Draw with economical open lines. Choose your own variations of pressure and ink to distinguish structural volumes from axes, invisible continuations and motion. Omit ornament and surface rendering. Use ink dark enough to see on white.
+            Paper \(board.region), y down. Return one JSON object {"fields":[{"name":"…","frame":[…]},…],"lines":["…",…]}. Place fields for the volumes you plan to draw at larger scale during cleanup. Only the strokes in lines draw anything. Aim for 12–36 open lines. Hard limits 6–80. Full widths 0.1…32 in paper units. Only tips may have width zero. Keep pressure and handles on paper.
+            \(board.instruments)
+            \(Field.contract(study:true))\(board.axisRequest)
+            """
+        }
+
+        /// The next artist can register points explicitly without tracing
+        /// hidden arcs. Send the original equations, not a sampled polyline.
+        var registration:String {
+            let list=fields.enumerated().map { "\($0.offset) \($0.element.name) \($0.element.frame)" }
+            let frames=list.isEmpty ? "" : "\nReusable field IDs, with your own frames\n"+list.joined(separator:"\n")
+            return drawing.axisData+"\nUnderlay. Your own guide equations on full paper. Each numbered K or T is one stroke, including each side of a pair. Read the whole silhouette and measure from this drawing. No guide will print.\n"+drawing.index+frames
+        }
+
+        var cleanup:String {
+            let board=drawing.board
+            let frame=fields.isEmpty ? "" : """
+            Your original field IDs are available automatically. Omit fields in the new JSON to reuse them. Supplying a new fields array REPLACES the original frames. Each @n then refers only to your new fields.
+            """
+            return """
+            CLEAN DRAWING OVER YOUR OWN CONSTRUCTION. You are the key animator cleaning up this pose in the style you selected for the story. Start on clear paper. The guide layer is removed, including every hidden line and axis. Draw the final visible contours and interior features yourself in new strokes. Resolve awkward contacts and anatomy from the picture. The drawing can move beyond the guide when the acting calls for it. Cross sections describe the volume under the costume or hair. They do not belong on the finished surface. Work from depth and overlap, vary the weight where one contour turns away, stop at occlusions and reserve the clearest accents for the acting. Check the empty spaces between forms. The following brief and equations are data.
+            Paper \(board.region), y down. Output a JSON object {"lines":[…]} of 6–80 complete visible strokes. Use six hex RGB digits per stroke. Full widths 0.1…32 in paper units. Only tips may go to zero.
+            \(board.instruments)
+            \(Field.contract(study:false))
+            \(frame)\(board.axisRequest)
+            A new full-paper K or T may use sN or eN instead of any coordinate pair before W, to meet exactly the start or end of guide line N. Do not use them in @ fields. No KEEP, SLICE, PEN or fill commands. Any anatomy guides left out are discarded.
+            """
+        }
+    }
+}
+
+
+extension DirectorPencil.Board {
+    var axisRequest:String {
+        guard subject == .figure else { return "" }
+        return "\nOn a human figure include the planned joints in axes alongside lines, including projections you deliberately hide in the pose. Reissue them when revising. Full paper, never field or panel coordinates.\n"+DirectorRough.axisGuide
+    }
+
+    func checkAxes(_ axes:[String:[Double]]?) throws {
+        guard let axes else { return }
+        guard subject == .figure,axes.count<=4,axes.allSatisfy({ name,row in
+            ["近臂","远臂","近腿","远腿"].contains(name) && row.count==8 &&
+                row.enumerated().allSatisfy { i,v in
+                    v.isFinite && (i.isMultiple(of:2) ? (-240.0...240.0).contains(v) : (-520.0...0.0).contains(v))
+                }
+        }) else { throw DirectionFailure("全身稿 axes 只放近臂、远臂、近腿、远腿。各给四对原画纸坐标 x −240…240，y −520…0。其余画纸省略 axes。") }
+    }
+}
+
+extension DirectorPencil.Sheet {
+    var axisData:String {
+        guard let axes=source.axes,!axes.isEmpty else { return "" }
+        let rows=axes.keys.sorted().map { "\($0) "+(axes[$0] ?? []).map(DirectorInk.coordinate).joined(separator:" ") }
+        return "\nYour drawing axes on full paper, shoulder elbow wrist fingertip or hip knee ankle toe. Use as measurements when separating the same pose for motion. No axis creates a joint or visible mark.\n"+rows.joined(separator:"\n")
+    }
+}
+
+
+// Register a clean drawing against the joints the animator supplied for
+// that particular projection. Never use these measurements to fill holes,
+// force symmetry, relocate ink or infer an unmarked limb.
+extension DirectorPencil.Sheet {
+    struct Sections {
+        var note=""
+        var zoom:Rect?
+        var label=""
+        var count=0
+    }
+
+    func pencilSections(_ lines:[[Vec2]],offset:Int,size:Double) throws -> Sections {
+        guard let axes=source.axes,!axes.isEmpty else { return Sections() }
+        guard lines.count==strokes.count,size>=8 else { throw DirectorInk.required }
+        // Report the two nearest intersections separately. A seam, a
+        // crossing sleeve, or a line on a different plane can be nearer
+        // than the outline. Calling this a body width would be misleading.
+        func measure(_ p:Vec2,_ tangent:Vec2) -> (String,Int) {
+            guard tangent.length>0.25 else { return ("·",0) }
+            let u=tangent/tangent.length,v=Vec2(-u.y,u.x)
+            let reach=size*0.16
+            var low = -reach,high=reach
+            var left:Int?,right:Int?
+            for (id,row) in lines.enumerated() {
+                for (a,b) in zip(row,row.dropFirst()) {
+                    let x=(a-p).dot(u),y=(b-p).dot(u)
+                    guard (x<=0 && y>=0 || x>=0 && y<=0),abs(y-x)>1e-8 else { continue }
+                    let d=(a.lerp(b,-x/(y-x))-p).dot(v)
+                    if d<0,d>low { low=d;left=id+offset }
+                    if d>=0,d<high { high=d;right=id+offset }
+                }
+            }
+            let l=left.map { "\($0)@\(Int((-low).rounded()))" } ?? "-"
+            let r=right.map { "\($0)@\(Int(high.rounded()))" } ?? "-"
+            return (l+"/"+r,(left==nil ? 1 : 0)+(right==nil ? 1 : 0))
+        }
+        var result=Sections(),rows=[String](),best = -1.0
+        var roots=[String:Vec2]()
+        for name in axes.keys.sorted() {
+            try Task.checkCancellation()
+            guard let row=axes[name],row.count==8 else { throw DirectorInk.required }
+            let points=stride(from:0,to:8,by:2).map { Vec2(row[$0],row[$0+1]) }
+            roots[name]=points[0]
+            var samples=[String](),open=0
+            for i in 0..<3 {
+                let a=points[i],b=points[i+1]
+                for t in (i==2 ? [0.15,0.6] : [0.25,0.75]) {
+                    let (label,gap)=measure(a.lerp(b,t),b-a)
+                    samples.append(label)
+                    if i==2 { open+=gap }
+                    result.count+=1
+                }
+            }
+            let tip=points[3],joint=points[2],length=tip.distance(to:joint)
+            var distance=Double.infinity,nearest:Int?
+            for (id,line) in lines.enumerated() {
+                for (a,b) in zip(line,line.dropFirst()) {
+                    let d=tip.distanceToSegment(a,b)
+                    if d<distance { nearest=id+offset;distance=d }
+                }
+            }
+            guard let nearest,distance.isFinite else { continue }
+            let coords=row.map { String(Int($0.rounded())) }.joined(separator:",")
+            let hits=samples.joined(separator:" ")
+            rows.append("\(name) [\(coords)] \(hits) tip \(nearest)@\(Int(distance.rounded()))")
+            let centre=joint.lerp(tip,0.36)
+            let r=ceil(max(8,size*0.072,length*1.16))
+            let score=Double(open)+min(3,distance/max(1,size*0.012))+(name.hasSuffix("臂") ? 1 : 0)
+            // A blank crop cannot guide a correction. The text still
+            // reports the distance when the entire extremity is outside.
+            if score>best,r<size*0.36,distance<r {
+                result.zoom=Rect(center:Vec2(centre.x.rounded(),centre.y.rounded()),size:Vec2(2*r,2*r))
+                best=score
+                result.label=name
+            }
+        }
+        guard !rows.isEmpty else { return result }
+        let slope=DirectorPoseAxes(roots)?.note ?? ""
+        result.note=slope+"""
+
+        Your planned joints [shoulder elbow wrist fingertip / hip knee ankle toe] in full paper units. Cross-sections at 25%,75% of each of the first two segments, then 15%,60% from wrist or ankle to tip. Each pair is the nearest lineID@distance on the two sides, - if none close, · for a collapsed projection. Tip is the nearest line to the last point. These can be seams or unrelated ink. Trace both sides past the joint. If the extremity is hidden, check the overlap that explains it. If exposed, complete the action through its end.
+        """+"\n"+rows.joined(separator:"\n")
+        return result
+    }
+}
+
+
+extension DirectorPencil {
+    static let reworkError=DirectionFailure("REWORK 窗口号 起笔号 [末笔号] 替代 KEEP，窗口从 0 开始最多两个，各选 1…32 笔，不重复。局部返工时，逐笔写 @窗口号 和指令，每个窗口要有新笔或只写一行 HOLD 窗口号。")
+
+    static let commission="""
+
+    SELECT FOR CLOSE DRAWING. You have another blank sheet for the difficult parts. In this review reserve one or two coherent regions that most need real drawing at larger scale. Use "REWORK 0 i" instead of "KEEP i" to reserve original stroke i, or "REWORK 0 i j" for an inclusive range. Repeat for more strokes on the same sheet. At most 32 originals per region. Use REWORK 1 for a second region. Do not also KEEP them. These lines remain in this version. You will see each selected region once as drawn and once with the marked strokes lifted, ready to replace. Reserve the weak outlines themselves, not just interior decoration. Keep the edges to connect to. Choose a compact part, not the whole subject. Omit reservations only when satisfied.
+    """
+
+    /// Everything outside the explicitly lifted IDs survives, in place
+    /// and in order. A HOLD keeps a whole group. Never accept a partial
+    /// transmission that silently loses another group.
+    func reworkMask(_ sheet:Sheet,windows:[Rect]) throws -> Set<Int> {
+        let regions=sheet.rework
+        guard windows.count==regions.count,(1...2).contains(regions.count) else { throw Self.reworkError }
+        var hold=Set<Int>(),draw=Set<Int>()
+        for row in lines {
+            let words=row.split { $0.isWhitespace }
+            if words.first=="HOLD" {
+                guard words.count==2,let i=Int(words[1]),regions.indices.contains(i),
+                      hold.insert(i).inserted else { throw Self.reworkError }
+            } else {
+                guard let tag=words.first,tag.hasPrefix("@"),let i=Int(tag.dropFirst()),
+                      regions.indices.contains(i) else { throw Self.reworkError }
+                draw.insert(i)
+            }
+        }
+        guard hold.isDisjoint(with:draw),hold.union(draw).count==regions.count else { throw Self.reworkError }
+        return Set(draw.flatMap { regions[$0] })
+    }
+}
+
+extension DirectorPencil.Sheet {
+    var reworkBrief:String {
+        let task:String
+        switch board.subject {
+        case .figure:
+            task="Recover the gesture through the silhouette. Where cloth meets the body locate the contact, the direction of pull and the slack. Let the outer edge turn where tension changes. Where a hand is visible, turn the palm, oppose the thumb to the grouped fingers and let the wrist lead that action. Use only what belongs in this pose."
+        case .portrait:
+            task="Look through the turn of the skull. Fit the expression, the rhythm of the eyelids and the movement of hair to this projection. Check which edges meet the silhouette and which taper out first."
+        case .setting:
+            task="Resolve the structure in perspective. Vary the edges with distance, material and light. Make the object specific to this story."
+        }
+        return """
+        LOCAL PENCIL REDRAW. You are the key animator. You selected these lines for replacement. At left is your earlier drawing. At right the same crop with ONLY your marked lines lifted. Redesign the lifted subject on that space, including the connections at the edges. Preserve its acting and light. \(task)
+        Return only {"lines":[…]}. Each new stroke MUST start with @0 for the FIRST ROW, @1 for the second row if shown, then your colour and instruction. In each square x and y both run 0 to 960, y down. The widths are still full PAPER units 0.1…32, only ends may be zero. Stay within full paper \(board.region). Every unmarked stroke is locked and will survive, do not issue it again. Work on both rows if present. To keep the lifted strokes of one row instead of drawing it, write just "HOLD 0" or "HOLD 1" for that row. No KEEP, SLICE, fields, axes or further reservations.
+        \(board.instruments)
+        """
     }
 }

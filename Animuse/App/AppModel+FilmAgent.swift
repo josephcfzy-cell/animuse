@@ -2647,6 +2647,7 @@ extension AppModel {
                 // Only sample sets just drawn in this commission. Never send
                 // readings from an imported, saved or inherited plate.
                 var surrounds=[Int:[DirectorScenery.Surround]]()
+                var lightStudies=[Int:DirectorInkProof.Surround]()
                 // Persist each approved plate before requesting the next asset.
                 func prepareSetsAndProps() async throws {
                     if !assets.hasBackdrop {
@@ -2738,7 +2739,13 @@ extension AppModel {
                                     if let sites=registration?.landings[name] {
                                         let ids=places.indices.compactMap { places[$0]==name ? $0+1 : nil }
                                         let readings=try set.readSurroundings(sites,shots:ids)
-                                        for (who,rows) in readings { surrounds[who,default:[]]+=rows }
+                                        for (who,rows) in readings {
+                                            surrounds[who,default:[]]+=rows
+                                            if freshInk,set.issuedInk==true,let first=rows.min(by:{ $0.shot<$1.shot }),
+                                               first.shot<(lightStudies[who]?.register.shot ?? Int.max) {
+                                                lightStudies[who]=DirectorInkProof.Surround(scene:set,register:first)
+                                            }
+                                        }
                                     }
                                     filmAgent.steps.append("精制布景 · "+name+" · 远/中/近景有效格 \(proof.far)/\(proof.mid)/\(proof.near) · \(proof.markCount) 个站位")
                                 } else { filmAgent.steps.append("原创布景 · " + name) }
@@ -2882,6 +2889,8 @@ extension AppModel {
                                 "\(index+1) · \(shot.lens) · \(shot.beat)"
                             }.joined(separator:"\n")
                             let lighting=DirectorScenery.Surround.notes(surrounds[i] ?? [])
+                            var painter=client
+                            if freshInk { painter.illumination=lightStudies[i] }
                             #if ANIMUSE_GLM_LIVE
                             await GLM54LiveTest.shared.expectSurround(lighting)
                             #endif
@@ -2904,7 +2913,7 @@ extension AppModel {
                                 if paragraph,board.originalLook != nil,role.visibleEyes == nil || role.visibleEyes == 1 {
                                     acting += "\n" + DirectorDrawing.Speaking.expressionInstructions
                                 }
-                                let drawing = try await client.drawFigure(DirectorDrawing.Speaking.self,
+                                let drawing = try await painter.drawFigure(DirectorDrawing.Speaking.self,
                                     construction:board.novelLayout==true && board.issuedBindings==true,turns:headTurns,yaw:board.inkYaw(i),
                                     system:specification + refined + "\n" + DirectorDrawing.Speaking.instructions + acting,
                                     input:description,groundFeet:groundFeet,finishInk:board.originalLook != nil,detailInk:detail,separateGrip:separateGrip,focalInk:focalInk,
@@ -2936,7 +2945,7 @@ extension AppModel {
                                 hold?.eyeGuides[i] = art.guide
                                 sources.append(.drawing(art.parts))
                             } else {
-                                let drawing = try await client.drawFigure(DirectorDrawing.self,
+                                let drawing = try await painter.drawFigure(DirectorDrawing.self,
                                     construction:board.novelLayout==true && board.issuedBindings==true,turns:headTurns,yaw:board.inkYaw(i),
                                     system:specification + refined,input:description,groundFeet:groundFeet,finishInk:board.originalLook != nil,
                                     detailInk:board.novelLayout==true && board.offersHeadDrawing(i),separateGrip:separateGrip,focalInk:focalInk,
