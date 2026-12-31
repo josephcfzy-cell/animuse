@@ -36,7 +36,34 @@ Linux 上的 `bash FilmAgentTests/run.sh --glm54-live` 默认把 Swift 对象、
 
 [温禾的正文](../FilmAgentTests/sets/glm54-headwind.json)有两次完成的水墨预演。前一次 5 次请求，输出计数合计 25511，3 镜。新一轮布景重试一次，6 次请求合计等待 74.72 秒，输出计数合计 3556，4 镜，19 张预演，草稿重开一致。两轮分镜和布景不同，不能据此推算一般加速比例或账单。中间一次尝试三次布景都未通过前景面积校验，另一篇美漫在查验虹膜时失败。[第 35 帧的实际画面](glm54-wind-bank-35.png)显示堤岸远端位于画布第 868 行，脚尖越过铺地。这是后续检查接地的依据。
 
-台式机只接收比较程序、栅格预演和帧号。原帧留在本地。可用以下命令检查连续取样目录。
+### 把编译和在线预演交给台式机
+
+[远程运行入口](../FilmAgentTests/desktop_live.py) 使用已连接的 Windows 主机。它在 `AnimuseBuild` 的 WSL 2 环境里，以普通用户 `animuse` 调用同一份 `bash FilmAgentTests/run.sh --glm54-live`。当前环境使用 Ubuntu 24.04、`/opt/swift-6.2.3`、Python 3、C/C++ 工具链、zlib 头文件和 libcurl。SSH 需要预先配好免交互登录。
+
+在仓库根目录执行，`WORKER` 指向自己的可信台式机。每次启动使用新的运行名，示例只选一段小说，不指定画风、天气或机位。提示输入的密钥通过 SSH 标准输入送到在线程序。模型请求会计费。带上 `--review-own-ink` 允许把这次指令绘制的缩略图发回同一个 GLM‑5.4 接口，省略时关闭看图。
+
+```bash
+run="airship-$(date -u +%Y%m%dT%H%M%S)"
+python3 -B FilmAgentTests/desktop_live.py --ssh "$WORKER" --glm54-live \
+  --story airship --run "$run" --jobs 4 --review-own-ink --output "/tmp/$run"
+```
+
+传输清单含编译所需源码、测试脚本、zlib 桥接文件和所选样本的 `brief`。台式机在 `~/build/FilmHost` 下复用源码和增量对象，任务正常退出后清理本轮可执行程序及正文副本。台式机的 `~/runs/<运行名>` 保留日志、退出码和实际预演。日志首行记录本次输入源码的 SHA256，不含小说和密钥。启动和取回分开处理，取回失败时先核对任务状态，已有 `status` 后用以下命令取回到新目录，避免重复调用。
+
+```bash
+python3 -B FilmAgentTests/desktop_live.py --ssh "$WORKER" --collect \
+  --run "$run" --output "/tmp/$run-recovered"
+```
+
+### 单独检查 GPU 像素差
+
+在同一台 Windows 电脑上完成在线预演后，可以直接比较它生成的主画面和时间轴采样。WSL 使用项目的 librsvg 与 Cairo 适配器栅格化，按帧把 PNG 交给 Windows 上的 Python、Pillow 和支持 CUDA 的 PyTorch，命令行返回比较结果。需要在 WSL 路径下能找到 `python.exe`。只有成功退出的运行可进入此入口，检查无需密钥。还可以按实际生成的目录选择 `stance`、`eyes` 和 `optics`。
+
+```bash
+python3 -B FilmAgentTests/desktop_live.py --ssh "$WORKER" --run "$run" --pixels frames timeline
+```
+
+只做像素对照时，台式机只接收比较程序、栅格预演和帧号，原始矢量文件留在本地。可用以下命令检查连续取样目录。
 
 ```bash
 python3 FilmAgentTests/preview_pixels.py --ssh "$WORKER" --python python.exe --live "$ANIMUSE_GLM54_PREVIEWS/eyes"

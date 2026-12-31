@@ -20,6 +20,7 @@ import io
 import json
 from pathlib import Path
 import re
+import shutil
 import struct
 import subprocess
 import sys
@@ -340,6 +341,8 @@ def submit():
     target = parser.add_mutually_exclusive_group(required=True)
     target.add_argument("--ssh", help="Configured SSH host alias for CUDA")
     target.add_argument("--local", action="store_true", help="Run on this CPU, sending no data")
+    target.add_argument("--windows-cuda", action="store_true",
+                        help="On WSL, stream the rendered pixels directly to this PC's Windows Python and CUDA")
     parser.add_argument("--python", choices=["python", "python3", "python.exe"], default="python")
     mode = parser.add_mutually_exclusive_group()
     mode.add_argument("--live", action="store_true",
@@ -354,8 +357,10 @@ def submit():
                       help="Sort by final frame number and compare neighbours, transmitting each PNG once")
     parser.add_argument("frames", type=Path, nargs="+")
     args = parser.parse_args()
-    if not args.local and not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9_.-]{0,127}", args.ssh):
+    if args.ssh is not None and not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9_.-]{0,127}", args.ssh):
         parser.error("Use an SSH host alias")
+    if args.windows_cuda and (not sys.platform.startswith("linux") or not shutil.which("python.exe")):
+        parser.error("Windows Python must be on the WSL path")
     if args.live or args.optics:
         if len(args.frames) != 1 or not sys.platform.startswith("linux"):
             parser.error("Supply one local preview directory on Linux")
@@ -425,9 +430,15 @@ def send(args, numbered, renderer=None):
         launch = [sys.executable, "-B", str(Path(__file__).resolve()), "--cpu-worker"]
     else:
         script = Path(__file__).read_bytes()
-        command = args.python + ' -B -c "import sys;exec(sys.stdin.buffer.read(%d))" --worker' % len(script)
-        launch = ["ssh", "-T", "-o", "BatchMode=yes", "-o", "StrictHostKeyChecking=yes",
-                  "-o", "ClearAllForwardings=yes", "-o", "ConnectTimeout=10", args.ssh, command]
+        reader = f"import sys;exec(sys.stdin.buffer.read({len(script)}))"
+        if args.windows_cuda:
+            # Keep the WSL filesystem and the novel out of the GPU
+            # worker's arguments. Both backends consume the same bytes.
+            launch = [shutil.which("python.exe"), "-B", "-c", reader, "--worker"]
+        else:
+            command = args.python + ' -B -c "' + reader + '" --worker'
+            launch = ["ssh", "-T", "-o", "BatchMode=yes", "-o", "StrictHostKeyChecking=yes",
+                      "-o", "ClearAllForwardings=yes", "-o", "ConnectTimeout=10", args.ssh, command]
     with subprocess.Popen(launch, stdin=subprocess.PIPE) as process:
         try:
             with process.stdin as sink:
