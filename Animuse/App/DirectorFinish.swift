@@ -1990,6 +1990,12 @@ struct DirectorDetail:Decodable,Sendable,Equatable {
     enum Section:Sendable {
         case eye(Int),brows([Int]),pair,mouths,restMouth,accents,surface
         case plane(Int),gradient(Int)
+        var valuePass:Bool {
+            switch self {
+            case .plane,.gradient: return true
+            default: return false
+            }
+        }
         case motion([String],String)
         case placement(String)
 
@@ -2031,7 +2037,8 @@ struct DirectorDetail:Decodable,Sendable,Equatable {
             case let .plane(slot):
                 return common+"""
 
-                Return only {"plane":{"over":\(slot),"paths":[...],"face":[...]}}. In the supplied local coordinates draw 1–3 substantial adjoining light or shadow shapes ON the exposed surface of paths[\(slot)]. These new contours go on top of existing head paths, below all eyes, brows and lips. Keep them inside the existing silhouette, clear of other features. Account for actual visible area after overlap. For the same material, show two directly adjacent planes with a visible value difference of at least 13/255, each covering at least 8 percent of the exposed head. Supply only new paths. In face give the zero-based indices within these NEW paths that belong to actual face skin, or [] for other materials. All previous paths and controls stay fixed.
+                You may change colours alone when suitable planes already exist. Return only {"tints":[{"path":i,"rgb":"RRGGBB"}]} with 1–6 distinct original paths indices from faceSurface and their new six-digit base colours. Every coordinate, overlay, gradient stop, feature and attachment stays fixed. Inspect the remaining area and luminance of each path after overlap. Keep the colours coherent with the shot.
+                If you need new shapes instead, return only {"plane":{"over":\(slot),"paths":[...],"face":[...]}}. In the supplied local coordinates draw 1–3 substantial adjoining light or shadow shapes ON the exposed surface of paths[\(slot)]. These new contours go on top of existing head paths, below all eyes, brows and lips. Keep them inside the existing silhouette, clear of other features. Account for actual visible area after overlap. For the same material, show two directly adjacent planes with a visible value difference of at least 13/255, each covering at least 8 percent of the exposed head. Supply only new paths. In face give the zero-based indices within these NEW paths that belong to actual face skin, or [] for other materials. All previous paths and controls stay fixed.
                 """
             case .restMouth:
                 return common+"""
@@ -2152,12 +2159,30 @@ struct DirectorDetail:Decodable,Sendable,Equatable {
                 face.pigment=dyes
                 _=try face.paints()
             case let .plane(slot):
+                if let changes=raw["tints"] as? [[String:Any]] {
+                    guard (1...6).contains(changes.count) else { throw bad }
+                    var seen=Set<Int>()
+                    for item in changes {
+                        guard Set(item.keys)==["path","rgb"],let id=item["path"] as? Int,
+                              face.paths.indices.contains(id),face.faceSurface?.contains(id)==true,
+                              seen.insert(id).inserted,let rgb=item["rgb"] as? String,
+                              rgb.utf8.count==6,rgb.allSatisfy({ $0.isASCII && $0.isHexDigit }) else { throw bad }
+                        let clean=face.paths[id].trimmingCharacters(in:.whitespacesAndNewlines)
+                        let prefix=clean.hasPrefix("#") ? "#" : ""
+                        let row=clean.dropFirst(prefix.count)
+                        guard row.utf8.count>6,row.prefix(6).allSatisfy({ $0.isASCII && $0.isHexDigit }),
+                              row.prefix(6).lowercased() != rgb.lowercased() else { throw bad }
+                        face.paths[id]=prefix+rgb+String(row.dropFirst(6))
+                    }
+                    break
+                }
                 guard face.paths.indices.contains(slot),let item=raw["plane"] as? [String:Any],
                       Set(item.keys)==["over","paths","face"],item["over"] as? Int==slot,
                       let extra=item["paths"] as? [String],(1...3).contains(extra.count),
                       let skin=item["face"] as? [Int],skin.count<=extra.count,Set(skin).count==skin.count,
                       skin.allSatisfy(extra.indices.contains),face.faceSurface != nil else { throw bad }
                 let start=face.paths.count
+                face.addedPlanes+=extra.count
                 face.paths+=extra
                 face.faceSurface?.append(contentsOf:skin.map { start+$0 })
             case .restMouth:
@@ -2291,6 +2316,9 @@ struct DirectorDetail:Decodable,Sendable,Equatable {
     // Omission is decided only in the model's revision. The original
     // command remains in the ID space as a possible clipping boundary.
     // Never renumber a source used by R, I, F or D during compilation.
+    // Only a verified local plane delivery may use the initial reserve.
+    // This is derived from the patch chain, never decoded from the wire.
+    var addedPlanes=0
     var withdrawn=Set<Int>()
     var paintOrder:[Int] {
         (stackOrder ?? Array(paths.indices)).filter { !withdrawn.contains($0) }
@@ -2454,9 +2482,11 @@ struct DirectorDetail:Decodable,Sendable,Equatable {
     struct Window {
         let index:Int
         private(set) var limit:Int
+        private var planeReserve=0
         var firstPaint:Self {
             var initial=self
             initial.limit=min(72,limit)
+            initial.planeReserve=min(3,limit-initial.limit)
             return initial
         }
         let turns:[Int]
@@ -2719,7 +2749,7 @@ struct DirectorDetail:Decodable,Sendable,Equatable {
             \(DirectorDetail.edgeContract)
             Optional foreground is a separate array of finished contours painted ABOVE all eyes and brows but below lips. Use when the actual pose calls for a foreground overlap, for example locks crossing part of a visible eye. Give their real shape and material. Keep the issued number of eyes readable. Omit if not needed. The same total stroke limit includes this array. A gradient on this layer is addressed as foreground#i.
             "faceSurface" is a REQUIRED array of zero-based indices into paths. Identify the actual painted face and its value planes that support the eye openings and the visible lips. Include the cheek, forehead, temple and shadow shapes where relevant. Do not count hair, neck, outline, clothing or accessories. Check where the surface is still exposed after all the paths are painted. Draw every visible eye ON that exposed surface, never floating on a lock of hair or across the far contour. Preserve the issued eye count. For two visible eyes, construct both openings in the perspective of this view. For one visible eye, maintain the occlusion of the other.
-            "eyes" contains exactly \(openEyes) objects, one per approved open eye in this view. Each has fields "fixed", "iris", "brow", all arrays of painted path strings. Fixed holds lid ink, then the white LAST. Shape the white between the actual upper and lower lids. Design both arcs and their corner heights for this head turn and expression. Wrap the lids over the globe. Let one cover part of the iris when the acting calls for it. An unbroken ring of white around the iris can read as alarm. Decide whether that suits this moment. Draw the moving group in iris with 1–9 paths. The first defines the full coloured iris. Design the internal value changes, pupil, reflected colour and light accents for this particular subject. Use the same light source on both eyes. In fixed, design a tapered outer eyelid, inner canthus and lash rhythm around the sclera as appropriate for your style. Inspect the top and bottom curves of the opening rather than stamping a disc on the face. Place the iris centre well inside the aperture. At rest keep at least 40% of the iris visible through the opening. Keep the pupil and highlights within the iris, clear of the edges. Leave room for gaze travel. The renderer clips the whole moving group against the aperture on every frame. Start the iris array with a COMPLETE INDEPENDENT iris, including the portion behind the lids. Do not pre-cut it or use I on that first path. The fixed, iris, brow and mouth arrays each restart numbering at zero. Only a later iris stroke can use I 0 to stay on that same moving iris. Keep the mobile group in registration yourself. Use 2–16 paths TOTAL for fixed and iris. Leave room in the head budget for facial structure, hair and model-specific features. Do not repeat those features or brows in the base paths. Full eye width at most \(eyeRoom) units. A brow uses 1–2 additional paths. Let its curve act with the lids, just clear of the actual fixed ink at every shared x. Keep the gaze readable. Account for foreshortening on the receding side. Do not add extra details where the chosen graphic treatment needs simplicity. The figure already has \(openEyes) working eye groups. Develop the approved design here at drawing resolution even when you intend to keep its silhouette and graphic simplicity. Supply the actual complete head and these registered eyes. An empty sheet cannot be animated.
+            "eyes" contains exactly \(openEyes) objects, one per approved open eye in this view. Each has fields "fixed", "iris", "brow", all arrays of painted path strings. Fixed holds lid ink, then the white LAST. Shape the white between the actual upper and lower lids. Design both arcs and their corner heights for this head turn and expression. Wrap the lids over the globe. Let one cover part of the iris when the acting calls for it. An unbroken ring of white around the iris can read as alarm. Decide whether that suits this moment. Draw the moving group in iris with 1–9 paths. The first defines the full coloured iris. Design the internal value changes, pupil, reflected colour and light accents for this particular subject. Use the same light source on both eyes. In fixed, design a tapered outer eyelid, inner canthus and lash rhythm around the sclera as appropriate for your style. Inspect the top and bottom curves of the opening rather than stamping a disc on the face. Place the iris centre well inside the aperture. At rest keep at least 40% of the iris visible through the opening. Keep the pupil and highlights within the iris, clear of the edges. Leave room for gaze travel. The renderer clips the whole moving group against the aperture on every frame. Start the iris array with a COMPLETE INDEPENDENT iris, including the portion behind the lids. Do not pre-cut it or use I on that first path. The fixed, iris, brow and mouth arrays each restart numbering at zero. Only a later iris stroke can use I 0 to stay on that same moving iris. Keep the mobile group in registration yourself. Use 2–16 paths TOTAL for fixed and iris. Leave room in the head budget for facial structure, hair and model-specific features. Do not repeat those features or brows in the base paths. Full eye width at most \(eyeRoom) units. A brow uses 1–2 additional paths. Let its curve act with the lids, just clear of the actual fixed ink at every shared x. Keep the gaze readable. Account for foreshortening on the receding side. Preserve intentional narrow openings if the moving iris stays readable. Do not add extra details where the chosen graphic treatment needs simplicity. The figure already has \(openEyes) working eye groups. Develop the approved design here at drawing resolution even when you intend to keep its silhouette and graphic simplicity. Supply the actual complete head and these registered eyes. An empty sheet cannot be animated.
             Keep the graphic shadows and turning planes distinct. Where the material calls for graduated colour, especially on the iris and softly lit surfaces, choose the hues and direction of the light yourself. \(DirectorDetail.paintContract)
             \(mouthPrompt) Independent drawn layers stay registered. Optional hair rows are [first,count,rootX,rootY,tipX,tipY,flex] for 1–3 separately drawn, movable locks, index from 0, count 1–5, flex 1–100. Omit controls you cannot support.
             """
@@ -2918,8 +2948,16 @@ extension DirectorDetail.Window {
         }
         let lipCount=source.isSilent ? issue.mouths.first?.count ?? 0 : 0
         let total=issue.eyes.reduce(issue.paintOrder.count+lipCount+issue.foreground.count){ $0+$1.fixed.count+$1.iris.count+$1.brow.count }
-        guard issue.eyes.count==openEyes,!issue.paths.isEmpty,total<=limit else {
-            throw DirectionFailure("保留已核准的 \(openEyes) 组眼眉。头部含眼眉和永久口线总共不超过 \(limit) 笔。")
+        let maximum=limit+min(planeReserve,issue.addedPlanes)
+        #if ANIMUSE_GLM_LIVE
+        print("Online head budget · eyes \(issue.eyes.count)/\(openEyes) · paths \(issue.paintOrder.count) · lip \(lipCount) · foreground \(issue.foreground.count) · added planes \(issue.addedPlanes) · total \(total)/\(maximum)")
+        #endif
+        guard issue.eyes.count==openEyes else {
+            throw DirectionFailure("头部实收 \(issue.eyes.count) 组眼眉，请保留已核准的 \(openEyes) 组。")
+        }
+        guard !issue.paths.isEmpty else { throw DirectionFailure("眼眉下方缺少头部底稿 paths，请提交完整头层。") }
+        guard total<=maximum else {
+            throw DirectionFailure("头部实收 \(total) 笔，含 paths \(issue.paintOrder.count)、眉眼 \(total-issue.paintOrder.count-lipCount-issue.foreground.count)、前景 \(issue.foreground.count)、永久口线 \(lipCount)。请在 \(maximum) 笔内完成。")
         }
         guard (source.isSilent ? issue.mouths.count<=1 : issue.mouths.count==4),
               issue.mouths.allSatisfy({ (1...4).contains($0.count) }) else {
@@ -4994,28 +5032,61 @@ extension DirectorFinish {
             return key+"\n"+reports.joined(separator:"\n")+"\n"
         }
 
+        /// Record only sole intervals that have ink on two insets of
+        /// the same leg. Neither the bounds nor a heel control handle
+        /// counts as support. Read each piece before cross-layer cover.
+        private func supportNotes(_ pivots:[String:Vec2],floor:Int) throws -> String {
+            guard let axes=DirectorPoseAxes(pivots) else { return "" }
+            var text=axes.note
+            for leg in ["近腿","远腿"] {
+                let paint=marks.filter { mark in
+                    (DirectorPartLayout.owners[layers[mark.layer]] ?? layers[mark.layer])==leg &&
+                    mark.box.maxY>=Double(floor)-3 && mark.field.opacity>0
+                }
+                var start:Int?,runs=[[Int]]()
+                func touches(_ p:Vec2) -> Bool {
+                    paint.contains { $0.field.contains(p) && $0.field.color(p).a*$0.field.opacity>0.1 }
+                }
+                for x in -240...241 {
+                    if x%64==0 { try Task.checkCancellation() }
+                    let pt=Vec2(Double(x),Double(floor))
+                    if x<=240,touches(pt-Vec2(0,1.5)),touches(pt-Vec2(0,3)) {
+                        if start==nil { start=x }
+                    } else if let a=start {
+                        runs.append([a,x-1])
+                        start=nil
+                    }
+                }
+                text+="\n\(leg) painted spans just above floor y=\(floor) before occlusion, x \(Array(runs.prefix(6)))."
+                #if ANIMUSE_GLM_LIVE
+                print("Online stance ink · \(leg) · \(runs.count) spans · axes \(axes.project().map { $0.map(String.init) ?? "?" })")
+                #endif
+            }
+            return text
+        }
+
         func figure(_ list:[LayerInfo]) throws -> String {
             guard let first=marks.first else { return "" }
             let all=marks.dropFirst().reduce(first.box){ $0.union($1.box) }
             let n=max(10,min(38,Int((38*all.width/max(1,all.height)).rounded())))
-            var text=Self.key+"\nComposite "+(try grid(all,columns:n,rows:38))
+            let dy=DirectorDrawing.stageOffset(list.flatMap(\.paths))
+            var roots=[String:Vec2]()
+            for layer in list {
+                if let p=layer.anchors?.first,p.count==2 { roots[layer.name]=Vec2(Double(p[0]),Double(p[1])) }
+            }
+            var text=Self.key+(try supportNotes(roots,floor:-dy))+"\nComposite "+(try grid(all,columns:n,rows:38))
             text+=try negativeSpace()
             text+=try limbSurvey(list)
             if let head,list.indices.contains(head),let pivot=list[head].anchors?.first,pivot.count==2,
                let start=marks.first(where:{ $0.layer==head }) {
                 let extent=marks.filter({ $0.layer==head }).reduce(start.box){ $0.union($1.box) }
-                var pivots=[String:Vec2]()
-                for layer in list {
-                    if let p=layer.anchors?.first,p.count==2 { pivots[layer.name]=Vec2(Double(p[0]),Double(p[1])) }
-                }
-                text+=try stature(pivots,faceRows:list[head].faceRows)
+                text+=try stature(roots,faceRows:list[head].faceRows)
                 let read=try junction(at:Vec2(Double(pivot[0]),Double(pivot[1])),scale:max(extent.width,extent.height))
                 if !read.text.isEmpty {
                     text+=read.text
                     text+="\nCheck collar, jaw, hair, cast light and the pivot as a single silhouette. Inspect the marked transitions. Redraw any unlocked neighbouring contour in edits when it creates an unwanted edge, gap or overlap. Respect all locked shapes and deliberate occlusions."
                 }
             }
-            let dy=DirectorDrawing.stageOffset(list.flatMap(\.paths))
             text+="\nRegistered y range \(-520-dy)…\(-dy) INCLUDING handles, brush width and shading contours. At the outer edge draw inward or clip to your original surface. Preserve the existing feet."
             for (i,layer) in list.enumerated() {
                 guard let focus=EndWindow(layer,height:all.height,offset:dy) else { continue }
@@ -5452,7 +5523,7 @@ extension DirectorFinish {
     /// It cannot draw extra decoration. The artist chooses which existing
     /// paths to redraw and what to retain before adding surface detail.
     struct Form:Decodable,Equatable,Sendable {
-        enum CodingKeys:String,CodingKey,CaseIterable { case redraw,keep,opacity,reveal }
+        enum CodingKeys:String,CodingKey,CaseIterable { case redraw,keep,opacity,falloff,reveal }
         struct Mark:Decodable,Equatable,Sendable {
             let id:Int
             let path:String?
@@ -5463,10 +5534,12 @@ extension DirectorFinish {
         let keep:[Int]
         var opacity:[[Int]]?
         var reveal:[Int]?
+        var falloff:[[Int]]?
         struct Coverage {
             let layer,light:Int
             let values:[Int]
             let notes:String
+            var radial:[Int]?=nil
         }
         struct Sample:Encodable {
             let layer:Int
@@ -5568,7 +5641,7 @@ extension DirectorFinish {
                         header+="Reveal check for \(name) in local shot \(motion.focus.cut). Samples [ID, shot time %, visible %] \(samples). Include one top-level integer pair \"reveal\":[sampleID,minimumVisiblePercent]. Choose the sample where this drawing needs to read and the minimum fraction of its paint that should show through (0…100 percent). If it must stay hidden, give 0 as the minimum. The engine will remeasure that exact frame with your new foreground. Keep motion locked.\n"
                     }
                     if !coverage.isEmpty {
-                        header+="Transmission survey. Separate IDs for opacity. Regions are sampled [left,top,right,bottom] on the stage. These background strokes are visible THROUGH a foreground fill. Check whether an edge leaks onto a solid shape or is intentionally transparent.\n"
+                        header+="Transmission survey. Separate IDs for opacity. Regions are sampled [left,top,right,bottom] on the stage. Rear marks show transmitted paint. Radial measurements sample the gradient inside its own contour before group opacity and overdraw. At 100% of the radius the last stop is reached. Below 100% that stop is still outside the shape. Compare the measured edge to the image.\n"
                         for (n,item) in coverage.enumerated() { header+="Opacity ID \(n) "+item.notes+"\n" }
                     }
                     return header+setNotes.joined(separator:"\n")+"\nReview these ID keys only.\n"+String(decoding:data,as:UTF8.self)
@@ -5599,7 +5672,8 @@ extension DirectorFinish {
         You can redraw each selected contour, keeping its base colour, layer and registration. Connect overlapping structures through a real overlap if a part is floating unintentionally. Keep intentional gaps. Bounds are [left,top,right,bottom], widths are [y,first filled x,last filled x]. Coordinates are full 1920x1080 pixels, right and down. Stay inside x -300…2220 and y -300…1380. Draw the whole replacement as a single string, six original RGB hex digits followed by M x y then L, Q or C segments and Z, or N, W or WX. Keep the centre within 55% of the original long side and the long side between 30% and 180% of the old size.
         \(DirectorInk.sectionContract)
         Return {"redraw":[{"id":integer,"path":"..."}],"keep":[integer IDs]}. Each contour ID must appear exactly once. If there are no contour IDs, return empty arrays. Use contour IDs, never path numbers.
-        Only for a transmission survey you may also give "opacity" as an array of rows [opacityID,firstStopOpacity,...,lastStopOpacity]. Use the SAME number of stops as the reported levels, integer percentages from 0 transparent to 100 opaque. This alters the actual coverage of an existing filled shape, preserving all colours and stop positions. To block paint behind a solid surface, set every stop in its row to 100. Decide from the picture. Keep intended light, glass and atmospheric effects. Omit every opacity row that needs no change. No new drawing or other keys.
+        Only for a transmission survey you may also give "opacity" as an array of rows [opacityID,firstStopOpacity,...,lastStopOpacity]. Use the SAME number of stops as the reported levels, integer percentages from 0 transparent to 100 opaque. This alters the actual coverage of an existing filled shape, preserving all colours and stop positions. To block paint behind a solid surface, set every stop in its row to 100. Decide from the picture. Keep intended light, glass and atmospheric effects. Omit every opacity row that needs no change.
+        For an Opacity ID labelled radial you may also set "falloff":[[opacityID,centreX,centreY,radius],…] to change the gradient inside its own shape. Integers in percent of its bounding box. Centre 0…100, radius 1…200. A deliberate solid surface can have a hard edge. For light that should dissolve, check whether the colour and opacity at the actual boundary allow this. The last opacity alone cannot soften a boundary that never reaches the last stop. Choose both the reach and the opacity of the stops yourself. Omit unchanged rows. No new drawing or other keys.
         """
 
         static let instructions="""
@@ -5630,10 +5704,14 @@ extension DirectorFinish {
                 throw DirectionFailure("请在 redraw 和 keep 中把 0…\(targets.count-1) 每个编号分配一次。保留的形体只在 keep 放编号。")
             }
             let levels=opacity ?? []
+            let changed=falloff ?? []
+            guard changed.count<=study.coverage.count,falloff==nil || study.canvas.ink == .scenery else {
+                throw DirectionFailure("只有标出 radial 的布景渐变能改 falloff。")
+            }
             guard levels.count<=study.coverage.count,levels.isEmpty || study.canvas.ink == .scenery else {
                 throw DirectionFailure("opacity 只能用在有透光读数的布景上。")
             }
-            if redraw.isEmpty && levels.isEmpty { return source }
+            if redraw.isEmpty && levels.isEmpty && changed.isEmpty { return source }
             var edits=[DirectorFinish.Edit]()
             var linked=[DirectorSectionEdit](),bound=Set<Int>()
             for mark in redraw {
@@ -5695,6 +5773,18 @@ extension DirectorFinish {
                         for k in stops.indices { stops[k].alpha=values[k+1] }
                         lights[j].ramp=stops
                     }
+                    set.pieces[i].lights=lights
+                }
+                seen.removeAll()
+                for row in changed {
+                    let bad=DirectionFailure("falloff 每行依次为透光编号、中心 x、中心 y 和半径。中心 0…100，半径 1…200。每个 radial 编号最多一次，保留原值不交。")
+                    guard row.count==4,study.coverage.indices.contains(row[0]),seen.insert(row[0]).inserted,
+                          (0...100).contains(row[1]),(0...100).contains(row[2]),(1...200).contains(row[3]) else { throw bad }
+                    let target=study.coverage[row[0]],i=target.layer,j=target.light
+                    guard let radial=target.radial,radial != Array(row[1...]),
+                          set.pieces.indices.contains(i),var lights=set.pieces[i].lights,
+                          lights.indices.contains(j),lights[j].radial==radial else { throw bad }
+                    lights[j].radial=Array(row.dropFirst())
                     set.pieces[i].lights=lights
                 }
                 guard let result=set as? T else { throw DirectorInk.required }
@@ -8169,6 +8259,7 @@ struct DirectorBalanceRevision:Decodable,Equatable {
         let curves:[Motion.Curve]
         let legs:[[Double]]
         var samples=[[Int]]()
+        var projectedAxes:[[Int?]]?
 
         init?(_ board:DirectorBoard,actor:Int,index:Int,parts:[DirectorPart],
               trial:DirectorStage.SupportTrial) throws {
@@ -8195,6 +8286,10 @@ struct DirectorBalanceRevision:Decodable,Equatable {
             self.curves=plan.curves
             self.legs=geometry
 
+            var pivots=[String:Vec2]()
+            for part in parts { pivots[part.joint]=part.pivot }
+            let projection=DirectorPoseAxes(pivots)
+            var readout=[[Int?]]()
             // Give the author the vertical reach interval at the actual
             // keyed and in-between times. This is a readout, not a clamp.
             let clock=try Motion.bodyFrames(keys,cut:cut)
@@ -8220,7 +8315,31 @@ struct DirectorBalanceRevision:Decodable,Equatable {
                 }
                 let percent=Int((100*Double(frame-cut.lowerBound)/Double(max(1,cut.count-1))).rounded())
                 samples.append([percent,Int(sample.y.rounded()),low,high])
+                if let projection {
+                    let axes=projection.project(lean:sample.lean,offset:Vec2(sample.x,sample.y))
+                    var row:[Int?]=[percent]+axes
+                    for j in geometry.indices {
+                        var x=geometry[j][2]
+                        if let steps=plan.steps {
+                            guard let foot=Motion.footSample(steps,spans:spans,foot:j==0 ? .near : .far,
+                                                             frame:Double(frame),travel:0) else { return nil }
+                            if !foot.planted { row.append(nil);continue }
+                            x+=foot.x
+                        }
+                        row.append(Int(x.rounded()))
+                    }
+                    readout.append(row)
+                }
             }
+            if !readout.isEmpty { projectedAxes=readout }
+            #if ANIMUSE_GLM_LIVE
+            if !readout.isEmpty {
+                guard readout.count==samples.count,readout.indices.allSatisfy({ k in
+                    readout[k].count==9 && readout[k][0]==samples[k][0]
+                }) else { throw FilmRequestError.failed }
+                print("Online support axes · \(readout.count) keyed and in-between projections from the drawn pivots")
+            }
+            #endif
         }
 
         func input(_ brief:String,issue:DirectionFailure) throws -> String {
@@ -8257,6 +8376,7 @@ struct DirectorBalanceRevision:Decodable,Equatable {
 
     static let prompt="""
     RECHECK WEIGHT TRANSFER. Your finished artwork and upper body curves are locked. You direct the balance of the same performance. Return one object with ONLY shot, actor and body, also steps if priorSteps was supplied. Keep the shot number, actor and dramatic action. Use 3–9 integer body keys {at,x,y,lean}, at 0 to 100 percent with gaps of at least 8, x -36…36 px, y -12…48 px down positive, lean -16…16 degrees. Neutral first and last keys, actual displacement in between. Limit translation to 80 px/s and rotation to 60 degrees/s at 24 fps. Preserve timing and emphasis where possible. If priorSteps is present preserve the same count and foot order. Use integer steps {foot,start,end,x,lift}, foot near or far, times 8–92 percent, duration at least 12 percent and 6 frames, gaps at least 4 percent. Change a foot x by 8–64 pixels within -64…64 and lift by 12–40 pixels. Both finish at zero. Never add steps.
+    Where available, projectedAxes gives [percent,shoulderCentreX,Y,tilt,hipCentreX,Y,tilt,nearPlantedAnkleX,farPlantedAnkleX]. Each row uses your original body track before pelvis fit. Clockwise tilts read left to right. Null tilt means the roots nearly coincide, null ankle means a swing. Check the path of the trunk over the changing support. These are drawing axes, not a mass or force estimate.
     legs lists the two real chains, near then far, as [hipX,hipY,ankleX,ankleY,upperLength,lowerLength]. samples gives [percent,originalY,minY,maxY] for the prior lean, x and steps before any optional pelvis fit. When minY exceeds maxY the prior lean, x or step must change. Plan enough clearance through the interpolation between keys. Legs cannot stretch and planted feet cannot slide. Keep the intended effort at this point in the text. The exact revised trajectory is rechecked at half frames.
     """
 }
@@ -12415,6 +12535,8 @@ struct DirectorClasp:Codable,Equatable,Sendable {
 /// file. It accepts no URL, raw pixel data, layer asset, or saved project.
 /// The unposed proof is a separate view of the paths, never a film layer.
 struct DirectorInkProof:Sendable {
+    // N-rooks lattice shared with stroke contribution measurements.
+    static let fineProjection=[8,1,13,5,10,3,15,6,9,0,12,4,11,2,14,7]
     enum Pass:Sendable {
         case focal,focalReview,pencilReview,eyeActing
         case proportion,character,detail,polish,planes,pen,retouch,selection,form,body,set,object,posture,grip,clasp,meeting,rehearsal,stride,expression,acting
@@ -12659,7 +12781,7 @@ struct DirectorInkProof:Sendable {
     fileprivate static func sheet(_ pass:Pass,_ fields:[DirectorScenery.ProductionContour],
                                   crop:Rect?=nil,background:String?=nil,plates:[Plate]?=nil,
                                   layers:[String]?=nil,legend:String,insetSize:Int=204,linePaper:Bool=false,
-                                  headKey:HeadKey?=nil,
+                                  headKey:HeadKey?=nil,requestedCrop:Bool=false,
                                   paintAt:(([Int16])->Void)?=nil,
                                   tile:(([UInt8])->Void)?=nil) throws -> Self? {
         try Task.checkCancellation()
@@ -12709,7 +12831,7 @@ struct DirectorInkProof:Sendable {
             }
         } else { area = .infinity }
         let order:[Int]
-        if area<600_000 { order=[8,1,13,5,10,3,15,6,9,0,12,4,11,2,14,7] }
+        if area<600_000 { order=Self.fineProjection }
         else if area<1_200_000 { order=[4,1,7,2,5,0,6,3] }
         else { order=[] }
         let across=order.isEmpty ? 2 : 1,down=order.isEmpty ? 2 : order.count
@@ -12859,7 +12981,9 @@ struct DirectorInkProof:Sendable {
                 guard ok else { return nil }
             }
         }
-        guard touched else { return nil }
+        // A deliberately selected blank detail is itself useful evidence
+        // (a missed mark). It must not suppress the rest of the sheet.
+        guard touched || (requestedCrop && linePaper && pass == .pencilReview && close) else { return nil }
         var rgb=[UInt8](repeating:0,count:width*height*3)
         for y in 0..<height {
             if y%32==0 { try Task.checkCancellation() }
@@ -13934,19 +14058,53 @@ struct DirectorInkProof:Sendable {
         let side=ceil(max(art.bounds.width,art.bounds.height)*1.12)
         guard side>=4,side<=1024 else { return nil }
         let crop=Rect(center:middle,size:Vec2(side,side))
-        var cells=[[UInt8]](),images=[Data]()
-        for stack in [fields,face] {
+        var cells=[[UInt8]](),images=[Data](),owners=[Int16]()
+        for (i,stack) in [fields,face].enumerated() {
             var rgb=[UInt8]()
-            guard let tile=try sheet(.detail,stack,crop:crop,legend:"",tile:{ rgb=$0 }),
+            let record:(([Int16])->Void)? = i==0 ? { owners=$0 } : nil
+            guard let tile=try sheet(.detail,stack,crop:crop,legend:"",paintAt:record,tile:{ rgb=$0 }),
                   tile.width==240,tile.height==240 else { return nil }
             cells.append(rgb)
             images.append(tile.png)
+        }
+        // The same aperture can miss its base because of its geometry
+        // or because a later shape was closed across the base. Separate
+        // those cases without inventing any construction marks.
+        let regions=try clearRegions(owners,in:crop,names:fields.indices.map { "path "+String($0) })
+        let paper=clearReport(regions)
+        var lower=""
+        let affected=DirectorDrawing.eyeUnderlay(head)
+        if !affected.isEmpty,let rows=head.eyeGroups {
+            var excluded=Set(head.faceMap?.lips ?? [])
+            for row in rows where row.count==4 && row[0]>=0 && (1...16).contains(row[1]) &&
+                (1...2).contains(row[2]) && row[0]<=fields.count-row[1]-row[2] {
+                excluded.formUnion(row[0]..<(row[0]+row[1]+row[2]))
+            }
+            let beneath=fields.indices.filter { !excluded.contains($0) }.map { fields[$0] }
+            let covers=affected.filter { !support.contains($0) }
+            let foreground=covers.map { fields[$0] }
+            if !foreground.isEmpty {
+                let prior=cells
+                for stack in [beneath,foreground] {
+                    var rgb=[UInt8]()
+                    guard let tile=try sheet(.detail,stack,crop:crop,legend:"",linePaper:true,tile:{ rgb=$0 }),
+                          tile.width==240,tile.height==240 else { break }
+                    cells.append(rgb)
+                    images.append(tile.png)
+                }
+                if cells.count==4 {
+                    lower="\nBottom left removes the previous eye, brow and static lip ranges. Bottom right isolates these stationary contours sampled beneath a misplaced opening: \(covers). All four panels are in register. Check which contours should reveal the face."
+                } else {
+                    cells=prior
+                    images=Array(images.prefix(2))
+                }
+            }
         }
         guard let (png,w,h)=try contactSheet(cells,images:images) else { return nil }
         let edges=[crop.minX,crop.minY,crop.maxX,crop.maxY].map(DirectorInk.coordinate)
         let brief="""
 
-        VISUAL PROOF. Check the eye registration on your current head. Left is all head paths in paint order before masking or animation, excluding separate speech cels. Right isolates only your declared faceSurface \(indexes) in the same order and crop, before other forms cover it. Compare the lids and visible irises against these planes as well as the hair and the facial turn. Use the measured support under each group. Both panels use original head coordinates [left,top,right,bottom] \(edges.joined(separator:" ")). Correct the eye groups or their ink in the requested JSON only.
+        VISUAL PROOF. Check the eye registration on your current head. Left is all head paths in paint order before masking or animation, excluding separate speech cels. Right isolates only your declared faceSurface \(indexes) in the same order and crop, before other forms cover it. Compare the lids and visible irises against these planes as well as the hair and the facial turn. Use the measured support under each group. Both panels use original head coordinates [left,top,right,bottom] \(edges.joined(separator:" ")). Correct the eye groups, their ink or the listed underlay only in the requested JSON.\(lower)\(paper)
         """
         return Self(.character,png,caption:brief,width:w,height:h)
     }
@@ -14150,7 +14308,8 @@ struct DirectorInkProof:Sendable {
         guard try compare(Rect(minX:0,minY:0,maxX:960,maxY:960)) else { return nil }
         let result=try weakEdges(tiles[0],tiles[1])
         let gaps=try emptySpans(owner,names:names)
-        var notes=""
+        let openings=try clearRegions(owner,in:Rect(minX:0,minY:0,maxX:960,maxY:960),names:names)
+        var notes=clearReport(openings)
         let r:Rect
         if let gap=gaps.first {
             func origin(_ x:Double) -> Double { max(0,min(480,4*((x-240)/4).rounded())) }
@@ -14168,6 +14327,10 @@ struct DirectorInkProof:Sendable {
                 }
                 #endif
             }
+        } else if let region=openings.first {
+            func origin(_ x:Double) -> Double { max(0,min(480,4*((x-240)/4).rounded())) }
+            let x=origin(region.sample.x),y=origin(region.sample.y)
+            r=Rect(minX:x,minY:y,maxX:x+480,maxY:y+480)
         } else if let result { r=result.rect }
         else {
             guard turns.contains(where:{ $0 != 0 }) else { return nil }
@@ -14489,6 +14652,19 @@ struct DirectorInkProof:Sendable {
             print("Online line rhythm · \(spans.count) measured intervals · \(spans.filter { $0.crest.allSatisfy { $0==nil } }.count) with two straight edges")
             #endif
         }
+        let crossings=try draft.crossings()
+        if !crossings.isEmpty {
+            notes+="\nTrue X crossings on your spines. Each entry gives a point on the paper then two line IDs with exact SLICE percentages. "+crossings.map { $0.witness(offset:offset) }.joined(separator:" · ")+". Follow each through the overlap. Keep deliberate crossings. Where a contour should stop behind another form, trim its hidden tail or split away the middle with SLICE. Judge the remaining thickness."
+            for item in crossings.prefix(3) where item.opening || item.distance<12 {
+                picks.append((item.point,item.opening ? 2.32 : 2.04))
+            }
+            #if ANIMUSE_GLM_LIVE
+            try GLM54LiveTest.checkCrossings(crossings,on:draft)
+            #endif
+        }
+        let placed=try draft.checkFields(knots,offset:offset,size:size)
+        notes+=placed.text
+        for end in placed.open { picks.append((end,2.18)) }
         var faceCheck=false
         if let face=draft.board.face {
             let marks=portraitLines(face,knots,offset:offset)
@@ -14502,7 +14678,8 @@ struct DirectorInkProof:Sendable {
         let receipt=" · \(flat.count) long straight strokes · \(pairs.count) close parallels · \(gaps.count) open ends near other lines · \(repeated.count) similar groups"
         // This only determines whether to show one more close-up of
         // the selected page. It cannot choose, modify or reject a line.
-        let inspect = faceCheck || !pairs.isEmpty || repeated.contains { $0.count>=5 } ||
+        let inspect = faceCheck || crossings.contains(where:\.opening) ||
+            !placed.open.isEmpty || !pairs.isEmpty || repeated.contains { $0.count>=5 } ||
             gaps.filter { $0.d>size*0.012 }.count>=4
         return PencilSurvey(picks:picks,notes:notes,receipt:receipt,inspectDetail:inspect)
     }
@@ -14591,6 +14768,39 @@ struct DirectorInkProof:Sendable {
         return Self(.pencilReview,png,caption:caption,width:w,height:h,paperWindows:boxes)
     }
 
+    /// Reserve at most one unassigned setting window for a compact
+    /// cluster of short curves with different inclinations. Without
+    /// this, both crops can land along the same long bundle of rails.
+    /// The artist's own choices always take precedence.
+    private static func compactWindow(_ draft:DirectorPencil.Sheet,
+                                      fields:[DirectorScenery.ProductionContour],size:Double) -> Rect? {
+        var marks=[(box:Rect,axis:Vec2)]()
+        for (i,line) in draft.strokes.enumerated() {
+            let b=fields[i].bounds
+            guard max(b.width,b.height)<size*0.16,
+                  let a=line.spine.first?.from,let z=line.spine.last?.to else { continue }
+            let d=z-a,n=d.length
+            guard n>0.01 else { continue }
+            // Double-angle representation identifies antiparallel
+            // strokes with one another, but distinguishes crossing ones.
+            let unit=d*(1/n)
+            marks.append((b,Vec2(unit.x*unit.x-unit.y*unit.y,2*unit.x*unit.y)))
+        }
+        var best=0.0,choice:Rect?
+        for item in marks {
+            var box=item.box,tensor=Vec2.zero,count=0
+            for mark in marks where mark.box.center.distance(to:item.box.center)<size*0.064 {
+                count+=1
+                tensor=tensor+mark.axis
+                box=box.union(mark.box)
+            }
+            guard count>=4,tensor.length<0.86*Double(count) else { continue }
+            let score=Double(count)-tensor.length*0.70
+            if score>best { choice=box;best=score }
+        }
+        return choice
+    }
+
     /// Locate the long sweeps, near-misses and close concentrations of
     /// ink in this drawing. Do not assume where a joint or feature is.
     /// The first panel keeps the whole silhouette available for context.
@@ -14627,6 +14837,12 @@ struct DirectorInkProof:Sendable {
         // Pick distinct regions. The second most frequent defect is
         // often in the same sleeve or contour as the first.
         let full=boxes.count
+        boxes+=draft.zoom
+        if draft.board.subject == .setting,draft.zoom.isEmpty,
+           let cluster=compactWindow(draft,fields:fields,size:size) {
+            let extent=max(cluster.width,cluster.height)
+            boxes.append(square(cluster.center,max(size*0.05,extent*1.25)))
+        }
         while boxes.count<4 {
             var high = -1.0,chosen:Vec2?
             for item in picks {
@@ -14646,12 +14862,15 @@ struct DirectorInkProof:Sendable {
         if draft.board.subject == .setting { caption+=" The opening stage is x 0…1920, y 0…1080. Overscan can be visible in this paper inspection." }
         for (i,box) in boxes.enumerated() {
             var rgb=[UInt8]()
-            guard let shot=try sheet(.pencilReview,fields,crop:box,background:"F9F9F9",legend:"",linePaper:true,tile:{ rgb=$0 }),
+            let directed=draft.zoom.contains(box)
+            guard let shot=try sheet(.pencilReview,fields,crop:box,background:"F9F9F9",legend:"",linePaper:true,
+                                     requestedCrop:directed,tile:{ rgb=$0 }),
                   shot.width==240,shot.height==240 else { return nil }
             cells.append(rgb)
             images.append(shot.png)
             let bounds=[box.minX,box.minY,box.maxX,box.maxY].map { Int($0) }
             caption+="\nPencil panel \(i) "+["upper left","upper right","lower left","lower right"][i]+" bounds "+String(describing:bounds)
+            if directed { caption+=" · detail you selected" }
             if i != 0 && !(tall && i==2) && !(wide && i==1) {
                 let ids=fields.indices.filter { k in
                     let b=fields[k].bounds
@@ -14992,6 +15211,19 @@ extension DirectorDetail.Window {
         print("Online portrait paint index · \(studies.map { $0.targets.count }) editable · \(studies.map { $0.removable.count }) removable")
         #endif
         return PortraitPage(proof:pair.proof,slots:pair.slots,studies:studies,text:text)
+    }
+
+    /// Turn a newly painted head back into the same paper space for
+    /// colour correction. No retained shot, external asset or past answer
+    /// can supply this picture. Include the actual lids, washes and layers.
+    func toneView(_ proposal:DirectorDetail) throws -> DirectorInkProof? {
+        let area=try located(proposal)
+        let result=try area.applied(proposal)
+        guard let head=result.pieces.first(where:{ $0.part=="头" }) else { return nil }
+        let entries=result.pieces.map { ($0.part,$0.paths,$0.cel,$0.washes) }
+        let gauge=try DirectorFinish.InkGauge(entries,closed:result.mouths.first,
+                                              irises:DirectorFinish.apertures(head,profile:try result.checked().guide))
+        return try area.view(.detail,gauge,head)
     }
 
     func initialView() throws -> DirectorInkProof? {

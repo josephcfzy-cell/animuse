@@ -1682,7 +1682,7 @@ struct DirectorBoard: Codable, Equatable {
         if shots.contains(where:{ $0.moves.indices.contains(actor) && $0.moves[actor]=="扑跃" }) {
             text += "\nFor a jumping biped, supply separate near and far legs with limb:[kneeX,kneeY,ankleX,ankleY,toeX,0]. Place both soles at y=0 with visible foot length, ankles above toes and knees slightly bent. Give both non-supporting arms explicit elbow, wrist and palm landmarks for the launch swing. Keep the drawing in neutral stance."
         }
-        if needsPerformanceSupport(actor) { text += "\nThe requested body motion needs a standing biped with explicit near and far three-bone legs, both toe endpoints at ground level, natural knee bend and six limb integers for each leg. Leave enough knee flexion to reach the planned steps without stretching. Keep hips above ankles and knees inside the leg silhouettes. Draw both arms separately above the ground and a visible torso/head. No tail or quadrupedal support." }
+        if needsPerformanceSupport(actor) { text += "\nYour body track requires BOTH 近腿 and 远腿 to carry limb:[kneeX,kneeY,ankleX,ankleY,toeX,0]. Six integers on each leg, both ends on the actual soles at ground level. Use the bent or stretched pose you designed. Leave enough knee flexion to reach the planned steps without stretching. Keep hips above ankles and knees inside the leg silhouettes. Draw both arms separately above the ground and a visible torso/head. No tail or quadrupedal support." }
         // Give the artist the largest demands in stage pixels before the
         // first drawing. Keep directions independent of dialogue and names.
         let motions = shots.compactMap { shot in
@@ -1791,7 +1791,13 @@ struct DirectorBoard: Codable, Equatable {
     }
 
     private func requireDrawnFeet(_ actor:Int,parts:[DirectorPart],pieces:[DirectorDrawing.Piece]=[]) throws {
-        guard needsDrawnFeet(actor),DirectorPartLayout.issuedOrder(parts) else { return }
+        let contact=needsDrawnFeet(actor)
+        // A stationary actor can carry a body track without a walking
+        // or footwork request. When such a track needs a missing support
+        // chain, try registering the existing shoe before asking for a
+        // complete new leg. Keep the original allowance for lifted toes.
+        let registerOnly = !contact && !pieces.isEmpty && issuedBindings==true && needsPerformanceSupport(actor)
+        guard contact || registerOnly,DirectorPartLayout.issuedOrder(parts) else { return }
         let feet=["近腿","远腿"]
         let missing=feet.filter { name in !parts.contains(where:{ $0.joint==name }) }
         guard missing.isEmpty else {
@@ -1807,6 +1813,7 @@ struct DirectorBoard: Codable, Equatable {
             let bounds=part.art.bounds
             let chain=part.limb
             let toe=chain?.end
+            if registerOnly,let toe,abs(toe.y)<=8 { continue }
             var report=[String]()
             if let limb=chain,let toe {
                 if abs(toe.y)>1 { report.append("脚尖偏离地面") }
@@ -1879,6 +1886,7 @@ struct DirectorBoard: Codable, Equatable {
             faults.append(detail+"。"+report.joined(separator:"、")+advice)
             layers.append(part.joint)
             #if ANIMUSE_GLM_LIVE
+            if registerOnly { print("Online standing support · \(part.joint) · \(bindings[part.joint]?.count ?? 0) supported positions") }
             print("Online foot registration · \(part.joint) · sole y \(ink) · toe \(tip) · \(seats[part.joint]?.count ?? 0) samples · \(report.joined(separator:" / "))")
             #endif
         }
@@ -5441,7 +5449,7 @@ struct DirectorService {
     /// spent the first of two attempts a drawing that then broke a real rule on
     /// the second had no chance left (2026-12-19, a leg with two packed contours).
     func ask<T:Decodable>(_ type:T.Type, system:String, input:String, reviewPNGs:[Data] = [],
-                          inkView:DirectorInkProof?=nil,
+                          inkView:DirectorInkProof?=nil,headPaper:DirectorDetail.Window?=nil,
                          groundFeet:Bool = false,finishInk:Bool = false,detailInk:Bool=false,separateGrip:Bool=false,focalInk:Bool=false,
                          headTurns:[Int]=[],headYaw:Int?=nil,setCuts:[Range<Int>]=[],setReview:String?=nil,
                          revision:DirectorStoryReview.LocalRevision? = nil,novelLayout:Bool=false,
@@ -5638,7 +5646,7 @@ struct DirectorService {
         var bindingOffered=false,footOffered=false,legRequests=0,graded=[String:Int](),bridged=Set<String>()
         var facialChecks=0
         var objectSeen=false
-        var eyeSupportSeen=false,seamProofSeen=false
+        var eyeSupportSeen=false,seamProofSeen=false,toneSeen=false
         var previous:T?
         var reference=""
         #if ANIMUSE_GLM_LIVE
@@ -5751,6 +5759,14 @@ struct DirectorService {
                !object.operates,let page=try DirectorInkProof.material(object),page.pass == .object {
                 proof=page
                 objectSeen=true
+            }
+            if glm,inspectOwnInk,protocolClass==nil,reviewPNGs.isEmpty,
+               !toneSeen,proof==nil,attempt>1,heldStrokes==nil,let headPaper,
+               case let .detailSection(section)?=correction,section.valuePass,
+               let paint=previous as? DirectorDetail,let page=try? headPaper.toneView(paint) {
+                proof=page
+                toneSeen=true
+                request.user+="\nCurrent head paint for a local value correction. Check the lit and shaded areas against your pose. Keep the locked contours and correct only the stated field."
             }
             // A pencil for an earlier pass cannot show misplaced colour
             // or a mistaken eye index. Inspect this answer in isolation.
@@ -6110,6 +6126,7 @@ struct DirectorService {
                           Set(raw.keys).isSubset(of:fields),
                           raw["reveal"]==nil || raw["reveal"] is [Int],
                           raw["keep"] is [Int],raw["opacity"]==nil || raw["opacity"] is [[Int]],
+                          raw["falloff"]==nil || raw["falloff"] is [[Int]],
                           let rows=raw["redraw"] as? [[String:Any]],rows.count<=10,
                           rows.allSatisfy({ entry in
                               let keys=Set(entry.keys)
@@ -6119,7 +6136,7 @@ struct DirectorService {
                               if keys.contains("shifts"),entry["shifts"] as? [[Int]] == nil { return false }
                               return !keys.contains("reach") || entry["reach"] is [Int]
                           }) else {
-                        let extra=setForm ? "仅透光复核可附 opacity。指定运动主体复核时另交 reveal。" : "联动组的一个可用 ID 可用 shifts 整数三元组数组代替 path。自由手臂有标明范围时还可以用 reach 两项整数增量。"
+                        let extra=setForm ? "仅透光复核可附 opacity，标出 radial 时可附 falloff。指定运动主体复核时另交 reveal。" : "联动组的一个可用 ID 可用 shifts 整数三元组数组代替 path。自由手臂有标明范围时还可以用 reach 两项整数增量。"
                         throw DirectionFailure("轮廓复核请交 redraw 和 keep 两个数组。redraw 中每项只写 id 和 path。keep 只填整数编号。"+extra)
                     }
                 }
@@ -6155,8 +6172,13 @@ struct DirectorService {
                 if pencil,correction==nil {
                     guard document.count<=40_000,
                           let raw=try JSONSerialization.jsonObject(with:document) as? [String:Any],
-                          Set(raw.keys).isSubset(of:["lines","fields"]),raw["lines"] is [String] else {
+                          Set(raw.keys).isSubset(of:["lines","fields","magnify"]),raw["lines"] is [String] else {
                         throw DirectionFailure("手绘线稿请交 lines 字符串数组，每项一笔带色号的线。起稿如需局部坐标可另交 fields。")
+                    }
+                    if let selection=raw["magnify"] {
+                        guard inkView==nil,selection is [[Int]] else {
+                            throw DirectionFailure("magnify 只用于布景起稿，填 [中心横坐标,中心纵坐标,边长] 的数组。")
+                        }
                     }
                     if let sample=raw["fields"] {
                         guard inkView==nil,let frames=sample as? [[String:Any]],frames.count<=24,
@@ -6472,13 +6494,23 @@ struct DirectorService {
                         baseAccepted=true
                         let reviewInput=scenery ? (setReview ?? input) : input
                         var ticket=proof,protected=false
+                        #if ANIMUSE_GLM_LIVE
+                        // confirm() checks the exact response. Keep a second
+                        // receipt for the constrained pivots handed to all
+                        // subsequent drawing passes, even without a close-up.
+                        if drawing {
+                            let bound=try proof.medium.proof(value)
+                            try await GLM54LiveTest.shared.verifyBindings(proof,bound:bound)
+                            ticket=bound
+                        }
+                        #endif
                         if scenery,let sheet=DirectorInsertDrawing.Sheet(value),
                            let study=try await insertPass(value,sheet:sheet,input:reviewInput,proof:proof,validate:validate) {
                             value=study.0
                             ticket=study.1
                         }
                         if detailInk,let area=DirectorDetail.Window(value,turns:headTurns,yaw:headYaw),
-                           let study=try await detailPass(value,area:area,input:input,proof:proof,focalInk:focalInk,validate:validate) {
+                           let study=try await detailPass(value,area:area,input:input,proof:ticket,focalInk:focalInk,validate:validate) {
                             value=study.0
                             ticket=study.1
                             protected=true
@@ -6847,6 +6879,11 @@ struct DirectorService {
                         reference=data
                         if case .eyeBinding=site {
                             hint="\nInspect your eye indices, revise only the affected eye ink if needed or explicitly request a redraw. Measured issue: "+reason
+                        } else if case let .detailSection(section)=site,section.valuePass {
+                            hint="\nRevise only this illumination. "+reason
+                            #if ANIMUSE_GLM_LIVE
+                            print("Online local value request · registered head · \(data.utf8.count) bytes of original drawing")
+                            #endif
                         } else { hint="\nCorrect only the requested unit. Validation feedback: "+reason }
                         let note=(localPoses ? "模型局部修正 · " : "模型局部重画 · ")+site.label
                         trace.step(note)
@@ -8889,6 +8926,7 @@ extension DirectorService {
         if linked>0 { message+="，联动调整 \(linked) 组" }
         else { message+="，保留 \(issued.keep.count) 笔" }
         if let changed=issued.opacity,!changed.isEmpty { message+="，调整 \(changed.count) 处透光" }
+        if let falloff=issued.falloff,!falloff.isEmpty { message+="，调整 \(falloff.count) 处渐变范围" }
         if let exposure { message+=" · "+exposure }
         trace.step(message)
         await inkReport?(message)
@@ -9001,7 +9039,9 @@ extension DirectorService {
         guard CloudWire.GLM54Messages.matches(wire,url,model),protocolClass==nil else { return nil }
         let name=board.label
         do {
-            let issued=try await ask(DirectorPencil.self,system:board.rules,input:brief) { study in
+            let focus=inspectOwnInk && board.subject == .setting ? DirectorPencil.Board.focusRule : ""
+            let issued=try await ask(DirectorPencil.self,system:board.rules()+focus,input:brief) { study in
+                if focus.isEmpty,study.magnify != nil { throw DirectionFailure("请省略 magnify。") }
                 _=try study.sheet(board)
             }
             try Task.checkCancellation()
@@ -9015,11 +9055,15 @@ extension DirectorService {
             if inspectOwnInk,let direction=board.alternative {
                 do {
                     trace.step(name+" · 独立构图")
-                    let take=try await ask(DirectorPencil.self,system:board.rules+direction,input:brief) { study in
+                    let take=try await ask(DirectorPencil.self,system:board.rules(fieldStudy:true)+direction,input:brief) { study in
                         _=try study.sheet(board)
                     }
                     try Task.checkCancellation()
                     let other=try take.sheet(board)
+                    if !other.localFields.isEmpty {
+                        let placed=other.strokes.filter { $0.field != nil }.count
+                        trace.step(name+"独立稿 · \(other.localFields.count) 个自定画板，\(placed) 笔局部线条")
+                    }
                     #if ANIMUSE_GLM_LIVE
                     try await GLM54LiveTest.shared.checkPencilEdges(other)
                     try await GLM54LiveTest.shared.confirmAlternative(paper,other)
@@ -9306,7 +9350,7 @@ extension DirectorService {
         do {
             let initial=original.firstPaint
             let view=inspectOwnInk ? try inkStudy ?? initial.initialView() : nil
-            issue=try await ask(DirectorDetail.self,system:initial.prompt,input:initial.input(input),inkView:view) { drawing in
+            issue=try await ask(DirectorDetail.self,system:initial.prompt,input:initial.input(input),inkView:view,headPaper:initial) { drawing in
                 let updated=try initial.applied(drawing)
                 do { try validate(updated.originalType(T.self)) }
                 catch let failure as DirectionFailure {

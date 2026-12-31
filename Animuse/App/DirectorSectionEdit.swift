@@ -350,3 +350,37 @@ extension DirectorSectionEdit {
         canvas.layers[parent].anchors=anchors
     }
 }
+
+/// In-plane axes from the four attachments chosen for this character.
+/// A single shared roll moves both axes together. It cannot change the
+/// contrast of their angles. The projections are not a centre of mass.
+struct DirectorPoseAxes:Sendable {
+    let shoulders,hips:[Vec2]
+
+    init?(_ pivots:[String:Vec2]) {
+        guard let a=pivots["近臂"],let b=pivots["远臂"],
+              let c=pivots["近腿"],let d=pivots["远腿"],
+              [a,b,c,d].allSatisfy({ $0.x.isFinite && $0.y.isFinite && abs($0.x)<10_000 && abs($0.y)<10_000 })
+        else { return nil }
+        shoulders=[a,b];hips=[c,d]
+    }
+
+    /// Each triplet gives midpoint x,y and clockwise degrees in the
+    /// drawing, with the axis read left to right. Coincident projections
+    /// have no measurable angle. Avoid unstable readings in profile.
+    func project(lean:Double=0,offset:Vec2 = .zero) -> [Int?] {
+        func read(_ pair:[Vec2]) -> [Int?] {
+            let a=pair[0].rotated(by:lean*Angle.deg2rad)+offset
+            let b=pair[1].rotated(by:lean*Angle.deg2rad)+offset
+            let centre=(a+b)*0.5,d=b.x>=a.x ? b-a : a-b
+            let tilt=d.length<2 ? nil : Int((atan2(d.y,d.x)*180/Double.pi).rounded())
+            return [Int(centre.x.rounded()),Int(centre.y.rounded()),tilt]
+        }
+        return read(shoulders)+read(hips)
+    }
+
+    var note:String {
+        let values=project().map { $0.map(String.init) ?? "?" }.joined(separator:",")
+        return "\nPose axes from your actual arm and leg pivots. [shoulder midpoint x,y,tilt,hip midpoint x,y,tilt] [\(values)]. Tilts are clockwise degrees from left to right, ? for a collapsed projection. Follow the gesture from the shoulder line through the pelvic line into the painted support. Check whether the overlap, compression and hang of the clothes carry this weight. Respect deliberate symmetry, perspective and locked bindings."
+    }
+}

@@ -237,6 +237,21 @@ struct DirectorPart: Codable {
             return Self.clearance(Array(shapes.prefix(eye-pupil)),Array(shapes.suffix(brow)),boxGap:gap)
         }
 
+        /// A foreshortened or nearly closed eye can have a long, narrow
+        /// opening. Measure the white and moving iris in the artist's own
+        /// contours before requesting a larger lid. The preliminary pass
+        /// also runs before withApertures installs a valid clipping mask.
+        static func readableOpening(_ frame:Rect,drawn:[VectorShape],moving:Int,direct:Bool) -> Bool {
+            guard frame.width>=3 else { return false }
+            if frame.height>=3 { return true }
+            guard direct,movingCounts.contains(moving),moving<drawn.count else { return false }
+            let white=DirectorInk.paintBox([drawn[drawn.count-moving-1]])
+            guard white.height>1,white.width>1,
+                  let travel=DirectorDrawing.Speaking.PupilTravel(art:VectorArt(shapes:drawn),
+                      count:moving,allowClip:true),travel.radius>0 else { return false }
+            return true
+        }
+
         func boxes(in art:VectorArt) -> (eye:Rect,brow:Rect)? {
             guard let range = range(in:art) else { return nil }
             let shapes = art.shapes[range]
@@ -303,8 +318,11 @@ struct DirectorPart: Codable {
             guard let (eye,brow)=group.boxes(in:art),!eye.isEmpty,!brow.isEmpty else {
                 return (nil,"第 \(i+1) 组眼眉未形成完整轮廓。",i)
             }
-            guard eye.width>=3,eye.height>=3 else {
-                return (nil,"第 \(i+1) 组固定眼形为 \(value(eye.width))×\(value(eye.height))，宽和高都应至少 \(value(3))。",i)
+            let drawn=Array(art.shapes[range].prefix(group.eye))
+            guard EyeGroup.readableOpening(eye,drawn:drawn,moving:group.pupil,direct:group.inkBounds==true) else {
+                let exception=group.inkBounds==true && group.pupil>0 ?
+                    "眯起的眼可更低，让眼白开口宽高均超过 \(value(1))，虹膜中心在内，至少露出四成且仍有移动余量。" : ""
+                return (nil,"第 \(i+1) 组固定眼形为 \(value(eye.width))×\(value(eye.height))，宽和高通常都应至少 \(value(3))。"+exception,i)
             }
             let distance=group.clearance(in:art,eye:eye,brow:brow)
             guard distance>=0 else {
@@ -315,7 +333,7 @@ struct DirectorPart: Codable {
             }
             occupied.formUnion(range)
             boxes.append(eye)
-            let ink=VectorArt(shapes:Array(art.shapes[range].prefix(group.eye)))
+            let ink=VectorArt(shapes:drawn)
             let moving=DirectorDrawing.Speaking.PupilTravel(art:ink,count:group.pupil) != nil
             if strict,!moving,group.pupil>0,movementFault==nil {
                 let start=group.first+group.eye-group.pupil
@@ -1248,7 +1266,7 @@ enum DirectorPen {
     For character pieces.paths only, five compact native brushes may replace the ENTIRE M...Z path. Each quoted row still makes ONE editable contour. Six hex digits then a command and space-separated numbers, no trailing Z:
     B x0 y0 cx cy x1 y1 width: a double-tapered quadratic. Width at the middle 0.25–24. Keep the control between ends along the stroke.
     P x0 y0 cx cy x1 y1 width [peak lift] pressure stroke with tapered ends. As for B, optionally append BOTH peak position 25–75 percent and lift 0–10. Defaults 50 and 5 when both omitted. Vary pressure to suit the form.
-    A x0 y0 x1 y1 above below: a lens-shaped contour from left to right corner, span at least four units. Heights 1–40 above and below the chord.
+    A x0 y0 x1 y1 above below: join two pointed ends with two cubic edges. On this precise drawing paper either direction works. Horizontal span ≥0.5, heights 0–40 above and below the chord, at least 0.25 in total. Zero makes one edge straight.
     E cx cy rx ry: ellipse at the given center with radii 0.25–80.
     S x0 y0 x1 y1 ...: interpolate a closed smooth plane through 4–12 distinct x y points in order. Do not repeat the first. Use M/L/Q/C paths for corners. Preserve indices for eyes, hair, limbs and cel fills. Mouth poses and hidden paint use the same brush grammar.
     """
@@ -1315,7 +1333,18 @@ enum DirectorPen {
             try emit("Q",b+normal,c)
             try emit("Q",b-normal,a)
         case "A":
-            guard v.count==6,v[2]-v[0]>=4,(1...(40*zoom)).contains(v[4]),(1...(40*zoom)).contains(v[5]) else { throw bad }
+            guard v.count==6 else { throw DirectionFailure("A 绘制两端收尖的曲面。请给 x0 y0 x1 y1、上方高度和下方高度共六项。") }
+            if precise {
+                // x(t) is strictly monotone in either direction. The
+                // curves therefore cannot exchange sides when either
+                // height tends to zero. Preserve the issued winding.
+                guard abs(v[2]-v[0])>=0.5,(0...(40*zoom)).contains(v[4]),(0...(40*zoom)).contains(v[5]),
+                      v[4]+v[5]>=0.25 else {
+                    throw DirectionFailure("A 的水平跨度为 \(abs(v[2]-v[0]))，需至少 0.5。上下高度 \(v[4])、\(v[5]) 各需 0…\(Int(40*zoom))，合计至少 0.25。高度写相对端点连线的距离。")
+                }
+            } else {
+                guard v[2]-v[0]>=4,(1...40).contains(v[4]),(1...40).contains(v[5]) else { throw bad }
+            }
             let left=Vec2(v[0],v[1]),right=Vec2(v[2],v[3])
             // The two cubic handles contribute 3/4 of the height at t=1/2.
             // Linear x along the chord keeps tilted lids from crossing.
@@ -2158,7 +2187,8 @@ struct DirectorDrawing:Decodable {
             let gap=source.directPaths ? DirectorPart.EyeGroup.clearance(Array(drawn.dropLast(moving)),marks,boxGap:space) : space
             guard !head.isEmpty, !eye.isEmpty, !brow.isEmpty,
                   head.contains(Vec2(all.minX,all.minY)), head.contains(Vec2(all.maxX,all.maxY)),
-                  eye.width >= 3, eye.height >= 3, eye.width <= head.width*0.42, eye.height <= head.height*0.4,
+                  DirectorPart.EyeGroup.readableOpening(eye,drawn:drawn,moving:moving,direct:source.directPaths),
+                  eye.width <= head.width*0.42, eye.height <= head.height*0.4,
                   brow.width <= head.width*0.55, brow.height <= head.height*0.22,
                   abs(brow.center.x-eye.center.x) <= max(eye.width,brow.width)*0.6,
                   gap >= 0, eye.maxY < mouths.minY else { return nil }
@@ -3308,9 +3338,11 @@ struct DirectorDrawing:Decodable {
                 }
                 cursor+=1
             }
-            // The major silhouette occupies >=72%. A continuous 30%
-            // patch must therefore be on it, not a detached swatch.
-            guard cells.count>=2*minimum,cells.count*100>=30*visible else { continue }
+            // A wash still needs a single large continuous patch. A hard
+            // cel division can be shorter only on a verified main surface:
+            // the caller has already excluded every detached component.
+            let broad=cells.count*100>=30*visible
+            guard cells.count>=2*minimum,broad || celEdges else { continue }
             cells.sort { luma[$0]==luma[$1] ? $0<$1 : luma[$0]<luma[$1] }
             guard let a=threshold(cells),let b=threshold(Array(cells.reversed())),
                   let dark=grid[a],let light=grid[b] else { continue }
@@ -3323,7 +3355,7 @@ struct DirectorDrawing:Decodable {
             }
             let separated=difference>=separation && distinct(dark,light)
             var sharp=0
-            if celEdges,separated,edges<4*scale {
+            if celEdges,separated,!broad || edges<4*scale {
                 // A deliberate cel cut can be too abrupt to qualify as
                 // a ramp. Require the two *actual* substantial patches
                 // to meet. A bright fleck, a line over the skin, a gap
@@ -3351,7 +3383,7 @@ struct DirectorDrawing:Decodable {
                     if sharp>0 { edges=sharp+soft }
                 }
             }
-            let valid=separated && edges>=4*scale
+            let valid=separated && edges>=4*scale && (broad || sharp>=4*scale)
             let found=RampEvidence(path:path,area:cells.count,difference:max(0,difference),crossings:edges,
                                    accepted:valid,lower:luma[a],upper:luma[b],sharp:sharp)
             if valid { return found }
@@ -3553,15 +3585,16 @@ struct DirectorDrawing:Decodable {
             // gradient can fragment its path-ID map without erasing
             // the transition. Group only the exposed paint explicitly
             // declared by this artist, never similar colours on hair,
-            // eyes, garments or the background. Keep the full area,
-            // separation and transition requirements of a single wash.
+            // eyes, garments or the background. The biggest connected
+            // silhouette determines eligibility, even under occlusion.
             if part.joint=="头",part.inkIndex != nil,let face=part.inkFace,
-               face.faceSurface.count>1,scale>1 {
+               face.faceSurface.count>1,scale>1,let main=proof.visibleArea.firstIndex(of:proof.largest) {
                 let ids=Set(face.faceSurface)
                 var material=Array(repeating:-1,count:grid.count),sources=Set<Int>()
-                for cell in frontIDs.indices where grid[cell] != nil {
+                var colour=[Int:[Int]]()
+                for cell in frontIDs.indices where proof.region[cell]==main {
                     let j=frontIDs[cell]
-                    guard painter.indices.contains(j) else { continue }
+                    guard let paint=grid[cell],painter.indices.contains(j) else { continue }
                     let m=painter[j]
                     guard m.layer==part.joint,m.structural,ids.contains(m.slot) else { continue }
                     let x=(Double(cell%side)+0.5)/Double(side),y=(Double(cell/side)+0.5)/Double(side)
@@ -3569,6 +3602,15 @@ struct DirectorDrawing:Decodable {
                     guard m.contains(p,includeEdge:false) else { continue }
                     material[cell]=0
                     sources.insert(m.slot)
+                    colour[m.slot,default:[]].append(paint.lightness)
+                }
+                if !colour.isEmpty {
+                    let values=colour.keys.sorted().prefix(12).compactMap { id -> String? in
+                        guard let row=colour[id],!row.isEmpty else { return nil }
+                        let median=row.sorted()[row.count/2]
+                        return "#\(id) \(row.count) / \(Int((Double(median)/100).rounded()))"
+                    }
+                    grading+=" 主轮廓上可见的脸部色面按笔号、露出格数 / 亮度中值列出 "+values.joined(separator:", ")+"。全头可见 \(seen) 格，每个独立亮暗面至少 \(minimum) 个相连格。"
                 }
                 if sources.count>1 {
                     let joint=rampEvidence(grid,surface:material,side:side,minimum:minimum,visible:seen,scale:scale,
@@ -3576,7 +3618,8 @@ struct DirectorDrawing:Decodable {
                     #if ANIMUSE_GLM_LIVE
                     print("Online face surface values · \(sources.count) submitted layers · \(joint.area)/\(seen) joined · separation \(joint.difference)/100 · \(joint.crossings) transitions · \(joint.sharp) cel edges · accepted \(joint.accepted)")
                     if joint.accepted {
-                        guard joint.area*100>=30*seen,joint.difference>=1300,joint.crossings>=4*scale,
+                        guard joint.area>=2*minimum,joint.area*100>=30*seen || joint.sharp>=4*scale,
+                              joint.difference>=1300,joint.crossings>=4*scale,
                               (0...joint.crossings).contains(joint.sharp),
                               sources.isSubset(of:ids),joint.lower+1300<=joint.upper else { throw DirectorInk.required }
                     }
@@ -3596,7 +3639,7 @@ struct DirectorDrawing:Decodable {
                     #endif
                     if ramp.accepted { return seen }
                     let measured=String(format:"%.2f",Double(ramp.difference)/100)
-                    grading="\(source.layer) 第 \(source.slot+1) 笔渐变有 \(ramp.area)/\(seen) 个可见采样点。去掉遮挡后，两端各至少 \(minimum) 点的大色面实测亮度差 \(measured)/255，至少需 13，过渡相邻点对 \(ramp.crossings)，至少需 \(4*scale)。这是成画上的测量，端色本身需要留够余量。"
+                    grading+="\(source.layer) 第 \(source.slot+1) 笔渐变有 \(ramp.area)/\(seen) 个可见采样点。去掉遮挡后，两端各至少 \(minimum) 点的大色面实测亮度差 \(measured)/255，至少需 13，过渡相邻点对 \(ramp.crossings)，至少需 \(4*scale)。这是成画上的测量，端色本身需要留够余量。"
                 }
             }
             // A coat or a lock can completely cover its owner's paint.
@@ -5625,6 +5668,40 @@ struct DirectorDrawing:Decodable {
             }
             return report
         }
+    }
+
+    /// Identify the actual lower contours exposed under a misplaced
+    /// opening. These are the only additional contours the artist may
+    /// address while correcting the eye group. Keep moving locks, speech
+    /// and all eye groups independent, even when they happen to overlap.
+    static func eyeUnderlay(_ head:Piece) -> [Int] {
+        guard head.part=="头",head.directPaths,head.inkFailure==nil,
+              let map=head.faceMap,!map.faceSurface.isEmpty,
+              let rows=head.eyeGroups,(1...2).contains(rows.count) else { return [] }
+        let art=DirectorPart("",0,0,head.paths.joined(separator:"\n")).art
+        guard art.shapes.count==head.paths.count,
+              (map.faceSurface+map.lips).allSatisfy(art.shapes.indices.contains) else { return [] }
+        var groups=[DirectorPart.EyeGroup](),excluded=Set(map.lips)
+        for row in rows {
+            guard row.count==4 else { return [] }
+            let group=DirectorPart.EyeGroup(first:row[0],eye:row[1],brow:row[2],pupil:row[3])
+            guard let range=group.range(in:art) else { return [] }
+            groups.append(group)
+            excluded.formUnion(range)
+        }
+        var allowed=Set<Int>()
+        for (i,group) in groups.enumerated() where group.pupil>0 {
+            let opening=group.first+group.eye-group.pupil-1
+            let skip=excluded.union(group.first..<art.shapes.count)
+            let seat=LipSeat(art,planes:map.faceSurface,excluding:skip,fit:.init(scale:1,dx:0,dy:0))
+            let missed=seat.survey([art.shapes[opening]],label:"",trace:false,eye:i) { allowed.formUnion($0) }
+            if missed != nil { allowed.formUnion(map.faceSurface.filter { $0<group.first }) }
+        }
+        for lock in head.hair ?? [] {
+            guard lock.count>=2,head.paths.indices.contains(lock[0]),lock[1]>0,lock[1]<=head.paths.count-lock[0] else { return [] }
+            excluded.formUnion(lock[0]..<(lock[0]+lock[1]))
+        }
+        return allowed.subtracting(excluded).sorted()
     }
 
     static func checkBaseFace(_ parts:[Piece],bank:[[String]]?) throws {
@@ -8207,6 +8284,33 @@ extension DirectorScenery {
         return (targets,notes,coverage,example)
     }
 
+    /// A fully opaque radial wash can show a hard contour while its
+    /// intended last colour is outside the path. Report the paint at the
+    /// real edge. Only the model can choose whether that edge is wanted.
+    private static func radialReadback(_ mark:ProductionContour,light:Piece.Light,
+                                       name:String,alpha:[Int]) throws -> String? {
+        guard let radial=light.radial,radial.count==3,light.field==nil,mark.radial,
+              let centre=mark.startPoint,mark.radius>0 else { return nil }
+        let b=mark.pigmentBox.isEmpty ? mark.bounds : mark.pigmentBox
+        guard b.width>=0.001,b.height>=0.001 else { return nil }
+        var reach=[Int](),opacity=[Int]()
+        for line in mark.lines {
+            try Task.checkCancellation()
+            for (a,z) in zip(line,line.dropFirst()) {
+                for p in [a,a.lerp(z,0.5)] where (0...1920.0).contains(p.x) && (0...1080.0).contains(p.y) {
+                    let relative=Vec2((p.x-b.minX)/b.width,(p.y-b.minY)/b.height)
+                    let t=relative.distance(to:centre)/mark.radius
+                    guard t.isFinite else { return nil }
+                    reach.append(Int((100*min(200,t)).rounded()))
+                    opacity.append(Int((100*mark.color(p).a).rounded()))
+                }
+            }
+        }
+        guard let lo=reach.min(),let hi=reach.max(),let faint=opacity.min(),let dense=opacity.max() else { return nil }
+        let bounds=[b.minX,b.minY,b.maxX,b.maxY].map { Int($0.rounded()) }
+        return "\(name)#\(light.path) radial \(radial), bounds \(bounds), stop opacity \(alpha), edge reaches \(lo)…\(hi)% of radius, edge opacity \(faint)…\(dense)%"
+    }
+
     /// A valid foreground silhouette can still expose the drawing
     /// behind it through low alpha. Trace actual transmission through
     /// plates in painter order. Sample the remote marks themselves so
@@ -8220,8 +8324,8 @@ extension DirectorScenery {
             var lowX=1920,lowY=1080,highX=0,highY=0
             var sampleCount=0
         }
-        var candidates=[Window]()
-        for i in plates.indices where i>0 {
+        var candidates=[Window](),discs=[Target]()
+        for i in plates.indices {
             let plate=plates[i]
             guard let layer=pieces.firstIndex(where:{ $0.name==plate.name }),
                   pieces[layer].paths.count==plate.ink.count,let lights=pieces[layer].lights else { continue }
@@ -8234,11 +8338,15 @@ extension DirectorScenery {
                     levels.append(stop.alpha ?? linear)
                 }
                 levels.append(b)
-                guard levels.contains(where:{ $0<85 }) else { continue }
+                if discs.count<8,let radial=light.radial,
+                   let note=try Self.radialReadback(plate.ink[light.path],light:light,name:plate.name,alpha:levels) {
+                    discs.append(.init(layer:layer,light:slot,values:levels,notes:note,radial:radial))
+                }
+                guard i>0,levels.contains(where:{ $0<85 }) else { continue }
                 candidates.append(.init(layer:layer,light:slot,plate:i,row:light.path,alpha:levels))
             }
         }
-        guard !candidates.isEmpty else { return [] }
+        guard !candidates.isEmpty || !discs.isEmpty else { return [] }
         // Sample a bounded number of stations per mark. If a nearer
         // plane or the same layer already blocks the ray, it is not
         // an opportunity to change the covering stroke's opacity.
@@ -8314,7 +8422,14 @@ extension DirectorScenery {
         }
         #if ANIMUSE_GLM_LIVE
         print("Online transmission · \(out.count) front fills exposing rear marks · \(out.map(\.values))")
+        print("Online radial boundaries · \(discs.count) · \(discs.filter { $0.values.allSatisfy { $0==100 } }.count) opaque at every stop")
         #endif
+        for disc in discs {
+            if let i=out.firstIndex(where:{ $0.layer==disc.layer && $0.light==disc.light }) {
+                out[i] = .init(layer:disc.layer,light:disc.light,values:disc.values,
+                               notes:out[i].notes+" · "+disc.notes,radial:disc.radial)
+            } else { out.append(disc) }
+        }
         return out
     }
 
@@ -8346,6 +8461,105 @@ extension DirectorScenery {
         }
     }
 
+    /// Signed channel differences can be averaged over a preview pixel.
+    /// Taking an absolute value before the resolve hides cancellation.
+    private struct PaintDifference {
+        var r=0.0,g=0.0,b=0.0
+        var strength:Double { 255*max(abs(r),abs(g),abs(b)) }
+        mutating func include(_ sample:Self) {
+            r+=sample.r;g+=sample.g;b+=sample.b
+        }
+    }
+
+    private static func paintDifference(_ point:Vec2,_ planes:[ProductionPiece],
+                                        base:HexColor.RGBA,plane:Int,slot:Int) -> PaintDifference {
+        func over(_ hit:(Int,HexColor.RGBA)?,_ weight:Double,_ below:HexColor.RGBA) -> HexColor.RGBA {
+            guard let (_,colour)=hit else { return below }
+            let a=weight*colour.a
+            return .init(r:below.r+(colour.r-below.r)*a,
+                         g:below.g+(colour.g-below.g)*a,
+                         b:below.b+(colour.b-below.b)*a,a:1)
+        }
+        var shown=base,hidden=base
+        for i in planes.indices {
+            let layer=planes[i]
+            let hit=layer.hit(point)
+            shown=over(hit,layer.opacity,shown)
+            if i<plane { hidden=shown }
+            else {
+                let alternate=i==plane ? layer.hit(point,excluding:slot) : hit
+                hidden=over(alternate,layer.opacity,hidden)
+            }
+        }
+        return PaintDifference(r:shown.r-hidden.r,g:shown.g-hidden.g,b:shown.b-hidden.b)
+    }
+
+    /// Estimate how much a transferred pencil path contributes in a
+    /// 416-wide overview. Compare the same sample with and without that
+    /// path, including same-layer paint and other depth planes. Use a
+    /// bounded set of probes, never a second full-size render per pen.
+    private func registeredLineReadback(_ plates:[ProductionPiece],base:HexColor.RGBA,
+                                        source:[String:Int]) throws -> [String] {
+        guard let paper=DirectorPencil.current,paper.board.subject == .setting else { return [] }
+        let order=DirectorInkProof.fineProjection,step=1920.0/416.0
+        let m=Double(order.count)
+        var lookup=[Substring:Int]()
+        for (id,stroke) in paper.strokes.enumerated() { lookup[stroke.paint.dropFirst(6)]=id }
+        var quiet=[String](),reduced=[String](),examined=0
+        var budget=112
+        for (i,plate) in plates.enumerated() {
+            guard let layer=source[plate.name],plate.ink.count==pieces[layer].paths.count else { continue }
+            for (j,mark) in plate.ink.enumerated() {
+                try Task.checkCancellation()
+                guard budget>0,let id=lookup[pieces[layer].paths[j].dropFirst(6)] else { continue }
+                let spine=paper.strokes[id].spine
+                guard !spine.isEmpty else { continue }
+                budget-=1
+                var fine=[Double](),coarse=[Double]()
+                func impact(_ q:Vec2) -> PaintDifference {
+                    guard mark.contains(q) else { return PaintDifference() }
+                    return Self.paintDifference(q,plates,base:base,plane:i,slot:j)
+                }
+                for k in 0..<5 {
+                    let f=(Double(k)+0.5)*Double(spine.count)/5,t=f-floor(f)
+                    let seg=spine[Int(f)]
+                    let centre=t<1e-8 ? seg.from : seg.excerpt(0,t).to
+                    guard (0.0..<1920).contains(centre.x),(0.0..<1080).contains(centre.y) else { continue }
+                    let col=floor(centre.x/step),row=floor(centre.y/step)
+                    var pixel=PaintDifference(),peak=impact(centre).strength
+                    for (v,u) in order.enumerated() {
+                        let x=col+(Double(u)+0.5)/m,y=row+(Double(v)+0.5)/m
+                        let diff=impact(Vec2(x*step,y*step))
+                        peak=max(peak,diff.strength)
+                        pixel.include(diff)
+                    }
+                    fine.append(peak)
+                    coarse.append(pixel.strength/m)
+                }
+                guard fine.count>=3 else { continue }
+                examined+=1
+                let a=fine.sorted()[fine.count/2],b=coarse.sorted()[coarse.count/2]
+                #if ANIMUSE_GLM_LIVE
+                guard zip(fine,coarse).allSatisfy({ $0.isFinite && $1>=0 && $1<=$0+1e-6 && $0<=255.001 }) else {
+                    throw FilmRequestError.failed
+                }
+                #endif
+                let row="\(layer)#\(j) \(Int(a.rounded()))→\(Int(b.rounded()))"
+                if a>=16,b<8 { reduced.append(row) }
+                if a<12 { quiet.append(row) }
+            }
+        }
+        guard examined>0 else { return [] }
+        #if ANIMUSE_GLM_LIVE
+        print("Online pencil contribution · \(examined) mapped · \(quiet.count) weak before reduction · \(reduced.count) weak only at 416")
+        #endif
+        guard !quiet.isEmpty || !reduced.isEmpty else { return [] }
+        var report="Transferred lines at rest. Layer#path and median estimated colour effect with vs without the stroke, 0…255, strongest local sample → 416-wide pixel. "
+        if !quiet.isEmpty { report+="Covered or low contrast even locally: "+quiet.prefix(10).joined(separator:", ")+". " }
+        if !reduced.isEmpty { report+="Lost mainly to reduction: "+reduced.prefix(10).joined(separator:", ")+". " }
+        return [report+"Judge at the chosen shot scale. Preserve deliberate atmosphere and occlusion. Edit weight or value on the original line when needed instead of stacking duplicates."]
+    }
+
     /// Compare the composite at interior samples with and without one of
     /// the new strokes. Visibility is measured through foreground shapes,
     /// the cutout masks, group opacity and per-stop alpha. This is a vector
@@ -8354,27 +8568,8 @@ extension DirectorScenery {
         guard edition.canvas.ink == .scenery,pieces.allSatisfy({ $0.depth != nil }) else { return nil }
         let planes=try productionPlates(layers())
         let base=HexColor.parse(background)
-        func over(_ hit:(Int,HexColor.RGBA)?,_ weight:Double,_ below:HexColor.RGBA) -> HexColor.RGBA {
-            guard let (_,colour)=hit else { return below }
-            let a=weight*colour.a
-            return .init(r:below.r+(colour.r-below.r)*a,
-                         g:below.g+(colour.g-below.g)*a,
-                         b:below.b+(colour.b-below.b)*a,a:1)
-        }
         func difference(_ point:Vec2,_ plane:Int,_ slot:Int) -> Double {
-            var shown=base,hidden=base
-            for i in planes.indices {
-                let layer=planes[i]
-                let hit=layer.hit(point)
-                shown=over(hit,layer.opacity,shown)
-                if i<plane { hidden=shown }
-                else {
-                    let alternate=i==plane ? layer.hit(point,excluding:slot) : hit
-                    hidden=over(alternate,layer.opacity,hidden)
-                }
-            }
-            let d=max(abs(shown.r-hidden.r),abs(shown.g-hidden.g),abs(shown.b-hidden.b))
-            return d*255
+            Self.paintDifference(point,planes,base:base,plane:plane,slot:slot).strength
         }
         func impact(_ contour:ProductionContour,_ plane:Int,_ slot:Int) -> Double {
             let rect=contour.bounds
@@ -9894,6 +10089,7 @@ extension DirectorScenery {
         print("Online static scene edges · \(ordered.count) static paths · \(min(96,candidates.count)) total paths to inspect")
         #endif
         report+=try Self.boundaryNotes(plates,base:base,candidates:candidates)
+        report+=try registeredLineReadback(plates,base:base,source:map)
         report+=try Self.coverageMap(grid)
         let planes=try convergence()
         if !planes.isEmpty { report.append(planes) }

@@ -110,7 +110,12 @@ struct BucketTopology {
     private(set) var incident: [Vec2:[Int]] = [:]
     private let original: VectorArt
 
-    init(art: VectorArt, gap:Double) throws {
+    // Opt-in correspondence between an oriented half-edge and its
+    // parameter on the unsplit source command. Ordinary bucket fills do
+    // not need or allocate this table.
+    private(set) var cutParameters=[Double]()
+
+    init(art: VectorArt, gap:Double,traceCuts:Bool=false) throws {
         original = art
         var curves = [Curve]()
         for (i,s) in art.shapes.enumerated() where VectorBucket.hasStroke(s) {
@@ -137,9 +142,11 @@ struct BucketTopology {
             for v in cuts[i].sorted() where v > u+1e-9 {
                 let pair = v >= 1-1e-9 ? (rest,rest) : rest.split((v-u)/(1-u))
                 var e = pair.0
+                let start=u
                 rest = pair.1; u = v
                 e.a = snap(e.a); e.b = snap(e.b)
                 if e.a == e.b && e.handles.isEmpty { continue }
+                if traceCuts { cutParameters.append(start); cutParameters.append(v) }
                 made.append(e)
                 guard made.count <= 8192 else { throw Problem.complexity }
             }

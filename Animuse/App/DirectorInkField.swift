@@ -8,10 +8,15 @@ extension DirectorPencil {
         let name:String
         let frame:[Int]
 
-        static let contract="""
-        LOCAL DRAWING FIELDS. You can design your own tilted drawing areas. Optional "fields" is an array of up to 24 objects {"name":short label,"frame":[x0,y0,x1,y1,x2,y2]}. Use global paper coordinates, integers. Place the origin, end of the horizontal axis, end of the vertical axis. Those three corners represent local (0,0), (100,0), (0,100). A simple upright rectangle can be [left,top,right,bottom]. A field creates no visible marks. Give each an identifying label of 1–24 letters or digits. Place related fields so the forms meet and overlap on the same paper.
+        static func contract(study:Bool) -> String {
+            let opening=study ?
+                "Start with fields. Lay in the gesture and the depth of the forms by placing the corners first. Draw inside these fields with @ indices. Use global lines to connect them." :
+                "You can design your own tilted drawing areas. Fields are optional."
+            return """
+        LOCAL DRAWING FIELDS. \(opening) "fields" is an array of up to 24 objects {"name":short label,"frame":[x0,y0,x1,y1,x2,y2]}. Use global paper coordinates, integers. Place the origin, end of the horizontal axis, end of the vertical axis. Those three corners represent local (0,0), (100,0), (0,100). A simple upright rectangle can be [left,top,right,bottom]. A field creates no visible marks. Give each an identifying label of 1–24 letters or digits. Place related fields so the forms meet and overlap on the same paper.
         Prefix each local line with "@n " before the colour, n is the zero-based field index. Use the full 0…100 range INSIDE that field for every point and control. Work with K or T and W, or the paired edges X, Y or BAND where available. Station distances are local. Ink widths after W or V remain in GLOBAL paper units. Untagged lines are on the global paper. Do not draw the frame, its label or any guides. Give enough room around each form for the tips and controls. Only the marks must lie on the paper. You design the framing, proportion, silhouette and every internal line.
         """
+        }
 
         static let bad=DirectionFailure("fields 是 1…24 个局部框。name 用 1…24 个字母、汉字或数字，frame 用四个整数表示左上、右下，或六个整数表示原点、横轴端、纵轴端。框的宽和高至少各 3，两个方向不能近乎重合。")
         static let badInk=DirectionFailure("局部画纸先写 @编号 再写颜色与 K、T、X、Y 或 BAND。所有点和控制柄在本格 0…100，W 后笔宽用整稿单位。若想用原稿坐标，直接去掉 @编号。")
@@ -98,6 +103,43 @@ extension DirectorPencil.Sheet {
         return found
     }
 
+    /// Measure the marks assigned to each frame, not the frame corners.
+    /// A wrist may be inside its drawing field but separated from its
+    /// cuff. The same reading applies to any detail or setting.
+    func checkFields(_ lines:[[Vec2]],offset:Int,size:Double) throws -> (text:String,open:[Vec2]) {
+        let groups=localFields
+        guard !groups.isEmpty,strokes.count==lines.count else { return ("",[]) }
+        var open=[Vec2]()
+        var text="\nYour fields. Measured centreline bounds [left,top,right,bottom] in full paper units, then the shortest distance from an end in this field to another field or ungrouped line. Verify joins in the image. Separate islands can be intentional."
+        for group in groups {
+            try Task.checkCancellation()
+            let ids=Set(group.lines)
+            let points=group.lines.flatMap { lines[$0] }
+            let box=Rect.bounding(points:points)
+            let bounds=[box.minX,box.minY,box.maxX,box.maxY].map { Int($0.rounded()) }
+            text+="\n\(group.field.name) lines \(group.lines.map { $0+offset }) bounds \(bounds)"
+            var closest:(distance:Double,end:Vec2,other:Int)?
+            for i in group.lines {
+                guard let a=lines[i].first,let b=lines[i].last else { continue }
+                for j in lines.indices where !ids.contains(j) {
+                    for (q,r) in zip(lines[j],lines[j].dropFirst()) {
+                        for point in [a,b] {
+                            let d=point.distanceToSegment(q,r)
+                            if d<(closest?.distance ?? .greatestFiniteMagnitude) { closest=(d,point,j) }
+                        }
+                    }
+                }
+            }
+            guard let link=closest else { continue }
+            text+=" end gap \(DirectorInk.coordinate(link.distance)) to line \(link.other+offset)"
+            if link.distance>size*0.01 { open.append(link.end) }
+        }
+        #if ANIMUSE_GLM_LIVE
+        print("Online field readback · \(groups.count) placed groups · \(open.count) with separated ends")
+        #endif
+        return (text,open)
+    }
+
     var fieldGuide:String {
         let fields=localFields
         if fields.isEmpty { return "" }
@@ -128,6 +170,99 @@ extension DirectorPencil.Sheet {
 }
 
 extension DirectorInkProof {
+    /// Find actual unpainted regions *inside* the projected contours.
+    /// The flood traverses all eight neighbours including diagonals.
+    /// It never uses intensity as an alpha proxy. White ink and the
+    /// paper behind it can have exactly the same colour.
+    struct ClearRegion {
+        let box:Rect
+        let sample:Vec2
+        let labels:[String]
+        let count:Int
+        var note:String {
+            let bounds=[box.minX,box.minY,box.maxX,box.maxY].map(DirectorInk.coordinate)
+            let point=[sample.x,sample.y].map(DirectorInk.coordinate)
+            return "bounds ["+bounds.joined(separator:",")+"], clear at ["+point.joined(separator:",")+"], touching "+labels.joined(separator:", ")
+        }
+    }
+    static func clearRegions(_ owner:[Int16],in view:Rect,names:[String?]) throws -> [ClearRegion] {
+        let side=480
+        guard owner.count==side*side,!view.isEmpty else { return [] }
+        let dx=view.width/Double(side),dy=view.height/Double(side)
+        func location(_ x:Double,_ y:Double) -> Vec2 {
+            Vec2(view.minX+x*dx,view.minY+y*dy)
+        }
+        var found=[ClearRegion](),seen=[Bool](repeating:false,count:owner.count)
+        var queue=[Int]()
+        for start in owner.indices where owner[start]<0 && !seen[start] {
+            try Task.checkCancellation()
+            queue.removeAll(keepingCapacity:true)
+            queue.append(start)
+            seen[start]=true
+            var i=0,outer=false,border=[Int:Int]()
+            var x0=side,y0=side,x1=0,y1=0
+            while i<queue.count {
+                if i%4096==0 { try Task.checkCancellation() }
+                let p=queue[i],x=p%side,y=p/side
+                i+=1
+                if x==0 || x==side-1 || y==0 || y==side-1 { outer=true }
+                if !outer {
+                    x0=min(x0,x);x1=max(x1,x)
+                    y0=min(y0,y);y1=max(y1,y)
+                }
+                for row in max(0,y-1)...min(side-1,y+1) {
+                    let a=row*side+max(0,x-1),b=row*side+min(side-1,x+1)
+                    for j in a...b where j != p {
+                        if owner[j]<0 {
+                            if !seen[j] { seen[j]=true;queue.append(j) }
+                        } else if !outer {
+                            let k=Int(owner[j])
+                            if names.indices.contains(k),names[k] != nil { border[k,default:0]+=1 }
+                        }
+                    }
+                }
+            }
+            guard !outer,!border.isEmpty,queue.count>=48,x1-x0>=4,y1-y0>=4 else { continue }
+            let ids=border.keys.sorted { a,b in
+                let l=border[a] ?? 0,r=border[b] ?? 0
+                return l==r ? a<b : l>r
+            }.prefix(6)
+            // The bounding-box centre of a crescent can be solid.
+            // Select a real sample, nearest the geometric centre.
+            let near=Vec2(Double(x0+x1)/2,Double(y0+y1)/2)
+            var best=start,error=Double.infinity
+            for q in queue {
+                let delta=Vec2(Double(q%side),Double(q/side))-near
+                let d=delta.dot(delta)
+                if d<error { error=d;best=q }
+            }
+            let sample=location(Double(best%side)+0.5,Double(best/side)+0.5)
+            let a=location(Double(x0),Double(y0)),z=location(Double(x1+1),Double(y1+1))
+            let box=Rect(minX:a.x,minY:a.y,maxX:z.x,maxY:z.y)
+            #if ANIMUSE_GLM_LIVE
+            guard owner[best] == -1,box.contains(sample),queue.allSatisfy({ k in
+                let x=k%side,y=k/side
+                return owner[k] == -1 && x>0 && x<side-1 && y>0 && y<side-1
+            }) else { throw FilmRequestError.failed }
+            #endif
+            found.append(.init(box:box,sample:sample,labels:ids.compactMap { names[$0] },count:queue.count))
+        }
+        let selected=found.sorted { a,b in
+            if a.count != b.count { return a.count>b.count }
+            if a.box.minY != b.box.minY { return a.box.minY<b.box.minY }
+            return a.box.minX<b.box.minX
+        }.prefix(4)
+        #if ANIMUSE_GLM_LIVE
+        print("Online open paper · \(found.count) enclosed areas · \(selected.map(\.count)) samples · eight-way connectivity")
+        #endif
+        return Array(selected)
+    }
+
+    static func clearReport(_ regions:[ClearRegion]) -> String {
+        guard !regions.isEmpty else { return "" }
+        return "\nUnpainted paper completely surrounded by your marks in this view. A highlight with real paint never counts as clear. Check each opening against the design, especially on a moving silhouette. Preserve intentional negative space. Respect the current editing limits.\n"+regions.map(\.note).joined(separator:"\n")
+    }
+
     /// Measure actual open paths in a common frame. The two strokes do
     /// not have to be a BAND, or even parts of the same object. Nothing
     /// here constructs a figure or changes the drawing.
