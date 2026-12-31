@@ -1846,7 +1846,8 @@ private struct AgentFilmCard: View {
                         .accessibilityIdentifier("chat.agent.elapsed")
                 }
                 if let label=film.cloudRequest {
-                    Text("等待模型 · \(label) · 累计 \(film.requestCount) 次请求")
+                    let reviewCount=film.inkRequestCount>0 ? " · 其中原画回看 \(film.inkRequestCount) 次" : ""
+                    Text("等待模型 · \(label) · 累计 \(film.requestCount) 次请求\(reviewCount)")
                         .font(.caption.monospacedDigit()).foregroundStyle(Theme.secondary)
                         .accessibilityIdentifier("chat.agent.modelWait")
                 } else if !compact {

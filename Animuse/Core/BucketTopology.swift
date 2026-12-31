@@ -247,7 +247,13 @@ struct BucketTopology {
         }
     }
 
-    private func faces(_ seed:Vec2) throws -> [Face] {
+    /// Inspect the bounded faces without choosing a paint colour or a
+    /// sample point. The ordinary eyedrop/bucket still checks its seed.
+    func enclosedFaces() throws -> [Face] {
+        try faces(nil).filter { $0.area>0 }
+    }
+
+    private func faces(_ seed:Vec2?) throws -> [Face] {
         var next = [Int:Int]()
         for list in incident.values {
             let sorted = list.sorted {
@@ -273,7 +279,9 @@ struct BucketTopology {
                 budget -= flat.count
                 guard budget > 0 else { throw Problem.complexity }
                 for s in flat {
-                    guard seed.distanceToSegment(s.a,s.b) > max(0.05,e.width/2) else { throw Problem.seed }
+                    if let seed {
+                        guard seed.distanceToSegment(s.a,s.b)>max(0.05,e.width/2) else { throw Problem.seed }
+                    }
                     area += s.a.x*s.b.y-s.a.y*s.b.x
                 }
                 lines += flat

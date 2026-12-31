@@ -12,6 +12,8 @@ film="${FILM_DIR:-Animuse/App}"
 "$swift" -frontend -parse -target arm64-apple-ios17.0 Animuse/{UI/{ChatView,ChatAttachmentComposer},IO/ChatAttachmentImporter,App/{ChatAttachment,ChatAttachmentDraft}}.swift NativeTests/ChatAttachmentAcceptanceTests.swift
 {
   echo 'import Foundation'
+  sed -n '/^public enum TargetResolver /,/^}/p' Animuse/AI/Planner.swift
+  sed -n '/^public enum TextFactory /,/^}/p' Animuse/AI/SceneActions.swift
   sed -n '/^struct DirectorRequest:/,/^}/p; /^struct DirectionFailure:/,/^}/p; /^struct DirectorBoard:/,/^}/p' "$film/ProductionAgent.swift"
   # Types the film sources name since the shot-repair and visual-review work
   # moved into ProductionAgent; same extraction as the request types above.
@@ -29,9 +31,15 @@ film="${FILM_DIR:-Animuse/App}"
   sed -n '/^    var portableMediaBusy:/,/^    }/p' Animuse/App/AppModel+PortableMedia.swift
   echo '}'
 } > "$work/Methods.swift"
-sources=( Animuse/Core/{Geometry,Keyframes,Scene,Project,RigSets,Multiplane,PathTools,VectorPointAnimation,Editing,Pose,IK,TimelineEditing,CelExposure,ZipWriter,ZipReader,PropFactory,HTMExport,LinkedScenes,AnimatedLayerIndex,LayerTransfer,StudioMotionGeometry,PortableMedia,MouthTrack,AutoRigger,MaskAnalyzer,FilmReferenceRig,FilmExposureRenderer,SVGParser,PhotographicDepthEdit,PerspectiveTurn}.swift
+# The ink compiler now depends on the same editable curves, bucket
+# topology and brush implementation as the production film host.
+sources=()
+while IFS= read -r -d '' source; do sources+=("$source"); done < <(
+  find Animuse/Core Animuse/Character -type f -name '*.swift' ! -name SampleProject.swift ! -name DiagLog.swift -print0
+)
+sources+=(
   Animuse/Audio/{AudioMixEngine,VoiceSamples,AudioEnvelope}.swift Animuse/IO/{PortableMediaFiles,ChatAttachmentImporter,DocumentLibrary}.swift
-  Animuse/App/{ChatAttachment,ChatAttachmentDraft}.swift "$film"/{DirectorArt,DirectorPortrait,DirectorFigure,DirectorSetDrawing,DirectorInk,DirectorFinish,DirectorStage,FilmAgentStory,FilmSceneContinuity,FilmActionMatch,FilmDialogueOverlap}.swift
+  Animuse/App/{ChatAttachment,ChatAttachmentDraft}.swift "$film"/{DirectorArt,DirectorPortrait,DirectorFigure,DirectorSetDrawing,DirectorInk,DirectorSectionEdit,DirectorFinish,DirectorStage,FilmAgentStory,FilmSceneContinuity,FilmActionMatch,FilmDialogueOverlap}.swift
   ChatAttachmentTests/Host.swift "$work/Methods.swift" ChatAttachmentTests/{StockStory,Checks,ProfileChecks,StoryPlateChecks}.swift
   # The neutral two-actor drawing for a named actor without an attachment.
   StudioChatTests/DirectorFixture.swift )

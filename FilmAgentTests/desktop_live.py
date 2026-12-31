@@ -32,7 +32,7 @@ def inputs(story):
         "Animuse/App": (
             "AppModel AppModel+Chat AppModel+ChatTasks AppModel+FilmAgent AppModel+FilmPlanner "
             "AppModel+MiMoNarration ChatAttachmentDraft ChatTaskStore DirectorArt DirectorFigure "
-            "DirectorFinish DirectorInk DirectorPortrait DirectorSetDrawing DirectorStage "
+            "DirectorFinish DirectorInk DirectorSectionEdit DirectorPortrait DirectorSetDrawing DirectorStage "
             "FilmActionMatch FilmAgentStory FilmDialogueMix FilmDialogueOverlap FilmSceneContinuity "
             "GenerationBackgroundLease ProductionAgent"
         ),

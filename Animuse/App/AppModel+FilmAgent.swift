@@ -267,6 +267,7 @@ struct FilmAgentState {
     var reel:FilmPreviewReel?
     var cloudRequest:String?
     var requestCount=0
+    var inkRequestCount=0
     var savedDraftID:UUID?
     var saveWarning=false
     var turnarounds: [FilmTurnaround] = []
@@ -1934,6 +1935,13 @@ extension AppModel {
             if label != nil { self.filmAgent.requestCount+=1 }
         }
 
+        let preparingInk: @MainActor () throws -> Void = { [weak self] in
+            guard let self,self.documentEpoch==start,self.activeChatSessionID==taskID,
+                  request.inkReviewConfiguration==configuration,
+                  self.filmConfigurationID==configuration else { throw CancellationError() }
+            self.filmAgent.inkRequestCount+=1
+        }
+
         func waitForRender() async throws {
             if GenerationBackgroundLease.isBackground {
                 let previous = filmAgent.status
@@ -2226,7 +2234,7 @@ extension AppModel {
                                                  guard !shots.isEmpty else { return }
                                                  self.filmAgent.steps.append("镜头 " + shots.map(String.init).joined(separator: "、")
                                                      + " · 本机省略原创表演（这段曲线在它那一镜用不上，镜头动作保留）")
-                                             },inkReport:{ self.filmAgent.steps.append($0) },inspectOwnInk:freshInk,
+                                             },inkReport:{ self.filmAgent.steps.append($0) },inspectOwnInk:freshInk,preparingInk:preparingInk,
                                              showPencil:{ name,png in
                                                  try check()
                                                  if !GenerationBackgroundLease.isBackground {
@@ -3532,7 +3540,7 @@ extension AppModel {
                     update("复核落脚和重心",0.39)
                     let artist=DirectorService(provider:provider,url:address,key:key,model:model,trace:trace,
                         generation:cloudGeneration(for:model),authorize:{ try check() },protocolClass:nil,
-                        activity:cloudActivity,inkReport:{ self.filmAgent.steps.append($0) },inspectOwnInk:true)
+                        activity:cloudActivity,inkReport:{ self.filmAgent.steps.append($0) },inspectOwnInk:true,preparingInk:preparingInk)
                     if let (answer,revised)=try await artist.reviewStride(board,index:i,actor:actor,cut:proofCuts[i],
                         travel:travel(i,actor),parts:parts,proof:proof,brief:brief) {
                         try check()
@@ -3579,7 +3587,7 @@ extension AppModel {
                 let artist=DirectorService(provider:provider,url:address,key:key,model:model,trace:trace,
                                           generation:cloudGeneration(for:model),authorize:{ try check() },
                                           protocolClass:nil,activity:cloudActivity,
-                                          inkReport:{ self.filmAgent.steps.append($0) },inspectOwnInk:true)
+                                          inkReport:{ self.filmAgent.steps.append($0) },inspectOwnInk:true,preparingInk:preparingInk)
                 for i in freshMeetings.sorted() where parts.count==2 && marks.indices.contains(i) && proofCuts.indices.contains(i) {
                     try check()
                     guard let old=board.shots[i].inkMeeting,board.shots[i].inkClasp==nil,
@@ -3632,7 +3640,7 @@ extension AppModel {
                         CloudWire.GLM54Messages.matches(provider,address,model)
                     let director=DirectorService(provider:provider,url:address,key:key,model:model,trace:trace,
                         generation:cloudGeneration(for:model),authorize:{ try check() },protocolClass:protocolClass,
-                                                 activity:cloudActivity,inkReport:{ self.filmAgent.steps.append($0) },inspectOwnInk:inspect)
+                                                 activity:cloudActivity,inkReport:{ self.filmAgent.steps.append($0) },inspectOwnInk:inspect,preparingInk:preparingInk)
                     update("模型复核动作与画面位置",0.39)
                     let view=inspect ? try await worker.posedStudy(sheet,in:film) : nil
                     try check()
@@ -3688,7 +3696,8 @@ extension AppModel {
                                               generation:cloudGeneration(for:model),authorize:{ try check() },
                                               protocolClass:protocolClass,activity:cloudActivity,
                                               inkReport:{ self.filmAgent.steps.append($0) },
-                                              inspectOwnInk:inkReviewer==model && filmConfigurationID==configuration)
+                                              inspectOwnInk:inkReviewer==model && filmConfigurationID==configuration,
+                                              preparingInk:preparingInk)
                     for name in freshGrips.sorted() {
                         try check()
                         guard let prop=script.originalProps?[name],
