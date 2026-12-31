@@ -40,7 +40,7 @@ def inputs(story):
         "Animuse/Audio": "ShortFilmAudio AudioMixEngine VoiceSamples AudioEnvelope MiMoTTS",
         "Animuse/Export": "FrameDelivery StandaloneSVG",
         "Animuse/Render": "RenderInputs",
-        "Animuse/UI": "ChatView",
+        "Animuse/UI": "ChatView ContentView DirectorSheet",
         "NativeTests": "FilmAgentAcceptanceTests DrawnVoiceFixture",
         "FilmAgentTests": "Host",
     }.items():

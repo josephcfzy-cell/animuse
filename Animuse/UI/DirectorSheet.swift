@@ -539,6 +539,7 @@ struct DirectorSheet:View {
                 throw DirectionFailure("请为每个角色选择已导入的顶层素材。没有可选项时请先导入分层文件。")
             }
             let trial = DirectorStage.SupportTrial(cuts:b.cuts(seconds),brief:visualBrief)
+            let novel=FilmAgentStory.isNovelEntry(clean)
             var sources:[DirectorStage.Source] = []
             for i in b.cast.indices {
                 try Task.checkCancellation()
@@ -554,12 +555,17 @@ struct DirectorSheet:View {
                         let client = try service()
                         let input = role.name+" · "+role.design+" facing "+b.inkDirection(i)+"\nShared art direction: "+b.sharedArtDirection
                         let spec = DirectorDrawing.instructions + DirectorBoard.walkArtInstruction(visualBrief) + b.performanceArtInstruction(i) + (needArm ? DirectorDrawing.timedArmInstruction : "") + (b.needsHandoff ? DirectorStage.handoffArmInstruction : b.needsHandshakeBeat ? DirectorStage.handshakeArmInstruction : b.needsThrowArc ? DirectorStage.throwArmInstruction : "")
-                        let response = try await client.ask(DirectorDrawing.self,system:spec,input:input,
-                                                           finishInk:FilmAgentStory.isNovelEntry(clean)) {
+                        let moves=b.shots.flatMap(\.stagedMotion).filter { $0.actor==i }
+                        let turns=moves.flatMap(\.curves).filter { $0.joint == .head }.flatMap(\.keys).map(\.degrees)
+                        let response = try await client.drawFigure(DirectorDrawing.self,
+                            construction:novel,turns:turns,yaw:b.inkYaw(i),system:spec,input:input,
+                            groundFeet:false,finishInk:novel,
+                            detailInk:novel && (b.offersHeadDrawing(i) || (role.visibleEyes ?? 0)>0),
+                            separateGrip:!b.boundObjects(i).isEmpty,validate:{
                             try b.requirePerformanceArt(i,parts:$0.parts(),trial:trial)
                             if b.needsPalm { try DirectorStage.requireHandshakeArm(true,in:$0.parts()) }
                             else { try DirectorDrawing.requireArm(needArm,in:$0.parts()) }
-                        }
+                        })
                         try client.authorize?()
                         drawings[i] = try response.parts()
                     }
@@ -575,9 +581,10 @@ struct DirectorSheet:View {
             let places=try FilmAgentStory.locations(visualBrief,board:b)
             for name in places where originalSets[name] == nil {
                 let localShots=places.filter { $0==name }.count
-                let set = try await setClient.ask(DirectorScenery.self,system:DirectorScenery.instructions,
-                    input:DirectorScenery.input(name:name,brief:visualBrief,board:b,places:places),
-                    finishInk:FilmAgentStory.isNovelEntry(clean)) {
+                let commission=DirectorScenery.commission(name:name,brief:visualBrief,board:b,focus:.init(),
+                    places:places,marks:[],ground:[])
+                let set = try await setClient.drawSet(system:DirectorScenery.instructions,input:commission.initial,
+                    finishInk:novel,setCuts:[],setReview:commission.review) {
                     try $0.checkSetCues(shots:localShots)
                     try $0.checkSurfaceCues(b,places:places,location:name)
                     _ = try $0.layers()
@@ -593,7 +600,7 @@ struct DirectorSheet:View {
                     DirectorPropDrawing.instructions+(b.requiresSharedGrips(name) ? DirectorPropDrawing.sharedInstructions : "")
                 let art = try await setClient.ask(DirectorPropDrawing.self,system:rules,
                     input:DirectorPropDrawing.input(name:name,brief:visualBrief,board:b),
-                    finishInk:FilmAgentStory.isNovelEntry(clean) && b.heldInsert==name) {
+                    finishInk:novel && b.heldInsert==name) {
                     try $0.checkMechanism(name:name,board:b,fresh:true)
                     _ = try $0.art()
                 }

@@ -2,7 +2,7 @@ import Foundation
 
 // MARK: - Vec2
 
-public struct Vec2: Codable, Hashable {
+public struct Vec2: Codable, Hashable, Sendable {
     public var x: Double
     public var y: Double
 
@@ -46,7 +46,7 @@ public struct Vec2: Codable, Hashable {
 
 // MARK: - Rect
 
-public struct Rect: Codable, Hashable {
+public struct Rect: Codable, Hashable, Sendable {
     public var minX: Double, minY: Double, maxX: Double, maxY: Double
 
     public init(minX: Double, minY: Double, maxX: Double, maxY: Double) {

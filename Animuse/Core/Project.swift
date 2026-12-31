@@ -251,7 +251,7 @@ struct PointColors: Codable, Hashable {
                 // Restriction windows of bounded *monotone* easings are
                 // bounded themselves. Overshoot and nonmonotone slicing
                 // would need extrema of the composed interpolation.
-                case .linear, .easeIn, .easeOut, .easeInOut, .segmentSmooth, .bezier: break
+                case .linear, .easeIn, .easeOut, .easeInOut, .segmentSmooth, .smoothStep, .bezier: break
                 default: throw Problem.motion
                 }
                 let a = turns(p), b = turns(q), m = turns(zip(p,q).map { $0.lerp($1,0.5) })

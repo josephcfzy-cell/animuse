@@ -63,7 +63,7 @@ struct ContentView: View {
         } message: {
             Text("选中的骨骼 / 图层名称，未选中时为工程名")
         }
-        .onChange(of: vm.filmAgent.preview, initial: true) { _, data in
+        .onChange(of: vm.filmAgent.canvasPreview, initial: true) { _, data in
             // Decode once per new milestone, not on each playhead tick.
             preview = data.flatMap { UIImage(data: $0) }
         }
@@ -123,8 +123,18 @@ struct ContentView: View {
                     Color.black
                     Image(uiImage: preview)
                         .resizable().scaledToFit()
-                        .accessibilityLabel("制作中的画面")
+                        .accessibilityLabel(Text(vm.filmAgent.inkStudy?.name ?? "制作中的画面"))
                         .accessibilityIdentifier("chat.agent.preview")
+                    if let study = vm.filmAgent.inkStudy {
+                        VStack {
+                            Spacer()
+                            Text(study.name).font(.caption).foregroundStyle(.white).padding(6)
+                                .background(.black.opacity(0.75),in:Capsule())
+                                .padding(4)
+                        }
+                        .allowsHitTesting(false)
+                        .accessibilityHidden(true)
+                    }
                 } else if inspecting {
                     CanvasOverlay(size: geo.size)
                         .accessibilityIdentifier("chat.canvas.edit")

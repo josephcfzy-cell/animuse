@@ -1484,7 +1484,58 @@ enum LiquidBoundary {
         return direction != 0
     }
 
+    /// A 960-unit drawing board often holds contours too large for
+    /// the per-frame iris solver. During authoring only, use bounded
+    /// subdivision to locate intersections and reconstruct the
+    /// surviving intervals on the original curves. Never manufacture
+    /// a loop from a subset of the resulting contours.
+    static func inkCut(_ mask:[PathCommand],_ paint:[PathCommand],limit:Int) throws -> [PathCommand]? {
+        guard mask.count+paint.count<=100,
+              let a=Curve.read(mask),let b=Curve.read(paint) else { return nil }
+        let curves=Array(a.values)+Array(b.values)
+        guard curves.contains(where:{ !$0.straight }) else { return nil }
+        let box=Rect.bounding(points:curves.flatMap { [$0.p,$0.a,$0.b,$0.q] })
+        let span=max(box.width,box.height)
+        guard span>196 || mask.count+paint.count>40 else { return nil }
+        try Task.checkCancellation()
+        // Reserve the tighter subdivision for individual marks. The
+        // upper bound is within CurvePair's local crossing tolerance.
+        let tolerance=min(0.03125,max(1.0/256,span/65536))
+        guard let left=try? segments(mask,tool:false,tolerance:tolerance),
+              let right=try? segments(paint,tool:true,tolerance:tolerance),
+              left.count+right.count<=1152 else { return nil }
+        let cut:[PathCommand]
+        do { cut=try compose(left+right,.intersect,0,restoring:CurvePair(mask:a,paint:b)) }
+        catch is LiquidShapeError { return nil }
+        guard cut.count<=limit+2,case .move?=cut.first,case .close?=cut.last else { return nil }
+        var curved=false
+        for command in cut.dropFirst().dropLast() {
+            switch command {
+            case .quad,.cubic: curved=true
+            case .line: continue
+            case .move,.close: return nil
+            }
+        }
+        guard curved else { return nil }
+        #if ANIMUSE_GLM_LIVE
+        print("Online curve intersection · \(left.count+right.count) search edges · \(cut.count-2) retained segments · limit \(limit)")
+        #endif
+        return cut
+    }
+
     static func clipFill(_ mask:[PathCommand],_ paint:[PathCommand]) throws -> [PathCommand] {
+        // A closed aperture can collapse to a horizontal segment. It
+        // has no interior, even when the two edges run in opposite
+        // directions. Check every handle before skipping intersection.
+        if case .move(let start)?=mask.first,mask.allSatisfy({ cmd in
+            func level(_ p:Vec2) -> Bool { abs(p.y-start.y)<1e-10 }
+            switch cmd {
+            case .move(let p),.line(let p): return level(p)
+            case .quad(let a,let p): return level(a) && level(p)
+            case .cubic(let a,let b,let p): return level(a) && level(b) && level(p)
+            case .close: return true
+            }
+        }) { return [] }
         guard mask.count+paint.count<=40,
               let a=Curve.read(mask),let b=Curve.read(paint),
               a.values.contains(where:{ !$0.straight }) || b.values.contains(where:{ !$0.straight }) else {

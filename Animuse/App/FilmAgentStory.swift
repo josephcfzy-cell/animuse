@@ -3496,6 +3496,7 @@ enum FilmAgentStory {
             let profile=refined && measuredHead?.art==ink && guide.eyes==5 && guide.brows==1 && guide.pupilInk==3
                 ? DirectorPortrait.ProfileEye(measuredHead) : nil
             var closures=[Int:Double]()
+            var apertures=[Int:Double]()
             let e = eye.bounds, b = brow.bounds
             // A speaking profile uses two overlay layers. Use the same
             // aperture and clearance as the original direct-ink binding.
@@ -3540,6 +3541,7 @@ enum FilmAgentStory {
                         let ease:Easing=frame==last ? .segmentStep : .linear
                         let rise=min((b.minY-head.minY)*0.5,max(-gap*0.2,key.lift*e.height))
                         let scale=min(maxHeight,key.height)
+                        if let opening=key.aperture,opening<scale { apertures[frame]=opening }
                         eye.anim.scaleY.setKey(time:stamp,value:scale,easing:ease)
                         eye.anim.y.setKey(time:stamp,value:key.lids.offset(scale:scale,height:e.height),easing:ease)
                         brow.anim.y.setKey(time:stamp,value:-rise,easing:ease)
@@ -3659,7 +3661,8 @@ enum FilmAgentStory {
                 if let profile {
                     try profile.blink(&eye,closures:closures,cuts:cuts,clock:p.frameClock)
                 } else if root?.tags.contains("director:ink-actor")==true,measuredHead?.portrait==nil {
-                    try DirectorInk.profileAperture(&eye,count:count,cuts:cuts,clock:p.frameClock,maskRest:issuedExpressions)
+                    try DirectorInk.profileAperture(&eye,count:count,cuts:cuts,clock:p.frameClock,
+                                                    maskRest:issuedExpressions,apertures:apertures)
                 }
                 pupilKeys = eye.pointAnimation?.keys.count ?? 0
             }

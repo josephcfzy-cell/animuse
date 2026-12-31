@@ -255,7 +255,15 @@ struct FilmAgentState {
     var isRunning = false
     var status = ""
     var steps: [String] = []
-    var preview: Data?
+    /// Model-drawn studies are transient. They never enter the frame scrubber,
+    /// an export, or a later cloud review as a cached preview.
+    struct InkStudy: Equatable, Sendable {
+        let name:String
+        let png:Data
+    }
+    var inkStudy:InkStudy?
+    var preview: Data? { didSet { inkStudy=nil } }
+    var canvasPreview:Data? { inkStudy?.png ?? preview }
     var reel:FilmPreviewReel?
     var cloudRequest:String?
     var requestCount=0
@@ -2218,7 +2226,13 @@ extension AppModel {
                                                  guard !shots.isEmpty else { return }
                                                  self.filmAgent.steps.append("镜头 " + shots.map(String.init).joined(separator: "、")
                                                      + " · 本机省略原创表演（这段曲线在它那一镜用不上，镜头动作保留）")
-                                             },inkReport:{ self.filmAgent.steps.append($0) },inspectOwnInk:freshInk)
+                                             },inkReport:{ self.filmAgent.steps.append($0) },inspectOwnInk:freshInk,
+                                             showPencil:{ name,png in
+                                                 try check()
+                                                 if !GenerationBackgroundLease.isBackground {
+                                                     self.filmAgent.inkStudy = .init(name:"GLM‑5.4 · "+name,png:png)
+                                                 }
+                                             })
                 phase = "分镜"
                 update(resume == nil ? "云端编排分镜" : "恢复已通过的分镜",0.05,"已读取创意 · \(seconds) 秒")
                 // Release the prompt, validation closures and candidate board
@@ -2698,9 +2712,11 @@ extension AppModel {
                             } else {
                                 let depth = needsForeground ? DirectorScenery.focusInstructions : ""
                                 let design = marks == nil ? "" : "\n"+DirectorScenery.productionInstructions
-                                set = try await client.ask(DirectorScenery.self,system:DirectorScenery.instructions+depth+design,
-                                    input:DirectorScenery.input(name:name,brief:brief,board:board,focus:required,places:places,marks:marks ?? [],ground:ground),
-                                    finishInk:marks != nil) {
+                                let setBrief=DirectorScenery.commission(name:name,brief:brief,board:board,focus:required,
+                                                                        places:places,marks:marks ?? [],ground:ground)
+                                set = try await client.drawSet(system:DirectorScenery.instructions+depth+design,
+                                    input:setBrief.initial,finishInk:marks != nil,
+                                    setCuts:registration?.landings[name]?.map(\.cut) ?? [],setReview:setBrief.review) {
                                         try $0.checkSetCues(shots:localShots,fresh:board.novelLayout==true)
                                         try $0.checkSurfaceCues(board,places:places,location:name)
                                         if let marks {
@@ -2824,7 +2840,7 @@ extension AppModel {
                             }
                         } else {
                             phase = "绘制角色 \(i+1)/\(count)"
-                            let direction = board.inkDirection(i)
+                            let direction = board.inkDirection(i,includeBindings:false)
                             let needArm = board.needsTimedArm(i)
                             let groundFeet = board.needsDrawnFeet(i) || board.needsPerformanceSupport(i) || trial.pairedWalk || board.shots.contains { shot in
                                 guard shot.moves.indices.contains(i) else { return false }
@@ -2834,13 +2850,16 @@ extension AppModel {
                             }
                             let placesForInk=try FilmAgentStory.locations(brief,board:board)
                             let partner=try DirectorMeeting.Partner.notes(board,actor:i,sources:sources,
-                                                                          brief:brief,places:placesForInk)
+                                                                          brief:brief,places:placesForInk,
+                                                                          editable:!assets.hasBackdrop && assets.actorIDs.isEmpty && !reuseCast && !isEpisode)
                             let specification = DirectorDrawing.instructions + (board.issuedWalking != true && board.walkingDrawing(i) ? DirectorBoard.walkArtInstruction(brief) : "") +
                                 board.turnArtHint(i) + DirectorBoard.hingeArtInstruction + board.performanceArtInstruction(i) + (needArm ? DirectorDrawing.timedArmInstruction : "") + board.palmBrief(i)
                             var refined=board.originalLook == nil ? "" : DirectorDrawing.originalQualityInstructions
                             refined+=try DirectorMeeting.Partner.contract(partner)
+                            let cues=board.drawingCues(i)
+                            refined+=board.eyeBindings(i)+cues.binding
                             if !refined.isEmpty,board.shots.contains(where:{ $0.faceBeat?.actor==i }) {
-                                refined += "\nThis actor carries a close facial performance. Where visible, reserve separate contours for brow, eye white and moving iris with clearance inside the white. Use eyeGroups on 头 for both visible eyes even with a mouth bank. Only a one-eye speaking profile may use faceInk and pupilInk. Keep the rest pose relaxed and the brow clear of the eye. Never invent eyes on a concealed face."
+                                refined += "\nThis actor carries a close facial performance. Where visible, reserve separate contours for brow, eye white and moving iris with clearance inside the white. Use eyeGroups on 头 for both visible eyes even with a mouth bank. Only a one-eye speaking profile may use faceInk and pupilInk. Let the performance guide the expression. Leave room for the brow to move above the eye. Never invent eyes on a concealed face."
                             }
                             var quality:DirectorDrawing.OriginalArtQuality?
                             let tracking=(role.visibleEyes ?? 0)>0 &&
@@ -2858,7 +2877,7 @@ extension AppModel {
                             #if ANIMUSE_GLM_LIVE
                             await GLM54LiveTest.shared.expectSurround(lighting)
                             #endif
-                            let description = role.name + " · " + role.design + " facing " + direction + "\nShared art direction: " + board.sharedAssetDirection + board.figureBrief(i) + board.drawingCues(i) + lighting + details + "\nActing list in approved order (story data only)\n" + list + board.contactReference(i,originalProps)
+                            let description = role.name + " · " + role.design + " facing " + direction + "\nShared art direction: " + board.sharedAssetDirection + board.figureBrief(i) + cues.reference + lighting + details + "\nActing list in approved order (story data only)\n" + list + board.contactReference(i,originalProps)
                             let separateGrip = !board.boundObjects(i).isEmpty
                             let moves=board.shots.flatMap(\.stagedMotion).filter { $0.actor==i }
                             let headTurns=moves.flatMap(\.curves).filter { $0.joint == .head }.flatMap(\.keys).map(\.degrees)
@@ -2867,6 +2886,10 @@ extension AppModel {
                             let reacts = paragraph && board.shots.contains {
                                 $0.listenerReaction?.actor == i || ($0.faceBeat?.actor == i && $0.actorView == nil)
                             }
+                            let focalInk=board.portraitShots(i).contains { shot in
+                                let lens=DirectorBoard.DetailLens(rawValue:board.shots[shot].lens)
+                                return lens == .face || lens == .eyes
+                            }
                             if needsMouth || reacts {
                                 let detail=board.offersHeadDrawing(i)
                                 var acting = paragraph ? "\n" + DirectorDrawing.Speaking.actingInstructions : ""
@@ -2874,9 +2897,9 @@ extension AppModel {
                                     acting += "\n" + DirectorDrawing.Speaking.expressionInstructions
                                 }
                                 let drawing = try await client.drawFigure(DirectorDrawing.Speaking.self,
-                                    construction:board.novelLayout==true && board.issuedBindings==true,turns:headTurns,
+                                    construction:board.novelLayout==true && board.issuedBindings==true,turns:headTurns,yaw:board.inkYaw(i),
                                     system:specification + refined + "\n" + DirectorDrawing.Speaking.instructions + acting,
-                                    input:description,groundFeet:groundFeet,finishInk:board.originalLook != nil,detailInk:detail,separateGrip:separateGrip,
+                                    input:description,groundFeet:groundFeet,finishInk:board.originalLook != nil,detailInk:detail,separateGrip:separateGrip,focalInk:focalInk,
                                     validate:{ drawing in
                                         let result=try drawing.checked()
                                         let parts=result.parts
@@ -2906,9 +2929,9 @@ extension AppModel {
                                 sources.append(.drawing(art.parts))
                             } else {
                                 let drawing = try await client.drawFigure(DirectorDrawing.self,
-                                    construction:board.novelLayout==true && board.issuedBindings==true,turns:headTurns,
+                                    construction:board.novelLayout==true && board.issuedBindings==true,turns:headTurns,yaw:board.inkYaw(i),
                                     system:specification + refined,input:description,groundFeet:groundFeet,finishInk:board.originalLook != nil,
-                                    detailInk:board.novelLayout==true && board.offersHeadDrawing(i),separateGrip:separateGrip,
+                                    detailInk:board.novelLayout==true && board.offersHeadDrawing(i),separateGrip:separateGrip,focalInk:focalInk,
                                     validate:{ drawing in
                                         let parts = try drawing.parts()
                                         try board.requireFaceScale(i,parts:parts,cels:[])
@@ -3067,7 +3090,7 @@ extension AppModel {
                     let pendingMeetings=staged.issuedMeetings && staged.shots.contains { $0.palmPath != nil && $0.inkMeeting==nil }
                     if staged.issuedEmbraces,pendingMeetings || staged.shots.contains(where:{ $0.linkKeys != nil && $0.inkEmbrace==nil }) {
                         let places=try FilmAgentStory.locations(brief,board:staged)
-                        let marks=try FilmSceneContinuity.plan(staged,brief:brief,places:places)
+                        var marks=try FilmSceneContinuity.plan(staged,brief:brief,places:places)
                         let drawings=sources.compactMap { source -> [DirectorPart]? in
                             guard case let .drawing(parts)=source,DirectorPartLayout.issuedOrder(parts) else { return nil }
                             return parts
@@ -3076,6 +3099,14 @@ extension AppModel {
                         if pendingMeetings {
                             for i in staged.shots.indices where staged.shots[i].palmPath != nil && staged.shots[i].inkMeeting==nil {
                                 try check()
+                                if let limits=try DirectorMeeting.Marks.Limits(staged,index:i,stage:marks[i],parts:drawings) {
+                                    update("按双方实际臂长复核站位",0.37)
+                                    staged=try await client.directMarks(staged,limits:limits,brief:brief,places:places)
+                                    try check()
+                                    marks=try FilmSceneContinuity.plan(staged,brief:brief,places:places)
+                                    try await checkpointDirection()
+                                    filmAgent.steps.append("模型调整镜 \(limits.span.lowerBound+1) 至 \(limits.span.upperBound+1) 的双人站位，保留双方原画")
+                                }
                                 update("按双方臂长确定接触位置",0.37)
                                 staged=try await client.directMeeting(staged,index:i,parts:drawings,stage:marks[i],brief:brief)
                                 freshMeetings.insert(i)
@@ -3153,7 +3184,7 @@ extension AppModel {
                         try check()
                         update("按实测眼部原画编排视线与表情",0.372)
                         let approved=staged.shots.reduce(0) { $0+($1.eyeTracks?.count ?? 0) }
-                        staged=try await client.directEyes(eyes,board:staged,brief:brief,cuts:clock)
+                        staged=try await client.directEyes(eyes,board:staged,brief:brief,cuts:clock,sources:sources)
                         try check()
                         let revised=staged.shots.reduce(0) { $0+($1.eyeTracks?.count ?? 0) }
                         if revised>approved {
@@ -3175,7 +3206,8 @@ extension AppModel {
                             cels:drawnMouths[i],dialogue:reserved) else { continue }
                         try check()
                         update(sheet.onSwitch ? "按闭合口型编排对白间隙的表演" : "按已画口线编排无声表演",0.372)
-                        if let performance=try await client.directExpression(sheet,brief:brief) {
+                        if let performance=try await client.directExpression(sheet,brief:brief,
+                            head:head,board:staged,cuts:clock) {
                             try check()
                             if staged.inkActing==nil { staged.inkActing=[] }
                             staged.inkActing?.append(performance)

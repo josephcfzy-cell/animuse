@@ -9,6 +9,9 @@ public enum Easing: String, Codable, CaseIterable, Hashable {
     case segmentNoise, segmentOscillate, segmentSmooth, segmentStep
     /// Custom cubic-bezier defined per keyframe (cp1 / cp2); falls back to easeInOut when absent.
     case bezier
+    /// Cubic Hermite with zero endpoint velocities. Kept distinct from
+    /// the quintic segmentSmooth used by existing animation projects.
+    case smoothStep
 
     public var displayName: String {
         switch self {
@@ -28,6 +31,7 @@ public enum Easing: String, Codable, CaseIterable, Hashable {
         case .segmentSmooth: return "段内平滑"
         case .segmentStep: return "段内留格"
         case .bezier: return "Custom"
+        case .smoothStep: return "三次平滑"
         }
     }
 
@@ -73,6 +77,7 @@ public enum Easing: String, Codable, CaseIterable, Hashable {
         case .segmentSmooth: return Self.smoother(t)
         case .segmentStep: return t >= 1 ? 1 : 0
         case .bezier: return t
+        case .smoothStep: return t*t*(3-2*t)
         }
     }
 

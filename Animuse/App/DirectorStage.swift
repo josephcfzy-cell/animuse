@@ -799,8 +799,9 @@ enum DirectorStage {
                 guard let points=expected.pointAnimation,points.topology==actual.topology,
                       points.keys.count==actual.keys.count else { throw bad }
                 for (key,recorded) in zip(points.keys,actual.keys) {
-                    let verified=VectorPointKey(id:recorded.id,time:key.time,positions:key.positions,
-                                               easing:key.easing,hold:key.hold)
+                    var verified=VectorPointKey(id:recorded.id,time:key.time,positions:key.positions,
+                                                easing:key.easing,hold:key.hold)
+                    verified.curveWindow=key.curveWindow
                     guard verified==recorded else {
                         throw DirectionFailure("\(root.name)的\(detail.joint)动态笔画偏离模型签发的原始轨迹。")
                     }
@@ -1925,6 +1926,9 @@ enum DirectorStage {
         var pitch = 0.0
         var elevation = 0.0
         var lids=FilmAgentStory.LidMotion()
+        // The lid ink and its parent layer keep finite thickness. The
+        // artist's opening can still take the white all the way to zero.
+        var aperture:Double? = nil
     }
 
     /// A dodge reads the wind-up before the arm reaches full extension.
@@ -2800,6 +2804,7 @@ enum DirectorStage {
                 let ref=points[j].ref,local=ref.shape-group.first,point=rest[j]
                 if local < group.eye {
                     let radius = travel.map { local >= $0.firstShape ? $0.radius : 0 } ?? 0
+                    let white=commissioned && directLids && local==(travel?.firstShape ?? 0)-1
                     let fallback=min(radius,share.x*eye.width)
                     let sweep=radius>0 ? direction : nil
                     let reflection=cornea && local==4 ? iris : nil
@@ -2835,6 +2840,9 @@ enum DirectorStage {
                         var glance=Vec2(dx*pose.gaze,reach*pose.gazeY)
                         if directLids,radius>0 { return point+glance }
                         if commissioned {
+                            if white,let opening=pose.aperture,opening<scale {
+                                return Vec2(point.x,eye.center.y+shift+(point.y-eye.center.y)*opening)
+                            }
                             // A fixed stroke and every Bézier handle on
                             // its aperture receive the same vertical map.
                             return Vec2(point.x,y)
